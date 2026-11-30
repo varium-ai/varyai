@@ -19,13 +19,16 @@ including installations on another drive, are checked through `InstallLocation`,
 the expected application executable does not count as an installation.
 
 Desktop discovery does not require a CLI, execute an Agent or treat leftover
-configuration as proof of installation. CLI detection still uses its existing
-installer directories and effective Windows PATH. Domestic and international
-editions are checked separately. An installed desktop with unreadable version
-metadata remains installed; an unknown version does not enable automatic desktop
-updates on Windows. Portable copies outside known or registered locations remain
-unverified. Detection does not establish that native connection, restart or
-update operations support that installation layout.
+configuration as proof of installation. CLI detection uses its existing
+installer directories, effective Windows PATH and configuration files. Sign-in
+files such as Codex `auth.json` do not count as an installation on their own;
+`config.toml` does. If Vary AI is still connected to an Agent, its configuration
+remains and the Agent stays in the installed group until Disconnect restores it.
+Domestic and international editions are checked separately. An installed desktop
+with unreadable version metadata remains installed; an unknown version does not
+enable automatic desktop updates on Windows. Portable copies outside known or
+registered locations remain unverified. Detection does not establish that native
+connection, restart or update operations support that installation layout.
 
 ## Usage model filters show routing identifiers
 

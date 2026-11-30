@@ -4062,6 +4062,41 @@ describe("Agent connections", () => {
     );
   });
 
+  it("refreshes installation presence after disconnecting restores native config", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      codex: true,
+    } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
+    vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+      {
+        app: "codex",
+        enabled: true,
+        configured: true,
+        recoveryPending: false,
+        restartRequired: false,
+        model: "vary-auto/shared",
+      },
+    ]);
+    mount(false, client);
+    const codex = await screen.findByRole("article", { name: "apps.codex" });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    invalidate.mockClear();
+    fireEvent.click(within(codex).getByRole("switch"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "agentConnections.disconnectRestore",
+      }),
+    );
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["agent-installations"] }),
+    );
+    expect(agentConnectionsApi.set).toHaveBeenCalledWith("codex", false, null);
+    invalidate.mockRestore();
+  });
+
   it.each([
     { compact: false, recoveryPending: false },
     { compact: false, recoveryPending: true },
