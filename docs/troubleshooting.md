@@ -1522,6 +1522,18 @@ open the app manually. The normal status returns after eight seconds. Hover over
 a truncated message to read it in full. Process identity and configuration
 conflict checks still apply.
 
+For DeepSeek Harness on Windows, restart identifies `DeepSeek Harness.exe`
+under a supported machine-wide or per-user install location. It does not
+restart the Harness CLI or a copied executable outside those locations. If
+needed, save your work, fully exit Harness (including its tray instance),
+and reopen it manually. Start a new session to check the configured default
+model.
+
+On Windows, Codex restart supports the Codex Store package and classic desktop
+installs in the standard `Codex` folder. It does not restart the regular ChatGPT
+desktop or Codex CLI. For a desktop installed elsewhere, fully exit and reopen
+Codex manually.
+
 ## An Agent update result needs verification
 
 An update command finishing does not establish that the expected version is

@@ -430,6 +430,53 @@ session entry points and native adapters. The test plan checks macOS, Windows,
 unsupported hosts, and both layouts in the renderer. Native acceptance remains
 pending on both desktop platforms.
 
+## Windows desktop restart process identity
+
+DeepSeek Harness was registered for Windows restart and installation lookup, but
+its running-process scan fell back to the Claude Desktop executable name. This
+could skip the quit step and prevent restart verification. This repair covers
+process selection and relaunch only. Codex installation detection also accepts a
+classic desktop layout that the former Store-only restart adapter did not handle.
+The Windows follow-up keeps the verified package path and adds only known classic
+Codex desktop paths. Confirmation, routing, configuration and payloads are unchanged.
+The main and tray views continue to use the same lifecycle command. macOS
+identifies apps by bundle ID, so it does not need the Windows filename fix.
+
+| Agent ID           | Entry point and native adapter                                                             | Runtime and UI scope                                                                                                              | Verification                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `claude`           | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `claude-desktop`   | Desktop; macOS bundle and Windows `claude.exe`                                             | Keep its own process selection, not a fallback for another Agent                                                                  | Synthetic Windows mapping passed; native not run                                                  |
+| `codex`            | CLI and desktop; macOS bundle, Windows Store and classic desktop                           | Store activation for packaged Codex; verified executable relaunch for classic Codex; CLI and ChatGPT remain excluded              | Synthetic process identity, stopped/running lifecycle and launch selection passed; native pending |
+| `gemini`           | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `grokbuild`        | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `opencode`         | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `openclaw`         | Service/session                                                                            | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `hermes`           | Service/session                                                                            | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `pi`               | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `workbuddy`        | China desktop; macOS bundle and Windows `WorkBuddy.exe` with edition-specific path         | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `workbuddy-ai`     | International desktop; macOS bundle and Windows `WorkBuddy.exe` with edition-specific path | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `qoder`            | Qoder CN desktop; macOS bundle and Windows `Qoder CN.exe`                                  | Preserve process selection                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `doubaowork`       | macOS desktop audit launch                                                                 | No Windows lifecycle selector                                                                                                     | Synthetic Windows exclusion passed; native not run                                                |
+| `trae`             | TRAE CN desktop bridge; macOS bundle and Windows `Trae CN.exe`                             | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `trae-intl`        | TRAE International desktop bridge; macOS bundle and Windows `Trae.exe`                     | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `kimi`             | CLI session and macOS desktop bundle                                                       | No Windows lifecycle selector                                                                                                     | Synthetic Windows exclusion passed; native not run                                                |
+| `qwen`             | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `zcode`            | Desktop; macOS bundle and Windows `ZCode.exe`                                              | Preserve process selection                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `deepseek-harness` | Desktop and separate CLI; macOS `com.deepseek.dsh`, Windows `DeepSeek Harness.exe`         | Select the verified desktop in the running and reopened states; do not select the CLI or same-name copies outside supported roots | Synthetic Windows lifecycle passed; macOS bundle identity regression retained; native not run     |
+| `glm`              | Historical identity only                                                                   | No managed desktop restart                                                                                                        | Source review                                                                                     |
+| `t3code`           | Desktop-managed Codex; macOS bundle and Windows standard/Alpha/Beta executable names       | Preserve variant selection                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+
+The two new regressions failed with the original executable mapping and passed
+with the corrected one. On a Windows test machine, verify both supported install
+locations with the desktop running and stopped. For the running case, change the
+default model, confirm restart, verify the original process exits and a new
+instance opens, then check the model in a new session. On macOS, repeat the
+confirmed restart smoke test against the existing bundle adapter. For Codex, verify the Store and standard classic installers with the desktop
+running and stopped. Only the Store path uses package activation; automatic
+whole-app recovery remains Store-only. Verify that standalone and bundled CLI
+processes and the regular ChatGPT desktop are not selected. No native restart
+was performed for this repair.
+
 ## Gemini CLI disconnect guidance
 
 Gemini CLI's main and tray Agents views explain that an existing terminal

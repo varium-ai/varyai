@@ -9,11 +9,11 @@ use windows_sys::{
     Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
     Win32::{
         Foundation::{
-            CloseHandle, GetLastError, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HWND,
-            INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING,
+            CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FILETIME,
+            HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING,
         },
         Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER},
-        Storage::Packaging::Appx::GetApplicationUserModelId,
+        Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackagesByPackageFamily},
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -37,7 +37,23 @@ use windows_sys::{
 };
 
 pub(super) struct Native<'a> {
-    pub app: &'a str,
+    app: &'a str,
+    codex_store_only: bool,
+}
+impl<'a> Native<'a> {
+    pub(super) fn new(app: &'a str) -> Self {
+        Self {
+            app,
+            codex_store_only: false,
+        }
+    }
+
+    pub(super) fn codex_recovery() -> Self {
+        Self {
+            app: "codex",
+            codex_store_only: true,
+        }
+    }
 }
 struct Handle(HANDLE);
 impl Handle {
@@ -182,7 +198,7 @@ fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
     if value.Length % 2 != 0
         || value.Length > value.MaximumLength
         || size as usize > buffer.len() * mem::size_of::<usize>()
-        || start % mem::align_of::<u16>() != 0
+        || !start.is_multiple_of(mem::align_of::<u16>())
         || start < buffer.as_ptr() as usize
         || start
             .checked_add(value.Length as usize)
@@ -345,21 +361,12 @@ impl Runtime for Native<'_> {
         if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
             return Err(FAILED.into());
         }
-        let names: &[&str] = match self.app {
-            "workbuddy" | "workbuddy-ai" => &["WorkBuddy.exe"],
-            "codex" => &["ChatGPT.exe"],
-            "qoder" => &["Qoder CN.exe"],
-            "trae" => &["Trae CN.exe"],
-            "trae-intl" => &["Trae.exe"],
-            "t3code" => &["T3 Code.exe", "T3 Code (Alpha).exe", "T3 Code (Beta).exe"],
-            "zcode" => &["ZCode.exe"],
-            _ => &["claude.exe"],
-        };
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let programs = std::env::var("ProgramFiles").unwrap_or_default();
+        let programs_x86 = codex_program_files_x86(self.app);
         let mut processes = Vec::new();
         for (pid, parent, name) in snapshot()? {
-            if !names.iter().any(|exe| name.eq_ignore_ascii_case(exe)) {
+            if !matches_process_name(self.app, &name) {
                 continue;
             }
             let mut caller_session = 0;
@@ -377,7 +384,15 @@ impl Runtime for Native<'_> {
                 continue;
             }
             let mut process = identity(handle.0, pid, parent)?;
-            if !matches_image(self.app, &process.image, &local, &programs) {
+            let matches = if self.codex_store_only {
+                codex_store_image(&process.image, &programs)
+                    || codex_store_image(&process.image, &programs_x86)
+            } else {
+                matches_image(self.app, &process.image, &local, &programs)
+                    || (!programs_x86.is_empty()
+                        && matches_image(self.app, &process.image, "", &programs_x86))
+            };
+            if !matches {
                 continue;
             }
             process.args = command_line(handle.0)?;
@@ -389,7 +404,7 @@ impl Runtime for Native<'_> {
         Ok(processes)
     }
     fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String> {
-        let image = if self.app == "codex" {
+        let image = if self.app == "codex" && codex_store_registered()? {
             None
         } else {
             Some(installed_image(self.app)?)
@@ -409,7 +424,7 @@ impl Runtime for Native<'_> {
                 )?;
             }
         } else {
-            launch_package(launch_aumid(self.app, None).ok_or(FAILED)?)?;
+            launch_package(CODEX_AUMID)?;
         }
         self.wait_back()
     }
@@ -497,7 +512,11 @@ impl Runtime for Native<'_> {
         }
     }
     fn launch(&self, main: &Process) -> Result<(), String> {
-        if let Some(id) = launch_aumid(self.app, main.aumid.as_deref()) {
+        let programs = std::env::var("ProgramFiles").unwrap_or_default();
+        let programs_x86 = codex_program_files_x86(self.app);
+        if let Some(id) = launch_aumid(self.app, main, &programs)
+            .or_else(|| launch_aumid(self.app, main, &programs_x86))
+        {
             return launch_package(id);
         }
         let mut image = std::path::PathBuf::from(&main.image);
@@ -541,6 +560,29 @@ impl Runtime for Native<'_> {
     }
 }
 
+fn codex_store_registered() -> Result<bool, String> {
+    // A count-only query does not require opening the protected WindowsApps directory.
+    let family = CODEX_PACKAGE_FAMILY
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut count = 0;
+    let mut buffer_len = 0;
+    let result = unsafe {
+        GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            ptr::null_mut(),
+            &mut buffer_len,
+            ptr::null_mut(),
+        )
+    };
+    match result {
+        0 | ERROR_INSUFFICIENT_BUFFER => Ok(count > 0),
+        _ => Err(FAILED.into()),
+    }
+}
+
 fn launch_package(id: &str) -> Result<(), String> {
     let explorer = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
@@ -557,19 +599,29 @@ fn launch_package(id: &str) -> Result<(), String> {
 
 pub(super) fn open_model_control(app: &str, valid: impl Fn() -> bool) -> Result<(), String> {
     let image = installed_image(app)?;
-    if !valid() || !(Native { app }).processes()?.is_empty() {
+    if !valid() || !Native::new(app).processes()?.is_empty() {
         return Err(CHANGED.into());
     }
     if !super::super::super::model_control::launch(app, &image)? {
         return Err(FAILED.into());
     }
-    Native { app }.wait_back()
+    Native::new(app).wait_back()
+}
+
+fn codex_program_files_x86(app: &str) -> String {
+    if app == "codex" {
+        std::env::var("ProgramFiles(x86)").unwrap_or_default()
+    } else {
+        String::new()
+    }
 }
 
 fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let programs = std::env::var("ProgramFiles").unwrap_or_default();
     let mut candidates = installed_images(app, &local, &programs);
+    let programs_x86 = codex_program_files_x86(app);
+    candidates.extend(installed_images(app, "", &programs_x86));
     if app == "claude-desktop" {
         for root in [
             std::path::PathBuf::from(&local).join("AnthropicClaude"),
@@ -599,7 +651,9 @@ fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
         .find(|path| {
             path.is_file()
                 && !path.is_symlink()
-                && matches_image(app, &path.to_string_lossy(), &local, &programs)
+                && (matches_image(app, &path.to_string_lossy(), &local, &programs)
+                    || (!programs_x86.is_empty()
+                        && matches_image(app, &path.to_string_lossy(), "", &programs_x86)))
         })
         .ok_or_else(|| FAILED.into())
 }
