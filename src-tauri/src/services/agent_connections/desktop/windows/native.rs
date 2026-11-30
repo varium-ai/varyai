@@ -198,7 +198,7 @@ fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
     if value.Length % 2 != 0
         || value.Length > value.MaximumLength
         || size as usize > buffer.len() * mem::size_of::<usize>()
-        || !start.is_multiple_of(mem::align_of::<u16>())
+        || start % mem::align_of::<u16>() != 0
         || start < buffer.as_ptr() as usize
         || start
             .checked_add(value.Length as usize)
