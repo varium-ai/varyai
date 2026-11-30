@@ -4089,3 +4089,61 @@ proxy-refresh retries on non-DLP `reqwest` and `hyper_client` paths.
 | `deepseek-harness` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
 | `glm` | Shared `http_client` and `forwarder` (retained historical Agent identity) | Shared unit regressions (macOS); native GLM client unsupported |
 | `t3code` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+
+## Installation presence after sign-in-only leftovers (2026-11-30)
+
+Installation discovery is presence-only. It never launches a client, writes a
+config, or prompts for a certificate. A sign-in file is not installation
+evidence: Codex `auth.json` no longer puts an otherwise absent Agent in the
+installed group, while `config.toml` still does. The renderer invalidates
+`agent-installations` after every connection mutation, so a Disconnect that
+restores or removes Vary's configuration immediately moves the row to the
+not-installed group instead of waiting for the 30-second poll. The existing
+Codex orphan-configuration path remains the explicit cleanup for a config that
+points at Vary's gateway without a recovery receipt.
+
+Entry points are `get_agent_installations`, the Tools / Agent installed and
+not-installed directory, Rescan installations, and the connection switch /
+Disconnect dialog. No protocol key, model parameter, header, or response
+semantic changes. The matrices below use synthetic fixtures only; no live
+credential, private config, or running application was used.
+
+| Agent ID | Presence source | Renderer refresh after a connection mutation | Verification |
+| --- | --- | --- | --- |
+| `claude` | CLI executable; `settings.json` under `CLAUDE_CONFIG_DIR`, `~/.claude/settings.json`, or `~/.claude.json` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `claude-desktop` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `codex` | CLI executable; desktop app; `config.toml` under `CODEX_HOME` or `~/.codex`; `auth.json` excluded | Shared invalidation plus existing orphan-config disconnect | Synthetic sign-in-only, config, and disconnect fixtures; native pending |
+| `gemini` | CLI executable; `~/.gemini/settings.json` or `.env` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `grokbuild` | `grok` CLI executable; `config.toml` under `GROK_HOME` or `~/.grok` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `opencode` | CLI executable; `opencode.json` / `opencode.jsonc` under `OPENCODE_CONFIG_DIR` or `~/.config/opencode` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `openclaw` | CLI executable; `~/.openclaw/openclaw.json` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `hermes` | CLI executable; `config.yaml` under `HERMES_HOME` or `~/.hermes` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `pi` | CLI executable; `settings.json` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `workbuddy` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `workbuddy-ai` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `qoder` | Desktop app only; its config directory is explicitly not presence evidence | Shared installation-query invalidation | Synthetic no-config assertion; native pending |
+| `doubaowork` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `trae` | Desktop app / registered edition; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `trae-intl` | Separate international desktop edition; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `kimi` | CLI executable; `~/.kimi/config.toml` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `qwen` | CLI executable; `~/.qwen/settings.json` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `zcode` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `deepseek-harness` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `t3code` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `glm` | Omitted from the Agent presence inventory by design | Not applicable; excluded from the Tools directory | Source assessment |
+
+Verification was run on Windows on a working tree based on `a69be4c3` with Node
+`v22.22.2`, pnpm `10.12.3`, and Rust/Cargo `1.100.0`. `pnpm typecheck`,
+`pnpm format:check`, the renderer build in a fresh temporary output directory,
+and the full 449-test `AgentConnectionsPage` suite passed. The two new Rust
+regressions passed in isolation. `cargo fmt --check`, `cargo check`, and
+`cargo clippy -- -D warnings` passed. The first full `cargo test --lib` run
+reported one unrelated Pi tool-event test failing; that test passed on an
+isolated rerun, and a complete `cargo test --lib` rerun passed with 7,846 tests
+and no failures. The full `cargo test` could not compile the untouched `import_export_sync`
+integration test because rustc `1.100.0` hit an internal compiler error in
+`tests/support.rs`; this is a toolchain defect, not a source failure.
+`pnpm test:unit` had 23 pre-existing build-script failures on this host
+(macOS signing fixtures and a Windows cross-build PATH assertion); no Agent,
+installation, or connection suite failed. A real uninstalled Codex client,
+native macOS behavior, and CI cross-platform acceptance remain unverified.

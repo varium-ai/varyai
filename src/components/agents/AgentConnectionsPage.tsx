@@ -453,6 +453,7 @@ export function AgentConnectionsPage({
     void Promise.allSettled(
       [
         "agent-connections",
+        "agent-installations",
         "agent-native-models",
         "agent-model-control",
         "proxyStatus",

@@ -4029,6 +4029,8 @@ pub(crate) fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
     desktop_apps::find(app)
 }
 
+/// Sign-in files are not installation evidence: an agent can leave a login behind
+/// after its CLI or desktop app is removed. Only configuration files count.
 fn cli_config_installed_in(app: &str, home: &Path) -> bool {
     let env_dir = |var: &str| {
         std::env::var_os(var)
@@ -4047,12 +4049,8 @@ fn cli_config_installed_in(app: &str, home: &Path) -> bool {
             paths
         }
         "codex" => {
-            let mut paths = vec![
-                home.join(".codex/config.toml"),
-                home.join(".codex/auth.json"),
-            ];
+            let mut paths = vec![home.join(".codex/config.toml")];
             if let Some(dir) = env_dir("CODEX_HOME") {
-                paths.insert(0, dir.join("auth.json"));
                 paths.insert(0, dir.join("config.toml"));
             }
             paths
@@ -4245,6 +4243,49 @@ mod agent_installation_tests {
 
         std::fs::create_dir_all(home.path().join(".qoder-cn")).expect("qoder dir");
         assert!(!cli_config_installed_in("qoder", home.path()));
+    }
+
+    #[test]
+    fn sign_in_files_alone_do_not_count_as_cli_installation() {
+        let home = tempfile::tempdir().expect("home");
+        let codex = home.path().join(".codex");
+        std::fs::create_dir_all(&codex).expect("codex dir");
+        std::fs::write(codex.join("auth.json"), "synthetic-login").expect("auth");
+        assert!(
+            !cli_config_installed_in("codex", home.path()),
+            "a Codex login without its config must not count as an installation"
+        );
+
+        std::fs::write(codex.join("config.toml"), "model = 'synthetic'").expect("cfg");
+        assert!(cli_config_installed_in("codex", home.path()));
+    }
+
+    #[test]
+    fn every_mapped_cli_config_still_counts_as_an_installation() {
+        for (app, relative) in [
+            ("claude", ".claude/settings.json"),
+            ("claude", ".claude.json"),
+            ("codex", ".codex/config.toml"),
+            ("gemini", ".gemini/settings.json"),
+            ("gemini", ".gemini/.env"),
+            ("opencode", ".config/opencode/opencode.json"),
+            ("opencode", ".config/opencode/opencode.jsonc"),
+            ("pi", ".pi/agent/settings.json"),
+            ("openclaw", ".openclaw/openclaw.json"),
+            ("hermes", ".hermes/config.yaml"),
+            ("kimi", ".kimi/config.toml"),
+            ("qwen", ".qwen/settings.json"),
+            ("grokbuild", ".grok/config.toml"),
+        ] {
+            let home = tempfile::tempdir().expect("home");
+            let path = home.path().join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(&path, "synthetic").expect("config");
+            assert!(
+                cli_config_installed_in(app, home.path()),
+                "{app} config at {relative} must still be detected"
+            );
+        }
     }
 
     #[cfg(not(target_os = "windows"))]

@@ -570,6 +570,12 @@ working CLI version are required before reporting success. Installation never
 connects an Agent, imports its provider configuration, or writes connection fields.
 Presence-only scans cover OpenCode, Pi, OpenClaw and Hermes without executing them.
 
+Installation presence is read-only and counts a desktop app, a CLI executable,
+or an Agent's configuration file. Sign-in files such as Codex `auth.json` are
+not installation evidence; `config.toml` still is. A connected Agent whose
+configuration was restored by Disconnect moves out of the installed group
+immediately because connection operations invalidate the installation query.
+
 Desktop-only or otherwise unsupported installers use a separate consent message
 and open the tool's official installation page. This is not reported as a completed
 installation; the user installs it there and explicitly rescans afterward. Failed
