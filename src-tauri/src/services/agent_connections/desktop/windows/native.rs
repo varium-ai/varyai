@@ -9,8 +9,9 @@ use windows_sys::{
     Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
     Win32::{
         Foundation::{
-            CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FILETIME,
-            HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING,
+            CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
+            ERROR_INVALID_WINDOW_HANDLE, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HWND,
+            INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING,
         },
         Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER},
         Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackagesByPackageFamily},
@@ -72,8 +73,21 @@ impl Drop for Handle {
         }
     }
 }
-fn open(pid: u32, access: u32) -> Result<Handle, String> {
-    Handle::new(unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
+fn process_exited(handle: HANDLE) -> bool {
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(handle, &mut code) != 0 && code != 259 }
+}
+fn open_live(pid: u32, access: u32) -> Result<Option<Handle>, String> {
+    let handle = unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+            Ok(None)
+        } else {
+            Err(FAILED.into())
+        }
+    } else {
+        Ok(Some(Handle(handle)))
+    }
 }
 fn utf16(value: &[u16]) -> Result<String, String> {
     String::from_utf16(
@@ -265,12 +279,19 @@ fn same_identity(expected: &Process, actual: &Process) -> bool {
         && normalize(&expected.image) == normalize(&actual.image)
         && expected.aumid == actual.aumid
 }
-fn checked(process: &Process, access: u32) -> Result<Handle, String> {
-    let handle = open(process.pid, access)?;
-    if !same_identity(process, &identity(handle.0, process.pid, process.parent)?) {
-        return Err(CHANGED.into());
+fn same_or_exited(process: &Process, access: u32) -> Result<Option<Handle>, String> {
+    let Some(handle) = open_live(process.pid, access)? else {
+        return Ok(None);
+    };
+    if process_exited(handle.0) {
+        return Ok(None);
     }
-    Ok(handle)
+    match identity(handle.0, process.pid, process.parent) {
+        Ok(actual) if same_identity(process, &actual) => Ok(Some(handle)),
+        Ok(_) => Err(CHANGED.into()),
+        Err(_) if process_exited(handle.0) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 struct Windows<'a> {
     processes: &'a [Process],
@@ -290,14 +311,22 @@ unsafe extern "system" fn window_callback(window: HWND, context: LPARAM) -> i32 
             GetWindowThreadProcessId(window, &mut pid);
         }
         if let Some(process) = context.processes.iter().find(|process| process.pid == pid) {
-            let Ok(_handle) = checked(process, 0) else {
-                context.failed = true;
-                return 0;
+            let handle = match same_or_exited(process, 0) {
+                Ok(Some(handle)) => handle,
+                Ok(None) => return 1,
+                Err(_) => {
+                    context.failed = true;
+                    return 0;
+                }
             };
             if unsafe { IsWindowVisible(window) } != 0 {
                 context.shown = true;
             }
-            if context.close && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0 {
+            if context.close
+                && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0
+                && !process_exited(handle.0)
+                && unsafe { GetLastError() } != ERROR_INVALID_WINDOW_HANDLE
+            {
                 context.failed = true;
                 return 0;
             }
@@ -379,11 +408,25 @@ impl Runtime for Native<'_> {
             {
                 continue;
             }
-            let handle = open(pid, 0)?;
-            if !owned(handle.0, pid)? {
+            let Some(handle) = open_live(pid, 0)? else {
+                continue;
+            };
+            if process_exited(handle.0) {
                 continue;
             }
-            let mut process = identity(handle.0, pid, parent)?;
+            let own_process = match owned(handle.0, pid) {
+                Ok(own_process) => own_process,
+                Err(_) if process_exited(handle.0) => continue,
+                Err(error) => return Err(error),
+            };
+            if !own_process {
+                continue;
+            }
+            let mut process = match identity(handle.0, pid, parent) {
+                Ok(process) => process,
+                Err(_) if process_exited(handle.0) => continue,
+                Err(error) => return Err(error),
+            };
             let matches = if self.codex_store_only {
                 codex_store_image(&process.image, &programs)
                     || codex_store_image(&process.image, &programs_x86)
@@ -395,7 +438,11 @@ impl Runtime for Native<'_> {
             if !matches {
                 continue;
             }
-            process.args = command_line(handle.0)?;
+            process.args = match command_line(handle.0) {
+                Ok(args) => args,
+                Err(_) if process_exited(handle.0) => continue,
+                Err(error) => return Err(error),
+            };
             if !runs_script(&process.args) {
                 processes.push(process);
             }
@@ -429,20 +476,30 @@ impl Runtime for Native<'_> {
         self.wait_back()
     }
     fn close(&self, processes: &[Process]) -> Result<(), String> {
-        let _handles = processes
-            .iter()
-            .map(|process| checked(process, 0))
-            .collect::<Result<Vec<_>, _>>()?;
-        windows(processes, true).map(|_| ())
+        let mut live = Vec::new();
+        let mut handles = Vec::new();
+        for process in processes {
+            if let Some(handle) = same_or_exited(process, 0)? {
+                live.push(process.clone());
+                handles.push(handle);
+            }
+        }
+        if live.is_empty() {
+            return Ok(());
+        }
+        let result = windows(&live, true).map(|_| ());
+        drop(handles);
+        result
     }
     fn wait_closed(&self, processes: &[Process]) -> Result<Closed, String> {
+        let main = main_process(processes)?;
         let start = Instant::now();
         loop {
             let live = self.processes()?;
             if live.is_empty() {
                 return Ok(Closed::Exited);
             }
-            if live.iter().any(|process| !processes.contains(process)) {
+            if has_unexpected_live_process(&live, processes, main) {
                 return Err(CHANGED.into());
             }
             if start.elapsed() >= Duration::from_secs(10)
@@ -454,7 +511,9 @@ impl Runtime for Native<'_> {
         }
     }
     fn end_tree(&self, main: &Process) -> Result<(), String> {
-        let root = checked(main, PROCESS_TERMINATE)?;
+        let Some(root) = same_or_exited(main, PROCESS_TERMINATE)? else {
+            return Ok(());
+        };
         let entries = snapshot()?;
         let mut tree = vec![(main.clone(), root)];
         loop {
@@ -467,10 +526,14 @@ impl Runtime for Native<'_> {
                 else {
                     continue;
                 };
-                let child = open(*pid, PROCESS_TERMINATE)?;
-                let identity = identity(child.0, *pid, *parent)?;
+                let Ok(Some(child)) = open_live(*pid, PROCESS_TERMINATE) else {
+                    continue;
+                };
+                let Ok(identity) = identity(child.0, *pid, *parent) else {
+                    continue;
+                };
                 if identity.created < ancestor.created {
-                    return Err(CHANGED.into());
+                    continue;
                 }
                 tree.push((identity, child));
                 added = true;
@@ -482,19 +545,17 @@ impl Runtime for Native<'_> {
         // Retained handles prevent PID reuse from redirecting termination. End
         // the verified root first so it cannot intentionally start more workers.
         complete_tree(&tree, |(process, handle)| {
-            let mut code = 0;
-            if unsafe { GetExitCodeProcess(handle.0, &mut code) } != 0 && code != 259 {
+            if process_exited(handle.0) {
                 return Ok(());
             }
-            if !same_identity(process, &identity(handle.0, process.pid, process.parent)?) {
-                return Err(CHANGED.into());
+            match identity(handle.0, process.pid, process.parent) {
+                Ok(actual) if same_identity(process, &actual) => {}
+                Ok(_) => return Err(CHANGED.into()),
+                Err(_) if process_exited(handle.0) => return Ok(()),
+                Err(error) => return Err(error),
             }
-            if unsafe { TerminateProcess(handle.0, 0) } == 0 {
-                // Children may end themselves when the root exits. Continue
-                // cleaning up every other retained child even on a real error.
-                if unsafe { GetExitCodeProcess(handle.0, &mut code) } == 0 || code == 259 {
-                    return Err(RUNNING.into());
-                }
+            if unsafe { TerminateProcess(handle.0, 0) } == 0 && !process_exited(handle.0) {
+                return Err(RUNNING.into());
             }
             Ok(())
         })

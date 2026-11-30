@@ -290,9 +290,9 @@ fn launch_aumid<'a>(app: &str, process: &'a Process, programs: &str) -> Option<&
                 id.split_once('!').is_some_and(|(family, entry)| {
                     family.eq_ignore_ascii_case(CODEX_PACKAGE_FAMILY)
                         && !entry.is_empty()
-                        && entry
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
+                        && entry.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                        })
                 })
             })
             .unwrap_or(CODEX_AUMID)
@@ -338,6 +338,56 @@ fn verified_replacement(live: &[Process], previous: &[Process]) -> Result<bool, 
     )
 }
 
+fn is_descendant_of(candidate: &Process, root: &Process, processes: &[Process]) -> bool {
+    let expected_image = normalize(&root.image);
+    if normalize(&candidate.image) != expected_image || candidate.created < root.created {
+        return false;
+    }
+    let mut current = candidate;
+    for _ in 0..=processes.len() {
+        if current.pid == root.pid && current.created == root.created {
+            return true;
+        }
+        let Some(parent) = processes
+            .iter()
+            .find(|process| process.pid == current.parent)
+        else {
+            return false;
+        };
+        if parent.pid == current.pid
+            || normalize(&parent.image) != expected_image
+            || parent.created < root.created
+            || parent.created > current.created
+        {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
+fn is_expected_shutdown_process(
+    candidate: &Process,
+    processes: &[Process],
+    main: &Process,
+    live: &[Process],
+) -> bool {
+    processes.contains(candidate)
+        || (live.contains(main)
+            && normalize(&candidate.image) == normalize(&main.image)
+            && candidate.created >= main.created
+            && is_descendant_of(candidate, main, live))
+}
+
+fn has_unexpected_live_process(live: &[Process], processes: &[Process], main: &Process) -> bool {
+    live.iter()
+        .any(|process| !is_expected_shutdown_process(process, processes, main, live))
+}
+
+fn same_instance_remaining(remaining: &[Process], processes: &[Process], main: &Process) -> bool {
+    remaining.contains(main) && !has_unexpected_live_process(remaining, processes, main)
+}
+
 fn restart_verified_processes(
     runtime: &impl Runtime,
     mut processes: Vec<Process>,
@@ -376,10 +426,14 @@ fn restart_verified_processes(
             if !valid() {
                 return Err(super::super::CONFLICT.into());
             }
-            if verified_replacement(&runtime.processes()?, &processes)? {
+            let live = runtime.processes()?;
+            if live.is_empty() {
+                Closed::Exited
+            } else if verified_replacement(&live, &processes)? {
                 return Ok(());
+            } else {
+                return Err(error);
             }
-            return Err(error);
         }
         Err(error) => return Err(error),
     };
@@ -388,12 +442,18 @@ fn restart_verified_processes(
             return Err(super::super::CONFLICT.into());
         }
         let remaining = runtime.processes()?;
-        if !remaining.contains(main) || remaining.iter().any(|process| !processes.contains(process))
-        {
+        if remaining.is_empty() {
+            // The app finished exiting right after wait_closed reported remains.
+        } else if manual && verified_replacement(&remaining, &processes)? {
+            return Ok(());
+        } else if same_instance_remaining(&remaining, &processes, main) {
+            runtime.end_tree(main)?;
+            runtime.wait_gone()?;
+        } else if remaining.iter().all(|process| processes.contains(process)) {
+            runtime.wait_gone()?;
+        } else {
             return Err(CHANGED.into());
         }
-        runtime.end_tree(main)?;
-        runtime.wait_gone()?;
     }
     if !valid() {
         return Err(super::super::CONFLICT.into());
@@ -1247,5 +1307,190 @@ mod tests {
             Err(CHANGED.into())
         );
         assert!(runtime.events.borrow().is_empty());
+    }
+
+    #[test]
+    fn windows_codex_remains_that_exits_before_force_end_still_relaunches() {
+        let old = vec![Process {
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        }];
+        let runtime = Fake::new(vec![old.clone(), old, vec![], vec![]], Closed::Remains);
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            ["close", "wait_closed", "launch", "wait_back"]
+        );
+    }
+
+    #[test]
+    fn windows_codex_remains_with_only_original_child_waits_and_relaunches() {
+        let main = Process {
+            pid: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        };
+        let child = Process {
+            pid: 11,
+            parent: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into(), "--type=renderer".into()],
+            created: main.created + 1,
+            aumid: None,
+        };
+        let processes = vec![main, child.clone()];
+        let runtime = Fake::new(
+            vec![processes.clone(), processes, vec![child], vec![]],
+            Closed::Remains,
+        );
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            ["close", "wait_closed", "wait_gone", "launch", "wait_back"]
+        );
+    }
+
+    #[test]
+    fn windows_codex_remains_with_new_shutdown_child_under_main_ends_tree_and_relaunches() {
+        let main = Process {
+            pid: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        };
+        let shutdown_child = Process {
+            pid: 12,
+            parent: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into(), "--type=utility".into()],
+            created: main.created + 5,
+            aumid: None,
+        };
+        let initial = vec![main.clone()];
+        let remaining = vec![main, shutdown_child];
+        let runtime = Fake::new(
+            vec![initial.clone(), initial, remaining, vec![]],
+            Closed::Remains,
+        );
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            [
+                "close",
+                "wait_closed",
+                "end",
+                "wait_gone",
+                "launch",
+                "wait_back"
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_wait_closed_allows_same_image_descendant_and_rejects_foreign_or_root_process() {
+        let main = Process {
+            pid: 10,
+            parent: 4,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            created: 116_444_736_005_000_000,
+            aumid: None,
+        };
+        let original_child = Process {
+            pid: 11,
+            parent: 10,
+            created: main.created + 1,
+            ..main.clone()
+        };
+        let new_descendant = Process {
+            pid: 12,
+            parent: 11,
+            created: main.created + 10,
+            ..main.clone()
+        };
+        let older_process = Process {
+            pid: 13,
+            parent: 10,
+            created: main.created - 1,
+            ..main.clone()
+        };
+        let independent_root = Process {
+            pid: 14,
+            parent: 4,
+            created: main.created + 10,
+            ..main.clone()
+        };
+        let foreign_image = Process {
+            pid: 15,
+            parent: 10,
+            image: CODEX_CLASSIC_IMAGE.into(),
+            created: main.created + 10,
+            ..main.clone()
+        };
+        let processes = vec![main.clone(), original_child.clone()];
+
+        assert!(!has_unexpected_live_process(
+            &[main.clone(), original_child.clone()],
+            &processes,
+            &main,
+        ));
+        assert!(!has_unexpected_live_process(
+            &[main.clone(), original_child.clone(), new_descendant.clone()],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[main.clone(), older_process],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[main.clone(), independent_root],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[main.clone(), foreign_image],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[original_child, new_descendant],
+            &processes,
+            &main,
+        ));
+    }
+
+    #[test]
+    fn windows_manual_restart_launches_when_wait_closed_changed_and_app_already_exited() {
+        let old = vec![Process {
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        }];
+        let mut runtime = Fake::new(vec![old.clone(), old, vec![], vec![]], Closed::Exited);
+        runtime.wait_changed = true;
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            ["close", "wait_closed", "launch", "wait_back"]
+        );
+    }
+
+    #[test]
+    fn windows_codex_launch_aumid_accepts_hyphen_and_underscore_app_ids() {
+        let programs = r"C:\Program Files";
+        let mut store = Process {
+            image: CODEX_STORE_IMAGE.into(),
+            ..process()
+        };
+        let valid_id = "OpenAI.Codex_2p2nqsd0c76g0!Codex_App-1";
+        store.aumid = Some(valid_id.into());
+        assert_eq!(launch_aumid("codex", &store, programs), Some(valid_id));
+
+        store.aumid = Some("OpenAI.Codex_2p2nqsd0c76g0!Bad/Entry".into());
+        assert_eq!(launch_aumid("codex", &store, programs), Some(CODEX_AUMID));
     }
 }
