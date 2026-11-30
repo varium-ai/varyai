@@ -12,11 +12,13 @@ export function AgentInstallButton({
   updates,
   disabled,
   onSelect,
+  repair = false,
 }: {
   app: AppId;
   updates: Updates;
   disabled: boolean;
   onSelect: () => void;
+  repair?: boolean;
 }) {
   const { t } = useTranslation();
   const installing = updates.installing === app;
@@ -25,9 +27,11 @@ export function AgentInstallButton({
       type="button"
       className="mp-agent-update"
       title={t(
-        updates.canInstallCli(app)
-          ? "agentInstall.cliHint"
-          : "agentInstall.websiteHint",
+        repair
+          ? "agentInstall.repairConsent"
+          : updates.canInstallCli(app)
+            ? "agentInstall.cliHint"
+            : "agentInstall.websiteHint",
       )}
       disabled={disabled || updates.busy}
       aria-busy={installing}
@@ -42,7 +46,15 @@ export function AgentInstallButton({
         <Download size={11} />
       )}
       <span>
-        {t(installing ? "agentInstall.installing" : "agentInstall.install")}
+        {t(
+          repair
+            ? installing
+              ? "agentInstall.repairing"
+              : "agentInstall.repair"
+            : installing
+              ? "agentInstall.installing"
+              : "agentInstall.install",
+        )}
       </span>
     </button>
   );
@@ -280,7 +292,7 @@ export function AgentInstallDialog({
     <>
       {updates.installResult && (
         <p
-          className={`mp-agent-install-result${["failed", "missingNode", "checkFailed", "unverified"].includes(updates.installResult.outcome) ? " failed" : ""}`}
+          className={`mp-agent-install-result${["failed", "missingNode", "checkFailed", "unverified", "repairFailed"].includes(updates.installResult.outcome) ? " failed" : ""}`}
           role="status"
         >
           {t(`agentInstall.${updates.installResult.outcome}`, {
@@ -293,9 +305,16 @@ export function AgentInstallDialog({
         onOpenChange={(open) => {
           if (!open) updates.cancelInstall();
         }}
-        title={t("agentInstall.title", { app: target ? name(target.app) : "" })}
+        title={t(
+          target?.repair ? "agentInstall.repairTitle" : "agentInstall.title",
+          { app: target ? name(target.app) : "" },
+        )}
         description={t(
-          cli ? "agentInstall.consent" : "agentInstall.websiteHint",
+          target?.repair
+            ? "agentInstall.repairConsent"
+            : cli
+              ? "agentInstall.consent"
+              : "agentInstall.websiteHint",
         )}
         footer={
           <>
@@ -303,7 +322,13 @@ export function AgentInstallDialog({
               {t("common.cancel")}
             </Button>
             <Button onClick={() => void updates.confirmInstall()}>
-              {t(cli ? "agentInstall.confirm" : "agentInstall.openWebsite")}
+              {t(
+                target?.repair
+                  ? "agentInstall.repairNow"
+                  : cli
+                    ? "agentInstall.confirm"
+                    : "agentInstall.openWebsite",
+              )}
             </Button>
           </>
         }

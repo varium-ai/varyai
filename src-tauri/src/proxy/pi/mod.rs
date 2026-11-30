@@ -19,6 +19,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn pi_protocol_label(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Chat => "openai_chat",
+        Protocol::Responses => "openai_responses",
+        Protocol::Anthropic => "anthropic",
+        Protocol::Gemini => "gemini",
+    }
+}
+
 fn error(protocol: Protocol, status: StatusCode, code: &'static str) -> Response {
     let error_type = match status {
         StatusCode::UNAUTHORIZED => "authentication_error",
@@ -137,9 +146,17 @@ fn endpoint(target: &Target, streaming: bool) -> Result<url::Url, ()> {
     Ok(url)
 }
 pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
+    let diag = super::request_diagnostics::from_request(&req);
+    if let Some(diag) = &diag {
+        diag.set_agent("pi");
+        diag.set_stage("route_parse");
+    }
     let original_path = req.uri().path().to_string();
     let (scope, path) = if let Some(scoped) = original_path.strip_prefix("/pi/p/") {
         let Some((scope, suffix)) = scoped.split_once('/') else {
+            if let Some(diag) = &diag {
+                diag.record_error("route_parse", "pi_route_not_found", None, None, Vec::new());
+            }
             return error(Protocol::Chat, StatusCode::NOT_FOUND, "pi_route_not_found");
         };
         (Some(scope), format!("/pi/{suffix}"))
@@ -147,9 +164,17 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
         (None, original_path.clone())
     };
     let Some((protocol, path_alias, gemini_stream)) = route(&path) else {
+        if let Some(diag) = &diag {
+            diag.record_error("route_parse", "pi_route_not_found", None, None, Vec::new());
+        }
         return error(Protocol::Chat, StatusCode::NOT_FOUND, "pi_route_not_found");
     };
-    let fail = |status, code| error(protocol, status, code);
+    let fail = |status, code| {
+        if let Some(diag) = &diag {
+            diag.record_error_if_unset("pi_ingress", code);
+        }
+        error(protocol, status, code)
+    };
     if req.method() != http::Method::POST {
         return fail(StatusCode::METHOD_NOT_ALLOWED, "pi_post_required");
     }
@@ -161,6 +186,9 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
         || req.headers().contains_key("sec-fetch-site")
     {
         return fail(StatusCode::FORBIDDEN, "pi_local_clients_only");
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("catalog");
     }
     let catalog = match state.pi_runtime.catalog.read() {
         Ok(snapshot) => snapshot.clone(),
@@ -183,6 +211,9 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
     }
     let anthropic_beta = protocol == Protocol::Anthropic && query == "beta=true";
     let start = Instant::now();
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
+    }
     let (parts, body) = req.into_parts();
     let bytes = match to_bytes(body, 32 * 1024 * 1024).await {
         Ok(b) => b,
@@ -200,6 +231,10 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
                 .unwrap_or_default()
         })
         .or_else(|| original["model"].as_str().map(str::to_string));
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, model.as_deref(), Some(pi_protocol_label(protocol)));
+        diag.set_stage("route_select");
+    }
     let target = model.as_ref().and_then(|id| {
         if let Some(scope) = scope {
             catalog.targets.values().find(|t| {
@@ -213,6 +248,13 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
     let Some(target) = target else {
         return fail(StatusCode::NOT_FOUND, "pi_model_unavailable");
     };
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&target.provider_id),
+            Some(&target.model_id),
+            Some(pi_protocol_label(target.protocol)),
+        );
+    }
     if target.protocol != protocol {
         return fail(StatusCode::BAD_REQUEST, "pi_protocol_mismatch");
     }
@@ -230,9 +272,33 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
         Protocol::Gemini => AppType::Gemini,
         _ => AppType::Codex,
     };
+    let streaming = gemini_stream || original["stream"].as_bool() == Some(true);
+    let session_id = super::security::audit_session_id(&AppType::Pi, &parts.headers, &original);
+    let gateway_accounting = scope.is_none();
+    let emit_pi_error = |status_code: u16, code: &str| {
+        if !gateway_accounting {
+            return;
+        }
+        usage::emit(usage::Job {
+            app_type: "pi",
+            db: state.db.clone(),
+            provider_id: target.provider_id.clone(),
+            request_model: target.model_id.clone(),
+            request_id: request_id.clone(),
+            session_id: session_id.clone(),
+            usage: Default::default(),
+            latency_ms: start.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            status: status_code,
+            streaming,
+            error_message: Some(code.to_string()),
+        });
+    };
     let mut url = match endpoint(target, gemini_stream) {
         Ok(u) => u,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "pi_invalid_endpoint"),
+        Err(_) => {
+            emit_pi_error(StatusCode::BAD_REQUEST.as_u16(), "pi_invalid_endpoint");
+            return fail(StatusCode::BAD_REQUEST, "pi_invalid_endpoint");
+        }
     };
     if anthropic_beta {
         url.query_pairs_mut().append_pair("beta", "true");
@@ -259,11 +325,30 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
             Some(std::sync::Arc::new(request))
         }
         Ok(super::security::http_restoration::RestorationAdmission::Intercepted(blocked)) => {
+            emit_pi_error(
+                blocked.status().as_u16(),
+                super::security::http_restoration::DlpForwardError::Blocked.client_message(),
+            );
             return blocked;
         }
         Ok(super::security::http_restoration::RestorationAdmission::Passthrough) => None,
-        Err(super::ProxyError::DlpForward(err)) => return err.into_routed_app_response(&wire),
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "pi_inspection_failed"),
+        Err(super::ProxyError::DlpForward(err)) => {
+            let response = err.into_routed_app_response(&wire);
+            let msg = if matches!(
+                err,
+                super::security::http_restoration::DlpForwardError::Blocked
+            ) {
+                err.client_message()
+            } else {
+                err.code()
+            };
+            emit_pi_error(response.status().as_u16(), msg);
+            return response;
+        }
+        Err(_) => {
+            emit_pi_error(StatusCode::BAD_REQUEST.as_u16(), "pi_inspection_failed");
+            return fail(StatusCode::BAD_REQUEST, "pi_inspection_failed");
+        }
     };
     if dlp_request.is_none() {
         match super::security::inspect_with_context(
@@ -274,18 +359,29 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
             &mut value,
             &parts.headers,
         ) {
-            Ok(Some(blocked)) => return blocked,
-            Err(_) => return fail(StatusCode::BAD_REQUEST, "pi_inspection_failed"),
+            Ok(Some(blocked)) => {
+                emit_pi_error(
+                    blocked.status().as_u16(),
+                    super::security::http_restoration::DlpForwardError::Blocked.client_message(),
+                );
+                return blocked;
+            }
+            Err(_) => {
+                emit_pi_error(StatusCode::BAD_REQUEST.as_u16(), "pi_inspection_failed");
+                return fail(StatusCode::BAD_REQUEST, "pi_inspection_failed");
+            }
             _ => {}
         }
     }
-    let session_id = super::security::audit_session_id(&AppType::Pi, &parts.headers, &original);
     if protocol != Protocol::Gemini {
         value["model"] = Value::String(target.model_id.clone());
     }
     let uri: http::Uri = match url.as_str().parse() {
         Ok(u) => u,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "pi_invalid_endpoint"),
+        Err(_) => {
+            emit_pi_error(StatusCode::BAD_REQUEST.as_u16(), "pi_invalid_endpoint");
+            return fail(StatusCode::BAD_REQUEST, "pi_invalid_endpoint");
+        }
     };
     let tool_session_id = super::security::audit_session_id(
         &crate::app_config::AppType::Pi,
@@ -396,6 +492,10 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
         (encoded, None)
     };
     let proxy = super::http_client::get_current_proxy_url();
+    if let Some(diag) = &diag {
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
     let response = match super::hyper_client::send_request(
         uri,
         "Pi upstream",
@@ -409,16 +509,52 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
     .await
     {
         Ok(r) => r,
-        Err(_) => return fail(StatusCode::BAD_GATEWAY, "pi_upstream_connection_failed"),
+        Err(ref err) => {
+            if let Some(diag) = &diag {
+                let (_, detail) = super::request_diagnostics::classify_proxy_error_detail(err);
+                diag.record_error(
+                    "upstream_send",
+                    "pi_upstream_connection_failed",
+                    Some(detail),
+                    None,
+                    Vec::new(),
+                );
+            }
+            emit_pi_error(
+                StatusCode::BAD_GATEWAY.as_u16(),
+                "pi_upstream_connection_failed",
+            );
+            return fail(StatusCode::BAD_GATEWAY, "pi_upstream_connection_failed");
+        }
     };
     let status = response.status();
     if status.is_redirection() {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "upstream_rejected",
+                "pi_upstream_redirect_rejected",
+                Some("redirect"),
+                Some(status.as_u16()),
+                Vec::new(),
+            );
+        }
+        emit_pi_error(status.as_u16(), "pi_upstream_redirect_rejected");
         return fail(StatusCode::BAD_GATEWAY, "pi_upstream_redirect_rejected");
     }
     // Do not echo upstream error bodies: gateways may include credentials/request payloads.
     // Classify context-length / payload-too-large safely so agents can auto-compact.
     if !status.is_success() {
         if status == StatusCode::PAYLOAD_TOO_LARGE {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "upstream_rejected",
+                    "request_too_large",
+                    Some("payload_too_large"),
+                    Some(413),
+                    Vec::new(),
+                );
+            }
+            emit_pi_error(413, "request_too_large");
             return error_with_type(
                 protocol,
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -427,32 +563,68 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
                 "request_too_large",
             );
         }
-        if matches!(status.as_u16(), 400 | 422) {
-            let err_bytes = response
+        let err_bytes = if matches!(
+            status.as_u16(),
+            400 | 401 | 403 | 404 | 410 | 422 | 429 | 500 | 502 | 503 | 504
+        ) {
+            response
                 .bytes_with_limit(64 * 1024)
                 .await
-                .unwrap_or_default();
-            if super::intent::length::overflow(status.as_u16(), &err_bytes) {
-                let message = if protocol == Protocol::Anthropic {
-                    "prompt is too long: context_length_exceeded"
-                } else {
-                    "context_length_exceeded"
-                };
-                return error_with_type(
-                    protocol,
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request_error",
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        if matches!(status.as_u16(), 400 | 422)
+            && super::intent::length::overflow(status.as_u16(), &err_bytes)
+        {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "upstream_rejected",
                     "context_length_exceeded",
-                    message,
+                    Some("context_length"),
+                    Some(status.as_u16()),
+                    vec!["context_length"],
                 );
             }
+            let message = if protocol == Protocol::Anthropic {
+                "prompt is too long: context_length_exceeded"
+            } else {
+                "context_length_exceeded"
+            };
+            emit_pi_error(status.as_u16(), "context_length_exceeded");
+            return error_with_type(
+                protocol,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "context_length_exceeded",
+                message,
+            );
         }
+        let hints = if err_bytes.is_empty() {
+            Vec::new()
+        } else {
+            super::protocol_bridge::grok::rejection_hints(&err_bytes)
+        };
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "upstream_rejected",
+                "pi_upstream_error",
+                None,
+                Some(status.as_u16()),
+                hints,
+            );
+        }
+        emit_pi_error(status.as_u16(), "pi_upstream_error");
         return fail(status, "pi_upstream_error");
     }
     let response = if let Some(attempt) = dlp_attempt.as_mut() {
         match attempt.guard_upstream_response(response).await {
             Ok(guarded) => guarded,
-            Err(err) => return err.into_routed_app_response(&wire),
+            Err(err) => {
+                let resp = err.into_routed_app_response(&wire);
+                emit_pi_error(resp.status().as_u16(), err.code());
+                return resp;
+            }
         }
     } else {
         response
@@ -460,7 +632,6 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
     let mut response_headers = response.headers().clone();
     strip_hop_headers(&mut response_headers);
     response_headers.remove("set-cookie");
-    let streaming = gemini_stream || original["stream"].as_bool() == Some(true);
     let job = usage::Job {
         app_type: "pi",
         db: state.db.clone(),
@@ -506,9 +677,9 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
     let runtime = state.pi_runtime.clone();
     // Native identities are accounted from Pi's session usage, which already
     // imports both direct and routed messages. Legacy aliases remain gateway-only.
-    let gateway_accounting = scope.is_none();
     tokio::spawn(async move {
         let mut complete = true;
+        let mut stream_err = false;
         let mut tap = if streaming {
             mount::start_stream(metadata.clone())
         } else {
@@ -517,10 +688,10 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
         let mut json_bytes = Some(Vec::new());
         loop {
             let next = tokio::select! { _ = tx.closed() => { complete=false; break; }, next = upstream.next() => next };
-            let Some(chunk) = next else {
+            let Some(next) = next else {
                 break;
             };
-            match chunk {
+            match next {
                 Ok(bytes) => {
                     collector.push(&bytes);
                     if let Some(tap) = tap.as_mut() {
@@ -542,6 +713,7 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
                 }
                 Err(_) => {
                     complete = false;
+                    stream_err = true;
                     let _ = tx
                         .send(Err(std::io::Error::other("Pi upstream stream failed")))
                         .await;
@@ -569,11 +741,17 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
             job.usage = collector.usage;
             job.latency_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
             if !complete {
-                job.status = 499;
+                job.status = if stream_err { 502 } else { 499 };
             }
             if gateway_accounting {
                 usage::emit(job);
             }
+        } else if stream_err && gateway_accounting {
+            let mut job = job;
+            job.latency_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            job.status = 502;
+            job.error_message = Some("pi_upstream_stream_failed".to_string());
+            usage::emit(job);
         } else {
             log::debug!("[Pi] usage unavailable or incomplete");
         }

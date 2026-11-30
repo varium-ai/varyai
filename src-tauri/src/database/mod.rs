@@ -170,6 +170,9 @@ impl Database {
         if let Err(e) = crate::services::model_pricing::sync_local_model_pricing(&db) {
             log::warn!("Failed to sync local model pricing file: {e}");
         }
+        if let Err(e) = db.repair_intent_cache_inclusive_proxy_logs() {
+            log::warn!("Failed to repair cache-inclusive proxy logs: {e}");
+        }
 
         // Startup cleanup: prune old logs and reclaim space
         if let Err(e) = db.cleanup_old_stream_check_logs(7) {

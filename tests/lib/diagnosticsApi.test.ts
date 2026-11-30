@@ -4,8 +4,8 @@ import { settingsApi } from "@/lib/api/settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
-it.each([null, { sourceBytes: 200 }])(
-  "exports only the application log without source paths",
+it.each([null, { sourceBytes: 200, archiveBytes: 120, fileCount: 3 }])(
+  "exports the diagnostic bundle without source paths",
   async (result) => {
     vi.mocked(invoke).mockResolvedValueOnce(result);
     expect(await settingsApi.exportApplicationLog()).toEqual(result);

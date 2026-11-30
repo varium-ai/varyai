@@ -184,8 +184,11 @@ export function RequestLogTable({
               <SelectItem value="200">200 OK</SelectItem>
               <SelectItem value="400">400</SelectItem>
               <SelectItem value="401">401</SelectItem>
+              <SelectItem value="403">403</SelectItem>
               <SelectItem value="429">429</SelectItem>
               <SelectItem value="500">500</SelectItem>
+              <SelectItem value="502">502</SelectItem>
+              <SelectItem value="503">503</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -386,6 +389,7 @@ export function RequestLogTable({
                         <TableCell className="text-left">
                           <Badge
                             className="stats-log-status tabular-nums"
+                            title={log.errorMessage || undefined}
                             variant={
                               log.statusCode >= 200 && log.statusCode < 300
                                 ? "success"

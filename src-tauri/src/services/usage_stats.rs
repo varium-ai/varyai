@@ -220,6 +220,8 @@ fn provider_name_coalesce(
 ) -> String {
     let fallback = format!(
         "COALESCE({provider_alias}.name, CASE {log_alias}.provider_id \
+         WHEN '_routing' THEN 'VaryAI Routing' \
+         WHEN 'native-codex-official' THEN 'Codex (Official)' \
          WHEN '_session' THEN 'Claude (Session)' \
          WHEN '_codex_session' THEN 'Codex (Session)' \
          WHEN '_gemini_session' THEN 'Gemini (Session)' \
@@ -410,12 +412,21 @@ fn opaque_routing_model_sql(expr: &str) -> String {
     )
 }
 
+fn cache_inclusive_app_list_sql() -> String {
+    crate::services::sql_helpers::CACHE_INCLUSIVE_APP_TYPES
+        .iter()
+        .map(|app_type| format!("'{app_type}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
     let app_type_match =
         dedup_app_type_match_sql("proxy_dedup.app_type", &format!("{log_alias}.app_type"));
     let opaque_session_model = opaque_routing_model_sql(&format!("{log_alias}.model"));
+    let cache_inclusive_apps = cache_inclusive_app_list_sql();
     format!(
         "NOT (
             {data_source} IN ('session_log', 'codex_session', 'gemini_session', 'opencode_session')
@@ -426,7 +437,17 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
                   AND {app_type_match}
                   AND proxy_dedup.status_code >= 200
                   AND proxy_dedup.status_code < 300
-                  AND proxy_dedup.input_tokens = {log_alias}.input_tokens
+                  AND (
+                      proxy_dedup.input_tokens = {log_alias}.input_tokens
+                      OR (
+                          {log_alias}.app_type IN ({cache_inclusive_apps})
+                          AND (
+                              proxy_dedup.input_tokens + proxy_dedup.cache_read_tokens = {log_alias}.input_tokens
+                              OR proxy_dedup.input_tokens + proxy_dedup.cache_read_tokens + proxy_dedup.cache_creation_tokens = {log_alias}.input_tokens
+                              OR proxy_dedup.input_tokens = {log_alias}.input_tokens + proxy_dedup.cache_creation_tokens
+                          )
+                      )
+                  )
                   AND proxy_dedup.output_tokens = {log_alias}.output_tokens
                   AND proxy_dedup.cache_read_tokens = {log_alias}.cache_read_tokens
                   AND (
@@ -501,7 +522,17 @@ static MATCHING_PROXY_USAGE_LOG_SQL: LazyLock<String> = LazyLock::new(|| {
               AND {app_type_match}
               AND l.status_code >= 200
               AND l.status_code < 300
-              AND l.input_tokens = ?3
+              AND (
+                  l.input_tokens = ?3
+                  OR (
+                      ?10 = 1
+                      AND (
+                          l.input_tokens + l.cache_read_tokens = ?3
+                          OR l.input_tokens + l.cache_read_tokens + l.cache_creation_tokens = ?3
+                          OR l.input_tokens = ?3 + l.cache_creation_tokens
+                      )
+                  )
+              )
               AND l.output_tokens = ?4
               AND l.cache_read_tokens = ?5
               AND (l.cache_creation_tokens = ?6 OR ?9 = 1)
@@ -523,6 +554,7 @@ pub(crate) fn has_matching_proxy_usage_log(
 ) -> Result<bool, AppError> {
     let allow_missing_cache_creation =
         matches!(key.app_type, "codex" | "gemini" | "opencode") && key.cache_creation_tokens == 0;
+    let is_cache_inclusive = crate::services::sql_helpers::is_cache_inclusive_app(key.app_type);
 
     conn.prepare_cached(&MATCHING_PROXY_USAGE_LOG_SQL)
         .and_then(|mut stmt| {
@@ -537,6 +569,7 @@ pub(crate) fn has_matching_proxy_usage_log(
                     key.created_at,
                     SESSION_PROXY_DEDUP_WINDOW_SECONDS,
                     allow_missing_cache_creation as i64,
+                    is_cache_inclusive as i64,
                 ],
                 |row| row.get::<_, bool>(0),
             )
@@ -2217,6 +2250,192 @@ impl Database {
         }
 
         Self::get_model_pricing_cached(conn, cache, request_model)
+    }
+
+    /// One-time repair for historical `codex`/`gemini`/`grokbuild` proxy rows
+    /// where `pi::usage::Collector` stored fresh-only `input_tokens` while
+    /// `UsageLogger` marked `input_token_semantics = 1` (TOTAL).
+    pub fn repair_intent_cache_inclusive_proxy_logs(&self) -> Result<usize, AppError> {
+        const SETTING_KEY: &str = "varyai_intent_cache_inclusive_input_repair_v1";
+        let conn = lock_conn!(self.conn);
+        let already_repaired: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key = ?1 AND value = 'true')",
+                params![SETTING_KEY],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(format!("检查历史缓存语义修复状态失败: {e}")))?;
+        if already_repaired {
+            return Ok(0);
+        }
+
+        let cache_inclusive_apps = cache_inclusive_app_list_sql();
+        let select_sql = format!(
+            "SELECT p.request_id, p.app_type, p.model, p.request_model, p.pricing_model,
+                    p.input_tokens, p.output_tokens, p.cache_read_tokens, p.cache_creation_tokens,
+                    p.cost_multiplier
+             FROM proxy_request_logs p
+             WHERE COALESCE(p.data_source, 'proxy') = 'proxy'
+               AND p.app_type IN ({cache_inclusive_apps})
+               AND p.input_token_semantics = {INPUT_TOKEN_SEMANTICS_TOTAL}
+               AND (p.cache_read_tokens + p.cache_creation_tokens) > 0
+               AND (
+                   p.input_tokens < (p.cache_read_tokens + p.cache_creation_tokens)
+                   OR (
+                       EXISTS (
+                           SELECT 1
+                           FROM proxy_request_logs s
+                           WHERE COALESCE(s.data_source, 'proxy') IN ('codex_session', 'gemini_session')
+                             AND s.app_type = p.app_type
+                             AND s.output_tokens = p.output_tokens
+                             AND s.cache_read_tokens = p.cache_read_tokens
+                             AND s.created_at BETWEEN p.created_at - {SESSION_PROXY_DEDUP_WINDOW_SECONDS}
+                                                  AND p.created_at + {SESSION_PROXY_DEDUP_WINDOW_SECONDS}
+                             AND s.input_tokens = p.input_tokens + p.cache_read_tokens + p.cache_creation_tokens
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM proxy_request_logs s
+                           WHERE COALESCE(s.data_source, 'proxy') IN ('codex_session', 'gemini_session')
+                             AND s.app_type = p.app_type
+                             AND s.output_tokens = p.output_tokens
+                             AND s.cache_read_tokens = p.cache_read_tokens
+                             AND s.created_at BETWEEN p.created_at - {SESSION_PROXY_DEDUP_WINDOW_SECONDS}
+                                                  AND p.created_at + {SESSION_PROXY_DEDUP_WINDOW_SECONDS}
+                             AND s.input_tokens = p.input_tokens
+                       )
+                   )
+               )"
+        );
+
+        struct DirtyRow {
+            request_id: String,
+            app_type: String,
+            model: String,
+            request_model: Option<String>,
+            pricing_model: Option<String>,
+            input_tokens: u32,
+            output_tokens: u32,
+            cache_read_tokens: u32,
+            cache_creation_tokens: u32,
+            cost_multiplier: String,
+        }
+
+        let rows = {
+            let mut stmt = conn
+                .prepare(&select_sql)
+                .map_err(|e| AppError::Database(format!("查询待修复缓存语义日志失败: {e}")))?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok(DirtyRow {
+                        request_id: row.get(0)?,
+                        app_type: row.get(1)?,
+                        model: row.get(2)?,
+                        request_model: row.get(3)?,
+                        pricing_model: row.get(4)?,
+                        input_tokens: row.get::<_, i64>(5)? as u32,
+                        output_tokens: row.get::<_, i64>(6)? as u32,
+                        cache_read_tokens: row.get::<_, i64>(7)? as u32,
+                        cache_creation_tokens: row.get::<_, i64>(8)? as u32,
+                        cost_multiplier: row.get(9)?,
+                    })
+                })
+                .map_err(|e| AppError::Database(format!("读取待修复缓存语义日志失败: {e}")))?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("启动缓存语义修复事务失败: {e}")))?;
+
+        let mut pricing_cache: HashMap<String, Option<ModelPricing>> = HashMap::new();
+        let mut repaired = 0usize;
+
+        for row in &rows {
+            let repaired_input = row
+                .input_tokens
+                .saturating_add(row.cache_read_tokens)
+                .saturating_add(row.cache_creation_tokens);
+
+            let pricing_key = row
+                .pricing_model
+                .as_deref()
+                .filter(|pm| !is_placeholder_pricing_model(pm))
+                .or_else(|| {
+                    (!is_placeholder_pricing_model(&row.model)).then_some(row.model.as_str())
+                })
+                .or(row.request_model.as_deref());
+
+            let pricing = pricing_key.and_then(|key| {
+                pricing_cache
+                    .entry(key.to_string())
+                    .or_insert_with(|| find_model_pricing(&tx, key))
+                    .clone()
+            });
+
+            if let Some(pricing) = pricing {
+                let multiplier = rust_decimal::Decimal::from_str(&row.cost_multiplier)
+                    .unwrap_or(rust_decimal::Decimal::ONE);
+                let usage = crate::proxy::usage::parser::TokenUsage {
+                    input_tokens: repaired_input,
+                    output_tokens: row.output_tokens,
+                    cache_read_tokens: row.cache_read_tokens,
+                    cache_creation_tokens: row.cache_creation_tokens,
+                    model: Some(row.model.clone()),
+                    message_id: None,
+                };
+                let cost = crate::proxy::usage::calculator::CostCalculator::calculate_for_app(
+                    &row.app_type,
+                    &usage,
+                    &pricing,
+                    multiplier,
+                );
+                tx.execute(
+                    "UPDATE proxy_request_logs
+                     SET input_tokens = ?1,
+                         input_cost_usd = ?2,
+                         output_cost_usd = ?3,
+                         cache_read_cost_usd = ?4,
+                         cache_creation_cost_usd = ?5,
+                         total_cost_usd = ?6
+                     WHERE request_id = ?7",
+                    params![
+                        repaired_input as i64,
+                        cost.input_cost.to_string(),
+                        cost.output_cost.to_string(),
+                        cost.cache_read_cost.to_string(),
+                        cost.cache_creation_cost.to_string(),
+                        cost.total_cost.to_string(),
+                        row.request_id,
+                    ],
+                )
+                .map_err(|e| AppError::Database(format!("更新修复后缓存语义与成本失败: {e}")))?;
+            } else {
+                tx.execute(
+                    "UPDATE proxy_request_logs
+                     SET input_tokens = ?1
+                     WHERE request_id = ?2",
+                    params![repaired_input as i64, row.request_id],
+                )
+                .map_err(|e| AppError::Database(format!("更新修复后缓存语义失败: {e}")))?;
+            }
+            repaired += 1;
+        }
+
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'true')",
+            params![SETTING_KEY],
+        )
+        .map_err(|e| AppError::Database(format!("写入缓存语义修复标记失败: {e}")))?;
+
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交缓存语义修复事务失败: {e}")))?;
+
+        if repaired > 0 {
+            log::info!("已修复 {repaired} 条 cache-inclusive 代理日志的 input_tokens 与成本");
+        }
+
+        Ok(repaired)
     }
 }
 
@@ -5207,6 +5426,240 @@ mod tests {
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].provider_id, execution_identity);
         assert_eq!(stats[0].provider_name, "Zhipu Routing");
+
+        Ok(())
+    }
+
+    #[test]
+    fn effective_filter_and_session_dedup_handle_cache_inclusive_variants() -> Result<(), AppError>
+    {
+        let conn = Connection::open_in_memory()?;
+        create_legacy_nullable_logs_table(&conn)?;
+
+        let insert_row = |id: &str,
+                          app: &str,
+                          model: &str,
+                          source: &str,
+                          input: i64,
+                          output: i64,
+                          read: i64,
+                          write: i64,
+                          ts: i64|
+         -> Result<(), rusqlite::Error> {
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, app_type, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_creation_tokens, status_code, created_at, data_source
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 200, ?8, ?9)",
+                params![id, app, model, input, output, read, write, ts, source],
+            )?;
+            Ok(())
+        };
+
+        // 1. Converted cache_creation pair (proxy stores total=170, session stores 150 with write=0)
+        insert_row(
+            "proxy-write",
+            "codex",
+            "gpt-6.2-sol",
+            "proxy",
+            170,
+            20,
+            100,
+            20,
+            1000,
+        )?;
+        insert_row(
+            "sess-write",
+            "codex",
+            "gpt-6.2-sol",
+            "codex_session",
+            150,
+            20,
+            100,
+            0,
+            1001,
+        )?;
+        // 2. Historical fresh-only proxy pair (proxy stored 50, session stored 150)
+        insert_row(
+            "proxy-hist",
+            "codex",
+            "gpt-6.2-sol",
+            "proxy",
+            50,
+            30,
+            100,
+            0,
+            2000,
+        )?;
+        insert_row(
+            "sess-hist",
+            "codex",
+            "gpt-6.2-sol",
+            "codex_session",
+            150,
+            30,
+            100,
+            0,
+            2001,
+        )?;
+
+        let filter = effective_usage_log_filter("l");
+        let sql = format!(
+            "SELECT request_id FROM proxy_request_logs l WHERE {filter} ORDER BY request_id"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let visible = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(visible, vec!["proxy-hist", "proxy-write"]);
+
+        for (input, output, ts) in [(150, 20, 1001), (150, 30, 2001)] {
+            let key = DedupKey {
+                app_type: "codex",
+                model: "gpt-6.2-sol",
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: 100,
+                cache_creation_tokens: 0,
+                created_at: ts,
+            };
+            assert!(has_matching_proxy_usage_log(&conn, &key)?);
+        }
+
+        // Fresh-semantics app (claude) must NOT spuriously match input + cache_read.
+        insert_row(
+            "proxy-claude",
+            "claude",
+            "claude-sonnet",
+            "proxy",
+            50,
+            20,
+            100,
+            0,
+            3000,
+        )?;
+        let claude_key = DedupKey {
+            app_type: "claude",
+            model: "claude-sonnet",
+            input_tokens: 150,
+            output_tokens: 20,
+            cache_read_tokens: 100,
+            cache_creation_tokens: 0,
+            created_at: 3000,
+        };
+        assert!(!has_matching_proxy_usage_log(&conn, &claude_key)?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn repair_intent_cache_inclusive_proxy_logs_repairs_dirty_rows_and_is_idempotent(
+    ) -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = chrono::Utc::now().timestamp();
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT OR REPLACE INTO model_pricing
+                 (model_id, display_name, input_cost_per_million, output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+                 VALUES ('gpt-6.2-sol', 'GPT-6.2 Sol', '2', '10', '0.1', '2.5')",
+                [],
+            )?;
+            // 1. Dirty row: input < cache_read (6091 < 52480)
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model, pricing_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, input_token_semantics,
+                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                    latency_ms, status_code, created_at, data_source, cost_multiplier
+                ) VALUES ('dirty-lt', 'prov-1', 'codex', 'gpt-6.2-sol', 'gpt-6.2-sol', 'gpt-6.2-sol',
+                          6091, 304, 52480, 0, 1, '0', '0.00304', '0.005248', '0', '0.008288',
+                          1000, 200, ?1, 'proxy', '1')",
+                params![now],
+            )?;
+            // 2. Dirty row: input >= cache_read (26329 >= 14080), corroborated by codex_session (40409)
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model, pricing_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, input_token_semantics,
+                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                    latency_ms, status_code, created_at, data_source, cost_multiplier
+                ) VALUES ('dirty-ge', 'prov-1', 'codex', 'gpt-6.2-sol', 'gpt-6.2-sol', 'gpt-6.2-sol',
+                          26329, 300, 14080, 0, 1, '0.024498', '0.003', '0.001408', '0', '0.028906',
+                          1000, 200, ?1, 'proxy', '1')",
+                params![now + 1000],
+            )?;
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, input_token_semantics,
+                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                    latency_ms, status_code, created_at, data_source, cost_multiplier
+                ) VALUES ('sess-ge', '_codex_session', 'codex', 'gpt-6.2-sol', 'gpt-6.2-sol',
+                          40409, 300, 14080, 0, 0, '0.052658', '0.003', '0.001408', '0', '0.057066',
+                          0, 200, ?1, 'codex_session', '1')",
+                params![now + 1001],
+            )?;
+            // 3. Valid TOTAL row (must NOT be modified)
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model, pricing_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, input_token_semantics,
+                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                    latency_ms, status_code, created_at, data_source, cost_multiplier
+                ) VALUES ('valid-total', 'prov-1', 'codex', 'gpt-6.2-sol', 'gpt-6.2-sol', 'gpt-6.2-sol',
+                          40409, 300, 14080, 0, 1, '0.052658', '0.003', '0.001408', '0', '0.057066',
+                          1000, 200, ?1, 'proxy', '1')",
+                params![now + 1002],
+            )?;
+            // 4. Fresh-semantics claude row (must NOT be modified)
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model, pricing_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, input_token_semantics,
+                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                    latency_ms, status_code, created_at, data_source, cost_multiplier
+                ) VALUES ('claude-fresh', 'prov-1', 'claude', 'gpt-6.2-sol', 'gpt-6.2-sol', 'gpt-6.2-sol',
+                          50, 10, 100, 0, 2, '0.0001', '0.0001', '0.00001', '0', '0.00021',
+                          1000, 200, ?1, 'proxy', '1')",
+                params![now],
+            )?;
+        }
+
+        let repaired = db.repair_intent_cache_inclusive_proxy_logs()?;
+        assert_eq!(repaired, 2);
+        assert_eq!(db.repair_intent_cache_inclusive_proxy_logs()?, 0);
+
+        let conn = lock_conn!(db.conn);
+        let (lt_in, lt_cost): (u32, String) = conn.query_row(
+            "SELECT input_tokens, total_cost_usd FROM proxy_request_logs WHERE request_id = 'dirty-lt'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(lt_in, 58571);
+        assert_eq!(lt_cost, "0.020470");
+
+        let (ge_in, ge_cost): (u32, String) = conn.query_row(
+            "SELECT input_tokens, total_cost_usd FROM proxy_request_logs WHERE request_id = 'dirty-ge'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(ge_in, 40409);
+        assert_eq!(ge_cost, "0.057066");
+
+        let valid_in: u32 = conn.query_row(
+            "SELECT input_tokens FROM proxy_request_logs WHERE request_id = 'valid-total'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(valid_in, 40409);
+
+        let claude_in: u32 = conn.query_row(
+            "SELECT input_tokens FROM proxy_request_logs WHERE request_id = 'claude-fresh'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(claude_in, 50);
 
         Ok(())
     }

@@ -62,12 +62,15 @@ type LifecycleState = {
   installTarget: {
     app: AppId;
     website: string;
+    repair: boolean;
   } | null;
   installing: AppId | null;
   installResult: {
     app: AppId;
     outcome:
       | "installed"
+      | "repaired"
+      | "repairFailed"
       | "failed"
       | "missingNode"
       | "unverified"
@@ -153,6 +156,8 @@ export function useAgentUpdates(installed: AppId[]) {
   const setInstallResult = (value: LifecycleState["installResult"]) =>
     store.set("installResult", value);
   const apps = installed.filter((app) => !!cliTools[app]);
+  // WSL and the desktop app have separate presence signals from the Codex CLI.
+  if (!apps.includes("codex")) apps.push("codex");
   const queries = useQueries({
     queries: apps.map((app) => ({
       queryKey: cliKey(cliTools[app]!),
@@ -428,17 +433,17 @@ export function useAgentUpdates(installed: AppId[]) {
     }
     await execute(selected);
   }
-  function requestInstall(app: AppId, website: string) {
+  function requestInstall(app: AppId, website: string, repair = false) {
     if (store.snapshot().busy) return;
     locked.current = true;
     setBusy(true);
     setInstallResult(null);
-    setInstallTarget({ app, website });
+    setInstallTarget({ app, website, repair });
   }
   async function confirmInstall() {
     if (!installTarget || executing.current) return;
     executing.current = true;
-    const { app, website } = installTarget;
+    const { app, website, repair } = installTarget;
     const tool = cliTools[app];
     setInstallTarget(null);
     setInstalling(app);
@@ -462,14 +467,17 @@ export function useAgentUpdates(installed: AppId[]) {
         setInstallResult({ app, outcome: "checkFailed" });
         return;
       }
-      if (present[app]) {
+      if (present[app] && !repair && !cli.get(app)?.codex_cli_not_found) {
         setInstallResult({ app, outcome: "alreadyInstalled" });
         return;
       }
       let failed = false;
       let missingNode = false;
       try {
-        await settingsApi.runToolLifecycleAction([tool], "install");
+        await settingsApi.runToolLifecycleAction(
+          [tool],
+          repair ? "repair" : "install",
+        );
       } catch (cause) {
         failed = true;
         const message =
@@ -501,13 +509,19 @@ export function useAgentUpdates(installed: AppId[]) {
         !version.installed_but_broken;
       setInstallResult({
         app,
-        outcome: missingNode
-          ? "missingNode"
-          : failed
-            ? "failed"
-            : verified
-              ? "installed"
-              : "unverified",
+        // Codex's backend confirms the exact entry; the refresh may see a
+        // different PATH or only a shared desktop presence record.
+        outcome: repair
+          ? failed
+            ? "repairFailed"
+            : "repaired"
+          : missingNode
+            ? "missingNode"
+            : failed
+              ? "failed"
+              : verified || app === "codex"
+                ? "installed"
+                : "unverified",
       });
     } finally {
       executing.current = false;

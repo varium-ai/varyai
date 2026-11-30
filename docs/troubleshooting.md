@@ -831,6 +831,21 @@ The Cargo patch uses the published [Tao 0.34.6 crate](https://crates.io/crates/t
 
 ## Agent installation checks
 
+**Codex CLI reports `Missing optional dependency`.** On the Tools page, use
+**Repair CLI** on the Codex row after closing active CLI sessions. This runs npm
+with optional platform packages enabled, the installed version pinned, and the
+existing npm global prefix specified explicitly. Vary AI checks the same
+launcher with `--version` before reporting success. If the installation is
+ambiguous, is not a recognized npm layout, or remains broken, Vary AI does not
+install another copy or uninstall the existing one. Use the original package
+manager and check which `codex` the terminal resolves. This is a CLI startup
+failure, not a proxy or provider failure.
+
+A fresh Codex CLI install uses OpenAI's standalone installer instead of npm.
+An official standalone installation uses its own updater. When Codex is
+configured for WSL, these operations run in the selected distro, not the
+Windows host. Codex Desktop and provider settings are not changed.
+
 Settings > About > Local environment check lists every supported agent. The eight managed CLI cards retain version checks and installation/update actions. A missing Codex CLI shows **Not installed** and an **Install** button; an installed CLI that cannot run has a separate environment warning. Failed checks show a retry message rather than an installation prompt.
 
 Claude Desktop, WorkBuddy, Qoder CN, Doubao Work, TRAE CN, Kimi Code, Qwen Code and ZCode also display their installed version. On macOS, desktop cards read the product version from the installed application's bundle metadata without launching it. Desktop installations take precedence over CLI installations and are labeled explicitly; an embedded editor's version is not the desktop product version. Kimi can instead run a bounded `--version` check when only its CLI is installed. Qwen Code uses the same version checks, installation diagnostics and upgrade pipeline as the other managed CLI tools. A WorkBuddy launcher alone establishes presence but is not executed as a version-only CLI. Missing metadata or failed version commands leave the installation marked present and show a version-read failure. Desktop application detection currently supports macOS; unsupported checks on other platforms are labeled explicitly.
@@ -1579,30 +1594,30 @@ These timings distinguish discovery from subsequent local list reads and
 background Agent publication. Native Agent configuration and protocol adapters
 retain their existing platform support and consent requirements.
 
-## Export the application log
+## Export the diagnostic bundle (.zip)
 
-Open **Settings > Advanced > Application Diagnostic Logs > Export varyai.log**
-and choose a save location. VaryAI saves a direct raw snapshot of the current
-`varyai.log` locally without export-time redaction; it does not upload it. Only
-the current `varyai.log` is read, normally from `~/.varyai/logs/varyai.log`.
-Agent-native logs, configurations, databases, crash files and rotated logs are
-not scanned or included.
+Open **Settings > Advanced > Application Diagnostic Logs > Export Diagnostics (.zip)**
+and choose a save location (default filename `varyai-diagnostics-YYYYMMDD-HHMMSS.zip`).
+VaryAI writes a self-contained local `.zip` archive without uploading it:
 
-The export copies raw bytes from byte zero to the file size captured when
-opened, retaining exact line order, newline endings, long lines and the final
-line. There is no tail, line-count or byte-count clipping, and no export-time
-rewriting. New records written after the snapshot are outside that export.
-Rotation can remove older records before export; logs that were never recorded
-cannot be recovered. Enable logging and reproduce the issue before exporting
-when possible. Existing logs can still be exported when logging is disabled or
-the settings query fails.
+- `logs/varyai.log` (optional if missing/empty): raw byte snapshot of the current
+  `varyai.log` from `~/.varyai/logs/varyai.log` without export-time redaction, preserving
+  exact line order, long lines, and final lines.
+- `logs/<rotated>` (up to 2 newest rotated `varyai_*.log` / `varyai.log.<n>` files,
+  bounded to the trailing 25 MiB each).
+- `crash/crash.log` and `crash/crash.log.1` (when present under `~/.varyai/`, bounded to
+  the trailing 10 MiB each).
+- `diagnostics-summary.json`: sanitized summary (`schemaVersion: 1`) containing app
+  version, OS/architecture, logging config, sanitized proxy metrics (excluding raw error
+  strings and credentials), status of all 21 supported Agents, currently active in-flight
+  requests, and the last 200 `[AgentDiag]` lines.
 
-Export fails closed if the snapshot cannot be read completely. A failed export
-preserves an existing destination. The exporter rejects the live source,
-hardlink aliases and symlink destinations. Missing and empty logs receive
-specific notices. Only a completed save produces a success notice. Review the
-exported raw file before sharing it externally if it may contain local paths,
-URLs or other diagnostic details.
+Non-allowlisted files (configurations, databases, third-party files, and symlinks) are
+never collected. Export fails closed on unsafe destinations (live source files, hardlink
+aliases, symlink destinations) or when no active, rotated, or crash log exists. Existing
+logs can still be exported when logging is disabled or the settings query fails. Review
+`varyai.log` before sharing externally if raw local paths or diagnostic details could be
+sensitive.
 
 New `[Diagnostics]` events include application version, OS, architecture and build
 mode; connection/disconnection, configuration reapplication, confirmed desktop
@@ -1613,11 +1628,12 @@ and request bodies. Logging obeys the configured level and enable switch. A
 successful connection command means the operation returned successfully, not that
 the native application has been manually verified. Existing status/recovery UI
 remains the source for that distinction. Export events record cancellation,
-failure and source-byte count without destination paths.
+failure, source bytes, archive bytes and file count without destination paths.
 
-The single-file command requires the rebuilt application backend. A frontend
-connected to the old ZIP backend asks for an update/restart instead of invoking
-the old broad exporter. See the [coverage ledger](qa/agent-feature-coverage.md#application-log-export-and-operation-diagnostics)
+The diagnostic bundle command (`export_application_log`) requires the rebuilt application
+backend. A frontend connected to an incompatible legacy backend reports an update/restart
+prompt instead of invoking old broad exporters. See the
+[coverage ledger](qa/agent-feature-coverage.md#application-log-export-and-operation-diagnostics)
 for synthetic checks and native/platform verification limits.
 
 ## Dynamic system proxy detection and fallback
@@ -1647,3 +1663,27 @@ cached with short TTLs (15s when a proxy is set, 2s when none).
 - **Loopback and LAN bypass**: loopback destinations are never proxied, and
   system proxies automatically bypass private/LAN addresses and OS `ExceptionsList` /
   `ProxyOverride` rules.
+
+## Pinpointing Agent HTTP 400/500 errors and stalled requests
+
+Exported application logs (`varyai.log`) record structured `[AgentDiag]` and `[Diagnostics]`
+lines with millisecond timestamps, while suppressing noisy `INFO`/`DEBUG`/`TRACE` logs from
+underlying networking/UI crates (`hyper`, `h2`, `reqwest`, `rustls`, `tao`, `wry`, etc.):
+
+- **`[AgentDiag] HTTP_ERROR`**: emitted once for every Agent HTTP `>= 400` response (`WARN` for
+  4xx, `ERROR` for 5xx). Inspect `agent`, `route`, `status` (returned to client),
+  `upstream_status` (returned by upstream, if contacted), `stage` (exact failing step such as
+  `connection_auth`, `body_read`, `native_request_decompress`, `dlp_inspect`, `req_convert`,
+  `upstream_send`, `upstream_rejected`, `resp_convert`), `code`, `detail`, `provider`, `model`,
+  `proto`, `attempts`, `elapsed_ms`, `stage_elapsed_ms`, and bounded `hints=[...]` (fixed safe
+  classification labels such as `tools`, `strict`, `context_length`, `html_response`,
+  `server_error`, `upstream_timeout` — never raw credentials, prompts, or upstream error text).
+- **`[AgentDiag] RETRY`**: emitted during failover/retry attempts before a request fails or
+  succeeds, showing `attempt`, `provider`, `model`, `reason`, and `upstream_status`.
+- **`[AgentDiag] STALLED` / `STREAM_STALLED` / `STALL_RESOLVED`**: emitted by the 2-second proxy
+  watchdog when an active request blocks pre-header (`10s` / `30s` / `90s`) or mid-stream
+  (`30s` / `90s` / `240s`), identifying the stuck `stage`, `provider`, `model`, and idle duration.
+- **`[Diagnostics] ActiveRequest` & `diagnostics-summary.json`**: flushed into `varyai.log`
+  and embedded in `diagnostics-summary.json` right before **Export Diagnostics (.zip)** runs,
+  capturing any live blocked requests alongside all 21 Agents' takeover/connection status and
+  the last 200 `[AgentDiag]` events.

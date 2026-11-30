@@ -630,7 +630,7 @@ impl ClaudeAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                log::debug!("[Claude] 使用 ANTHROPIC_AUTH_TOKEN");
+                log::debug!("[ProviderAuth] 使用 ANTHROPIC_AUTH_TOKEN");
                 return Some(key.to_string());
             }
             if let Some(key) = env
@@ -639,7 +639,7 @@ impl ClaudeAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                log::debug!("[Claude] 使用 ANTHROPIC_API_KEY");
+                log::debug!("[ProviderAuth] 使用 ANTHROPIC_API_KEY");
                 return Some(key.to_string());
             }
             // OpenRouter key
@@ -649,7 +649,7 @@ impl ClaudeAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                log::debug!("[Claude] 使用 OPENROUTER_API_KEY");
+                log::debug!("[ProviderAuth] 使用 OPENROUTER_API_KEY");
                 return Some(key.to_string());
             }
             // 备选 OpenAI key (用于 OpenRouter)
@@ -659,7 +659,7 @@ impl ClaudeAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                log::debug!("[Claude] 使用 OPENAI_API_KEY");
+                log::debug!("[ProviderAuth] 使用 OPENAI_API_KEY");
                 return Some(key.to_string());
             }
             // Gemini Native key
@@ -669,7 +669,7 @@ impl ClaudeAdapter {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                log::debug!("[Claude] 使用 GEMINI_API_KEY");
+                log::debug!("[ProviderAuth] 使用 GEMINI_API_KEY");
                 return Some(key.to_string());
             }
         }
@@ -683,11 +683,11 @@ impl ClaudeAdapter {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            log::debug!("[Claude] 使用 apiKey/api_key");
+            log::debug!("[ProviderAuth] 使用 apiKey/api_key");
             return Some(key.to_string());
         }
 
-        log::warn!("[Claude] 未找到有效的 API Key");
+        log::warn!("[ProviderAuth] 未找到有效的 API Key");
         None
     }
 

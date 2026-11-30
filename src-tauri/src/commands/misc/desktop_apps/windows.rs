@@ -19,7 +19,25 @@ pub(crate) struct Snapshot {
     pub roots: Vec<PathBuf>,
     pub local: Option<PathBuf>,
     pub registrations: Vec<Registration>,
+    pub workbuddy_ai_locations: Vec<PathBuf>,
     pub packages: Vec<String>,
+}
+
+const WORKBUDDY_AI_EXE: &str = "WorkBuddyAI.exe";
+
+impl Snapshot {
+    fn collect_workbuddy_ai_location(&mut self, read: impl FnOnce(&str, &str) -> Option<String>) {
+        // The international NSIS installer stores its chosen directory outside Uninstall.
+        if let Some(location) = read(
+            r"Software\C02C88CB-5DAE-4330-AEC1-572CFD048A59",
+            "InstallLocation",
+        ) {
+            let directory = PathBuf::from(location.trim().trim_matches('"'));
+            if directory.is_absolute() {
+                self.workbuddy_ai_locations.push(directory);
+            }
+        }
+    }
 }
 
 pub(crate) struct Installation {
@@ -32,6 +50,11 @@ fn layouts(app: &str) -> &'static [(&'static str, &'static str)] {
         "codex" => &[("Codex", "Codex.exe")],
         "workbuddy" => &[("WorkBuddy", "WorkBuddy.exe")],
         "workbuddy-ai" => &[
+            // The international NSIS installer uses WorkBuddyAI.exe; keep
+            // the older shared executable name under edition-specific evidence.
+            ("WorkBuddyAI", WORKBUDDY_AI_EXE),
+            ("WorkBuddy AI", WORKBUDDY_AI_EXE),
+            ("WorkBuddy-AI", WORKBUDDY_AI_EXE),
             ("WorkBuddy AI", "WorkBuddy.exe"),
             ("WorkBuddy-AI", "WorkBuddy.exe"),
             ("WorkBuddyAI", "WorkBuddy.exe"),
@@ -194,6 +217,14 @@ pub(crate) fn detect(app: &str, snapshot: &Snapshot) -> Option<Installation> {
             });
         }
     }
+    if app == "workbuddy-ai"
+        && snapshot
+            .workbuddy_ai_locations
+            .iter()
+            .any(|dir| installed_file(&dir.join(WORKBUDDY_AI_EXE)))
+    {
+        return Some(Installation { version: None });
+    }
     for root in &snapshot.roots {
         for (folder, executable) in layouts(app) {
             if installed_file(&root.join(folder).join(executable)) {
@@ -274,6 +305,13 @@ pub(crate) fn snapshot() -> Snapshot {
                     });
                 }
             }
+            snapshot.collect_workbuddy_ai_location(|path, field| {
+                root.open_subkey_with_flags(path, KEY_READ | view)
+                    .ok()?
+                    .get_value::<String, _>(field)
+                    .ok()
+                    .map(|raw| super::super::expand_env_chars(&raw))
+            });
             // Electron-builder also registers the chosen folder outside Uninstall.
             if let Ok(key) = root.open_subkey_with_flags(
                 r"Software\1bf39983-50d0-5fe0-9ef4-cece76f67c5e",

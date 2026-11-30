@@ -43,22 +43,102 @@ pub(crate) async fn handle_custom(
     Path((id, path)): Path<(String, String)>,
     request: Request,
 ) -> Result<Response, ProxyError> {
-    enabled(state.db.clone()).await?;
-    let suffix = path.strip_prefix("v1/").ok_or_else(invalid)?;
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("qoder");
+        diag.set_route_target(Some(&id), None, None);
+        diag.set_stage("routing_check");
+    }
+    enabled(state.db.clone()).await.inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("routing_check", err);
+        }
+    })?;
+    let suffix = path.strip_prefix("v1/").ok_or_else(|| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "route_parse",
+                "invalid_request",
+                Some("invalid_path"),
+                None,
+                Vec::new(),
+            );
+        }
+        invalid()
+    })?;
     let is_model = matches!(suffix, "chat/completions" | "responses" | "messages")
         && request.method() == http::Method::POST;
     if !is_model && !(suffix == "models" && request.method() == http::Method::GET) {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "route_parse",
+                "invalid_request",
+                Some("unsupported_endpoint"),
+                None,
+                Vec::new(),
+            );
+        }
         return Err(invalid());
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("provider_lookup");
     }
     let db = state.db.clone();
     let key = id.clone();
     let provider = tokio::task::spawn_blocking(move || db.get_provider_by_id(&key, "qoder"))
         .await
-        .map_err(|_| invalid())?
-        .map_err(|_| invalid())?
+        .map_err(|_| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "provider_lookup",
+                    "invalid_request",
+                    Some("provider_lookup_join_failed"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            invalid()
+        })?
+        .map_err(|_| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "provider_lookup",
+                    "invalid_request",
+                    Some("provider_lookup_failed"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            invalid()
+        })?
         .filter(|p| p.category.as_deref() != Some("official"))
-        .ok_or_else(invalid)?;
-    crate::qoder_config::validate_provider(&provider.settings_config).map_err(|_| invalid())?;
+        .ok_or_else(|| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "provider_lookup",
+                    "invalid_request",
+                    Some("provider_not_found"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            invalid()
+        })?;
+    crate::qoder_config::validate_provider(&provider.settings_config).map_err(|_| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "provider_lookup",
+                "invalid_request",
+                Some("provider_invalid"),
+                None,
+                Vec::new(),
+            );
+        }
+        invalid()
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_stage("auth");
+    }
     let supplied = if provider.settings_config["authType"] == "api-key" {
         request
             .headers()
@@ -73,17 +153,58 @@ pub(crate) async fn handle_custom(
             == Some("Bearer varyai-local")
     };
     if !supplied {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "auth",
+                "invalid_request",
+                Some("credential_mismatch"),
+                None,
+                Vec::new(),
+            );
+        }
         return Err(ProxyError::InvalidRequest(
             "Qoder managed credentials changed; reapply the configuration in Vary AI".into(),
         ));
     }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
+    }
     let (mut parts, body) = request.into_parts();
-    let bytes = to_bytes(body, 100 * 1024 * 1024)
-        .await
-        .map_err(|_| invalid())?;
-    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes)?;
+    let bytes = to_bytes(body, 100 * 1024 * 1024).await.map_err(|_| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "body_read",
+                "invalid_request",
+                Some("body_read"),
+                None,
+                Vec::new(),
+            );
+        }
+        invalid()
+    })?;
+    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes).inspect_err(
+        |err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("body_read", err);
+            }
+        },
+    )?;
+    if let Some(diag) = &diag {
+        diag.set_stage("json_parse");
+    }
     let mut payload = if is_model {
-        serde_json::from_slice::<Value>(&bytes).map_err(|_| invalid())?
+        serde_json::from_slice::<Value>(&bytes).map_err(|_| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "json_parse",
+                    "invalid_request",
+                    Some("json_parse"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            invalid()
+        })?
     } else {
         Value::Null
     };
@@ -93,24 +214,55 @@ pub(crate) async fn handle_custom(
         .unwrap_or_default()
         .to_string();
     if is_model {
+        if let Some(diag) = &diag {
+            diag.set_route_target(Some(&id), Some(&model), None);
+        }
         let expected = match provider.settings_config["protocol"].as_str() {
             Some("openai") => "chat/completions",
             Some("openai-responses") => "responses",
             Some("anthropic") => "messages",
-            _ => return Err(invalid()),
+            _ => {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "provider_lookup",
+                        "invalid_request",
+                        Some("protocol_unsupported"),
+                        None,
+                        Vec::new(),
+                    );
+                }
+                return Err(invalid());
+            }
         };
         if suffix != expected
             || !provider.settings_config["models"]
                 .as_array()
                 .is_some_and(|ms| ms.iter().any(|m| m["model"].as_str() == Some(&model)))
         {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "model_validate",
+                    "invalid_request",
+                    Some("protocol_or_model_mismatch"),
+                    None,
+                    Vec::new(),
+                );
+            }
             return Err(invalid());
+        }
+        if let Some(diag) = &diag {
+            diag.set_stage("dlp_inspect");
         }
         if let Some(blocked) = super::security::inspect_and_intercept_mut_with_headers(
             &AppType::Qoder,
             &mut payload,
             &parts.headers,
-        )? {
+        )
+        .inspect_err(|err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("dlp_inspect", err);
+            }
+        })? {
             return Ok(blocked);
         }
     }
@@ -415,11 +567,16 @@ pub(crate) async fn send_with_dlp(
     } else {
         bytes
     };
+    let diag = super::request_diagnostics::from_extensions(&parts.extensions);
     let proxy = super::http_client::get_current_proxy_url();
     let responses = parts.method == http::Method::POST && uri.path().ends_with("/responses");
     let mut bytes = bytes::Bytes::from(bytes);
     let mut recovery = super::responses_replay::Recovery::default();
     let response = loop {
+        if let Some(diag) = &diag {
+            diag.record_attempt();
+            diag.set_stage("upstream_send");
+        }
         let response = super::hyper_client::send_request(
             uri.clone(),
             "Qoder model endpoint",
@@ -431,12 +588,31 @@ pub(crate) async fn send_with_dlp(
             proxy.as_deref(),
         )
         .await
-        .map_err(|_| ProxyError::ForwardFailed("Qoder upstream connection failed".into()))?;
+        .map_err(|ref err| {
+            if let Some(diag) = &diag {
+                let (_, detail) = super::request_diagnostics::classify_proxy_error_detail(err);
+                diag.record_error(
+                    "upstream_send",
+                    "forward_failed",
+                    Some(detail),
+                    None,
+                    Vec::new(),
+                );
+            }
+            ProxyError::ForwardFailed("Qoder upstream connection failed".into())
+        })?;
         if !responses || dlp_attempt.is_some() {
             break response;
         }
         let (response, id) = recovery.inspect(response).await;
         if let Some(next) = id.and_then(|id| super::responses_replay::remove_wire(&bytes, &id)) {
+            if let Some(diag) = &diag {
+                diag.record_retry(
+                    "responses_replay_recovery",
+                    Some(response.status().as_u16()),
+                    &[],
+                );
+            }
             bytes = next.into();
             continue;
         }
@@ -446,10 +622,33 @@ pub(crate) async fn send_with_dlp(
         attempt
             .guard_upstream_response(response)
             .await
-            .map_err(ProxyError::DlpForward)?
+            .map_err(|err| {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "dlp_guard",
+                        err.code(),
+                        Some(err.failure_class()),
+                        None,
+                        Vec::new(),
+                    );
+                }
+                ProxyError::DlpForward(err)
+            })?
     } else {
         response
     };
+    if !response.status().is_success() {
+        if let Some(diag) = &diag {
+            let status = response.status().as_u16();
+            diag.record_error(
+                "upstream_rejected",
+                "upstream_error",
+                None,
+                Some(status),
+                Vec::new(),
+            );
+        }
+    }
     let result = relay_response(response, job, start, gateway_model, provider_trace).await?;
     Ok(match dlp_attempt {
         Some(attempt)

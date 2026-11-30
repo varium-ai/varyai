@@ -53,6 +53,11 @@ pub(crate) async fn handle(
     State(state): State<ProxyState>,
     request: Request,
 ) -> Result<Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("workbuddy");
+        diag.set_stage("config_load");
+    }
     let upstream = state.workbuddy_upstream.read().await.clone();
     let db = state.db.clone();
     let provider = tokio::task::spawn_blocking(move || {
@@ -65,8 +70,30 @@ pub(crate) async fn handle(
         Ok::<_, crate::error::AppError>(Some(provider))
     })
     .await
-    .map_err(|_| ProxyError::ConfigError("Cannot load WorkBuddy configuration".into()))?
-    .map_err(|_| ProxyError::ConfigError("Cannot load WorkBuddy configuration".into()))?;
+    .map_err(|_| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "config_load",
+                "config_error",
+                Some("config_load_join_failed"),
+                None,
+                Vec::new(),
+            );
+        }
+        ProxyError::ConfigError("Cannot load WorkBuddy configuration".into())
+    })?
+    .map_err(|_| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "config_load",
+                "config_error",
+                Some("config_load_failed"),
+                None,
+                Vec::new(),
+            );
+        }
+        ProxyError::ConfigError("Cannot load WorkBuddy configuration".into())
+    })?;
     forward_to_provider(Some(state), upstream, provider, request).await
 }
 
@@ -75,14 +102,53 @@ pub(crate) async fn handle_custom(
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("workbuddy");
+        diag.set_route_target(Some(&id), None, Some("Chat"));
+        diag.set_stage("config_load");
+    }
     let upstream = state.workbuddy_upstream.read().await.clone();
     let db = state.db.clone();
     let provider = tokio::task::spawn_blocking(move || db.get_provider_by_id(&id, "workbuddy"))
         .await
-        .map_err(|_| ProxyError::ConfigError("Cannot load WorkBuddy configuration".into()))?
-        .map_err(|_| ProxyError::ConfigError("Cannot load WorkBuddy configuration".into()))?
+        .map_err(|_| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "config_load",
+                    "config_error",
+                    Some("config_load_join_failed"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            ProxyError::ConfigError("Cannot load WorkBuddy configuration".into())
+        })?
+        .map_err(|_| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "config_load",
+                    "config_error",
+                    Some("config_load_failed"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            ProxyError::ConfigError("Cannot load WorkBuddy configuration".into())
+        })?
         .filter(|p| p.category.as_deref() != Some("official"))
-        .ok_or_else(|| ProxyError::ConfigError("WorkBuddy API configuration is missing".into()))?;
+        .ok_or_else(|| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "config_load",
+                    "config_error",
+                    Some("config_missing"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            ProxyError::ConfigError("WorkBuddy API configuration is missing".into())
+        })?;
     forward_to_provider(Some(state), upstream, Some(provider), request).await
 }
 
@@ -101,20 +167,79 @@ async fn forward_to_provider(
         body::{to_bytes, Body},
         http::header,
     };
-    let upstream =
-        upstream.ok_or_else(|| ProxyError::ConfigError("WorkBuddy routing is disabled".into()))?;
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("workbuddy");
+        diag.set_stage("routing_check");
+    }
+    let upstream = upstream.ok_or_else(|| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "routing_check",
+                "config_error",
+                Some("routing_disabled"),
+                None,
+                Vec::new(),
+            );
+        }
+        ProxyError::ConfigError("WorkBuddy routing is disabled".into())
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
+    }
     let (mut parts, body) = request.into_parts();
-    let bytes = to_bytes(body, 100 * 1024 * 1024)
-        .await
-        .map_err(|_| ProxyError::InvalidRequest("Cannot read WorkBuddy request".into()))?;
-    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes)?;
-    let mut payload: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|_| ProxyError::InvalidRequest("Invalid WorkBuddy request JSON".into()))?;
+    let bytes = to_bytes(body, 100 * 1024 * 1024).await.map_err(|_| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "body_read",
+                "invalid_request",
+                Some("body_read"),
+                None,
+                Vec::new(),
+            );
+        }
+        ProxyError::InvalidRequest("Cannot read WorkBuddy request".into())
+    })?;
+    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes).inspect_err(
+        |err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("body_read", err);
+            }
+        },
+    )?;
+    if let Some(diag) = &diag {
+        diag.set_stage("json_parse");
+    }
+    let mut payload: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "json_parse",
+                "invalid_request",
+                Some("json_parse"),
+                None,
+                Vec::new(),
+            );
+        }
+        ProxyError::InvalidRequest("Invalid WorkBuddy request JSON".into())
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            provider.as_ref().map(|p| p.id.as_str()),
+            payload.get("model").and_then(serde_json::Value::as_str),
+            Some("Chat"),
+        );
+        diag.set_stage("dlp_inspect");
+    }
     if let Some(blocked) = super::security::inspect_and_intercept_mut_with_headers(
         &crate::app_config::AppType::WorkBuddy,
         &mut payload,
         &parts.headers,
-    )? {
+    )
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("dlp_inspect", err);
+        }
+    })? {
         return Ok(blocked);
     }
     let is_api = provider
@@ -122,25 +247,89 @@ async fn forward_to_provider(
         .is_some_and(|p| p.category.as_deref() != Some("official"));
     let mut target = format!("{}/chat/completions", upstream.trim_end_matches('/'));
     if let Some(provider) = provider.filter(|p| p.category.as_deref() != Some("official")) {
+        if let Some(diag) = &diag {
+            diag.set_stage("provider_config");
+        }
         let models = crate::workbuddy_config::configured_models(&provider.settings_config)
-            .map_err(|_| ProxyError::ConfigError("Invalid WorkBuddy API configuration".into()))?;
+            .map_err(|_| {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "provider_config",
+                        "config_error",
+                        Some("invalid_provider_config"),
+                        None,
+                        Vec::new(),
+                    );
+                }
+                ProxyError::ConfigError("Invalid WorkBuddy API configuration".into())
+            })?;
         let config = models
             .iter()
             .find(|model| model.get("id") == payload.get("model"))
             .or_else(|| models.first())
-            .ok_or_else(|| ProxyError::ConfigError("Missing WorkBuddy model".into()))?;
+            .ok_or_else(|| {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "provider_config",
+                        "config_error",
+                        Some("missing_model"),
+                        None,
+                        Vec::new(),
+                    );
+                }
+                ProxyError::ConfigError("Missing WorkBuddy model".into())
+            })?;
         target = config
             .get("url")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| ProxyError::ConfigError("Missing WorkBuddy API endpoint".into()))?
+            .ok_or_else(|| {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "provider_config",
+                        "config_error",
+                        Some("missing_endpoint"),
+                        None,
+                        Vec::new(),
+                    );
+                }
+                ProxyError::ConfigError("Missing WorkBuddy API endpoint".into())
+            })?
             .to_string();
         payload["model"] = config["id"].clone();
+        if let Some(diag) = &diag {
+            diag.set_route_target(
+                Some(&provider.id),
+                payload.get("model").and_then(serde_json::Value::as_str),
+                Some("Chat"),
+            );
+        }
         let key = config
             .get("apiKey")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| ProxyError::ConfigError("Missing WorkBuddy API key".into()))?;
-        let auth = http::HeaderValue::from_str(&format!("Bearer {key}"))
-            .map_err(|_| ProxyError::ConfigError("Invalid WorkBuddy API key".into()))?;
+            .ok_or_else(|| {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "provider_config",
+                        "config_error",
+                        Some("missing_api_key"),
+                        None,
+                        Vec::new(),
+                    );
+                }
+                ProxyError::ConfigError("Missing WorkBuddy API key".into())
+            })?;
+        let auth = http::HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "provider_config",
+                    "config_error",
+                    Some("invalid_api_key"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            ProxyError::ConfigError("Invalid WorkBuddy API key".into())
+        })?;
         // Native account cookies and Tencent-specific credentials must never reach a third party.
         let mut headers = http::HeaderMap::new();
         for name in ["content-type", "accept", "accept-encoding", "user-agent"] {
@@ -189,6 +378,10 @@ async fn forward_to_provider(
         let host = http::HeaderValue::from_str(host.as_str())
             .map_err(|_| ProxyError::ConfigError("Invalid WorkBuddy upstream host".into()))?;
         parts.headers.insert(header::HOST, host);
+        if let Some(diag) = &diag {
+            diag.record_attempt();
+            diag.set_stage("upstream_send");
+        }
         let response = super::hyper_client::send_request(
             uri,
             "WorkBuddy model endpoint",
@@ -200,7 +393,19 @@ async fn forward_to_provider(
             proxy.as_deref(),
         )
         .await
-        .map_err(|_| ProxyError::ForwardFailed("WorkBuddy upstream connection failed".into()))?;
+        .map_err(|ref err| {
+            if let Some(diag) = &diag {
+                let (_, detail) = super::request_diagnostics::classify_proxy_error_detail(err);
+                diag.record_error(
+                    "upstream_send",
+                    "forward_failed",
+                    Some(detail),
+                    None,
+                    Vec::new(),
+                );
+            }
+            ProxyError::ForwardFailed("WorkBuddy upstream connection failed".into())
+        })?;
         if !is_api || !response.status().is_redirection() {
             break response;
         }

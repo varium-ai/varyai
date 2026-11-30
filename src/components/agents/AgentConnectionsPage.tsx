@@ -762,7 +762,11 @@ export function AgentConnectionsPage({
     });
   function installButton(app: AppId) {
     const website = websites[app];
+    const repair =
+      app === "codex" && !!updates.cli.get(app)?.codex_missing_platform_package;
     const canInstall =
+      repair ||
+      (app === "codex" && updates.cli.get(app)?.codex_cli_not_found) ||
       updates.installing === app ||
       (!installations.isError && installations.data?.[app] === false);
     return website && canInstall ? (
@@ -770,7 +774,8 @@ export function AgentConnectionsPage({
         app={app}
         updates={updates}
         disabled={rowBusy(app)}
-        onSelect={() => updates.requestInstall(app, website)}
+        repair={repair}
+        onSelect={() => updates.requestInstall(app, website, repair)}
       />
     ) : null;
   }

@@ -104,6 +104,7 @@ fn proxy_state(db: Arc<Database>, fixture: &ResponsesFixture) -> ProxyState {
         app_handle: None,
         failover_manager: Arc::new(FailoverSwitchManager::new(db)),
         restoration_gateway: fixture.gateway.clone(),
+        request_diagnostics: Default::default(),
     }
 }
 

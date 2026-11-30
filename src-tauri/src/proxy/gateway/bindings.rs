@@ -451,6 +451,19 @@ pub async fn enforce_agent(
     request: Request,
     next: Next,
 ) -> Response {
+    let diag = crate::proxy::request_diagnostics::from_request(&request);
+    let reject_policy = |agent: &str, model: &str, err: GatewayError| {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "agent_policy",
+                super::error_code(&err),
+                None,
+                None,
+                Vec::new(),
+            );
+        }
+        super::ingress::policy_error_for(agent, model, err)
+    };
     let path = request.uri().path().to_string();
     let Some(app) = route_agent(&path).map(str::to_owned) else {
         return next.run(request).await;
@@ -470,37 +483,21 @@ pub async fn enforce_agent(
     match tokio::task::spawn_blocking(move || db.gateway_agent_key(&lookup)).await {
         Ok(Ok(None)) => return next.run(request).await,
         Ok(Ok(Some(_))) => {}
-        _ => return super::ingress::error(GatewayError::Storage),
+        _ => return reject_policy(&app, "", GatewayError::Storage),
     }
     if unsupported {
-        return super::ingress::policy_error_for(
-            &app,
-            "<unsupported>",
-            GatewayError::UnsupportedOperation,
-        );
+        return reject_policy(&app, "<unsupported>", GatewayError::UnsupportedOperation);
     }
     let (mut parts, body) = request.into_parts();
     let bytes = match to_bytes(body, 200 * 1024 * 1024).await {
         Ok(v) => v,
-        Err(_) => {
-            return super::ingress::policy_error_for(
-                &app,
-                "<body_too_large>",
-                GatewayError::Forbidden,
-            )
-        }
+        Err(_) => return reject_policy(&app, "<body_too_large>", GatewayError::Forbidden),
     };
     let mut headers = parts.headers.clone();
     let decoded =
         match crate::proxy::handlers::decode_codex_request_body(&mut headers, bytes.clone()) {
             Ok(v) => v,
-            Err(_) => {
-                return super::ingress::policy_error_for(
-                    &app,
-                    "<invalid_encoding>",
-                    GatewayError::Forbidden,
-                )
-            }
+            Err(_) => return reject_policy(&app, "<invalid_encoding>", GatewayError::Forbidden),
         };
     let model = path_model(&path)
         .or_else(|| {
@@ -509,6 +506,9 @@ pub async fn enforce_agent(
                 .and_then(|v| v["model"].as_str().map(str::to_owned))
         })
         .unwrap_or_default();
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, Some(&model), None);
+    }
     let is_intent_path = matches!(
         path.as_str(),
         "/intent/v1/responses" | "/intent/v1/responses/compact"
@@ -521,11 +521,14 @@ pub async fn enforce_agent(
         let generation = state.db.routing_generation();
         let menu_stale = match state.intent_runtime.menu_publication() {
             Ok(menu) => menu.is_some_and(|m| !m.current(generation)),
-            Err(_) => return super::ingress::policy_error_for(&app, &model, GatewayError::Storage),
+            Err(_) => return reject_policy(&app, &model, GatewayError::Storage),
         };
         if (menu_stale || state.intent_runtime.native.is_stale(generation))
             && !state.intent_runtime.ensure_menu_current(&state.db).await
         {
+            if let Some(diag) = &diag {
+                diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+            }
             return crate::proxy::intent::catalog_stale();
         }
     }
@@ -541,7 +544,7 @@ pub async fn enforce_agent(
     let intent_menu = if is_intent_path {
         match state.intent_runtime.menu_publication() {
             Ok(menu) => menu.filter(|menu| token == Some(menu.token.as_str())),
-            Err(_) => return super::ingress::policy_error_for(&app, &model, GatewayError::Storage),
+            Err(_) => return reject_policy(&app, &model, GatewayError::Storage),
         }
     } else {
         None
@@ -559,23 +562,45 @@ pub async fn enforce_agent(
     let (alias, expected, group, temporary_route) = if managed_codex {
         let (native_group, resolved) = match state.intent_runtime.native.policy_model(&model) {
             Ok(policy) => policy,
-            Err(_) => return super::ingress::policy_error_for(&app, &model, GatewayError::Storage),
+            Err(_) => return reject_policy(&app, &model, GatewayError::Storage),
         };
+        let is_side = crate::proxy::intent::is_side_request(&parts.headers);
+        let named = crate::proxy::intent::named_conversation(&parts.headers);
+        let side_route_alias =
+            |consumer: &str| match state.intent_runtime.side_session_route(consumer, named) {
+                crate::proxy::intent::SideSessionRoute::Managed(alias) => Some(alias),
+                crate::proxy::intent::SideSessionRoute::Unknown => {
+                    state.intent_runtime.native.configured_codex_model()
+                }
+                crate::proxy::intent::SideSessionRoute::Native => None,
+            };
         let (policy_alias, group) = if let Some(menu) = intent_menu.as_ref() {
-            let side_alias = crate::proxy::intent::is_side_request(&parts.headers)
-                .then(|| {
-                    state.intent_runtime.side_session_alias(
-                        "local-codex",
-                        crate::proxy::intent::named_conversation(&parts.headers),
-                    )
-                })
+            let side = is_side
+                .then(|| side_route_alias("local-codex"))
                 .flatten()
-                .filter(|alias| menu.groups.contains_key(alias));
-            let policy_alias = side_alias.unwrap_or_else(|| resolved.clone());
-            let group = menu.groups.get(&policy_alias).cloned();
-            (policy_alias, group)
+                .and_then(|alias| menu.resolve_group_entry(&alias));
+            match side {
+                Some((side_alias, group)) => (side_alias, Some(group)),
+                None => (resolved.clone(), menu.resolve_group(&resolved)),
+            }
         } else {
-            (resolved.clone(), native_group)
+            let consumer = format!(
+                "native-codex:{}",
+                crate::proxy::intent::native::Context::from_headers(&parts.headers).identity
+            );
+            let side = is_side
+                .then(|| side_route_alias(&consumer))
+                .flatten()
+                .and_then(
+                    |alias| match state.intent_runtime.native.policy_model(&alias) {
+                        Ok((Some(group), canonical)) => Some((canonical, group)),
+                        _ => None,
+                    },
+                );
+            match side {
+                Some((side_alias, group)) => (side_alias, Some(group)),
+                None => (resolved.clone(), native_group),
+            }
         };
         (
             group.as_ref().map(|_| policy_alias),
@@ -591,13 +616,7 @@ pub async fn enforce_agent(
     let catalog = if group.is_some() {
         match agent_policy_catalog(&state).await {
             Ok(catalog) => catalog,
-            Err(err) => {
-                return super::ingress::policy_error_for(
-                    &app,
-                    alias.as_deref().unwrap_or(&model),
-                    err,
-                );
-            }
+            Err(err) => return reject_policy(&app, alias.as_deref().unwrap_or(&model), err),
         }
     } else {
         None
@@ -625,10 +644,8 @@ pub async fn enforce_agent(
     .await
     {
         Ok(Ok(grant)) => grant,
-        Ok(Err(err)) => return super::ingress::policy_error_for(&app, &logged_model, err),
-        Err(_) => {
-            return super::ingress::policy_error_for(&app, &logged_model, GatewayError::Storage);
-        }
+        Ok(Err(err)) => return reject_policy(&app, &logged_model, err),
+        Err(_) => return reject_policy(&app, &logged_model, GatewayError::Storage),
     };
     if let Some(grant) = &grant {
         parts.extensions.insert(grant.upstream_model.clone());

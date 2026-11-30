@@ -9,7 +9,7 @@ import {
   vi,
 } from "vitest";
 import { RequestLogTable } from "@/components/usage/RequestLogTable";
-import type { UsageRangeSelection } from "@/types/usage";
+import { getFreshInputTokens, type UsageRangeSelection } from "@/types/usage";
 import i18n from "i18next";
 import en from "@/i18n/locales/en.json";
 
@@ -337,5 +337,73 @@ describe("RequestLogTable", () => {
         }),
       );
     });
+  });
+
+  it("exposes sanitized errorMessage on failed status badges and subtracts cacheCreationTokens for cache-inclusive apps", () => {
+    expect(
+      getFreshInputTokens({
+        appType: "codex",
+        inputTokens: 170,
+        cacheReadTokens: 100,
+        cacheCreationTokens: 20,
+      }),
+    ).toBe(50);
+    expect(
+      getFreshInputTokens({
+        appType: "claude",
+        inputTokens: 50,
+        cacheReadTokens: 100,
+        cacheCreationTokens: 20,
+      }),
+    ).toBe(50);
+
+    useRequestLogsMock.mockReturnValue({
+      data: {
+        data: [
+          {
+            requestId: "failed-1",
+            appType: "codex",
+            providerId: "_routing",
+            providerName: "VaryAI Routing",
+            model: "gpt-5.6-luna",
+            requestModel: "vary-auto/group-1",
+            costMultiplier: "1.0",
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            inputCostUsd: "0",
+            outputCostUsd: "0",
+            cacheReadCostUsd: "0",
+            cacheCreationCostUsd: "0",
+            totalCostUsd: "0",
+            isStreaming: true,
+            latencyMs: 120,
+            statusCode: 401,
+            errorMessage: "routing_upstream_rejected (upstream 401)",
+            createdAt: 1000,
+          },
+        ],
+        total: 1,
+        page: 0,
+        pageSize: 20,
+      },
+      isLoading: false,
+    });
+
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        appType="all"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    const badge = screen.getByText("401");
+    expect(badge).toHaveAttribute(
+      "title",
+      "routing_upstream_rejected (upstream 401)",
+    );
   });
 });

@@ -309,6 +309,37 @@ impl<'a> UsageLogger<'a> {
         provider_type: Option<String>,
     ) -> Result<(), AppError> {
         let request_model = model.clone();
+        self.log_error_with_request_model(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            request_model,
+            status_code,
+            error_message,
+            latency_ms,
+            is_streaming,
+            session_id,
+            provider_type,
+        )
+    }
+
+    /// 记录失败的请求（支持区分请求模型与目标模型）
+    #[allow(clippy::too_many_arguments)]
+    pub fn log_error_with_request_model(
+        &self,
+        request_id: String,
+        provider_id: String,
+        app_type: String,
+        model: String,
+        request_model: String,
+        status_code: u16,
+        error_message: String,
+        latency_ms: u64,
+        is_streaming: bool,
+        session_id: Option<String>,
+        provider_type: Option<String>,
+    ) -> Result<(), AppError> {
         let log = RequestLog {
             request_id,
             provider_id,

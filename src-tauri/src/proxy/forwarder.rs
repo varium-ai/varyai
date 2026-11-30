@@ -2850,9 +2850,10 @@ impl RequestForwarder {
         let suppress_payload_diagnostics = dlp_attempt
             .as_ref()
             .is_some_and(|attempt| attempt.suppress_payload_diagnostics());
+        let log_agent = resolve_forward_log_agent(extensions, app_type);
         if !suppress_payload_diagnostics {
             log_prompt_cache_trace(
-                app_type,
+                log_agent,
                 provider,
                 &effective_endpoint,
                 resolved_claude_api_format.as_deref(),
@@ -2865,7 +2866,7 @@ impl RequestForwarder {
         if matches!(resolved_claude_api_format.as_deref(), Some("gemini_native")) {
             log::info!(
                 "[GeminiRequestShape] app={}, streaming={}, shape={}",
-                app_type.as_str(),
+                log_agent,
                 request_is_streaming,
                 gemini_request_shape(&filtered_body),
             );
@@ -3373,7 +3374,7 @@ impl RequestForwarder {
         };
 
         // 输出请求信息日志
-        let tag = adapter.name();
+        let tag = log_agent;
         let request_model = filtered_body
             .get("model")
             .and_then(|v| v.as_str())
@@ -5154,8 +5155,21 @@ fn prepare_upstream_request_body(request_body: Value) -> Value {
     canonicalize_value(filter_private_params_with_whitelist(request_body, &[]))
 }
 
+fn resolve_forward_log_agent<'a>(extensions: &Extensions, app_type: &'a AppType) -> &'a str {
+    if let Some(agent) = extensions.get::<super::connections::Agent>() {
+        return agent.0;
+    }
+    if let Some(diag) = extensions.get::<super::request_diagnostics::RequestDiagnosticHandle>() {
+        let agent = diag.agent();
+        if agent != "unknown" {
+            return agent;
+        }
+    }
+    app_type.as_str()
+}
+
 fn log_prompt_cache_trace(
-    app_type: &AppType,
+    app_label: &str,
     provider: &Provider,
     endpoint: &str,
     api_format: Option<&str>,
@@ -5183,7 +5197,7 @@ fn log_prompt_cache_trace(
 
     log::debug!(
         "[CacheTrace] app={}, provider={}, endpoint={}, api_format={}, session_client_provided={}, prompt_cache_key={}, store={}, stream={}, instructions_hash={}, system_hash={}, tools_hash={}, input_hash={}, messages_hash={}, include_hash={}, cache_controls={}, body_hash={}",
-        app_type.as_str(),
+        app_label,
         provider.id,
         // Gemini 的 endpoint 带 ?key=<API_KEY>；脱敏剥掉 query 再落盘。
         crate::redact_url_for_log(endpoint),
@@ -7423,6 +7437,30 @@ mod tests {
             true,
             true,
         ));
+    }
+
+    #[test]
+    fn resolve_forward_log_agent_prefers_caller_agent_over_bridge_placeholder() {
+        let mut ext = http::Extensions::new();
+        assert_eq!(resolve_forward_log_agent(&ext, &AppType::Claude), "claude");
+
+        let registry = super::super::request_diagnostics::RequestDiagnosticsRegistry::new();
+        let diag_codex = registry.test_handle("codex");
+        ext.insert(diag_codex);
+        assert_eq!(resolve_forward_log_agent(&ext, &AppType::Claude), "codex");
+
+        ext.insert(super::super::connections::Agent("trae-intl"));
+        assert_eq!(
+            resolve_forward_log_agent(&ext, &AppType::Claude),
+            "trae-intl"
+        );
+
+        let mut agent_only = http::Extensions::new();
+        agent_only.insert(super::super::connections::Agent("workbuddy"));
+        assert_eq!(
+            resolve_forward_log_agent(&agent_only, &AppType::Claude),
+            "workbuddy"
+        );
     }
 }
 

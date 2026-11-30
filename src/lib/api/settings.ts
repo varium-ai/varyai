@@ -25,6 +25,8 @@ export interface ConfigTransferResult {
 
 export interface ApplicationLogExportReport {
   sourceBytes: number;
+  archiveBytes?: number;
+  fileCount?: number;
 }
 
 export interface WebDavTestResult {
@@ -281,6 +283,8 @@ export const settingsApi = {
       latest_version: string | null;
       error: string | null;
       installed_but_broken: boolean;
+      codex_missing_platform_package?: boolean;
+      codex_cli_not_found?: boolean;
       env_type: "windows" | "wsl" | "macos" | "linux" | "unknown";
       wsl_distro: string | null;
     }>
@@ -294,7 +298,7 @@ export const settingsApi = {
 
   async runToolLifecycleAction(
     tools: string[],
-    action: "install" | "update",
+    action: "install" | "update" | "repair",
     wslShellByTool?: Record<
       string,
       { wslShell?: string | null; wslShellFlag?: string | null }

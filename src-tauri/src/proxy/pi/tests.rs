@@ -987,3 +987,115 @@ async fn upstream_context_length_and_payload_too_large_are_normalized() {
             .expect("json");
     assert_eq!(body["error"]["type"], "request_too_large");
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn pi_legacy_gateway_logs_upstream_failures_while_scoped_pi_skips(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::proxy::security::runtime::{
+        get_security_runtime, set_security_runtime_for_test, SecurityRuntimeConfig,
+    };
+    use crate::services::usage_stats::LogFilters;
+    use axum::{routing::post, Json, Router};
+
+    struct RestoreSecurity(SecurityRuntimeConfig);
+    impl Drop for RestoreSecurity {
+        fn drop(&mut self) {
+            set_security_runtime_for_test(self.0.clone());
+        }
+    }
+    let _restore = RestoreSecurity((*get_security_runtime()).clone());
+    set_security_runtime_for_test(SecurityRuntimeConfig::default());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let upstream = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            Router::new().route(
+                "/v1/chat/completions",
+                post(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error":{"message":"pi-secret-do-not-leak"}})),
+                    )
+                }),
+            ),
+        )
+        .await;
+    });
+
+    let runtime = Arc::new(crate::services::pi_routing::Runtime::default());
+    let p = Provider::with_id(
+        "pi-prov".into(),
+        "Pi Prov".into(),
+        json!({"api":"openai-completions","baseUrl":format!("http://{addr}/v1"),"apiKey":"upstream-secret","models":[{"id":"m"}]}),
+        None,
+    );
+    let db = Arc::new(crate::database::Database::memory()?);
+    let server = crate::proxy::server::ProxyServer::new(
+        crate::proxy::ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db.clone(),
+        None,
+    )
+    .with_pi_runtime(runtime.clone());
+    let info = server.start().await?;
+    *runtime.catalog.write().expect("catalog") = Some(Arc::new(
+        Catalog::build(
+            &[p],
+            &["pi-prov".into()],
+            "http://127.0.0.1:12345",
+            "local-token",
+        )
+        .expect("catalog"),
+    ));
+    let client = reqwest::Client::builder().no_proxy().build()?;
+
+    // Scoped Pi (/pi/p/{scope}/...) must NOT write gateway error rows (session usage covers it).
+    let scoped = client
+        .post(format!(
+            "http://127.0.0.1:{}/pi/p/{}/v1/chat/completions",
+            info.port,
+            alias("pi-prov", "")
+        ))
+        .bearer_auth("local-token")
+        .json(&json!({"model":"m","messages":[],"stream":false}))
+        .send()
+        .await?;
+    assert_eq!(scoped.status(), StatusCode::UNAUTHORIZED);
+
+    // Legacy Pi gateway (/pi/v1/...) MUST log a sanitized failure row.
+    let legacy = client
+        .post(format!(
+            "http://127.0.0.1:{}/pi/v1/chat/completions",
+            info.port
+        ))
+        .bearer_auth("local-token")
+        .json(&json!({"model":alias("pi-prov","m"),"messages":[],"stream":false}))
+        .send()
+        .await?;
+    assert_eq!(legacy.status(), StatusCode::UNAUTHORIZED);
+
+    let logs = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let page = db.get_request_logs(&LogFilters::default(), 0, 10)?;
+            if page.total == 1 {
+                return Ok::<_, crate::error::AppError>(page.data);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].app_type, "pi");
+    assert_eq!(logs[0].provider_id, "pi-prov");
+    assert_eq!(logs[0].status_code, 401);
+    assert_eq!(logs[0].error_message.as_deref(), Some("pi_upstream_error"));
+
+    server.stop().await?;
+    upstream.abort();
+    Ok(())
+}

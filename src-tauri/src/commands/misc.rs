@@ -14,6 +14,7 @@ use tauri_plugin_opener::OpenerExt;
 
 mod agent_updates;
 mod agent_versions;
+mod codex_cli;
 mod desktop_apps;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
@@ -110,6 +111,8 @@ pub struct ToolVersion {
     /// 已定位到可执行文件、但 `--version` 报错退出（装了却跑不起来，如 Node 版本不达标）。
     /// 供前端区分"未安装"与"已安装·无法运行"，无需匹配 error 文案反推语义。
     installed_but_broken: bool,
+    codex_missing_platform_package: bool,
+    codex_cli_not_found: bool,
     /// 工具运行环境: "windows", "wsl", "macos", "linux", "unknown"
     env_type: String,
     /// 当 env_type 为 "wsl" 时，返回该工具绑定的 WSL distro（用于按 distro 探测 shells）
@@ -197,9 +200,39 @@ pub async fn run_tool_lifecycle_action(
         return Err("No supported tools selected".to_string());
     }
 
+    #[cfg(target_os = "windows")]
+    let codex_wsl_update = matches!(action, ToolLifecycleAction::Update)
+        && requested.contains(&"codex")
+        && wsl_distro_for_tool("codex").is_some();
+    #[cfg(not(target_os = "windows"))]
+    let codex_wsl_update = false;
+    if matches!(action, ToolLifecycleAction::Repair)
+        || (matches!(action, ToolLifecycleAction::Install) && requested.contains(&"codex"))
+        || codex_wsl_update
+    {
+        if requested != ["codex"] {
+            return Err("This Codex CLI operation requires a single Codex target.".into());
+        }
+        let reservation = TOOL_LIFECYCLE.reserve(&requested)?;
+        let package_permit = TOOL_LIFECYCLE
+            .package_permit(!matches!(action, ToolLifecycleAction::Install))
+            .await;
+        return tokio::task::spawn_blocking(move || {
+            let _reservation = reservation;
+            let _package_permit = package_permit;
+            codex_cli::run_action(
+                action,
+                wsl_shell_by_tool.as_ref().and_then(|p| p.get("codex")),
+            )
+        })
+        .await
+        .map_err(|_| "Codex CLI lifecycle task failed.".to_string())?;
+    }
+
     let label = match action {
         ToolLifecycleAction::Install => "tool_install",
         ToolLifecycleAction::Update => "tool_update",
+        ToolLifecycleAction::Repair => return Err("Unsupported tool action target".into()),
     };
 
     let reservation = TOOL_LIFECYCLE.reserve(&requested)?;
@@ -431,6 +464,7 @@ fn normalize_requested_tools(tools: &[String]) -> Vec<&'static str> {
 enum ToolLifecycleAction {
     Install,
     Update,
+    Repair,
 }
 
 impl FromStr for ToolLifecycleAction {
@@ -440,6 +474,7 @@ impl FromStr for ToolLifecycleAction {
         match value {
             "install" => Ok(Self::Install),
             "update" => Ok(Self::Update),
+            "repair" => Ok(Self::Repair),
             _ => Err(format!("Unsupported tool action: {value}")),
         }
     }
@@ -627,6 +662,10 @@ fn tool_action_shell_command_for_shell(
     action: ToolLifecycleAction,
     shell: LifecycleCommandShell,
 ) -> Option<String> {
+    // Codex install and repair require dedicated, verified operations.
+    if tool == "codex" && matches!(action, ToolLifecycleAction::Install) {
+        return None;
+    }
     // Pi's updater preserves managed installations and their bundled Node runtime.
     // A failed self-update must not install a second copy through an unrelated npm.
     if tool == "pi" && matches!(action, ToolLifecycleAction::Update) {
@@ -649,6 +688,7 @@ fn tool_action_shell_command_for_shell(
     if tool == "hermes" {
         return Some(
             match (action, shell) {
+                (ToolLifecycleAction::Repair, _) => return None,
                 (ToolLifecycleAction::Install, LifecycleCommandShell::Posix) => HERMES_INSTALL_UNIX,
                 (ToolLifecycleAction::Update, LifecycleCommandShell::Posix) => HERMES_UPDATE_UNIX,
                 #[cfg(target_os = "windows")]
@@ -669,6 +709,7 @@ fn tool_action_shell_command_for_shell(
     let install = npm_install_command_for(tool)?;
     match action {
         ToolLifecycleAction::Install => Some(install.to_string()),
+        ToolLifecycleAction::Repair => None,
         ToolLifecycleAction::Update => match prefers_official_update(tool, shell)
             .then(|| bare_official_update_command(tool))
             .flatten()
@@ -706,6 +747,7 @@ fn wsl_tool_action_shell_command(tool: &str, action: ToolLifecycleAction) -> Opt
         ToolLifecycleAction::Update => {
             tool_action_shell_command_for_shell(tool, action, LifecycleCommandShell::Posix)
         }
+        ToolLifecycleAction::Repair => None,
     }
 }
 
@@ -748,6 +790,7 @@ fn build_tool_action_line(
                 installs_anchored_command(tool, &installs)
                     .unwrap_or_else(|| static_fallback_command(tool))
             }
+            ToolLifecycleAction::Repair => return Err("Unsupported tool action target".into()),
             ToolLifecycleAction::Install => {
                 static_fallback_command_for(tool, ToolLifecycleAction::Install)
             }
@@ -783,6 +826,7 @@ fn build_tool_action_line(
                     .unwrap_or_else(|| static_fallback_command(tool))
             }
             ToolLifecycleAction::Install => install_command_for(tool),
+            ToolLifecycleAction::Repair => return Err("Unsupported tool action target".into()),
         };
         if command.is_empty() {
             return Err(format!("Unsupported tool action target: {tool}"));
@@ -889,7 +933,14 @@ async fn get_single_tool_version_impl(
             }
         }
     };
+    let codex_missing_platform_package = matches!(&probe, ShellProbe::CodexMissingPlatformPackage);
+    let codex_cli_not_found = tool == "codex" && matches!(&probe, ShellProbe::NotFound(_));
     let (local_version, local_error, installed_but_broken) = match probe {
+        ShellProbe::CodexMissingPlatformPackage => (
+            None,
+            Some("Codex CLI platform package is missing".into()),
+            true,
+        ),
         ShellProbe::Found(v) => (Some(v), None, false),
         ShellProbe::FoundButFailed(e) => (None, Some(e), true),
         ShellProbe::NotFound(e) => (None, Some(e), false),
@@ -942,6 +993,8 @@ async fn get_single_tool_version_impl(
         latest_version,
         error: local_error,
         installed_but_broken,
+        codex_missing_platform_package,
+        codex_cli_not_found,
         env_type,
         wsl_distro,
     }
@@ -1216,6 +1269,7 @@ const NOT_INSTALLED: &str = "not installed or not executable";
 /// 后者必须如实上报、不去别处捞旧版掩盖，否则"升级到新版却跑不起来"会被旧版盖住，
 /// 表现为"升级成功但版本号不变"。
 enum ShellProbe {
+    CodexMissingPlatformPackage,
     /// 成功拿到版本号
     Found(String),
     /// 可执行存在、但 `--version` 非零退出（携带诊断信息，如 stderr 末尾若干行）
@@ -1277,6 +1331,9 @@ fn try_get_version_with_shell(tool: &str, shell: &str) -> ShellProbe {
                 // exit 127 = shell 找不到命令（可放心 fallback 到搜索路径）；其它非零码
                 // = 命令存在但 --version 自身报错退出，须如实上报、不 fallback 掩盖。
                 let err = if stderr.is_empty() { stdout } else { stderr };
+                if tool == "codex" && codex_cli::missing_platform_package(&err) {
+                    return ShellProbe::CodexMissingPlatformPackage;
+                }
                 if out.status.code() == Some(127) || err.is_empty() {
                     ShellProbe::NotFound(NOT_INSTALLED.to_string())
                 } else {
@@ -1493,6 +1550,22 @@ fn try_get_version_wsl(
 
     match output {
         Ok(out) => {
+            let out = if tool == "codex" && out.status.code() == Some(127) {
+                Command::new("wsl.exe")
+                    .args([
+                        "-d",
+                        distro,
+                        "--",
+                        "sh",
+                        "-c",
+                        r#"exec "${CODEX_INSTALL_DIR:-$HOME/.local/bin}/codex" --version"#,
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .unwrap_or(out)
+            } else {
+                out
+            };
             let stdout = decode_command_output(&out.stdout).trim().to_string();
             let stderr = decode_command_output(&out.stderr).trim().to_string();
             if out.status.success() {
@@ -1504,6 +1577,9 @@ fn try_get_version_wsl(
                 }
             } else {
                 let err = if stderr.is_empty() { stdout } else { stderr };
+                if tool == "codex" && codex_cli::missing_platform_package(&err) {
+                    return ShellProbe::CodexMissingPlatformPackage;
+                }
                 // wsl.exe 透传的退出码不总可靠，故同时用 exit 127 与 "command not found"
                 // 文本兜底判别"没装"；其余非零退出视作"装了但 --version 报错"。
                 let not_found = err.is_empty()
@@ -2010,6 +2086,9 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
 
     // 常见的安装路径（原生安装优先）
     let mut search_paths: Vec<std::path::PathBuf> = Vec::new();
+    if tool == "codex" {
+        push_env_single_dir(&mut search_paths, std::env::var_os("CODEX_INSTALL_DIR"));
+    }
     if tool == "grok" {
         let extra_paths = grok_extra_search_paths(&home, std::env::var_os("GROK_BIN_DIR"));
         for path in extra_paths {
@@ -2340,6 +2419,9 @@ fn probe_path_default_version(tool: &str) -> ShellProbe {
                 }
             } else {
                 let err = if stderr.is_empty() { stdout } else { stderr };
+                if tool == "codex" && codex_cli::missing_platform_package(&err) {
+                    return ShellProbe::CodexMissingPlatformPackage;
+                }
                 if err.is_empty() {
                     ShellProbe::NotFound(NOT_INSTALLED.to_string())
                 } else {
@@ -2399,6 +2481,9 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
                 } else if exec_diagnostic.is_none() {
                     let detail = if stderr.is_empty() { stdout } else { stderr };
                     let detail = detail.trim();
+                    if tool == "codex" && codex_cli::missing_platform_package(detail) {
+                        return ShellProbe::CodexMissingPlatformPackage;
+                    }
                     if !detail.is_empty() {
                         exec_diagnostic = Some(last_lines(detail, 4));
                     }
@@ -3173,9 +3258,8 @@ fn codex_repair_command(bin_path: &str, real: &str) -> Option<String> {
     Some(format!("{uninstall} || true; {install}"))
 }
 
-/// Windows 暂不做平台分发自愈：Windows 上 codex 的破坏模式不同（EPERM 文件锁 / 版本 bump
-/// 残留，见 openai/codex#21872、#19824），且 `.bat` 链的错误处理与 POSIX `set -e` 语义不同，
-/// 需要单独设计；先在本问题实际发生的 POSIX 平台落地。返回 None → 上游走正常锚定命令。
+/// Windows does not uninstall on update. The confirmed repair action handles
+/// verified npm platform-package failures separately, in `codex_cli`.
 #[cfg(target_os = "windows")]
 fn codex_repair_command(_bin_path: &str, _real: &str) -> Option<String> {
     None
@@ -3257,6 +3341,9 @@ fn package_manager_anchored_command_from_paths(
 ///    "那处 bin 目录的 npm"。
 #[cfg(not(target_os = "windows"))]
 fn anchored_command_from_paths(tool: &str, bin_path: &str, real_target: &str) -> Option<String> {
+    if tool == "codex" && codex_cli::standalone(real_target) {
+        return anchored_official_update_command(tool, bin_path);
+    }
     let real_lower = real_target.to_ascii_lowercase();
 
     if tool == "hermes" {
@@ -3349,6 +3436,9 @@ fn package_manager_anchored_command_from_paths(tool: &str, bin_path: &str) -> Op
 /// 才返 None 让上游兜回静态命令、`anchored=false`。
 #[cfg(target_os = "windows")]
 fn anchored_command_from_paths(tool: &str, bin_path: &str, real_target: &str) -> Option<String> {
+    if tool == "codex" && codex_cli::standalone(real_target) {
+        return anchored_official_update_command(tool, bin_path);
+    }
     if tool == "hermes" {
         return anchored_official_update_command(tool, bin_path);
     }
@@ -3965,8 +4055,11 @@ fn plan_command_for(tool: &str, installs: &[ToolInstallation]) -> (String, bool,
     #[cfg(target_os = "windows")]
     {
         if wsl_distro_for_tool(tool).is_some() {
-            let cmd = wsl_tool_action_shell_command(tool, ToolLifecycleAction::Update)
-                .unwrap_or_default();
+            let cmd = if tool == "codex" {
+                "Use the existing Codex CLI installation in WSL".to_string()
+            } else {
+                wsl_tool_action_shell_command(tool, ToolLifecycleAction::Update).unwrap_or_default()
+            };
             return (cmd, false, false);
         }
     }
@@ -6600,9 +6693,7 @@ mod tests {
             );
             assert!(!opencode.contains("| bash"));
 
-            let codex =
-                wsl_tool_action_shell_command("codex", ToolLifecycleAction::Install).unwrap();
-            assert_eq!(codex, "npm i -g @openai/codex@latest");
+            assert!(wsl_tool_action_shell_command("codex", ToolLifecycleAction::Install).is_none());
 
             let grok = wsl_tool_action_shell_command("grok", ToolLifecycleAction::Install).unwrap();
             assert!(
@@ -7409,11 +7500,8 @@ mod tests {
         }
 
         #[test]
-        fn codex_install_keeps_static_npm() {
-            // OpenAI 暂无独立 native installer,保持原裸 npm,不引入兜底链(无东西可兜底)。
-            let cmd = install_command_for("codex");
-            assert_eq!(cmd, "npm i -g @openai/codex@latest");
-            assert!(!cmd.contains("||"));
+        fn codex_install_has_no_generic_npm_fallback() {
+            assert!(install_command_for("codex").is_empty());
         }
 
         #[test]
@@ -8203,9 +8291,7 @@ mod tests {
 
         #[test]
         fn windows_install_commands_cover_every_npm_backed_cli() {
-            for tool in [
-                "claude", "codex", "gemini", "opencode", "openclaw", "pi", "qwen",
-            ] {
+            for tool in ["claude", "gemini", "opencode", "openclaw", "pi", "qwen"] {
                 let command = static_fallback_command_for(tool, ToolLifecycleAction::Install);
                 assert!(
                     command.contains("npm i -g"),

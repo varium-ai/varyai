@@ -231,3 +231,153 @@ fn squirrel_claude_is_found_without_its_launcher_and_never_confused_with_cli() {
         assert!(detect(app, &snapshot).is_none());
     }
 }
+
+#[test]
+fn workbuddy_ai_uses_its_own_executable_at_registered_custom_locations() {
+    let root = tempfile::tempdir().unwrap();
+    let install_dir = root.path().join("Custom Install/wb/WorkBuddyAI");
+    let executable = install_dir.join("WorkBuddyAI.exe");
+    for (location, icon, uninstall) in [
+        (
+            install_dir.to_string_lossy().into_owned(),
+            String::new(),
+            String::new(),
+        ),
+        (
+            String::new(),
+            format!("\"{}\",0", executable.display()),
+            String::new(),
+        ),
+        (
+            String::new(),
+            String::new(),
+            format!(
+                "\"{}\" /S",
+                install_dir.join("Uninstall WorkBuddyAI.exe").display()
+            ),
+        ),
+    ] {
+        let snapshot = Snapshot {
+            registrations: vec![Registration {
+                name: "WorkBuddy AI 5.11.7".into(),
+                location,
+                icon,
+                uninstall,
+                version: "5.11.7".into(),
+            }],
+            ..Snapshot::default()
+        };
+        assert!(detect("workbuddy-ai", &snapshot).is_none());
+        file(&executable);
+        assert_eq!(
+            detect("workbuddy-ai", &snapshot)
+                .and_then(|install| install.version)
+                .as_deref(),
+            Some("5.11.7")
+        );
+        assert!(detect("workbuddy", &snapshot).is_none());
+        std::fs::remove_file(&executable).unwrap();
+    }
+}
+
+#[test]
+fn workbuddy_ai_standard_location_does_not_need_an_uninstall_registration() {
+    let root = tempfile::tempdir().unwrap();
+    file(&root.path().join("WorkBuddyAI/WorkBuddyAI.exe"));
+    for snapshot in [
+        Snapshot {
+            roots: vec![root.path().into()],
+            ..Snapshot::default()
+        },
+        Snapshot {
+            local: Some(root.path().into()),
+            ..Snapshot::default()
+        },
+    ] {
+        let installation = detect("workbuddy-ai", &snapshot).unwrap();
+        assert!(installation.version.is_none());
+        assert!(detect("workbuddy", &snapshot).is_none());
+    }
+}
+
+#[test]
+fn workbuddy_ai_installer_key_is_an_edition_specific_presence_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let install_dir = root.path().join("Custom Install/wb/WorkBuddyAI");
+    let executable = install_dir.join("WorkBuddyAI.exe");
+    let mut snapshot = Snapshot::default();
+    for value in [
+        None,
+        Some(String::new()),
+        Some("relative/path".into()),
+        Some(root.path().join("stale").to_string_lossy().into_owned()),
+        Some(format!("  \"{}\"  ", install_dir.display())),
+    ] {
+        snapshot.collect_workbuddy_ai_location(|key, name| {
+            assert_eq!(key, r"Software\C02C88CB-5DAE-4330-AEC1-572CFD048A59");
+            assert_eq!(name, "InstallLocation");
+            value
+        });
+    }
+
+    assert!(detect("workbuddy-ai", &snapshot).is_none());
+    file(&install_dir.join("WorkBuddy.exe"));
+    file(&install_dir.join("models.json"));
+    std::fs::create_dir(&executable).unwrap();
+    assert!(detect("workbuddy-ai", &snapshot).is_none());
+    std::fs::remove_dir(&executable).unwrap();
+    file(&executable);
+    assert!(detect("workbuddy-ai", &snapshot).unwrap().version.is_none());
+    for app in [
+        "claude",
+        "claude-desktop",
+        "codex",
+        "gemini",
+        "grokbuild",
+        "opencode",
+        "openclaw",
+        "hermes",
+        "pi",
+        "workbuddy",
+        "qoder",
+        "doubaowork",
+        "trae",
+        "trae-intl",
+        "kimi",
+        "qwen",
+        "zcode",
+        "deepseek-harness",
+        "glm",
+        "t3code",
+    ] {
+        assert!(detect(app, &snapshot).is_none(), "{app}");
+    }
+    std::fs::remove_file(&executable).unwrap();
+    assert!(detect("workbuddy-ai", &snapshot).is_none());
+}
+
+#[test]
+fn workbuddy_ai_installer_key_does_not_override_normal_version_reporting() {
+    let root = tempfile::tempdir().unwrap();
+    let install_dir = root.path().join("WorkBuddyAI");
+    file(&install_dir.join("WorkBuddyAI.exe"));
+    let mut snapshot = Snapshot {
+        registrations: vec![Registration {
+            name: "WorkBuddy AI".into(),
+            location: install_dir.to_string_lossy().into_owned(),
+            version: "1.2.3".into(),
+            ..Registration::default()
+        }],
+        ..Snapshot::default()
+    };
+    snapshot.collect_workbuddy_ai_location(|_, _| Some(install_dir.to_string_lossy().into_owned()));
+    assert_eq!(
+        detect("workbuddy-ai", &snapshot)
+            .unwrap()
+            .version
+            .as_deref(),
+        Some("1.2.3")
+    );
+    snapshot.registrations[0].name.clear();
+    assert!(detect("workbuddy-ai", &snapshot).unwrap().version.is_none());
+}

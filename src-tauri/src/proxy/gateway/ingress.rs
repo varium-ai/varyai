@@ -11,7 +11,7 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn gateway_error_code(err: &GatewayError) -> &'static str {
+pub(crate) fn error_code(err: &GatewayError) -> &'static str {
     match err {
         GatewayError::Unauthorized => "invalid_gateway_key",
         GatewayError::Forbidden => "model_not_allowed",
@@ -34,7 +34,7 @@ pub(crate) fn log_rejection(agent: &str, model: &str, err: &GatewayError) {
     log::warn!(
         "[Gateway] Request rejected: agent={} code={} selection={}",
         agent,
-        gateway_error_code(err),
+        error_code(err),
         selection
     );
 }
@@ -45,7 +45,7 @@ pub(crate) fn policy_error_for(agent: &str, model: &str, err: GatewayError) -> R
 }
 
 pub(crate) fn error(err: GatewayError) -> Response {
-    let code = gateway_error_code(&err);
+    let code = error_code(&err);
     let (status, reset) = match err {
         GatewayError::Unauthorized => (StatusCode::UNAUTHORIZED, None),
         GatewayError::Forbidden => (StatusCode::FORBIDDEN, None),
@@ -69,6 +69,11 @@ pub(crate) fn error(err: GatewayError) -> Response {
 }
 
 pub async fn handle(State(state): State<ProxyState>, request: Request) -> Response {
+    let diag = crate::proxy::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("gateway");
+        diag.set_stage("route_parse");
+    }
     let path = request
         .uri()
         .path()
@@ -86,10 +91,25 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
             "/v1/messages" | "/v1/responses" | "/v1/responses/compact" | "/v1/chat/completions"
         )
     {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "route_parse",
+                "gateway_endpoint_not_found",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return StatusCode::NOT_FOUND.into_response();
     }
     if !listing && request.method() != http::Method::POST {
+        if let Some(diag) = &diag {
+            diag.record_error("route_parse", "method_not_allowed", None, None, Vec::new());
+        }
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("gateway_auth");
     }
     let (mut parts, body) = request.into_parts();
     let secret = parts
@@ -111,15 +131,51 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
         let policy =
             match tokio::task::spawn_blocking(move || db.gateway_catalog_policy(&secret)).await {
                 Ok(Ok(policy)) => policy,
-                Ok(Err(err)) => return policy_error_for("external", "<models>", err),
-                Err(_) => return policy_error_for("external", "<models>", GatewayError::Storage),
+                Ok(Err(err)) => {
+                    if let Some(diag) = &diag {
+                        diag.record_error("gateway_auth", error_code(&err), None, None, Vec::new());
+                    }
+                    return policy_error_for("external", "<models>", err);
+                }
+                Err(_) => {
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "gateway_auth",
+                            error_code(&GatewayError::Storage),
+                            None,
+                            None,
+                            Vec::new(),
+                        );
+                    }
+                    return policy_error_for("external", "<models>", GatewayError::Storage);
+                }
             };
         if !state.intent_runtime.ensure_global_current(&state.db).await {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "catalog_check",
+                    "routing_catalog_stale",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
             return crate::proxy::intent::catalog_stale();
         }
         let menu = match state.intent_runtime.global_snapshot() {
             Ok(menu) => menu,
-            Err(_) => return policy_error_for("external", "<models>", GatewayError::Storage),
+            Err(_) => {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "catalog_check",
+                        error_code(&GatewayError::Storage),
+                        None,
+                        None,
+                        Vec::new(),
+                    );
+                }
+                return policy_error_for("external", "<models>", GatewayError::Storage);
+            }
         };
         let data = menu
             .as_ref()
@@ -143,9 +199,17 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
         }
         return Json(json!({"object":"list","data":data})).into_response();
     }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
+    }
     let bytes = match to_bytes(body, 200 * 1024 * 1024).await {
         Ok(b) => b,
-        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error("body_read", "payload_too_large", None, None, Vec::new());
+            }
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
     };
     let model = super::bindings::path_model(&path).or_else(|| {
         crate::proxy::pi::json::parse(&bytes)
@@ -153,9 +217,18 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
             .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_owned))
     });
     let requested_model = model.clone().unwrap_or_default();
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, Some(&requested_model), None);
+        diag.set_stage("gateway_auth");
+    }
     let catalog = match super::bindings::agent_policy_catalog(&state).await {
         Ok(catalog) => catalog,
-        Err(err) => return policy_error_for("external", &requested_model, err),
+        Err(err) => {
+            if let Some(diag) = &diag {
+                diag.record_error("gateway_auth", error_code(&err), None, None, Vec::new());
+            }
+            return policy_error_for("external", &requested_model, err);
+        }
     };
     let db = state.db.clone();
     let policy_model = requested_model.clone();
@@ -177,8 +250,24 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
     .await
     {
         Ok(Ok(grant)) => grant,
-        Ok(Err(err)) => return policy_error_for("external", &requested_model, err),
-        Err(_) => return policy_error_for("external", &requested_model, GatewayError::Storage),
+        Ok(Err(err)) => {
+            if let Some(diag) = &diag {
+                diag.record_error("gateway_auth", error_code(&err), None, None, Vec::new());
+            }
+            return policy_error_for("external", &requested_model, err);
+        }
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "gateway_auth",
+                    error_code(&GatewayError::Storage),
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            return policy_error_for("external", &requested_model, GatewayError::Storage);
+        }
     };
     for name in [
         "authorization",
@@ -203,17 +292,47 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
         .unwrap_or(&path);
     parts.uri = match endpoint.parse::<Uri>() {
         Ok(uri) => uri,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error("route_parse", "gateway_invalid_uri", None, None, Vec::new());
+            }
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
     let request = Request::from_parts(parts, Body::from(bytes));
     let global = match state.intent_runtime.global_snapshot() {
         Ok(menu) => menu.is_some_and(|menu| menu.groups.contains_key(&requested_model)),
-        Err(_) => return error(GatewayError::Storage),
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "catalog_check",
+                    error_code(&GatewayError::Storage),
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            return error(GatewayError::Storage);
+        }
     };
     let reserved = match state.intent_runtime.global_alias_reserved(&requested_model) {
         Ok(reserved) => reserved,
-        Err(_) => return error(GatewayError::Storage),
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "catalog_check",
+                    error_code(&GatewayError::Storage),
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            return error(GatewayError::Storage);
+        }
     };
+    if let Some(diag) = &diag {
+        diag.set_stage("gateway_forward");
+    }
     if global || reserved {
         let response = crate::proxy::intent::handle_global(
             state.clone(),

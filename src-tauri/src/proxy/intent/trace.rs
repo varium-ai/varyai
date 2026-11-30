@@ -853,6 +853,7 @@ pub(crate) fn is_side_request(headers: &http::HeaderMap) -> bool {
                 | "title_generation"
                 | "title"
                 | "thread_description"
+                | "thread_summary"
                 | "composer_predictions"
         )
     )
@@ -873,6 +874,7 @@ fn known_kind(marker: &str) -> Option<&'static str> {
         "title_generation" => Some("title_generation"),
         "title" => Some("title"),
         "thread_description" => Some("thread_description"),
+        "thread_summary" => Some("thread_summary"),
         "composer_predictions" => Some("composer_predictions"),
         "collab_spawn" => Some("collab_spawn"),
         "thread_spawn" => Some("thread_spawn"),

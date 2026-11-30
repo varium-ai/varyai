@@ -124,6 +124,7 @@ export function ProviderQuotaCard({
               const used = Math.max(0, Math.min(100, tier.utilization));
               const percent =
                 Math.round((card.remaining ? 100 - used : used) * 10) / 10;
+              const percentText = `${percent}%`;
               const family = tier.name.includes(" · ")
                 ? /^(.*) (\d+(?:mo|m|h|d|w))$/.exec(label)
                 : null;
@@ -147,29 +148,30 @@ export function ProviderQuotaCard({
                 >
                   <span
                     className="tray-quota-dial"
+                    data-compact={percentText.length >= 5 || undefined}
                     role="meter"
                     aria-label={label}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={percent}
                   >
-                    <svg viewBox="0 0 34 34" aria-hidden="true">
+                    <svg viewBox="0 0 44 44" aria-hidden="true">
                       <circle
                         className="tray-quota-track"
-                        cx="17"
-                        cy="17"
-                        r="15.5"
+                        cx="22"
+                        cy="22"
+                        r="20"
                       />
                       <circle
                         className="tray-quota-fill"
-                        cx="17"
-                        cy="17"
-                        r="15.5"
+                        cx="22"
+                        cy="22"
+                        r="20"
                         pathLength="100"
                         strokeDasharray={`${percent} 100`}
                       />
                     </svg>
-                    <b>{percent}%</b>
+                    <b>{percentText}</b>
                   </span>
                   <span className="tray-quota-window" title={label}>
                     {family ? (

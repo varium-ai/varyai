@@ -35,11 +35,15 @@ fn get_app_config_dir() -> PathBuf {
 }
 
 /// 获取崩溃日志文件路径
-fn get_crash_log_path() -> PathBuf {
+pub(crate) fn get_crash_log_path() -> PathBuf {
     get_app_config_dir().join("crash.log")
 }
 
-fn rotated_crash_log_path(path: &Path, index: usize) -> PathBuf {
+pub(crate) fn get_crash_log_dir() -> PathBuf {
+    get_app_config_dir()
+}
+
+pub(crate) fn rotated_crash_log_path(path: &Path, index: usize) -> PathBuf {
     let mut rotated = path.as_os_str().to_os_string();
     rotated.push(format!(".{index}"));
     PathBuf::from(rotated)

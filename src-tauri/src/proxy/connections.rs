@@ -8,10 +8,7 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, RwLock},
-};
+use std::{collections::BTreeMap, sync::RwLock};
 
 #[cfg(test)]
 mod admission_tests;
@@ -194,9 +191,26 @@ pub(super) fn local_client(request: &Request) -> bool {
     }
 }
 pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) -> Response {
+    let diag = super::request_diagnostics::from_request(&request);
+    let fail_diag = |stage: &'static str, status: StatusCode, code: &'static str| {
+        if let Some(diag) = &diag {
+            diag.record_error(stage, code, None, None, Vec::new());
+        }
+        error(status, code)
+    };
+    if let Some(diag) = &diag {
+        diag.set_stage("local_client_check");
+    }
     if !local_client(&request) {
         log::debug!("[AgentIngress] rejected {}", ingress_diagnostic(&request));
-        return error(StatusCode::FORBIDDEN, "routing_local_clients_only");
+        return fail_diag(
+            "local_client_check",
+            StatusCode::FORBIDDEN,
+            "routing_local_clients_only",
+        );
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("route_parse");
     }
     let Some((app, endpoint)) = request
         .uri()
@@ -204,6 +218,15 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         .strip_prefix("/connections/")
         .and_then(|path| path.split_once('/'))
     else {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "route_parse",
+                "routing_endpoint_unsupported",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return StatusCode::NOT_FOUND.into_response();
     };
     let Some(app) = crate::services::agent_connections::APPS
@@ -212,8 +235,21 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         .chain(["trae", "trae-intl"])
         .find(|id| *id == app && *id != "codex")
     else {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "route_parse",
+                "routing_endpoint_unsupported",
+                Some("unsupported_agent"),
+                None,
+                Vec::new(),
+            );
+        }
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Some(diag) = &diag {
+        diag.set_agent(app);
+        diag.set_stage("connection_auth");
+    }
     let supplied = request
         .headers()
         .get("authorization")
@@ -233,6 +269,15 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         })
         .unwrap_or("");
     let Some(connection) = state.intent_runtime.connections.get(app, supplied) else {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "connection_auth",
+                "agent_connection_unavailable",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": {
@@ -258,22 +303,42 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         && request.method() == http::Method::GET
         && endpoint == "/v1/models"
         && query == Some("limit=1000");
+    if let Some(diag) = &diag {
+        diag.set_stage("query_validate");
+    }
     if !claude_discovery && !super::protocol_bridge::supported_query(&endpoint, query) {
-        return error(StatusCode::BAD_REQUEST, "routing_query_unsupported");
+        return fail_diag(
+            "query_validate",
+            StatusCode::BAD_REQUEST,
+            "routing_query_unsupported",
+        );
     }
     if request.method() == http::Method::GET
         && matches!(endpoint.as_str(), "/v1/models" | "/v1beta/models")
     {
+        if let Some(diag) = &diag {
+            diag.set_stage("catalog_check");
+        }
         if !state
             .intent_runtime
             .global_current(state.db.routing_generation())
         {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "catalog_check",
+                    "routing_catalog_stale",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
             return intent::catalog_stale();
         }
         let menu = match state.intent_runtime.global_snapshot() {
             Ok(Some(menu)) => menu,
             _ => {
-                return error(
+                return fail_diag(
+                    "catalog_check",
                     StatusCode::SERVICE_UNAVAILABLE,
                     "routing_catalog_unavailable",
                 )
@@ -344,20 +409,54 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
                     | "/v1/responses/compact"
             ))
     {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "route_parse",
+                "routing_endpoint_unsupported",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
     let bytes = match to_bytes(body, 8 * 1024 * 1024).await {
         Ok(bytes) => bytes,
-        Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "routing_body_limit"),
+        Err(_) => {
+            return fail_diag(
+                "body_read",
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "routing_body_limit",
+            )
+        }
     };
+    if let Some(diag) = &diag {
+        diag.set_stage("json_parse");
+    }
     let mut body: Value = match super::pi::json::parse(&bytes) {
         Ok(body) if body.is_object() => body,
-        _ => return error(StatusCode::BAD_REQUEST, "routing_invalid_json"),
+        _ => {
+            return fail_diag(
+                "json_parse",
+                StatusCode::BAD_REQUEST,
+                "routing_invalid_json",
+            )
+        }
     };
+    if let Some(diag) = &diag {
+        diag.set_stage("model_resolve");
+    }
     let decoded = if let Some((wire, _)) = gemini.filter(|_| app == "gemini") {
         let Ok(decoded) = percent_encoding::percent_decode_str(wire).decode_utf8() else {
-            return error(StatusCode::BAD_REQUEST, "routing_model_invalid");
+            return fail_diag(
+                "model_resolve",
+                StatusCode::BAD_REQUEST,
+                "routing_model_invalid",
+            );
         };
         Some(decoded)
     } else {
@@ -368,7 +467,11 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         .or_else(|| gemini.map(|(model, _)| model))
         .or_else(|| body["model"].as_str())
     else {
-        return error(StatusCode::BAD_REQUEST, "routing_model_required");
+        return fail_diag(
+            "model_resolve",
+            StatusCode::BAD_REQUEST,
+            "routing_model_required",
+        );
     };
     let mut alias = connection
         .model_map
@@ -388,6 +491,15 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
             .intent_runtime
             .global_current(state.db.routing_generation())
         {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "catalog_check",
+                    "routing_catalog_stale",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
             return intent::catalog_stale();
         }
         if let Ok(Some(menu)) = state.intent_runtime.global_snapshot() {
@@ -421,11 +533,23 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
             purpose = decision.purpose;
         }
     }
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, Some(&alias), None);
+    }
     if gemini.is_some_and(|(_, op)| op == "countTokens") {
         if !state
             .intent_runtime
             .global_current(state.db.routing_generation())
         {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "catalog_check",
+                    "routing_catalog_stale",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
             return intent::catalog_stale();
         }
         if !state
@@ -435,7 +559,11 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
             .flatten()
             .is_some_and(|menu| menu.groups.contains_key(&alias))
         {
-            return error(StatusCode::NOT_FOUND, "routing_model_unavailable");
+            return fail_diag(
+                "model_resolve",
+                StatusCode::NOT_FOUND,
+                "routing_model_unavailable",
+            );
         }
     }
     let rewritten = gemini.is_none() && alias != model;
@@ -445,35 +573,55 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
     let normalized_trae = matches!(app, "trae" | "trae-intl")
         && matches!(endpoint.as_str(), "/v1/responses" | "/v1/responses/compact")
         && super::native_protocol::normalize_trae_responses(&mut body);
+    if let Some(diag) = &diag {
+        diag.set_stage("policy_auth");
+    }
     let db = state.db.clone();
     let mut policy_model = alias.clone();
     let catalog = match super::gateway::agent_policy_catalog(&state).await {
         Ok(catalog) => catalog,
-        Err(error) => return super::gateway::policy_error_for(app, &policy_model, error),
-    };
-    if intent::is_side_request(&parts.headers) {
-        if let Some(side_alias) = state.intent_runtime.side_session_alias(
-            &format!("agent:{app}"),
-            intent::named_conversation(&parts.headers),
-        ) {
-            if catalog
-                .as_ref()
-                .is_some_and(|menu| menu.groups.contains_key(&side_alias))
-            {
-                policy_model = side_alias;
+        Err(error) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "policy_auth",
+                    super::gateway::error_code(&error),
+                    None,
+                    None,
+                    Vec::new(),
+                );
             }
+            return super::gateway::policy_error_for(app, &policy_model, error);
         }
+    };
+    let redirected = if intent::is_side_request(&parts.headers) {
+        state
+            .intent_runtime
+            .side_session_alias(
+                &format!("agent:{app}"),
+                intent::named_conversation(&parts.headers),
+            )
+            .and_then(|side_alias| {
+                catalog
+                    .as_ref()
+                    .and_then(|menu| menu.resolve_group_entry(&side_alias))
+                    .map(|(canonical, _)| canonical)
+            })
+    } else {
+        None
+    };
+    if let Some(side_alias) = redirected {
+        policy_model = side_alias;
     }
     let logged_model = policy_model.clone();
     let grant = match tokio::task::spawn_blocking(move || {
         let route = catalog
             .as_ref()
-            .and_then(|menu| menu.groups.get(&policy_model));
+            .and_then(|menu| menu.resolve_group(&policy_model));
         db.authorize_gateway_agent_model(
             app,
             &policy_model,
             None,
-            route.map(Arc::as_ref),
+            route.as_deref(),
             catalog.as_ref(),
             false,
             chrono::Utc::now().timestamp(),
@@ -482,13 +630,60 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
     .await
     {
         Ok(Ok(grant)) => grant,
-        Ok(Err(error)) => return super::gateway::policy_error_for(app, &logged_model, error),
+        Ok(Err(error)) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "policy_auth",
+                    super::gateway::error_code(&error),
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            let code = super::gateway::error_code(&error).to_string();
+            let response = super::gateway::policy_error_for(app, &logged_model, error);
+            intent::emit_failed_usage_log(
+                state.db.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                app,
+                "_routing".to_string(),
+                logged_model.clone(),
+                logged_model,
+                response.status().as_u16(),
+                code,
+                0,
+                body["stream"] == true,
+            );
+            return response;
+        }
         Err(_) => {
-            return super::gateway::policy_error_for(
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "policy_auth",
+                    "gateway_policy_unavailable",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            let response = super::gateway::policy_error_for(
                 app,
                 &logged_model,
                 super::gateway::GatewayError::Storage,
             );
+            intent::emit_failed_usage_log(
+                state.db.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                app,
+                "_routing".to_string(),
+                logged_model.clone(),
+                logged_model,
+                response.status().as_u16(),
+                "gateway_policy_unavailable".to_string(),
+                0,
+                body["stream"] == true,
+            );
+            return response;
         }
     };
     if remember {
@@ -509,10 +704,17 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
             &endpoint,
         ) {
             Ok(value) => value,
-            Err(_) => return error(StatusCode::BAD_REQUEST, "routing_invalid_json"),
+            Err(_) => {
+                return fail_diag(
+                    "json_parse",
+                    StatusCode::BAD_REQUEST,
+                    "routing_invalid_json",
+                )
+            }
         };
         let Some(tokens) = intent::length::estimate(&projection, payload) else {
-            return error(
+            return fail_diag(
+                "model_resolve",
                 StatusCode::BAD_REQUEST,
                 "routing_token_estimate_unavailable",
             );
@@ -544,25 +746,51 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         .map_or_else(|| endpoint.clone(), |query| format!("{endpoint}?{query}"));
     parts.uri = match target_endpoint.parse::<Uri>() {
         Ok(uri) => uri,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "route_parse",
+                    "routing_invalid_endpoint",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            return StatusCode::BAD_REQUEST.into_response();
+        }
     };
     let bytes = if normalized_trae {
+        if let Some(diag) = &diag {
+            diag.set_stage("trae_normalize");
+        }
         match super::native_protocol::normalize_trae_responses_raw(&bytes) {
             Ok(Some(normalized)) => normalized.into(),
             Ok(None) => bytes,
-            Err(code) => return error(StatusCode::BAD_REQUEST, code),
+            Err(code) => return fail_diag("trae_normalize", StatusCode::BAD_REQUEST, code),
         }
     } else {
         bytes
     };
     let bytes = if rewritten || purpose == Some(desktop::Purpose::Probe) {
+        if let Some(diag) = &diag {
+            diag.set_stage("desktop_patch");
+        }
         match desktop::patch(&bytes, &alias, purpose == Some(desktop::Purpose::Probe)) {
             Ok(bytes) => bytes.into(),
-            Err(_) => return error(StatusCode::BAD_REQUEST, "routing_invalid_json"),
+            Err(_) => {
+                return fail_diag(
+                    "desktop_patch",
+                    StatusCode::BAD_REQUEST,
+                    "routing_invalid_json",
+                )
+            }
         }
     } else {
         bytes
     };
+    if let Some(diag) = &diag {
+        diag.set_stage("intent_forward");
+    }
     let response = intent::handle_global(
         state.clone(),
         Request::from_parts(parts, Body::from(bytes)),
