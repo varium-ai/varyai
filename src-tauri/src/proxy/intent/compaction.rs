@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SUMMARY_BYTES: usize = 128 * 1024;
+const COMPACT_LEAD: usize = 2048;
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(60);
 const INVALID_REQUEST: &str = "Invalid compaction request";
 const INVALID_SUMMARY: &str = "Invalid compaction summary response";
@@ -21,29 +22,64 @@ pub(super) enum Operation {
     Trigger,
 }
 
+fn leads(text: &str, needle: &str) -> bool {
+    text.find(needle).is_some_and(|idx| idx <= COMPACT_LEAD)
+}
+
 fn is_compaction_system_prompt(text: &str) -> bool {
-    let trimmed = text.trim_start();
-    trimmed.starts_with("You are a helpful AI assistant tasked with summarizing conversations")
-        || trimmed.starts_with("You are performing a CONTEXT CHECKPOINT COMPACTION.")
-        || trimmed.starts_with(
-            "You are the component that summarizes internal chat history into a given structure.",
-        )
-        || trimmed.starts_with("You are a context summarization assistant.")
-        || trimmed.starts_with("You are a context compression assistant")
+    [
+        "You are a helpful AI assistant tasked with summarizing conversations",
+        "You are performing a CONTEXT CHECKPOINT COMPACTION.",
+        "You are a context summarization agent.",
+        "You are a context summarization assistant.",
+        "You are a context compression assistant",
+        "You are the component that summarizes internal chat history into a given structure.",
+        "You are a specialized system component responsible for distilling chat history into a structured XML <state_snapshot>",
+        "You are the component that summarizes a conversation when its context window is about to overflow.",
+        "You are a helpful assistant that compacts conversation context.",
+        "You are a context compaction engine. Your summary will REPLACE the original messages in the conversation context window.",
+        "You are compacting a long conversation so it can continue WITHOUT losing context.",
+        "You are UPDATING an existing conversation summary with new activity so the conversation can continue WITHOUT losing context.",
+    ]
+    .iter()
+    .any(|prefix| leads(text, prefix))
 }
 
 fn is_compaction_user_prompt(text: &str) -> bool {
-    let trimmed = text.trim_start();
-    (text.contains("CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.")
-        && (text.contains("summary of the conversation") || text.contains("<summary>")))
-        || (text.contains("Your task is to create a detailed summary of the conversation so far")
-            && text.contains("Pending Tasks:")
-            && text.contains("Current Work:"))
-        || trimmed.starts_with("Provide a detailed prompt for continuing our conversation above")
+    leads(text, "You are performing a CONTEXT CHECKPOINT COMPACTION.")
+        || leads(
+            text,
+            "Your task is to create a detailed summary of the conversation so far",
+        )
+        || (leads(
+            text,
+            "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.",
+        ) && (text.contains("summary of the conversation") || text.contains("<summary>")))
+        || leads(
+            text,
+            "Provide a detailed prompt for continuing our conversation above",
+        )
         || text.contains("First, reason in your scratchpad. Then, generate the <state_snapshot>.")
         || text.contains(
             "The messages above are a conversation to summarize. Create a structured context checkpoint summary",
         )
+        || leads(
+            text,
+            "You are now given a task to compact this conversation context",
+        )
+        || leads(
+            text,
+            "You are now acting as a compaction engine for this AI coding assistant.",
+        )
+        || leads(
+            text,
+            "Merge the previous summary with the new conversation.",
+        )
+        || leads(text, "Here is the full conversation to compact.")
+        || (text
+            .trim_start()
+            .starts_with("Compact this conversation into a context summary:")
+            && text.contains("END OF CONVERSATION TO COMPACT."))
 }
 
 fn item_text(content: &Value) -> String {
@@ -65,21 +101,48 @@ fn item_text(content: &Value) -> String {
     joined
 }
 
+fn content_matches(content: &Value, matcher: fn(&str) -> bool) -> bool {
+    if let Some(text) = content.as_str() {
+        return matcher(text);
+    }
+    let Some(parts) = content.as_array() else {
+        return false;
+    };
+    parts.iter().any(|part| {
+        part.get("text")
+            .and_then(Value::as_str)
+            .is_some_and(matcher)
+    }) || matcher(&item_text(content))
+}
+
+fn last_user_item(items: &[Value]) -> Option<&Value> {
+    for item in items.iter().rev() {
+        if matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("function_call_output" | "custom_tool_call_output")
+        ) && !super::codex_replay::is_page_context(item)
+        {
+            return None;
+        }
+        if item.get("role").and_then(Value::as_str) == Some("user") {
+            return Some(item);
+        }
+    }
+    None
+}
+
 /// Detect Anthropic-formatted compaction requests so Desktop admission never treats them as title probes.
 pub(crate) fn is_anthropic_compaction(body: &Value) -> bool {
     let system_matches = body
         .get("system")
-        .map(item_text)
-        .is_some_and(|text| is_compaction_system_prompt(&text));
+        .is_some_and(|system| content_matches(system, is_compaction_system_prompt));
     if system_matches {
         return true;
     }
     body.get("messages")
         .and_then(Value::as_array)
-        .and_then(|messages| messages.last())
-        .filter(|last| last.get("role").and_then(Value::as_str) == Some("user"))
-        .map(|last| item_text(&last["content"]))
-        .is_some_and(|text| is_compaction_user_prompt(&text))
+        .and_then(|messages| last_user_item(messages))
+        .is_some_and(|last| content_matches(&last["content"], is_compaction_user_prompt))
 }
 
 /// Detect Agent-initiated context compaction across Chat, Anthropic, Responses, and Gemini projections.
@@ -101,14 +164,12 @@ pub(super) fn is_prompt_compaction(headers: &axum::http::HeaderMap, projection: 
         matches!(
             item.get("role").and_then(Value::as_str),
             Some("system" | "developer")
-        ) && is_compaction_system_prompt(&item_text(&item["content"]))
+        ) && content_matches(&item["content"], is_compaction_system_prompt)
     }) {
         return true;
     }
-    items
-        .last()
-        .filter(|last| last.get("role").and_then(Value::as_str) == Some("user"))
-        .is_some_and(|last| is_compaction_user_prompt(&item_text(&last["content"])))
+    last_user_item(items)
+        .is_some_and(|last| content_matches(&last["content"], is_compaction_user_prompt))
 }
 
 pub(super) fn operation(body: &Value, legacy: bool) -> Result<Option<Operation>, &'static str> {
@@ -1486,45 +1547,159 @@ mod tests {
     #[test]
     fn prompt_compaction_matches_agent_compaction_templates_without_user_false_positives() {
         let empty = axum::http::HeaderMap::new();
+        let preamble = "x".repeat(420);
+        let billing_header = "x-anthropic-billing-header: cc_version=2.1; cc_entrypoint=cli;";
+        let long_lead = " ".repeat(COMPACT_LEAD + 64);
+
         for positive in [
+            // Codex local compaction in last user message (string and input_text array) without x-openai-subagent header
             json!({
-                "instructions": "You are a helpful AI assistant tasked with summarizing conversations.",
+                "instructions": "You are Codex, based on GPT-5.",
+                "input": [
+                    { "role": "user", "content": "Help me debug" },
+                    { "role": "assistant", "content": "Sure." },
+                    {
+                        "role": "user",
+                        "content": "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task."
+                    }
+                ]
+            }),
+            json!({
+                "instructions": "You are Codex, based on GPT-5.",
+                "input": [
+                    { "role": "user", "content": "Help me debug" },
+                    {
+                        "role": "user",
+                        "content": [{
+                            "type": "input_text",
+                            "text": "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task."
+                        }]
+                    },
+                    {
+                        "type": "function_call_output",
+                        "id": "synthetic-page-context",
+                        "name": "codex_apps_selected_page_part_1_of_1",
+                        "namespace": "agent",
+                        "output": "Synthetic selected page content"
+                    }
+                ]
+            }),
+            // Claude Code with leading billing header & identity in system, plus 420-byte preamble in user
+            json!({
+                "instructions": format!("{billing_header}\nYou are Claude Code, Anthropic's official CLI for Claude.\nYou are a helpful AI assistant tasked with summarizing conversations."),
                 "input": [{ "role": "user", "content": "conversation" }]
             }),
             json!({
-                "instructions": "You are performing a CONTEXT CHECKPOINT COMPACTION.",
-                "input": [{ "role": "user", "content": "conversation" }]
+                "input": [{
+                    "role": "user",
+                    "content": format!("{preamble}\nCRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\nYour task is to create a detailed summary of the conversation so far.")
+                }]
+            }),
+            // OpenCode
+            json!({
+                "instructions": "You are a context summarization agent.",
+                "input": [{ "role": "user", "content": "Provide a detailed prompt for continuing our conversation above." }]
+            }),
+            // Gemini CLI (both prompt styles)
+            json!({
+                "instructions": "You are a specialized system component responsible for distilling chat history into a structured XML <state_snapshot>.",
+                "input": [{ "role": "user", "content": "Please compress history" }]
             }),
             json!({
                 "instructions": "You are the component that summarizes internal chat history into a given structure.",
                 "input": [{ "role": "user", "content": "First, reason in your scratchpad. Then, generate the <state_snapshot>." }]
             }),
+            // Qwen Code
+            json!({
+                "instructions": "You are the component that summarizes a conversation when its context window is about to overflow.",
+                "input": [{ "role": "user", "content": "summarize" }]
+            }),
+            // Kimi Code (multi-part user message)
+            json!({
+                "instructions": "You are a helpful assistant that compacts conversation context.",
+                "input": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "input_text", "text": "<history>conversation</history>" },
+                        { "type": "input_text", "text": "You are now given a task to compact this conversation context." }
+                    ]
+                }]
+            }),
+            // DeepSeek Harness
+            json!({
+                "input": [{
+                    "role": "user",
+                    "content": "You are now acting as a compaction engine for this AI coding assistant."
+                }]
+            }),
+            // Pi
             json!({
                 "input": [
                     { "role": "system", "content": "You are a context summarization assistant." },
                     { "role": "user", "content": "The messages above are a conversation to summarize. Create a structured context checkpoint summary." }
                 ]
             }),
+            // Hermes
             json!({
                 "input": [
                     { "role": "system", "content": "You are a context compression assistant." },
                     { "role": "user", "content": "compress" }
                 ]
             }),
+            // Minis
             json!({
                 "input": [{
                     "role": "user",
-                    "content": "Your task is to create a detailed summary of the conversation so far.\nCRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
+                    "content": "Compact this conversation into a context summary:\nUser: hello\nEND OF CONVERSATION TO COMPACT."
                 }]
+            }),
+            // Alma (initial & merge)
+            json!({
+                "instructions": "You are compacting a long conversation so it can continue WITHOUT losing context.",
+                "input": [{ "role": "user", "content": "Here is the full conversation to compact." }]
+            }),
+            json!({
+                "instructions": "You are UPDATING an existing conversation summary with new activity so the conversation can continue WITHOUT losing context.",
+                "input": [{ "role": "user", "content": "Merge the previous summary with the new conversation." }]
             }),
         ] {
             assert!(is_prompt_compaction(&empty, &positive), "{positive}");
         }
 
+        // Anthropic billing header array in system
+        let anthropic_billing_compact = json!({
+            "system": [
+                { "type": "text", "text": billing_header },
+                { "type": "text", "text": "You are a helpful AI assistant tasked with summarizing conversations." }
+            ],
+            "messages": [{ "role": "user", "content": "Summarize" }]
+        });
+        assert!(is_anthropic_compaction(&anthropic_billing_compact));
+
         for negative in [
             json!({ "input": [{ "role": "user", "content": "Please summarize our conversation so far." }] }),
             json!({ "input": [{ "role": "user", "content": "Summarize this file and list Pending Tasks." }] }),
             json!({ "instructions": "You are a coding assistant.", "input": [{ "role": "user", "content": "Summarize this PR" }] }),
+            // Active tool output after an earlier compaction-like user turn must not match
+            json!({
+                "instructions": "You are a coding assistant.",
+                "input": [
+                    { "role": "user", "content": "You are performing a CONTEXT CHECKPOINT COMPACTION." },
+                    { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+                    { "type": "function_call_output", "call_id": "c1", "output": "ok" }
+                ]
+            }),
+            // Quoted compaction phrase beyond COMPACT_LEAD bytes must not match
+            json!({
+                "instructions": format!("{long_lead}You are a helpful AI assistant tasked with summarizing conversations."),
+                "input": [{ "role": "user", "content": "hello" }]
+            }),
+            json!({
+                "input": [{
+                    "role": "user",
+                    "content": format!("{long_lead}You are performing a CONTEXT CHECKPOINT COMPACTION.")
+                }]
+            }),
         ] {
             assert!(!is_prompt_compaction(&empty, &negative), "{negative}");
         }

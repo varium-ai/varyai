@@ -381,3 +381,138 @@ fn workbuddy_ai_installer_key_does_not_override_normal_version_reporting() {
     snapshot.registrations[0].name.clear();
     assert!(detect("workbuddy-ai", &snapshot).unwrap().version.is_none());
 }
+
+#[test]
+fn zcode_kimi_and_qoder_accept_versioned_and_variant_custom_registrations() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        (
+            "zcode",
+            &["ZCode.exe", "Z-Code.exe"],
+            &["ZCode 4.0.0", "ZCode (64-bit) (User)", "Z-Code 4.1.0"],
+        ),
+        (
+            "kimi",
+            &["Kimi Code.exe", "KimiCode.exe"],
+            &[
+                "Kimi Code 1.2.1",
+                "KimiCode 1.2.1",
+                "Kimi Code Desktop (User)",
+                "Kimi-Code (x64)",
+            ],
+        ),
+        (
+            "qoder",
+            &["Qoder CN.exe", "QoderCN.exe"],
+            &[
+                "Qoder CN 0.2.15",
+                "QoderCN 0.2.15 (User)",
+                "Qoder-CN (System)",
+            ],
+        ),
+    ];
+
+    for (app, executables, names) in cases {
+        for executable_name in *executables {
+            for display_name in *names {
+                let root = tempfile::tempdir().unwrap();
+                let install_dir = root.path().join("D_Install").join("CustomApp");
+                let exe_path = install_dir.join(executable_name);
+                file(&exe_path);
+
+                for source in ["location", "icon", "uninstall"] {
+                    let mut record = Registration {
+                        name: (*display_name).into(),
+                        version: "1.2.3".into(),
+                        ..Registration::default()
+                    };
+                    match source {
+                        "location" => {
+                            record.location = install_dir.to_string_lossy().into_owned();
+                        }
+                        "icon" => {
+                            record.icon = format!("\"{}\",0", exe_path.display());
+                        }
+                        _ => {
+                            record.uninstall =
+                                format!("\"{}\" /S", install_dir.join("Uninstall.exe").display());
+                        }
+                    }
+                    let snapshot = Snapshot {
+                        registrations: vec![record],
+                        ..Snapshot::default()
+                    };
+                    assert_eq!(
+                        detect(app, &snapshot)
+                            .and_then(|install| install.version)
+                            .as_deref(),
+                        Some("1.2.3"),
+                        "{app} ({executable_name} / {display_name} / {source})"
+                    );
+                }
+
+                std::fs::remove_file(&exe_path).unwrap();
+                let stale_snapshot = Snapshot {
+                    registrations: vec![Registration {
+                        name: (*display_name).into(),
+                        location: install_dir.to_string_lossy().into_owned(),
+                        version: "1.2.3".into(),
+                        ..Registration::default()
+                    }],
+                    ..Snapshot::default()
+                };
+                assert!(
+                    detect(app, &stale_snapshot).is_none(),
+                    "stale {app} registration should not detect"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn qoder_zcode_and_kimi_reject_unrelated_or_international_registrations() {
+    for (app, invalid_names) in [
+        (
+            "qoder",
+            &["Qoder", "Qoder 1.2.3", "Qoder International"][..],
+        ),
+        ("zcode", &["ZCoder", "Code 1.0"][..]),
+        ("kimi", &["Kimi", "Kimi Chat 1.0"][..]),
+    ] {
+        for name in invalid_names {
+            assert!(!registration_matches(app, name), "{app} must reject {name}");
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let qoder_intl = root.path().join("Qoder").join("Qoder.exe");
+    file(&qoder_intl);
+    let snapshot = Snapshot {
+        roots: vec![root.path().into()],
+        registrations: vec![Registration {
+            name: "Qoder 1.2.3".into(),
+            location: qoder_intl.parent().unwrap().to_string_lossy().into_owned(),
+            ..Registration::default()
+        }],
+        ..Snapshot::default()
+    };
+    assert!(detect("qoder", &snapshot).is_none());
+}
+
+#[test]
+fn zcode_kimi_and_qoder_are_found_in_local_appdata_roots() {
+    for (app, folder, executable) in [
+        ("zcode", "ZCode", "ZCode.exe"),
+        ("kimi", "KimiCode", "KimiCode.exe"),
+        ("qoder", "QoderCN", "QoderCN.exe"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot {
+            local: Some(root.path().into()),
+            ..Snapshot::default()
+        };
+        assert!(detect(app, &snapshot).is_none());
+        file(&root.path().join(folder).join(executable));
+        assert!(detect(app, &snapshot).is_some(), "{app} local root");
+    }
+}

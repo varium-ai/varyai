@@ -59,12 +59,31 @@ fn layouts(app: &str) -> &'static [(&'static str, &'static str)] {
             ("WorkBuddy-AI", "WorkBuddy.exe"),
             ("WorkBuddyAI", "WorkBuddy.exe"),
         ],
-        "qoder" => &[("Qoder CN", "Qoder CN.exe")],
+        "qoder" => &[
+            ("Qoder CN", "Qoder CN.exe"),
+            ("QoderCN", "QoderCN.exe"),
+            ("Qoder-CN", "Qoder CN.exe"),
+            ("Qoder-CN", "QoderCN.exe"),
+            ("Qoder CN", "QoderCN.exe"),
+            ("QoderCN", "Qoder CN.exe"),
+        ],
         "doubaowork" => &[("DoubaoWork", "DoubaoWork.exe")],
         "trae" => &[("Trae CN", "Trae CN.exe")],
         "trae-intl" => &[("Trae", "Trae.exe")],
-        "kimi" => &[("Kimi Code", "Kimi Code.exe")],
-        "zcode" => &[("ZCode", "ZCode.exe")],
+        "kimi" => &[
+            ("Kimi Code", "Kimi Code.exe"),
+            ("KimiCode", "KimiCode.exe"),
+            ("Kimi-Code", "Kimi Code.exe"),
+            ("Kimi-Code", "KimiCode.exe"),
+            ("Kimi Code", "KimiCode.exe"),
+            ("KimiCode", "Kimi Code.exe"),
+        ],
+        "zcode" => &[
+            ("ZCode", "ZCode.exe"),
+            ("Z-Code", "ZCode.exe"),
+            ("Z-Code", "Z-Code.exe"),
+            ("ZCode", "Z-Code.exe"),
+        ],
         "deepseek-harness" => &[("DeepSeek Harness", "DeepSeek Harness.exe")],
         "t3code" => &[
             ("T3 Code", "T3 Code.exe"),
@@ -80,12 +99,29 @@ pub(crate) fn supported(app: &str) -> bool {
     !layouts(app).is_empty()
 }
 
+fn matches_prefix_family(name: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| {
+        name == *prefix
+            || name
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with([' ', '-', '(', '_', '.']))
+    })
+}
+
 fn registration_matches(app: &str, name: &str) -> bool {
-    let name = name.trim();
-    let name = [" (User)", " (System)"].iter().fold(name, |name, suffix| {
-        name.strip_suffix(suffix).unwrap_or(name)
-    });
-    let name = name.to_ascii_lowercase();
+    let mut normalized = name.trim().to_ascii_lowercase();
+    loop {
+        let stripped = [" (user)", " (system)", " (64-bit)", " (x64)", " (arm64)"]
+            .iter()
+            .fold(normalized.as_str(), |acc, suffix| {
+                acc.strip_suffix(suffix).unwrap_or(acc).trim_end()
+            });
+        if stripped.len() == normalized.len() {
+            break;
+        }
+        normalized = stripped.to_owned();
+    }
+    let name = normalized.as_str();
     match app {
         // The China installer has been observed with versioned and branded
         // DisplayName values while sharing `WorkBuddy.exe` with the
@@ -108,6 +144,9 @@ fn registration_matches(app: &str, name: &str) -> bool {
                 || name.starts_with("workbuddyai")
                 || name.contains("international")
         }
+        "zcode" => matches_prefix_family(name, &["zcode", "z-code"]),
+        "kimi" => matches_prefix_family(name, &["kimi code", "kimicode", "kimi-code"]),
+        "qoder" => matches_prefix_family(name, &["qoder cn", "qodercn", "qoder-cn"]),
         _ => layouts(app)
             .iter()
             .any(|(folder, _)| name.eq_ignore_ascii_case(folder)),
@@ -232,7 +271,10 @@ pub(crate) fn detect(app: &str, snapshot: &Snapshot) -> Option<Installation> {
             }
         }
     }
-    if matches!(app, "workbuddy" | "workbuddy-ai") {
+    if matches!(
+        app,
+        "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder"
+    ) {
         if let Some(local) = &snapshot.local {
             for (folder, executable) in layouts(app) {
                 if installed_file(&local.join(folder).join(executable)) {

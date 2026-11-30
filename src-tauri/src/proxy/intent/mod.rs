@@ -2568,11 +2568,9 @@ async fn execute(
                 && !rule.pause
                 && rule.description.is_empty()
                 && rule.conditions.as_ref().is_some_and(|conditions| {
-                    *conditions
-                        == crate::services::intent_routing::rules::Conditions {
-                            compact: true,
-                            ..Default::default()
-                        }
+                    conditions.compact
+                        && (conditions.agents.is_empty()
+                            || conditions.agents.iter().any(|allowed| allowed == agent))
                 })
         });
     let compact_inline_tools_shape =
@@ -2710,8 +2708,11 @@ async fn execute(
                 || compact_inline_tools
                 || ((completed || route_compaction)
                     && length::portable_ignoring(&projection, |item| {
-                        // Codex sends inline browser context in both turns and summaries.
-                        responses_replay && codex_replay::is_page_context(item)
+                        // Codex sends inline browser context and non-opaque replay markers in both turns and summaries.
+                        responses_replay
+                            && (codex_replay::is_page_context(item)
+                                || length::empty_reasoning(item)
+                                || codex_replay::is_reasoning_preference(item))
                     })))
         {
             match session.group.affinity.as_str() {

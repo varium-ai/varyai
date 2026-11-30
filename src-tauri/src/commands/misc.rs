@@ -2099,6 +2099,10 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
         if tool == "kimi" {
             push_unique_path(&mut search_paths, home.join(".kimi-code/bin"));
         }
+        if tool == "qwen" {
+            push_unique_path(&mut search_paths, home.join(".qwen/bin/qwen"));
+            push_unique_path(&mut search_paths, home.join(".qwen/bin"));
+        }
         push_unique_path(&mut search_paths, home.join(".local/bin"));
         push_unique_path(&mut search_paths, home.join(".npm-global/bin"));
         push_unique_path(&mut search_paths, home.join("n/bin"));
@@ -2144,7 +2148,7 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
             &mut search_paths,
             std::path::PathBuf::from("/usr/local/bin"),
         );
-        if tool == "hermes" {
+        if matches!(tool, "hermes" | "kimi") {
             let python_base = home.join("Library").join("Python");
             if python_base.exists() {
                 if let Ok(entries) = std::fs::read_dir(&python_base) {
@@ -2201,7 +2205,7 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
         }
         if let Some(appdata) = dirs::data_dir() {
             push_unique_path(&mut search_paths, appdata.join("npm"));
-            if tool == "hermes" {
+            if matches!(tool, "hermes" | "kimi") {
                 let python_base = appdata.join("Python");
                 if python_base.exists() {
                     if let Ok(entries) = std::fs::read_dir(&python_base) {
@@ -2215,7 +2219,7 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
                 }
             }
         }
-        if tool == "hermes" {
+        if matches!(tool, "hermes" | "kimi") {
             if let Some(local_data) = dirs::data_local_dir() {
                 let programs_python = local_data.join("Programs").join("Python");
                 if programs_python.exists() {
@@ -4100,15 +4104,22 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
     }
 }
 
+fn agent_cli_tool(app: &str) -> Option<&str> {
+    match app {
+        "claude" | "codex" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi"
+        | "openclaw" | "hermes" => Some(app),
+        "grokbuild" => Some("grok"),
+        "qoder" => Some("qoderclicn"),
+        _ => None,
+    }
+}
+
 fn agent_installed_in(app: &str, desktop_roots: &[PathBuf], cli_dirs: &[PathBuf]) -> bool {
     if desktop_apps::find_in(app, desktop_roots).is_some() {
         return true;
     }
-    let tool = match app {
-        "claude" | "codex" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi"
-        | "openclaw" | "hermes" => app,
-        "grokbuild" => "grok",
-        _ => return false,
+    let Some(tool) = agent_cli_tool(app) else {
+        return false;
     };
     cli_dirs.iter().any(|dir| {
         tool_executable_candidates(tool, dir)
@@ -4122,14 +4133,94 @@ pub(crate) fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
     desktop_apps::find(app)
 }
 
-/// Sign-in files are not installation evidence: an agent can leave a login behind
-/// after its CLI or desktop app is removed. Only configuration files count.
-fn cli_config_installed_in(app: &str, home: &Path) -> bool {
-    let env_dir = |var: &str| {
-        std::env::var_os(var)
+fn qoder_config_dir_installed(dir: &Path) -> bool {
+    if [
+        ".qoder-app-status.json",
+        ".qoder-app-canary-status.json",
+        ".qoder-app-dev-status.json",
+    ]
+    .iter()
+    .any(|name| dir.join(name).is_file())
+    {
+        return true;
+    }
+    let Ok(bytes) = std::fs::read(dir.join("settings.json")) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&bytes) else {
+        return false;
+    };
+    !map.is_empty() && map.keys().any(|key| key != "enabledPlugins")
+}
+
+fn zcode_config_installed(home: &Path, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    if env("CC_SWITCH_TEST_HOME").is_none() {
+        if let Some(file) = env("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-    };
+            .filter(|path| path.is_absolute())
+        {
+            if file.is_file() {
+                return true;
+            }
+        }
+    }
+
+    let mut home_candidates = vec![home.to_path_buf()];
+    let allow_home_env = cfg!(windows)
+        || env("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .is_some_and(|up| Path::new(&up) == home);
+    if allow_home_env {
+        if let Some(env_home) = env("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            if !home_candidates.contains(&env_home) {
+                home_candidates.push(env_home);
+            }
+        }
+    }
+
+    for zh in home_candidates {
+        let mut data_roots = vec![zh.clone()];
+        if let Ok(bytes) = std::fs::read(zh.join(".zcode/v2/setting.json")) {
+            if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&bytes) {
+                if let Some(custom) = map
+                    .get("dataBaseDir")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                {
+                    if !data_roots.contains(&custom) {
+                        data_roots.push(custom);
+                    }
+                }
+            }
+        }
+        for root in data_roots {
+            if root.join(".zcode/v2/provider_config.json").is_file()
+                || root.join(".zcode/v2/config.json").is_file()
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Sign-in files are not installation evidence: an agent can leave a login behind
+/// after its CLI or desktop app is removed. Only configuration files count.
+fn cli_config_installed_with_env(
+    app: &str,
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> bool {
+    let env_dir = |var: &str| env(var).filter(|v| !v.is_empty()).map(PathBuf::from);
     let candidates: Vec<PathBuf> = match app {
         "claude" => {
             let mut paths = vec![
@@ -4178,8 +4269,35 @@ fn cli_config_installed_in(app: &str, home: &Path) -> bool {
             }
             paths
         }
-        "kimi" => vec![home.join(".kimi/config.toml")],
-        "qwen" => vec![home.join(".qwen/settings.json")],
+        "kimi" => {
+            let mut paths = Vec::new();
+            if let Some(dir) = env_dir("KIMI_CODE_HOME") {
+                paths.push(dir.join("config.toml"));
+            }
+            paths.push(home.join(".kimi-code/config.toml"));
+            if let Some(dir) = env_dir("KIMI_SHARE_DIR") {
+                paths.push(dir.join("config.toml"));
+            }
+            paths.push(home.join(".kimi/config.toml"));
+            paths
+        }
+        "qwen" => {
+            let mut paths = Vec::new();
+            if let Some(dir) = env_dir("QWEN_HOME") {
+                paths.push(dir.join("settings.json"));
+            }
+            paths.push(home.join(".qwen/settings.json"));
+            paths
+        }
+        "qoder" => {
+            let mut dirs = Vec::new();
+            if let Some(dir) = env_dir("QODERCN_CONFIG_DIR") {
+                dirs.push(dir);
+            }
+            dirs.push(home.join(".qoder-cn"));
+            return dirs.into_iter().any(|dir| qoder_config_dir_installed(&dir));
+        }
+        "zcode" => return zcode_config_installed(home, env),
         "grokbuild" => {
             let mut paths = vec![home.join(".grok/config.toml")];
             if let Some(dir) = env_dir("GROK_HOME") {
@@ -4192,6 +4310,10 @@ fn cli_config_installed_in(app: &str, home: &Path) -> bool {
     candidates.into_iter().any(|path| path.is_file())
 }
 
+fn cli_config_installed_in(app: &str, home: &Path) -> bool {
+    cli_config_installed_with_env(app, home, &|var| std::env::var_os(var))
+}
+
 pub(crate) fn is_agent_installed(app: &str) -> bool {
     #[cfg(target_os = "windows")]
     if desktop_apps::windows::supported(app)
@@ -4199,12 +4321,9 @@ pub(crate) fn is_agent_installed(app: &str) -> bool {
     {
         return true;
     }
-    let tool = match app {
-        "grokbuild" => "grok",
-        _ => app,
-    };
     desktop_apps::find(app).is_some()
-        || agent_installed_in(app, &[], &build_tool_search_paths(tool))
+        || agent_cli_tool(app)
+            .is_some_and(|tool| agent_installed_in(app, &[], &build_tool_search_paths(tool)))
         || dirs::home_dir().is_some_and(|home| cli_config_installed_in(app, &home))
 }
 
@@ -4221,11 +4340,9 @@ pub async fn get_agent_installations() -> Result<HashMap<String, bool>, String> 
                 let id = app.as_str();
                 #[cfg(target_os = "windows")]
                 let installed = desktop_apps::windows::detect(id, &snapshot).is_some()
-                    || agent_installed_in(
-                        id,
-                        &[],
-                        &build_tool_search_paths(if id == "grokbuild" { "grok" } else { id }),
-                    )
+                    || agent_cli_tool(id).is_some_and(|tool| {
+                        agent_installed_in(id, &[], &build_tool_search_paths(tool))
+                    })
                     || home
                         .as_deref()
                         .is_some_and(|h| cli_config_installed_in(id, h));
@@ -4269,6 +4386,7 @@ mod agent_installation_tests {
             ("gemini", "gemini"),
             ("workbuddy", "workbuddy"),
             ("kimi", "kimi"),
+            ("qoder", "qoderclicn"),
             ("qwen", "qwen"),
             ("grokbuild", "grok"),
             ("opencode", "opencode"),
@@ -4292,6 +4410,15 @@ mod agent_installation_tests {
         let dir = tempfile::tempdir().expect("dir");
         std::fs::create_dir(dir.path().join("Kimi Code.app")).expect("bundle");
         assert!(agent_installed_in("kimi", &[dir.path().to_owned()], &[]));
+    }
+
+    #[test]
+    fn qwen_native_installer_directories_are_searched_without_polluting_other_clients() {
+        let home = dirs::home_dir().expect("home");
+        for path in [home.join(".qwen/bin/qwen"), home.join(".qwen/bin")] {
+            assert!(build_tool_search_paths("qwen").contains(&path));
+            assert!(!build_tool_search_paths("codex").contains(&path));
+        }
     }
 
     #[test]
@@ -4367,7 +4494,10 @@ mod agent_installation_tests {
             ("openclaw", ".openclaw/openclaw.json"),
             ("hermes", ".hermes/config.yaml"),
             ("kimi", ".kimi/config.toml"),
+            ("kimi", ".kimi-code/config.toml"),
             ("qwen", ".qwen/settings.json"),
+            ("zcode", ".zcode/v2/provider_config.json"),
+            ("zcode", ".zcode/v2/config.json"),
             ("grokbuild", ".grok/config.toml"),
         ] {
             let home = tempfile::tempdir().expect("home");
@@ -4375,9 +4505,184 @@ mod agent_installation_tests {
             std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
             std::fs::write(&path, "synthetic").expect("config");
             assert!(
-                cli_config_installed_in(app, home.path()),
+                cli_config_installed_with_env(app, home.path(), &|_| None),
                 "{app} config at {relative} must still be detected"
             );
+        }
+    }
+
+    #[test]
+    fn kimi_qwen_qoder_and_zcode_config_presence_handles_overrides_and_rejects_noise() {
+        use std::collections::HashMap;
+        use std::ffi::OsString;
+
+        let make_env = |pairs: &[(&str, &Path)]| {
+            let map: HashMap<String, OsString> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.as_os_str().to_owned()))
+                .collect();
+            move |key: &str| map.get(key).cloned()
+        };
+
+        // Kimi: custom $KIMI_CODE_HOME and $KIMI_SHARE_DIR; sign-in-only file is rejected.
+        {
+            let home = tempfile::tempdir().expect("home");
+            let kimi_code_home = tempfile::tempdir().expect("kimi_code_home");
+            let kimi_share = tempfile::tempdir().expect("kimi_share");
+            std::fs::create_dir_all(home.path().join(".kimi-code")).unwrap();
+            std::fs::write(home.path().join(".kimi-code/credentials.json"), "auth").unwrap();
+            assert!(!cli_config_installed_with_env("kimi", home.path(), &|_| {
+                None
+            }));
+
+            std::fs::write(
+                kimi_code_home.path().join("config.toml"),
+                "default_model = \"k2\"",
+            )
+            .unwrap();
+            let env = make_env(&[("KIMI_CODE_HOME", kimi_code_home.path())]);
+            assert!(cli_config_installed_with_env("kimi", home.path(), &env));
+
+            std::fs::write(
+                kimi_share.path().join("config.toml"),
+                "default_model = \"k2\"",
+            )
+            .unwrap();
+            let env = make_env(&[("KIMI_SHARE_DIR", kimi_share.path())]);
+            assert!(cli_config_installed_with_env("kimi", home.path(), &env));
+        }
+
+        // Qwen: $QWEN_HOME override; sign-in-only oauth_creds.json is rejected.
+        {
+            let home = tempfile::tempdir().expect("home");
+            let qwen_home = tempfile::tempdir().expect("qwen_home");
+            std::fs::create_dir_all(home.path().join(".qwen")).unwrap();
+            std::fs::write(home.path().join(".qwen/oauth_creds.json"), "{}").unwrap();
+            assert!(!cli_config_installed_with_env("qwen", home.path(), &|_| {
+                None
+            }));
+
+            std::fs::write(qwen_home.path().join("settings.json"), "{}").unwrap();
+            let env = make_env(&[("QWEN_HOME", qwen_home.path())]);
+            assert!(cli_config_installed_with_env("qwen", home.path(), &env));
+        }
+
+        // Qoder CN: status files or non-plugin-only settings.json count; empty/plugin-only do not.
+        {
+            let home = tempfile::tempdir().expect("home");
+            let qoder_dir = home.path().join(".qoder-cn");
+            std::fs::create_dir_all(&qoder_dir).unwrap();
+            assert!(!cli_config_installed_with_env(
+                "qoder",
+                home.path(),
+                &|_| None
+            ));
+
+            std::fs::write(qoder_dir.join("settings.json"), "{}").unwrap();
+            assert!(!cli_config_installed_with_env(
+                "qoder",
+                home.path(),
+                &|_| None
+            ));
+
+            std::fs::write(
+                qoder_dir.join("settings.json"),
+                r#"{"enabledPlugins":{"qoder":true}}"#,
+            )
+            .unwrap();
+            assert!(!cli_config_installed_with_env(
+                "qoder",
+                home.path(),
+                &|_| None
+            ));
+
+            std::fs::write(qoder_dir.join("settings.json"), "not-json").unwrap();
+            assert!(!cli_config_installed_with_env(
+                "qoder",
+                home.path(),
+                &|_| None
+            ));
+
+            std::fs::write(qoder_dir.join("settings.json"), r#"{"providers":{}}"#).unwrap();
+            assert!(cli_config_installed_with_env("qoder", home.path(), &|_| {
+                None
+            }));
+
+            std::fs::remove_file(qoder_dir.join("settings.json")).unwrap();
+            let custom_qoder = tempfile::tempdir().expect("custom_qoder");
+            std::fs::write(
+                custom_qoder.path().join(".qoder-app-status.json"),
+                r#"{"port":1234}"#,
+            )
+            .unwrap();
+            let env = make_env(&[("QODERCN_CONFIG_DIR", custom_qoder.path())]);
+            assert!(cli_config_installed_with_env("qoder", home.path(), &env));
+        }
+
+        // ZCode: setting.json dataBaseDir (absolute), $ZCODE_PERSONAL_PROVIDER_CONFIG_FILE,
+        // and Windows $HOME override when home == %USERPROFILE%; empty/relative rejected.
+        {
+            let home = tempfile::tempdir().expect("home");
+            std::fs::create_dir_all(home.path().join(".zcode/v2")).unwrap();
+            std::fs::write(
+                home.path().join(".zcode/v2/setting.json"),
+                r#"{"dataBaseDir":"relative/path"}"#,
+            )
+            .unwrap();
+            assert!(!cli_config_installed_with_env(
+                "zcode",
+                home.path(),
+                &|_| None
+            ));
+
+            let custom_data = tempfile::tempdir().expect("custom_data");
+            std::fs::create_dir_all(custom_data.path().join(".zcode/v2")).unwrap();
+            std::fs::write(custom_data.path().join(".zcode/v2/config.json"), "{}").unwrap();
+            std::fs::write(
+                home.path().join(".zcode/v2/setting.json"),
+                serde_json::json!({ "dataBaseDir": custom_data.path() }).to_string(),
+            )
+            .unwrap();
+            assert!(cli_config_installed_with_env("zcode", home.path(), &|_| {
+                None
+            }));
+
+            let clean_home = tempfile::tempdir().expect("clean_home");
+            let override_cfg = custom_data.path().join("personal_provider.json");
+            std::fs::write(&override_cfg, "{}").unwrap();
+            let env = make_env(&[("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE", &override_cfg)]);
+            assert!(cli_config_installed_with_env(
+                "zcode",
+                clean_home.path(),
+                &env
+            ));
+
+            let env_rel = make_env(&[(
+                "ZCODE_PERSONAL_PROVIDER_CONFIG_FILE",
+                Path::new("relative/personal_provider.json"),
+            )]);
+            assert!(!cli_config_installed_with_env(
+                "zcode",
+                clean_home.path(),
+                &env_rel
+            ));
+
+            let node_home = tempfile::tempdir().expect("node_home");
+            std::fs::create_dir_all(node_home.path().join(".zcode/v2")).unwrap();
+            std::fs::write(
+                node_home.path().join(".zcode/v2/provider_config.json"),
+                "{}",
+            )
+            .unwrap();
+            let env = make_env(&[
+                ("USERPROFILE", clean_home.path()),
+                ("HOME", node_home.path()),
+            ]);
+            assert!(cli_config_installed_with_env(
+                "zcode",
+                clean_home.path(),
+                &env
+            ));
         }
     }
 
