@@ -440,6 +440,7 @@ export function useAgentUpdates(installed: AppId[]) {
     setInstallResult(null);
     setInstallTarget({ app, website, repair });
   }
+  const canInstallCli = (app: AppId) => !!cliTools[app] && app !== "codex";
   async function confirmInstall() {
     if (!installTarget || executing.current) return;
     executing.current = true;
@@ -448,7 +449,7 @@ export function useAgentUpdates(installed: AppId[]) {
     setInstallTarget(null);
     setInstalling(app);
     try {
-      if (!tool) {
+      if (!tool || (!repair && !canInstallCli(app))) {
         try {
           await settingsApi.openExternal(website);
           setInstallResult({ app, outcome: "websiteOpened" });
@@ -467,7 +468,7 @@ export function useAgentUpdates(installed: AppId[]) {
         setInstallResult({ app, outcome: "checkFailed" });
         return;
       }
-      if (present[app] && !repair && !cli.get(app)?.codex_cli_not_found) {
+      if (present[app] && !repair) {
         setInstallResult({ app, outcome: "alreadyInstalled" });
         return;
       }
@@ -558,7 +559,7 @@ export function useAgentUpdates(installed: AppId[]) {
     installResult,
     requestInstall,
     confirmInstall,
-    canInstallCli: (app: AppId) => !!cliTools[app],
+    canInstallCli,
     cancelInstall: () => {
       if (executing.current) return;
       setInstallTarget(null);

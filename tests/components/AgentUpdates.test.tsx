@@ -1389,27 +1389,62 @@ describe("Agent versions and updates", () => {
     },
   );
 
-  it("offers Codex CLI installation when only the desktop app is present", async () => {
+  it("does not show an install button for installed Codex when only the CLI is missing", async () => {
+    let settled = false;
     vi.mocked(settingsApi.getToolVersions).mockImplementation(async (tools) => {
       const tool = tools![0];
-      return tool === "codex"
-        ? [{ ...versions(tool)[0], version: null, codex_cli_not_found: true }]
-        : versions(tool);
+      const result =
+        tool === "codex"
+          ? [{ ...versions(tool)[0], version: null, codex_cli_not_found: true }]
+          : versions(tool);
+      if (tool === "codex") settled = true;
+      return result;
     });
     mount();
     const row = await screen.findByRole("article", { name: "apps.codex" });
+    await waitFor(() => {
+      expect(settingsApi.getToolVersions).toHaveBeenCalledWith(["codex"]);
+      expect(settled).toBe(true);
+    });
+    await act(async () => {});
+    expect(
+      within(row).queryByRole("button", { name: "agentInstall.install" }),
+    ).not.toBeInTheDocument();
+    expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+  });
+
+  it("opens Codex's official website when installing from the Not Installed tab", async () => {
+    vi.mocked(settingsApi.openExternal).mockResolvedValue(undefined);
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      claude: true,
+      codex: false,
+    });
+    mount();
+    const notInstalledTab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(notInstalledTab);
+    fireEvent.click(notInstalledTab);
+    const row = await screen.findByRole("group", { name: "apps.codex" });
     fireEvent.click(
       await within(row).findByRole("button", { name: "agentInstall.install" }),
     );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("agentInstall.websiteHint"),
+    ).toBeInTheDocument();
     fireEvent.click(
-      await screen.findByRole("button", { name: "agentInstall.confirm" }),
+      within(dialog).getByRole("button", { name: "agentInstall.openWebsite" }),
     );
     await waitFor(() =>
-      expect(settingsApi.runToolLifecycleAction).toHaveBeenCalledWith(
-        ["codex"],
-        "install",
+      expect(settingsApi.openExternal).toHaveBeenCalledWith(
+        "https://openai.com/chatgpt/download",
       ),
     );
+    expect(
+      await screen.findByText(/agentInstall\.websiteOpened/),
+    ).toBeInTheDocument();
+    expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
   });
 
   it("does not report a failed Codex repair as successful when another copy is runnable", async () => {

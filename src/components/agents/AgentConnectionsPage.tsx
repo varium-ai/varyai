@@ -155,7 +155,7 @@ const websites: Record<AppId, string | null> = {
   pi: "https://pi.dev/",
   workbuddy: "https://www.workbuddy.cn/",
   "workbuddy-ai": "https://www.workbuddy.ai/",
-  codex: "https://developers.openai.com/codex/",
+  codex: "https://openai.com/chatgpt/download",
   opencode: "https://opencode.ai/",
   gemini: "https://geminicli.com/",
   grokbuild: "https://grok.com/",
@@ -766,7 +766,6 @@ export function AgentConnectionsPage({
       app === "codex" && !!updates.cli.get(app)?.codex_missing_platform_package;
     const canInstall =
       repair ||
-      (app === "codex" && updates.cli.get(app)?.codex_cli_not_found) ||
       updates.installing === app ||
       (!installations.isError && installations.data?.[app] === false);
     return website && canInstall ? (
