@@ -1838,16 +1838,6 @@ export function AgentConnectionsPage({
           </div>
           <div className="mp-agent-install-actions">
             {installButton(app)}
-            {MANAGED_APP_IDS.includes(app) && !installations.isError && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={rowBusy(app)}
-                onClick={() => connect(app)}
-              >
-                {t("agentConnections.connect")}
-              </Button>
-            )}
             {websiteButton(app)}
           </div>
           {errorMessage(app)}

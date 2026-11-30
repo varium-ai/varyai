@@ -7019,12 +7019,12 @@ it.each(MANAGED_APP_IDS)(
   },
 );
 
-it("allows connecting supported agents even when installation detection returns false", async () => {
+it("does not show a connect button for uninstalled agents", async () => {
   vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
     claude: true,
     gemini: false,
   });
-  mount();
+  const directory = mount();
   await screen.findByRole("article", { name: "apps.claude" });
 
   await userEvent.click(
@@ -7036,14 +7036,26 @@ it("allows connecting supported agents even when installation detection returns 
   const geminiGroup = within(missingPanel).getByRole("group", {
     name: "apps.gemini",
   });
-  const connectButton = within(geminiGroup).getByRole("button", {
-    name: "agentConnections.connect",
-  });
-  expect(connectButton).toBeEnabled();
-  await userEvent.click(connectButton);
-  expect(agentConnectionsApi.set).toHaveBeenCalledWith(
-    "gemini",
-    true,
-    expect.any(String),
+  expect(
+    within(geminiGroup).queryByRole("button", {
+      name: "agentConnections.connect",
+    }),
+  ).not.toBeInTheDocument();
+  directory.unmount();
+
+  const compact = mount(true);
+  await screen.findByRole("article", { name: "apps.claude" });
+  fireEvent.click(
+    compact.container.querySelector("details.mp-agent-more summary")!,
   );
+  const compactGeminiGroup = within(
+    compact.container.querySelector("details.mp-agent-more")!,
+  ).getByRole("group", {
+    name: "apps.gemini",
+  });
+  expect(
+    within(compactGeminiGroup).queryByRole("button", {
+      name: "agentConnections.connect",
+    }),
+  ).not.toBeInTheDocument();
 });
