@@ -4463,14 +4463,11 @@ Scope: `services::agent_connections::desktop` (macOS `installed_bundle_in`, 30s 
 
 ### Model-control desktop launch environment
 
-This follows the per-Agent restart inventory above. On Windows and macOS, only
-the following consented desktop launches with a model plan enter the Node helper:
-
-| Agent | Verified launch target | Required behavior and verification |
-| --- | --- | --- |
-| `workbuddy` | China desktop executable or bundle | Preserve desktop mode; keep the selected edition and private pipe. Native restart pending. |
-| `workbuddy-ai` | International desktop executable or bundle | Same environment handling; do not fall back to China. Windows startup timeout observed; native retest pending. |
-| `qoder` | Qoder CN desktop executable or bundle | Same environment handling; native restart pending. |
+Of the entries above, only `workbuddy` (China), `workbuddy-ai` (international)
+and `qoder` (Qoder CN) use the Node helper for consented desktop launches with
+a model plan on Windows and macOS. The helper preserves each verified image
+and private pipe. A Windows international startup timeout was observed; native
+restart acceptance is pending for all three clients.
 
 Without consent or a plan the existing normal launch path is unchanged. Other
 Agents and CLI entry points in the inventory do not use this helper. Process
