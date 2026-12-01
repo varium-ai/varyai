@@ -47,11 +47,12 @@ fn takeover_expires_previous_gateway_model_cache_without_removing_metadata(
         let actual: Value = serde_json::from_slice(&fs::read(&path)?)?;
         assert_eq!(actual, expected);
         let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
+        assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
+        assert!(doc["model_catalog_json"]
+            .as_str()
+            .is_some_and(|path| Path::new(path).is_file()));
         if native {
-            assert!(doc.get("model_catalog_json").is_none());
             assert_eq!(doc["openai_base_url"].as_str(), Some(NATIVE));
-        } else {
-            assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
         }
         manager.restore()?;
         tests::assert_restored_config(&manager, original);

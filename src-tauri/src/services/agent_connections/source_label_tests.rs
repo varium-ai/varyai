@@ -28,14 +28,19 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
         }
     }
     let _environment = Environment(
-        ["CC_SWITCH_TEST_HOME", "HERMES_HOME", "LOCALAPPDATA"]
-            .into_iter()
-            .map(|key| {
-                let previous = std::env::var_os(key);
-                std::env::set_var(key, root.path().join(key));
-                (key, previous)
-            })
-            .collect(),
+        [
+            "CC_SWITCH_TEST_HOME",
+            "HERMES_HOME",
+            "LOCALAPPDATA",
+            "PI_CODING_AGENT_DIR",
+        ]
+        .into_iter()
+        .map(|key| {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, root.path().join(key));
+            (key, previous)
+        })
+        .collect(),
     );
     crate::settings::reload_settings()?;
     let providers = [("source-a", "Relay A", "Model A"), ("source-b", "Relay B", "Model B")]
@@ -48,7 +53,7 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
                     "auth":{"OPENAI_API_KEY":"synthetic-source-key"},
                     "apiFormat":"openai_responses",
                     "config":"model_provider='fixture'\n[model_providers.fixture]\nbase_url='https://synthetic.invalid/v1'\nwire_api='responses'",
-                    "modelCatalog":{"models":[{"model":model}]}
+                    "modelCatalog":{"models":[{"model":model},{"model":"shared"}]}
                 }),
                 None,
             )
@@ -110,18 +115,31 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
         crate::services::agent_clients::with_test_config(&config, || -> Result<(), String> {
             let initial = build(app, &menu, "http://127.0.0.1:1", selected)?;
             let mut prior_menu = legacy.clone();
+            if app == "pi" {
+                for (key, entry) in &mut prior_menu.models {
+                    entry.label = format!("{} (old)", menu.models[key].label);
+                }
+            }
             if matches!(app, "workbuddy" | "workbuddy-ai") {
                 for entry in prior_menu.models.values_mut() {
                     entry.label = format!("{} · legacy:{} · Relay", entry.label, entry.label);
                 }
             }
-            let previous = build(app, &prior_menu, "http://127.0.0.1:1", selected)?;
+            let mut previous = build(app, &prior_menu, "http://127.0.0.1:1", selected)?;
+            if app == "pi" {
+                let old = previous.files[1].installed["defaultModel"]
+                    .as_str()
+                    .ok_or(FAILED)?;
+                previous.files[1].installed["enabledModels"] =
+                    json!(["native/keep", format!("varyai/{old}")]);
+                previous.files[1].write()?;
+            }
             if matches!(app, "workbuddy" | "workbuddy-ai") {
                 for file in &previous.files {
                     file.write()?;
                 }
             }
-            let refreshed = build_with_token(
+            let mut refreshed = build_with_token(
                 app,
                 &menu,
                 "http://127.0.0.1:1",
@@ -130,7 +148,41 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
                 &ModelVisibility::default(),
                 Some(&previous),
             )?;
+            if app == "pi" {
+                selection::preserve(&previous, &mut refreshed)?;
+                let current = &catalog[0].name;
+                assert_eq!(refreshed.files[1].installed["defaultModel"], *current);
+                assert_eq!(
+                    refreshed.files[1].installed["enabledModels"],
+                    json!(["native/keep", format!("varyai/{current}")])
+                );
+            }
             for receipt in [&initial, &refreshed] {
+                if app == "pi" {
+                    let rows = receipt.files[0].installed["providers"]["varyai"]["models"]
+                        .as_array()
+                        .ok_or(FAILED)?;
+                    assert_eq!(rows.len(), 4);
+                    assert_ne!(catalog[0].group, catalog[2].group);
+                    assert_eq!(catalog[0].group, catalog[1].group);
+                    assert_eq!(catalog[2].group, catalog[3].group);
+                    for (row, model) in rows.iter().zip(&catalog) {
+                        assert_eq!(
+                            row["id"], model.name,
+                            "Pi must show only the current supplier"
+                        );
+                        assert_eq!(row["name"], row["id"]);
+                        assert_eq!(receipt.model_map[&model.name], model.id);
+                        assert_eq!(
+                            model_wire(
+                                &receipt.model_map,
+                                receipt.visible_models.as_deref(),
+                                &model.id
+                            ),
+                            model.name
+                        );
+                    }
+                }
                 for row in &catalog {
                     // Gemini reads display names from the shared discovery endpoint.
                     if app != "gemini" {

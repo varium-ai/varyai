@@ -5,8 +5,8 @@ const BASE: &str = "http://127.0.0.1:1234/intent/v1";
 const NATIVE: &str = "http://127.0.0.1:1234/backend-api/codex";
 
 #[test]
-fn openai_mirror_joins_native_sign_in_and_restores_its_provider(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn gateway_selection_preserves_and_restores_openai_mirror() -> Result<(), Box<dyn std::error::Error>>
+{
     let (dir, manager) = tests::setup();
     let original = "model='original'\nmodel_provider='fixture-mirror'\n[model_providers.fixture-mirror]\nname='OpenAI'\nrequires_openai_auth=true\n";
     fs::write(&manager.config, original)?;
@@ -23,7 +23,7 @@ fn openai_mirror_joins_native_sign_in_and_restores_its_provider(
             Some(NATIVE),
         )?;
         let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
-        assert_eq!(doc.get("model_provider"), None);
+        assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
         assert_eq!(doc["openai_base_url"].as_str(), Some(NATIVE));
         assert_eq!(
             doc["model_providers"]["fixture-mirror"]["name"].as_str(),

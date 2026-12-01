@@ -5556,6 +5556,7 @@
       "no_user_text": "沒有可用於分類的使用者文字"
     },
     "classificationBadge": {
+      "skipped": "已略過分類",
       "easy": "簡單任務",
       "hard": "複雜任務",
       "matched": "已命中意圖",

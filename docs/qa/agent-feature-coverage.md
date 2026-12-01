@@ -1,5 +1,13 @@
 # Agent feature coverage
 
+## Pi supplier model picker
+
+- `pi`: The managed Pi CLI connection on macOS and Windows publishes the shared menu in supplier order, with one current `model · supplier` ID/name per route. Refresh must preserve historical wire mappings and translate managed default and scoped selections. The standalone Pi provider integration is unchanged. Synthetic projection and migration checks are separate from native CLI acceptance; Windows native retest is pending.
+- `gemini`: Reference behavior is a separate source-qualified entry per route; its native definitions and discovery are unchanged.
+
+Verification on the working tree over `46ad1478` (macOS arm64, Rust 1.98.1, Node 24.11.0): the synthetic cross-Agent projection regression passed, including duplicate supplier models and Pi selection migration. The installed Pi CLI listed both supplier entries from an isolated synthetic catalog, and its picker formatter emitted no alternate name. This was not a Windows or live inference test. Renderer build, typecheck, 5,093 frontend tests, formatting, `cargo check`, strict Clippy and the production dependency audit passed. Both full Rust commands stopped at the same Codex native-menu selection assertion (8,050 passed, one failed, 21 ignored); it reproduced in isolation. Integration and remote CI acceptance remain incomplete.
+- `claude`, `claude-desktop`, `codex` (CLI and desktop), `grokbuild`, `opencode`, `openclaw`, `hermes`, `workbuddy`, `workbuddy-ai`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`: No change to their native projections, selection UIs or request adapters on either platform. The existing cross-Agent source-label regression covers shared-menu projection; this change does not establish new native acceptance for these Agents. `glm` remains a historical identity without a managed picker.
+
 ## Agent HTTP 4xx/5xx error and stall diagnostics
 
 Every supported Agent route shares the outermost `request_diagnostics::observe` middleware, the 2-second in-flight stall watchdog on `ProxyServer`, millisecond timestamps, third-party dependency log filtering (`hyper`, `hyper_util`, `h2`, `reqwest`, `rustls`, `mio`, `tokio`, `tao`, `wry`, `tungstenite`, `want`, `tower`, `sqlx` capped at `WARN`), and the `.zip` diagnostic bundle exporter (`varyai-diagnostics-YYYYMMDD-HHMMSS.zip`, including raw `logs/varyai.log`, up to 2 recent rotated logs, `crash/crash.log(.1)` when present, and sanitized `diagnostics-summary.json` with all 21 Agents' status, live in-flight requests, and the last 200 `[AgentDiag]` events). Every HTTP `>= 400` response emits `[AgentDiag] HTTP_ERROR` with sanitized `req_id`, `agent`, `route`, `status`, `upstream_status`, `stage`, `code`, `detail`, `provider`, `model`, `proto`, `attempts`, `elapsed_ms`, `stage_elapsed_ms`, and bounded fixed `hints`. Active requests exceeding stall thresholds emit `[AgentDiag] STALLED` / `STREAM_STALLED` / `STALL_RESOLVED`, and bundle export flushes `[Diagnostics] ActiveRequest` snapshots before archiving.
@@ -1622,7 +1630,31 @@ and `cargo test --locked --no-fail-fast` passed against `src-tauri/Cargo.toml`.
 The Rust build and test checks ran with debug information and incremental
 compilation disabled. The locked desktop prevented a native editor recheck.
 
+## Codex takeover provider selection
+
+In the per-Agent entry-point matrix below, only Codex CLI and desktop use the
+Codex connection writer. On macOS and Windows, enabling or refreshing that
+switch must select `varyai` and its local catalog regardless of login or quota;
+disconnect restores the previous selection without touching login credentials.
+Existing native compatibility routes remain available for older conversations.
+All other entries retain their own configuration adapters, UI and routing.
+On the macOS 15.3.1 working tree based on `46ad1478` (Rust 1.98.1), the
+signed-in regression selected `openai` before the fix. After the fix, all
+178 `services::intent_routing::client::` tests passed, including legacy receipt
+upgrade, credential preservation, catalog repair and disconnect restoration.
+`cargo check`, `cargo fmt --check` and Clippy with `-D warnings` passed.
+The full library run was interrupted without a final result. Native Codex CLI
+and desktop acceptance, Windows verification and CI remain pending.
+
 ## Live routing source cards
+
+The per-Agent inventory below also applies to the provider-card and classifier
+badge regression. For each entry, the existing ingress, native adapter and
+forwarding behavior stay unchanged. Both stage layouts group provider-level
+execution variants by destination while preserving individual key/account seats.
+The group badge describes the foreground trace, not an older flight. Verification
+is a synthetic renderer fixture per `APP_IDS` entry; native macOS and Windows
+WebView verification is pending.
 
 For each entry below, the shared request recorder includes the known purpose
 when publishing the first snapshot on macOS and Windows. The shared renderer

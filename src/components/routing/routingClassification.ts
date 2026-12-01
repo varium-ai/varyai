@@ -64,6 +64,14 @@ export function resolveRoutingClassification(
     };
   }
 
+  if (["no_user_text", "no_rules", "privacy"].includes(outcome)) {
+    return {
+      tone: "neutral",
+      badgeKey: "routingPage.classificationBadge.skipped",
+      detailKey: `routingPage.classificationOutcome.${outcome}`,
+    };
+  }
+
   return {
     tone: "failed",
     badgeKey: "routingPage.classificationBadge.failed",

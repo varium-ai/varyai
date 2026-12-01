@@ -5633,6 +5633,7 @@
       "no_user_text": "No user text available for classification"
     },
     "classificationBadge": {
+      "skipped": "Classification skipped",
       "easy": "Easy task",
       "hard": "Hard task",
       "matched": "Intent matched",

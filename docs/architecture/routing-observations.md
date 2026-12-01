@@ -55,6 +55,12 @@ navigation, and reduced-motion settings suppress control and stage movement.
   the accounts-and-keys panel are absent from this workspace. Legacy request-list
   preferences do not affect the live overview, and the page does not fetch history.
   A supplier with one distinct enabled API key displays its provider name.
+  Provider-level execution variants for the same source, supplier, model and
+  reasoning effort share one destination card. Packet paths still use the
+  original attempt indices, and key and account seats retain separate identities.
+  Group classification badges follow the current source request even when an
+  older flight is visible. No user text, no enabled rules and privacy skips
+  are neutral; classifier errors remain visible.
   Provider labels that share a name with another configured or staged supplier
   append ` · <provider ID>` in both the workspace and compact tray, including
   their tooltips. Name comparison ignores surrounding whitespace and case;

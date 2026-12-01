@@ -25,15 +25,11 @@ that still uses an old Unicode identity can fail before its request reaches
 VaryAI; restarting alone does not prove its saved selection was replaced.
 Internal routing and continuation checks continue to use the stable target ID.
 
-The shared Codex connection follows the provider identity behavior reviewed at
-[Magpie revision `465928b`](https://github.com/yetone/magpie/tree/465928bccea4fec3537edd6280f7cabb9a0c5bad).
-With a supported file-backed ChatGPT sign-in and an owned native gateway URL,
-VaryAI keeps the built-in `openai` provider and uses the gateway's model catalog.
-It removes the local catalog override from that projection so it cannot hide the
-remote list. An API key alone, `forced_login_method = "api"`, or an existing
-custom provider uses the standalone `varyai` provider and local catalog.
-A temporarily incomplete login read preserves an established mode. Authentication
-files are not rewritten by this connection adapter.
+Turning on the Codex connection selects `model_provider = "varyai"` and publishes
+the local model catalog. A ChatGPT login or a separate OpenAI API key is not
+required to use configured VaryAI suppliers. Signing in, signing out, or changing
+subscription quota does not change the selected provider on refresh. Disconnect
+restores the previous selection. Neither operation rewrites Codex credentials.
 
 The native catalog combines the signed-in account's official models with VaryAI's
 published aliases. Discovery failure leaves the VaryAI entries available. Official

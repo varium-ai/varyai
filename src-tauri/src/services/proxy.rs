@@ -9563,7 +9563,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn codex_unified_native_menu_keeps_current_model_and_restores_original() {
+    async fn codex_unified_menu_selects_gateway_model_and_restores_original() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("settings");
         let db = Arc::new(Database::memory().expect("db"));
@@ -9607,7 +9607,11 @@ mod tests {
         let projection = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("group config");
         let configured: toml::Value = projection.parse().expect("config");
-        assert_eq!(configured["model"].as_str(), Some("fixture-model"));
+        assert_eq!(configured["model_provider"].as_str(), Some("varyai"));
+        assert_eq!(configured["model"].as_str(), Some("group/fixture"));
+        assert!(configured["model_providers"]["varyai"]
+            .get("requires_openai_auth")
+            .is_none());
         assert_eq!(
             configured["openai_base_url"].as_str(),
             Some(format!("http://127.0.0.1:{port}/backend-api/codex").as_str())

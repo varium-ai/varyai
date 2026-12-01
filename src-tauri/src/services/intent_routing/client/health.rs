@@ -207,12 +207,7 @@ impl Manager {
                     .as_ref()
                     .map(|m| m.token.clone())
                     .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-                let provider = provider_table(
-                    base,
-                    &token,
-                    requires_openai_auth(&self.config, &doc, self.runtime.native.codex_used_up()),
-                    None,
-                )?;
+                let provider = provider_table(base, &token, None)?;
                 let parsed: toml::Value = provider.to_string().parse().map_err(|_| FAILED)?;
                 if !parsed.as_table().is_some_and(recognized_orphan_provider) {
                     return Err(CONFLICT.into());
@@ -371,7 +366,8 @@ mod tests {
     }
 
     #[test]
-    fn sync_repairs_retained_provider_beside_chatgpt() -> Result<(), Box<dyn std::error::Error>> {
+    fn sync_repairs_selected_gateway_with_chatgpt_login() -> Result<(), Box<dyn std::error::Error>>
+    {
         let (dir, manager) = super::super::tests::setup();
         fs::write(
             dir.path().join("auth.json"),
@@ -384,7 +380,7 @@ mod tests {
             Some("http://127.0.0.1:1234/backend-api/codex"),
         )?;
         let mut doc: DocumentMut = fs::read_to_string(&manager.config)?.parse()?;
-        assert!(doc.get("model_provider").is_none());
+        assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
         doc["model_providers"]
             .as_table_like_mut()
             .ok_or("providers")?
@@ -393,7 +389,10 @@ mod tests {
         manager.sync_configuration("http://127.0.0.1:1234/intent/v1")?;
         assert!(manager.status()?.configuration_owned);
         let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
-        assert!(doc.get("model_provider").is_none());
+        assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
+        assert!(doc["model_providers"][PROVIDER]
+            .get("requires_openai_auth")
+            .is_none());
         Ok(())
     }
 

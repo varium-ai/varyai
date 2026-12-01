@@ -9,6 +9,7 @@ enum PickerIds {
     Retained,
     SourceQualified,
     CurrentLabels,
+    PiLabels,
     Stable,
 }
 
@@ -26,6 +27,14 @@ pub(super) fn current_catalog(
     model_map: &mut BTreeMap<String, String>,
 ) -> (Vec<Model>, String) {
     catalog_names(catalog, selected, model_map, PickerIds::CurrentLabels)
+}
+
+pub(super) fn pi_catalog(
+    catalog: &[Model],
+    selected: &str,
+    model_map: &mut BTreeMap<String, String>,
+) -> (Vec<Model>, String) {
+    catalog_names(catalog, selected, model_map, PickerIds::PiLabels)
 }
 
 fn catalog_names(
@@ -68,7 +77,7 @@ fn catalog_names(
                 .to_lowercase()
                 .contains(&format!(" · {}", model.group.to_lowercase()));
             let base = if previous == internal
-                || matches!(picker_ids, PickerIds::CurrentLabels)
+                || matches!(picker_ids, PickerIds::CurrentLabels | PickerIds::PiLabels)
                 || (matches!(picker_ids, PickerIds::SourceQualified) && !has_source)
             {
                 &model.name
@@ -92,6 +101,12 @@ fn catalog_names(
             }
             model_map.insert(name.clone(), internal);
             model.id = name;
+            // Pi prints both fields when they differ. Historical IDs stay in the
+            // routing map, never as picker rows or IDs reusable by another supplier.
+            if matches!(picker_ids, PickerIds::PiLabels) {
+                model.name.clone_from(&model.id);
+                continue;
+            }
         }
         let label = model.name.clone();
         let is_duplicate_label = label_counts

@@ -3,6 +3,12 @@
 The tray uses the independent `index.html?panel=tray` renderer, with Agent,
 Allowances, Usage and Security tabs. It must not render the main workspace sidebar.
 
+Opening the tray panel must leave the main workspace where it is. On macOS the
+first click creates an unfocused WebView before moving its content into a
+nonactivating panel. The local Wry 0.54.3 patch only activates the application
+for visible, focused WebViews. Dock reopen and explicit workspace actions are
+unchanged. Windows continues to show and focus only the tray window on click.
+
 Usage follows Magpie's compact usage view. The toolbar offers Today, 7 days,
 30 days and All, a provider picker, refresh and Open Usage. The last action
 opens workspace statistics. A saved Routing selection opens Usage. The four

@@ -438,6 +438,8 @@ The menu combines **available enabled global provider models and executable rout
 
 The shared VaryAI model picker uses readable model names for both rows and hover tooltips. Internal routing aliases remain selection values and are not shown in these tooltips.
 
+In the managed Pi CLI `/model` picker, each supplier has a separate row for each model, in shared catalog order. For example, `Model X · Supplier A` and `Model X · Supplier B` select different routes. Pi may pin its current and default models above the list. After a supplier rename, refresh the connection and reopen the picker to see the current name; historical request IDs remain mapped to their original routes.
+
 Managed Gemini CLI connections use the full catalog name as both the model ID
 and the model label. The local gateway resolves this name to the selected
 provider route and still accepts earlier model aliases. VaryAI sets a compatible
