@@ -373,6 +373,7 @@ pub(crate) struct FileEdit {
     desktop_carried: bool,
 }
 const MAX_CONNECTION_FILE_BYTES: usize = 4 * 1024 * 1024;
+const READ_RETRY_ATTEMPTS: usize = 6;
 
 fn io_error(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::PermissionDenied {
@@ -382,19 +383,62 @@ fn io_error(error: &std::io::Error) -> String {
     }
 }
 
-fn read(path: &Path) -> Result<Option<String>, String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta)
-            if meta.file_type().is_symlink() || meta.len() > MAX_CONNECTION_FILE_BYTES as u64 =>
-        {
-            Err(FAILED.into())
-        }
-        Ok(_) => fs::read_to_string(path)
-            .map(Some)
-            .map_err(|error| io_error(&error)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io_error(&error)),
+#[cfg(any(windows, test))]
+fn is_transient_windows_file_error(raw_os_error: Option<i32>) -> bool {
+    // Win32 ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), and
+    // ERROR_LOCK_VIOLATION (33) can surface briefly during concurrent ReplaceFileW.
+    matches!(raw_os_error, Some(5 | 32 | 33))
+}
+
+fn is_transient_read_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return true;
     }
+    #[cfg(windows)]
+    {
+        is_transient_windows_file_error(error.raw_os_error())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn read(path: &Path) -> Result<Option<String>, String> {
+    for attempt in 0..READ_RETRY_ATTEMPTS {
+        let should_retry = match fs::symlink_metadata(path) {
+            Ok(meta)
+                if meta.file_type().is_symlink()
+                    || meta.len() > MAX_CONNECTION_FILE_BYTES as u64 =>
+            {
+                return Err(FAILED.into());
+            }
+            Ok(_) => match fs::read_to_string(path) {
+                Ok(text) => return Ok(Some(text)),
+                Err(error) => {
+                    if attempt + 1 < READ_RETRY_ATTEMPTS && is_transient_read_error(&error) {
+                        true
+                    } else if error.kind() == std::io::ErrorKind::NotFound {
+                        return Ok(None);
+                    } else {
+                        return Err(io_error(&error));
+                    }
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                if attempt + 1 < READ_RETRY_ATTEMPTS && is_transient_read_error(&error) {
+                    true
+                } else {
+                    return Err(io_error(&error));
+                }
+            }
+        };
+        if should_retry {
+            std::thread::sleep(std::time::Duration::from_millis(5 * (attempt as u64 + 1)));
+        }
+    }
+    Err(FAILED.into())
 }
 fn replace_checked(
     path: &Path,
@@ -2925,5 +2969,40 @@ mod tests {
             Format::Yaml.parse(Some(":\n  - : [")).unwrap_err(),
             INVALID_CONFIG
         );
+    }
+    #[test]
+    fn read_tolerates_concurrent_atomic_replacements() -> Result<(), String> {
+        assert!(is_transient_windows_file_error(Some(5)));
+        assert!(is_transient_windows_file_error(Some(32)));
+        assert!(is_transient_windows_file_error(Some(33)));
+        assert!(!is_transient_windows_file_error(Some(2)));
+        assert!(!is_transient_windows_file_error(None));
+
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let path = dir.path().join("gemini.json");
+        atomic_write_private(&path, br#"{"generation":0}"#).map_err(|_| FAILED)?;
+
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || -> Result<(), String> {
+            for generation in 1..=60 {
+                let payload = format!(r#"{{"generation":{generation}}}"#);
+                atomic_write_private(&writer_path, payload.as_bytes()).map_err(|_| FAILED)?;
+            }
+            Ok(())
+        });
+
+        while !writer.is_finished() {
+            if let Some(text) = read(&path)? {
+                let parsed: Value = serde_json::from_str(&text).map_err(|_| FAILED)?;
+                assert!(parsed["generation"].is_u64());
+            }
+        }
+        writer.join().map_err(|_| FAILED)??;
+        let final_text = read(&path)?.ok_or(FAILED)?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&final_text).map_err(|_| FAILED)?,
+            json!({"generation": 60})
+        );
+        Ok(())
     }
 }

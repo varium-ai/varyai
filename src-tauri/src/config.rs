@@ -350,6 +350,14 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
     atomic_write_with_unix_mode(path, data, Some(0o600))
 }
 
+#[cfg(any(windows, test))]
+fn is_transient_windows_replace_error(raw_os_error: Option<i32>) -> bool {
+    // Win32 ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), and
+    // ERROR_LOCK_VIOLATION (33) can occur transiently when a concurrent reader
+    // inspects the file during ReplaceFileW.
+    matches!(raw_os_error, Some(5 | 32 | 33))
+}
+
 fn atomic_write_with_unix_mode(
     path: &Path,
     data: &[u8],
@@ -443,8 +451,9 @@ fn atomic_write_with_unix_mode(
             .collect();
         let mut completed = false;
         let mut last_error = None;
+        const REPLACE_ATTEMPTS: usize = 5;
 
-        for _ in 0..3 {
+        for attempt in 0..REPLACE_ATTEMPTS {
             // SAFETY: both path buffers are NUL-terminated UTF-16 and remain alive for the
             // duration of the call. Backup, exclusion, and reserved pointers are intentionally null.
             let replaced_ok = unsafe {
@@ -467,6 +476,14 @@ fn atomic_write_with_unix_mode(
             // std::fs::rename uses a different replace-existing API on Windows.
             let replace_not_supported =
                 replace_error.raw_os_error() == Some(ERROR_NOT_SUPPORTED as i32);
+            if is_transient_windows_replace_error(replace_error.raw_os_error()) {
+                last_error = Some(replace_error);
+                if attempt + 1 < REPLACE_ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(5 * (attempt as u64 + 1)));
+                    continue;
+                }
+                break;
+            }
             if replace_error.kind() != std::io::ErrorKind::NotFound && !replace_not_supported {
                 last_error = Some(replace_error);
                 break;
@@ -481,9 +498,14 @@ fn atomic_write_with_unix_mode(
                     if matches!(
                         source.kind(),
                         std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
-                    ) =>
+                    ) || is_transient_windows_replace_error(source.raw_os_error()) =>
                 {
                     last_error = Some(source);
+                    if attempt + 1 < REPLACE_ATTEMPTS {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            5 * (attempt as u64 + 1),
+                        ));
+                    }
                 }
                 Err(source) => {
                     last_error = Some(source);
@@ -544,6 +566,15 @@ mod tests {
     fn atomic_write_replaces_existing_file() {
         let dir = tempfile::tempdir().unwrap();
         assert_atomic_write_replaces_existing_file(dir.path());
+    }
+
+    #[test]
+    fn transient_windows_replace_error_classification() {
+        assert!(is_transient_windows_replace_error(Some(5)));
+        assert!(is_transient_windows_replace_error(Some(32)));
+        assert!(is_transient_windows_replace_error(Some(33)));
+        assert!(!is_transient_windows_replace_error(Some(50)));
+        assert!(!is_transient_windows_replace_error(None));
     }
 
     #[cfg(windows)]
