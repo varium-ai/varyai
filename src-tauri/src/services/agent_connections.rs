@@ -391,16 +391,14 @@ fn is_transient_windows_file_error(raw_os_error: Option<i32>) -> bool {
 }
 
 fn is_transient_read_error(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        return true;
-    }
     #[cfg(windows)]
     {
-        is_transient_windows_file_error(error.raw_os_error())
+        error.kind() == std::io::ErrorKind::NotFound
+            || is_transient_windows_file_error(error.raw_os_error())
     }
     #[cfg(not(windows))]
     {
-        false
+        error.kind() == std::io::ErrorKind::NotFound
     }
 }
 
