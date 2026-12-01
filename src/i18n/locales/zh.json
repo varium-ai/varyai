@@ -5629,6 +5629,7 @@
       "no_user_text": "没有可用于分类的用户文本"
     },
     "classificationBadge": {
+      "skipped": "已跳过分类",
       "easy": "简单任务",
       "hard": "复杂任务",
       "matched": "已命中意图",

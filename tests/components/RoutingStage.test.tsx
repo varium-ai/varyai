@@ -1176,3 +1176,74 @@ it("renders classification difficulty and failure badges in responsive, compact,
     "routingPage.classificationOutcome.timeout",
   );
 });
+
+it.each(APP_IDS)(
+  "groups provider variants for %s without losing the chosen attempt",
+  (agent) => {
+    const candidates = ["model-a", "model-a", "model-b", "model-b"].map(
+      (model, i) => ({
+        ...row.candidates[0],
+        model,
+        account: {
+          ...row.candidates[0].account!,
+          model,
+          kind: "provider" as const,
+          id: `synthetic-${i % 2}`,
+        },
+      }),
+    );
+    const trace = {
+      ...row,
+      agent,
+      candidates,
+      state: "completed" as const,
+      steps: [
+        attempt(1),
+        { kind: "completed" as const, candidate: 1, atMs: 1 },
+      ],
+      classificationOutcome: "no_user_text",
+    };
+    for (const layout of ["responsive", "compact"] as const) {
+      const view = show({ row: trace, layout });
+      expect(view.container.querySelectorAll(".rt-seat-status")).toHaveLength(
+        2,
+      );
+      expect(view.container.querySelector(".rt-seat-status")).toHaveTextContent(
+        "routingPage.seatAnswered",
+      );
+      expect(view.container.querySelector(".rt-cls-badge")).toHaveAttribute(
+        "data-classification-tone",
+        "neutral",
+      );
+      view.unmount();
+    }
+  },
+);
+
+it("does not borrow a classifier failure for an unclassified continuation", () => {
+  const older = {
+    ...row,
+    state: "completed" as const,
+    classificationOutcome: "timeout",
+  };
+  const next = {
+    ...row,
+    id: "next",
+    startedAt: now,
+    candidates: row.candidates.slice(0, 1),
+    steps: [{ kind: "pinned" as const, atMs: 0 }, attempt(0)],
+  };
+  const view = show({ row: older, sources: [older], animate: true });
+  view.rerender(
+    <RoutingStage
+      row={next}
+      sources={[next]}
+      concurrent={[next, older]}
+      accountName={(candidate) => candidate.providerName}
+      animate
+      replay={false}
+      speed={1}
+    />,
+  );
+  expect(view.container.querySelector(".rt-sub .rt-cls-badge")).toBeNull();
+});

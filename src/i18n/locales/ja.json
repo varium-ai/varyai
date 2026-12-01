@@ -5555,6 +5555,7 @@
       "no_user_text": "分類できるユーザーテキストがありません"
     },
     "classificationBadge": {
+      "skipped": "分類をスキップ",
       "easy": "簡単なタスク",
       "hard": "難しいタスク",
       "matched": "意図一致",

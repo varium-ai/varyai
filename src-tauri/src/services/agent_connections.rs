@@ -1728,7 +1728,8 @@ fn build_with_token(
         }
         "pi" => {
             let (catalog, selected) =
-                projections::named_catalog(&catalog, selected, &mut receipt.model_map);
+                projections::pi_catalog(&catalog, selected, &mut receipt.model_map);
+            receipt.visible_models = Some(catalog.iter().map(|model| model.id.clone()).collect());
             receipt.files.push(FileEdit::prepare(crate::pi_config::get_pi_models_path().map_err(|_| FAILED)?, |value| {
                 let models = catalog.iter().map(|model| {
                     let mut row = pi_model(model);
@@ -1749,11 +1750,14 @@ fn build_with_token(
                             if let Some(alias) =
                                 entry.as_str().and_then(|id| id.strip_prefix("varyai/"))
                             {
-                                if let Some((name, _)) = receipt
-                                    .model_map
-                                    .iter()
-                                    .find(|(_, internal)| internal.as_str() == alias)
-                                {
+                                let internal =
+                                    receipt.model_map.get(alias).map_or(alias, String::as_str);
+                                let name = model_wire(
+                                    &receipt.model_map,
+                                    receipt.visible_models.as_deref(),
+                                    internal,
+                                );
+                                if name != alias {
                                     *entry = json!(format!("varyai/{name}"));
                                 }
                             }

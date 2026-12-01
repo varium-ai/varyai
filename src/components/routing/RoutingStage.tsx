@@ -100,9 +100,11 @@ const candidateKey = (trace: RoutingTrace, candidate: RoutingCandidate) =>
   JSON.stringify([
     trace.agent,
     trace.model,
-    candidate.providerId,
+    candidate.account?.kind === "provider"
+      ? (candidate.sourceProviderId ?? candidate.providerId)
+      : candidate.providerId,
     candidate.account?.kind,
-    candidate.account?.id,
+    candidate.account?.kind === "provider" ? null : candidate.account?.id,
     candidate.model,
     candidate.fixedEffort,
   ]);
@@ -211,12 +213,21 @@ export function RoutingStage({
     { candidate: RoutingCandidate; trace: RoutingTrace; index: number }
   >();
   for (const trace of traces) {
+    // Several internal targets can share one provider card. Render the last
+    // attempted variant on that card while keeping original packet indices.
+    const attempts = new Map<number, number>();
+    trace.steps.forEach((step, position) => {
+      const index = attemptCandidateIndex(trace, step);
+      if (index != null) attempts.set(index, position);
+    });
     for (let index = 0; index < trace.candidates.length; index++) {
       const candidate = trace.candidates[index];
       const key = candidateKey(trace, candidate);
       const previous = seats.get(key);
       if (
         !previous ||
+        (trace === previous.trace &&
+          (attempts.get(index) ?? -1) > (attempts.get(previous.index) ?? -1)) ||
         (isAnswering(trace) &&
           chosenCandidate(trace) === index &&
           (!isAnswering(previous.trace) ||
@@ -621,14 +632,13 @@ export function RoutingStage({
           const groupActive = group.items.some(
             ({ trace }) => isAnswering(trace) || trace.state === "completed",
           );
-          const groupClassifiedTrace = group.items
-            .map(({ trace }) => trace)
-            .filter((trace) => Boolean(trace.classificationOutcome))
-            .sort((a, b) => {
-              const liveDiff = Number(isAnswering(b)) - Number(isAnswering(a));
-              return liveDiff !== 0 ? liveDiff : b.startedAt - a.startedAt;
-            })[0];
-          const groupBadge = resolveRoutingClassification(groupClassifiedTrace);
+          const groupTrace =
+            row && routeKeyOf(row) === group.key
+              ? row
+              : (sourceRows.find(
+                  (source) => routeKeyOf(source) === group.key,
+                ) ?? group.items[0]?.trace);
+          const groupBadge = resolveRoutingClassification(groupTrace);
           const groupTones = new Set(
             group.items
               .map(({ trace }) => resolveRoutingClassification(trace))
