@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 mod ingress;
 pub use ingress::handle;
-pub(crate) use ingress::{meter as meter_response, policy_error_for};
+pub(crate) use ingress::{error_code, meter as meter_response, policy_error_for};
 mod bindings;
 mod secrets;
 pub(crate) use bindings::{agent_policy_catalog, catalog, codex_model_changed, GroupMemberPolicy};

@@ -48,3 +48,38 @@ it("keeps a stale status visible even when the last reading was unused", () => {
   expect(screen.getByText("codexProvider.quotaStale")).toBeVisible();
   expect(screen.queryByText("quotaPanel.unused")).not.toBeInTheDocument();
 });
+
+it("marks 5-character fractional percentages compact inside the 44x44 dial", () => {
+  render(
+    <ProviderQuotaCard
+      name="Synthetic account"
+      items={[
+        {
+          tier: { name: "daily", utilization: 8.3, resetsAt: null },
+          label: "1d",
+        },
+        {
+          tier: { name: "weekly", utilization: 50, resetsAt: null },
+          label: "7d",
+        },
+      ]}
+      status={null}
+      fetching={false}
+      loading={false}
+      refresh={vi.fn()}
+      card={{ remaining: true, toggle: vi.fn() }}
+    />,
+  );
+
+  const decimalMeter = screen.getByRole("meter", { name: "1d" });
+  expect(decimalMeter).toHaveTextContent("91.7%");
+  expect(decimalMeter).toHaveAttribute("data-compact", "true");
+  expect(decimalMeter.querySelector("svg")).toHaveAttribute(
+    "viewBox",
+    "0 0 44 44",
+  );
+
+  const integerMeter = screen.getByRole("meter", { name: "7d" });
+  expect(integerMeter).toHaveTextContent("50%");
+  expect(integerMeter).not.toHaveAttribute("data-compact");
+});

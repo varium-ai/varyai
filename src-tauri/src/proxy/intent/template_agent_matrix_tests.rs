@@ -1587,3 +1587,394 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
     upstream.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn compaction_routes_codex_user_prompt_custom_tools_claude_billing_and_chat_bridge(
+) -> TestResult {
+    let _security = disable_security();
+    let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let classifier_calls = Arc::new(Mutex::new(0usize));
+    let captured = seen.clone();
+    let cls_counter = classifier_calls.clone();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let upstream = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/classify/v1/chat/completions",
+                post(move |Json(body): Json<Value>| {
+                    let cls_counter = cls_counter.clone();
+                    async move {
+                        if let Ok(mut n) = cls_counter.lock() {
+                            *n += 1;
+                        }
+                        let payload: Value = serde_json::from_str(
+                            body["messages"][1]["content"].as_str().unwrap_or("{}"),
+                        )
+                        .unwrap_or_default();
+                        let text = payload["text"].as_str().unwrap_or("");
+                        let intent = if text.contains("easy") {
+                            json!("easy")
+                        } else {
+                            json!("hard")
+                        };
+                        Json(json!({
+                            "id": "cls_cmp",
+                            "object": "chat.completion",
+                            "choices": [{
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": json!({ "intentId": intent }).to_string()
+                                },
+                                "finish_reason": "stop"
+                            }]
+                        }))
+                    }
+                }),
+            )
+            .fallback(post(move |req: Request| {
+                let captured = captured.clone();
+                async move {
+                    let uri = req.uri().clone();
+                    let bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
+                        .await
+                        .unwrap_or_default();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    let model = body["model"].as_str().unwrap_or("unknown").to_owned();
+                    if let Ok(mut list) = captured.lock() {
+                        list.push((model.clone(), body.clone()));
+                    }
+                    let protocol = if uri.path().ends_with("/messages") {
+                        Protocol::Anthropic
+                    } else if uri.path().ends_with("/responses") {
+                        Protocol::Responses
+                    } else {
+                        Protocol::Chat
+                    };
+                    Json(upstream_reply(
+                        protocol,
+                        &model,
+                        None,
+                        "Synthetic continuation summary",
+                    ))
+                }
+            }));
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (mut menu, alias) = two_member_menu(&base, RoutingTemplate::Smart)?;
+    {
+        let group = Arc::make_mut(menu.groups.get_mut(&alias).ok_or("missing group")?);
+        group.group.enabled = true;
+        group.group.intent_recognition_enabled = true;
+        group.group.classification_budget_ms = 10_000;
+        group.group.classifier_target = Some(Target {
+            provider_id: "classifier".into(),
+            model_id: "cls-model".into(),
+        });
+        group.classifier = Some(static_provider(
+            "classifier",
+            &format!("{base}/classify"),
+            "openai_chat",
+        ));
+        group.group.rules = serde_json::from_value(json!([
+            {
+                "id": "compact",
+                "name": "Compaction",
+                "description": "",
+                "enabled": true,
+                "targetMemberId": "primary",
+                "conditions": { "compact": true }
+            },
+            {
+                "id": "hard",
+                "name": "Hard task",
+                "description": "Complex architecture tasks",
+                "enabled": true,
+                "targetMemberId": "primary"
+            },
+            {
+                "id": "easy",
+                "name": "Easy task",
+                "description": "Simple direct questions",
+                "enabled": true,
+                "targetMemberId": "backup",
+                "fallbackMemberIds": ["primary"]
+            }
+        ]))?;
+    }
+
+    let runtime = Arc::new(Runtime::default());
+    let dir = tempfile::tempdir()?;
+    runtime
+        .prepare_continuations(dir.path().join("continuations.json"))
+        .await;
+    runtime
+        .native
+        .prepare_checkpoints(&dir.path().join("checkpoint.key"))?;
+    runtime.set_global(menu.clone(), 0)?;
+    runtime.set_menu(Arc::new(menu.clone()))?;
+    install_all_agents(&runtime, &alias)?;
+
+    let db = Arc::new(Database::memory()?);
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    )
+    .with_intent_runtime(runtime.clone());
+    let info = server.start().await?;
+    let origin = format!("http://127.0.0.1:{}", info.port);
+    let client = reqwest::Client::builder().no_proxy().build()?;
+
+    // 1. Codex session starts on Easy model, runs custom_tool_call (apply_patch), then sends local user-message compaction without x-openai-subagent.
+    let codex_session = "codex-local-compact-session";
+    let easy_resp = client
+        .post(format!("{origin}/intent/v1/responses"))
+        .bearer_auth(MENU_TOKEN)
+        .header("session_id", codex_session)
+        .json(&json!({
+            "model": alias,
+            "instructions": "You are Codex, based on GPT-5.",
+            "input": [{ "role": "user", "content": "Synthetic easy request" }]
+        }))
+        .send()
+        .await?;
+    assert_eq!(easy_resp.status(), StatusCode::OK);
+    let _ = easy_resp.bytes().await?;
+    assert_eq!(
+        seen.lock()
+            .map_err(|_| "lock")?
+            .last()
+            .map(|(m, _)| m.as_str()),
+        Some("backup-model")
+    );
+
+    let before_cls = *classifier_calls.lock().map_err(|_| "lock")?;
+    let codex_compact_resp = client
+        .post(format!("{origin}/intent/v1/responses"))
+        .bearer_auth(MENU_TOKEN)
+        .header("session_id", codex_session)
+        .json(&json!({
+            "model": alias,
+            "instructions": "You are Codex, based on GPT-5.",
+            "input": [
+                { "role": "user", "content": "Synthetic easy request" },
+                { "type": "custom_tool_call", "call_id": "patch-call-1", "name": "apply_patch", "input": "*** Begin Patch\n*** End Patch" },
+                { "type": "custom_tool_call_output", "call_id": "patch-call-1", "output": "Patched" },
+                { "role": "user", "content": "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task." }
+            ]
+        }))
+        .send()
+        .await?;
+    assert_eq!(codex_compact_resp.status(), StatusCode::OK);
+    let _ = codex_compact_resp.bytes().await?;
+    assert_eq!(
+        *classifier_calls.lock().map_err(|_| "lock")?,
+        before_cls,
+        "Codex user-prompt compaction must short-circuit classifier"
+    );
+    assert_eq!(
+        seen.lock()
+            .map_err(|_| "lock")?
+            .last()
+            .map(|(m, _)| m.as_str()),
+        Some("strong-model"),
+        "Codex user-prompt compaction with closed custom_tool_call must route to strong-model"
+    );
+    let traces = runtime.traces.snapshot();
+    let latest = traces.first().ok_or("missing codex compact trace")?;
+    assert_eq!(latest.kind.as_deref(), Some("compact"));
+    assert!(latest
+        .steps
+        .iter()
+        .any(|step| step.kind == trace::Kind::Rule));
+
+    // Following ordinary turn in the same session keeps the session's original binding unless re-classified.
+    let follow_up = client
+        .post(format!("{origin}/intent/v1/responses"))
+        .bearer_auth(MENU_TOKEN)
+        .header("session_id", codex_session)
+        .json(&json!({
+            "model": alias,
+            "instructions": "You are Codex, based on GPT-5.",
+            "input": [
+                { "role": "user", "content": "Synthetic easy follow-up after compaction" }
+            ]
+        }))
+        .send()
+        .await?;
+    assert_eq!(follow_up.status(), StatusCode::OK);
+    let _ = follow_up.bytes().await?;
+    assert_eq!(
+        seen.lock()
+            .map_err(|_| "lock")?
+            .last()
+            .map(|(m, _)| m.as_str()),
+        Some("backup-model"),
+        "compaction rule must not overwrite original session binding"
+    );
+
+    // 2. `/v1/responses/compact` bridged to Chat Completions omits dangling `tool_choice` and `parallel_tool_calls`.
+    let endpoint_compact: Value = client
+        .post(format!("{origin}/intent/v1/responses/compact"))
+        .bearer_auth(MENU_TOKEN)
+        .header("session_id", codex_session)
+        .json(&json!({
+            "model": alias,
+            "input": [{ "role": "user", "content": "Synthetic easy history for chat-bridged compact" }]
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(endpoint_compact["object"], "response.compaction");
+    assert!(endpoint_compact["output"][0]["encrypted_content"]
+        .as_str()
+        .is_some_and(|seal| seal.starts_with("varyai1:")));
+    {
+        let recorded = seen.lock().map_err(|_| "lock")?;
+        let (model, body) = recorded.last().ok_or("missing chat bridge compact body")?;
+        assert_eq!(model, "strong-model");
+        assert!(body.get("tools").is_none());
+        assert!(body.get("tool_choice").is_none());
+        assert!(body.get("parallel_tool_calls").is_none());
+    }
+
+    // 3. Claude Code billing header + 420-byte preamble, plus DeepSeek Harness / Kimi / Qwen / OpenCode prompt templates.
+    let preamble = "x".repeat(420);
+    for (idx, (agent, endpoint, payload)) in [
+        (
+            "claude",
+            "/connections/claude/v1/messages",
+            json!({
+                "model": alias,
+                "max_tokens": 256,
+                "system": [
+                    { "type": "text", "text": "x-anthropic-billing-header: cc_version=2.1;" },
+                    { "type": "text", "text": "You are a helpful AI assistant tasked with summarizing conversations." }
+                ],
+                "messages": [{
+                    "role": "user",
+                    "content": format!("{preamble}\nCRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\nYour task is to create a detailed summary of the conversation so far.")
+                }]
+            }),
+        ),
+        (
+            "deepseek-harness",
+            "/connections/deepseek-harness/v1/chat/completions",
+            json!({
+                "model": alias,
+                "messages": [{
+                    "role": "user",
+                    "content": "You are now acting as a compaction engine for this AI coding assistant."
+                }]
+            }),
+        ),
+        (
+            "kimi",
+            "/connections/kimi/v1/chat/completions",
+            json!({
+                "model": alias,
+                "messages": [
+                    { "role": "system", "content": "You are a helpful assistant that compacts conversation context." },
+                    { "role": "user", "content": [
+                        { "type": "text", "text": "Conversation history" },
+                        { "type": "text", "text": "You are now given a task to compact this conversation context." }
+                    ]}
+                ]
+            }),
+        ),
+        (
+            "qwen",
+            "/connections/qwen/v1/chat/completions",
+            json!({
+                "model": alias,
+                "messages": [
+                    { "role": "system", "content": "You are the component that summarizes a conversation when its context window is about to overflow." },
+                    { "role": "user", "content": "easy history" }
+                ]
+            }),
+        ),
+        (
+            "opencode",
+            "/connections/opencode/v1/chat/completions",
+            json!({
+                "model": alias,
+                "messages": [
+                    { "role": "system", "content": "You are a context summarization agent." },
+                    { "role": "user", "content": "Provide a detailed prompt for continuing our conversation above." }
+                ]
+            }),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let session = format!("compact_tmpl_{agent}_{idx}");
+        let seed_body = if endpoint.ends_with("/messages") {
+            json!({
+                "model": alias,
+                "max_tokens": 128,
+                "messages": [{ "role": "user", "content": "Synthetic easy request" }]
+            })
+        } else {
+            json!({
+                "model": alias,
+                "messages": [{ "role": "user", "content": "Synthetic easy request" }]
+            })
+        };
+        let seed = client
+            .post(format!("{origin}{endpoint}"))
+            .bearer_auth(AGENT_TOKEN)
+            .header("x-session-id", &session)
+            .json(&seed_body)
+            .send()
+            .await?;
+        assert_eq!(seed.status(), StatusCode::OK, "{agent} seed");
+        let _ = seed.bytes().await?;
+        assert_eq!(
+            seen.lock()
+                .map_err(|_| "lock")?
+                .last()
+                .map(|(m, _)| m.as_str()),
+            Some("backup-model"),
+            "{agent} seed should hit backup-model"
+        );
+
+        let before = *classifier_calls.lock().map_err(|_| "lock")?;
+        let cmp = client
+            .post(format!("{origin}{endpoint}"))
+            .bearer_auth(AGENT_TOKEN)
+            .header("x-session-id", &session)
+            .json(&payload)
+            .send()
+            .await?;
+        assert_eq!(cmp.status(), StatusCode::OK, "{agent} compaction");
+        let _ = cmp.bytes().await?;
+        assert_eq!(
+            *classifier_calls.lock().map_err(|_| "lock")?,
+            before,
+            "{agent} compaction must skip classifier"
+        );
+        assert_eq!(
+            seen.lock()
+                .map_err(|_| "lock")?
+                .last()
+                .map(|(m, _)| m.as_str()),
+            Some("strong-model"),
+            "{agent} compaction must route to strong-model"
+        );
+    }
+
+    server.stop().await?;
+    upstream.abort();
+    Ok(())
+}

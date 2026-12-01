@@ -9,11 +9,12 @@ use windows_sys::{
     Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
     Win32::{
         Foundation::{
-            CloseHandle, GetLastError, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HWND,
+            CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
+            ERROR_INVALID_WINDOW_HANDLE, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HWND,
             INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING,
         },
         Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER},
-        Storage::Packaging::Appx::GetApplicationUserModelId,
+        Storage::Packaging::Appx::{GetApplicationUserModelId, GetPackagesByPackageFamily},
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -37,7 +38,23 @@ use windows_sys::{
 };
 
 pub(super) struct Native<'a> {
-    pub app: &'a str,
+    app: &'a str,
+    codex_store_only: bool,
+}
+impl<'a> Native<'a> {
+    pub(super) fn new(app: &'a str) -> Self {
+        Self {
+            app,
+            codex_store_only: false,
+        }
+    }
+
+    pub(super) fn codex_recovery() -> Self {
+        Self {
+            app: "codex",
+            codex_store_only: true,
+        }
+    }
 }
 struct Handle(HANDLE);
 impl Handle {
@@ -56,8 +73,21 @@ impl Drop for Handle {
         }
     }
 }
-fn open(pid: u32, access: u32) -> Result<Handle, String> {
-    Handle::new(unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
+fn process_exited(handle: HANDLE) -> bool {
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(handle, &mut code) != 0 && code != 259 }
+}
+fn open_live(pid: u32, access: u32) -> Result<Option<Handle>, String> {
+    let handle = unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+            Ok(None)
+        } else {
+            Err(FAILED.into())
+        }
+    } else {
+        Ok(Some(Handle(handle)))
+    }
 }
 fn utf16(value: &[u16]) -> Result<String, String> {
     String::from_utf16(
@@ -249,12 +279,19 @@ fn same_identity(expected: &Process, actual: &Process) -> bool {
         && normalize(&expected.image) == normalize(&actual.image)
         && expected.aumid == actual.aumid
 }
-fn checked(process: &Process, access: u32) -> Result<Handle, String> {
-    let handle = open(process.pid, access)?;
-    if !same_identity(process, &identity(handle.0, process.pid, process.parent)?) {
-        return Err(CHANGED.into());
+fn same_or_exited(process: &Process, access: u32) -> Result<Option<Handle>, String> {
+    let Some(handle) = open_live(process.pid, access)? else {
+        return Ok(None);
+    };
+    if process_exited(handle.0) {
+        return Ok(None);
     }
-    Ok(handle)
+    match identity(handle.0, process.pid, process.parent) {
+        Ok(actual) if same_identity(process, &actual) => Ok(Some(handle)),
+        Ok(_) => Err(CHANGED.into()),
+        Err(_) if process_exited(handle.0) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 struct Windows<'a> {
     processes: &'a [Process],
@@ -274,14 +311,22 @@ unsafe extern "system" fn window_callback(window: HWND, context: LPARAM) -> i32 
             GetWindowThreadProcessId(window, &mut pid);
         }
         if let Some(process) = context.processes.iter().find(|process| process.pid == pid) {
-            let Ok(_handle) = checked(process, 0) else {
-                context.failed = true;
-                return 0;
+            let handle = match same_or_exited(process, 0) {
+                Ok(Some(handle)) => handle,
+                Ok(None) => return 1,
+                Err(_) => {
+                    context.failed = true;
+                    return 0;
+                }
             };
             if unsafe { IsWindowVisible(window) } != 0 {
                 context.shown = true;
             }
-            if context.close && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0 {
+            if context.close
+                && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0
+                && !process_exited(handle.0)
+                && unsafe { GetLastError() } != ERROR_INVALID_WINDOW_HANDLE
+            {
                 context.failed = true;
                 return 0;
             }
@@ -345,21 +390,12 @@ impl Runtime for Native<'_> {
         if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
             return Err(FAILED.into());
         }
-        let names: &[&str] = match self.app {
-            "workbuddy" | "workbuddy-ai" => &["WorkBuddy.exe"],
-            "codex" => &["ChatGPT.exe"],
-            "qoder" => &["Qoder CN.exe"],
-            "trae" => &["Trae CN.exe"],
-            "trae-intl" => &["Trae.exe"],
-            "t3code" => &["T3 Code.exe", "T3 Code (Alpha).exe", "T3 Code (Beta).exe"],
-            "zcode" => &["ZCode.exe"],
-            _ => &["claude.exe"],
-        };
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let programs = std::env::var("ProgramFiles").unwrap_or_default();
+        let programs_x86 = codex_program_files_x86(self.app);
         let mut processes = Vec::new();
         for (pid, parent, name) in snapshot()? {
-            if !names.iter().any(|exe| name.eq_ignore_ascii_case(exe)) {
+            if !matches_process_name(self.app, &name) {
                 continue;
             }
             let mut caller_session = 0;
@@ -372,15 +408,41 @@ impl Runtime for Native<'_> {
             {
                 continue;
             }
-            let handle = open(pid, 0)?;
-            if !owned(handle.0, pid)? {
+            let Some(handle) = open_live(pid, 0)? else {
+                continue;
+            };
+            if process_exited(handle.0) {
                 continue;
             }
-            let mut process = identity(handle.0, pid, parent)?;
-            if !matches_image(self.app, &process.image, &local, &programs) {
+            let own_process = match owned(handle.0, pid) {
+                Ok(own_process) => own_process,
+                Err(_) if process_exited(handle.0) => continue,
+                Err(error) => return Err(error),
+            };
+            if !own_process {
                 continue;
             }
-            process.args = command_line(handle.0)?;
+            let mut process = match identity(handle.0, pid, parent) {
+                Ok(process) => process,
+                Err(_) if process_exited(handle.0) => continue,
+                Err(error) => return Err(error),
+            };
+            let matches = if self.codex_store_only {
+                codex_store_image(&process.image, &programs)
+                    || codex_store_image(&process.image, &programs_x86)
+            } else {
+                matches_image(self.app, &process.image, &local, &programs)
+                    || (!programs_x86.is_empty()
+                        && matches_image(self.app, &process.image, "", &programs_x86))
+            };
+            if !matches {
+                continue;
+            }
+            process.args = match command_line(handle.0) {
+                Ok(args) => args,
+                Err(_) if process_exited(handle.0) => continue,
+                Err(error) => return Err(error),
+            };
             if !runs_script(&process.args) {
                 processes.push(process);
             }
@@ -389,7 +451,7 @@ impl Runtime for Native<'_> {
         Ok(processes)
     }
     fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String> {
-        let image = if self.app == "codex" {
+        let image = if self.app == "codex" && codex_store_registered()? {
             None
         } else {
             Some(installed_image(self.app)?)
@@ -409,25 +471,35 @@ impl Runtime for Native<'_> {
                 )?;
             }
         } else {
-            launch_package(launch_aumid(self.app, None).ok_or(FAILED)?)?;
+            launch_package(CODEX_AUMID)?;
         }
         self.wait_back()
     }
     fn close(&self, processes: &[Process]) -> Result<(), String> {
-        let _handles = processes
-            .iter()
-            .map(|process| checked(process, 0))
-            .collect::<Result<Vec<_>, _>>()?;
-        windows(processes, true).map(|_| ())
+        let mut live = Vec::new();
+        let mut handles = Vec::new();
+        for process in processes {
+            if let Some(handle) = same_or_exited(process, 0)? {
+                live.push(process.clone());
+                handles.push(handle);
+            }
+        }
+        if live.is_empty() {
+            return Ok(());
+        }
+        let result = windows(&live, true).map(|_| ());
+        drop(handles);
+        result
     }
     fn wait_closed(&self, processes: &[Process]) -> Result<Closed, String> {
+        let main = main_process(processes)?;
         let start = Instant::now();
         loop {
             let live = self.processes()?;
             if live.is_empty() {
                 return Ok(Closed::Exited);
             }
-            if live.iter().any(|process| !processes.contains(process)) {
+            if has_unexpected_live_process(&live, processes, main) {
                 return Err(CHANGED.into());
             }
             if start.elapsed() >= Duration::from_secs(10)
@@ -439,7 +511,9 @@ impl Runtime for Native<'_> {
         }
     }
     fn end_tree(&self, main: &Process) -> Result<(), String> {
-        let root = checked(main, PROCESS_TERMINATE)?;
+        let Some(root) = same_or_exited(main, PROCESS_TERMINATE)? else {
+            return Ok(());
+        };
         let entries = snapshot()?;
         let mut tree = vec![(main.clone(), root)];
         loop {
@@ -452,10 +526,14 @@ impl Runtime for Native<'_> {
                 else {
                     continue;
                 };
-                let child = open(*pid, PROCESS_TERMINATE)?;
-                let identity = identity(child.0, *pid, *parent)?;
+                let Ok(Some(child)) = open_live(*pid, PROCESS_TERMINATE) else {
+                    continue;
+                };
+                let Ok(identity) = identity(child.0, *pid, *parent) else {
+                    continue;
+                };
                 if identity.created < ancestor.created {
-                    return Err(CHANGED.into());
+                    continue;
                 }
                 tree.push((identity, child));
                 added = true;
@@ -467,19 +545,17 @@ impl Runtime for Native<'_> {
         // Retained handles prevent PID reuse from redirecting termination. End
         // the verified root first so it cannot intentionally start more workers.
         complete_tree(&tree, |(process, handle)| {
-            let mut code = 0;
-            if unsafe { GetExitCodeProcess(handle.0, &mut code) } != 0 && code != 259 {
+            if process_exited(handle.0) {
                 return Ok(());
             }
-            if !same_identity(process, &identity(handle.0, process.pid, process.parent)?) {
-                return Err(CHANGED.into());
+            match identity(handle.0, process.pid, process.parent) {
+                Ok(actual) if same_identity(process, &actual) => {}
+                Ok(_) => return Err(CHANGED.into()),
+                Err(_) if process_exited(handle.0) => return Ok(()),
+                Err(error) => return Err(error),
             }
-            if unsafe { TerminateProcess(handle.0, 0) } == 0 {
-                // Children may end themselves when the root exits. Continue
-                // cleaning up every other retained child even on a real error.
-                if unsafe { GetExitCodeProcess(handle.0, &mut code) } == 0 || code == 259 {
-                    return Err(RUNNING.into());
-                }
+            if unsafe { TerminateProcess(handle.0, 0) } == 0 && !process_exited(handle.0) {
+                return Err(RUNNING.into());
             }
             Ok(())
         })
@@ -497,7 +573,11 @@ impl Runtime for Native<'_> {
         }
     }
     fn launch(&self, main: &Process) -> Result<(), String> {
-        if let Some(id) = launch_aumid(self.app, main.aumid.as_deref()) {
+        let programs = std::env::var("ProgramFiles").unwrap_or_default();
+        let programs_x86 = codex_program_files_x86(self.app);
+        if let Some(id) = launch_aumid(self.app, main, &programs)
+            .or_else(|| launch_aumid(self.app, main, &programs_x86))
+        {
             return launch_package(id);
         }
         let mut image = std::path::PathBuf::from(&main.image);
@@ -541,6 +621,29 @@ impl Runtime for Native<'_> {
     }
 }
 
+fn codex_store_registered() -> Result<bool, String> {
+    // A count-only query does not require opening the protected WindowsApps directory.
+    let family = CODEX_PACKAGE_FAMILY
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut count = 0;
+    let mut buffer_len = 0;
+    let result = unsafe {
+        GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            ptr::null_mut(),
+            &mut buffer_len,
+            ptr::null_mut(),
+        )
+    };
+    match result {
+        0 | ERROR_INSUFFICIENT_BUFFER => Ok(count > 0),
+        _ => Err(FAILED.into()),
+    }
+}
+
 fn launch_package(id: &str) -> Result<(), String> {
     let explorer = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
@@ -557,19 +660,29 @@ fn launch_package(id: &str) -> Result<(), String> {
 
 pub(super) fn open_model_control(app: &str, valid: impl Fn() -> bool) -> Result<(), String> {
     let image = installed_image(app)?;
-    if !valid() || !(Native { app }).processes()?.is_empty() {
+    if !valid() || !Native::new(app).processes()?.is_empty() {
         return Err(CHANGED.into());
     }
     if !super::super::super::model_control::launch(app, &image)? {
         return Err(FAILED.into());
     }
-    Native { app }.wait_back()
+    Native::new(app).wait_back()
+}
+
+fn codex_program_files_x86(app: &str) -> String {
+    if app == "codex" {
+        std::env::var("ProgramFiles(x86)").unwrap_or_default()
+    } else {
+        String::new()
+    }
 }
 
 fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let programs = std::env::var("ProgramFiles").unwrap_or_default();
     let mut candidates = installed_images(app, &local, &programs);
+    let programs_x86 = codex_program_files_x86(app);
+    candidates.extend(installed_images(app, "", &programs_x86));
     if app == "claude-desktop" {
         for root in [
             std::path::PathBuf::from(&local).join("AnthropicClaude"),
@@ -599,7 +712,9 @@ fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
         .find(|path| {
             path.is_file()
                 && !path.is_symlink()
-                && matches_image(app, &path.to_string_lossy(), &local, &programs)
+                && (matches_image(app, &path.to_string_lossy(), &local, &programs)
+                    || (!programs_x86.is_empty()
+                        && matches_image(app, &path.to_string_lossy(), "", &programs_x86)))
         })
         .ok_or_else(|| FAILED.into())
 }

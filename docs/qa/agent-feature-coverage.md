@@ -1,5 +1,33 @@
 # Agent feature coverage
 
+## Agent HTTP 4xx/5xx error and stall diagnostics
+
+Every supported Agent route shares the outermost `request_diagnostics::observe` middleware, the 2-second in-flight stall watchdog on `ProxyServer`, millisecond timestamps, third-party dependency log filtering (`hyper`, `hyper_util`, `h2`, `reqwest`, `rustls`, `mio`, `tokio`, `tao`, `wry`, `tungstenite`, `want`, `tower`, `sqlx` capped at `WARN`), and the `.zip` diagnostic bundle exporter (`varyai-diagnostics-YYYYMMDD-HHMMSS.zip`, including raw `logs/varyai.log`, up to 2 recent rotated logs, `crash/crash.log(.1)` when present, and sanitized `diagnostics-summary.json` with all 21 Agents' status, live in-flight requests, and the last 200 `[AgentDiag]` events). Every HTTP `>= 400` response emits `[AgentDiag] HTTP_ERROR` with sanitized `req_id`, `agent`, `route`, `status`, `upstream_status`, `stage`, `code`, `detail`, `provider`, `model`, `proto`, `attempts`, `elapsed_ms`, `stage_elapsed_ms`, and bounded fixed `hints`. Active requests exceeding stall thresholds emit `[AgentDiag] STALLED` / `STREAM_STALLED` / `STALL_RESOLVED`, and bundle export flushes `[Diagnostics] ActiveRequest` snapshots before archiving.
+
+| Agent ID           | Entry point and protocol adapter                                                                                                          | Runtime and diagnostic behavior                                                                            | Verification                                                                                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude`           | `/connections/claude/v1/messages`, `/v1/messages`, `/claude/v1/messages`                                                                  | `agent=claude`; records auth, policy, DLP, route, conversion, and upstream rejection hints                 | Loopback 401/400/403/404/upstream-400 and legacy 503 tests; stall/privacy suites. Native macOS/Windows client verification pending.                |
+| `claude-desktop`   | `/connections/claude-desktop/v1/messages`, `/claude-desktop/v1/*`                                                                         | `agent=claude-desktop`; covers connection auth, Desktop lead resolution, and gateway auth                  | Loopback 401/400/403/404/upstream-400 tests; stall/privacy suites. Native macOS/Windows client verification pending.                               |
+| `codex`            | `/intent/v1/responses(/compact)`, `/backend-api/codex/*`, `/v1/responses(/compact)`, `/v1/chat/completions`, `/alpha/search`, `/images/*` | `agent=codex`; covers native admission/decompression, official relay, failover retries, and upstream hints | Loopback 400/401/404/502/503 and stall watchdog tests. Native macOS/Windows client verification pending.                                           |
+| `gemini`           | `/connections/gemini/v1beta/models/*`, `/gemini/*`, `/v1beta/*`                                                                           | `agent=gemini`; strips query keys and sanitizes `:model:op` while preserving Gemini diagnostics            | Loopback 401/400/403/404/upstream-400 and legacy 503 tests; URL sanitizer tests. Native macOS/Windows client verification pending.                 |
+| `grokbuild`        | `/connections/grokbuild/v1/responses(/compact)`, `/grokbuild/v1/responses(/compact)`                                                      | `agent=grokbuild`; captures Grok conversion/upstream schema hints and connection errors                    | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+| `opencode`         | `/connections/opencode/v1/chat/completions`                                                                                               | `agent=opencode`; captures connection, policy, conversion, and upstream rejection diagnostics              | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+| `openclaw`         | `/connections/openclaw/v1/chat/completions`, `/gateway/*`                                                                                 | `agent=openclaw` (or `gateway`); records gateway key/policy codes and routing failures                     | Loopback 401/400/403/404/upstream-400 and gateway 401 tests. Native macOS/Windows client verification pending.                                     |
+| `hermes`           | `/connections/hermes/v1/*`, `/upstream/hermes/providers/:id/*`                                                                            | `agent=hermes`; covers shared connections and native protocol conversion overrides                         | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+| `pi`               | `/connections/pi/v1/*`, `/pi/*`, `/pi/p/:scope/*`                                                                                         | `agent=pi`; covers scoped/unscoped Pi protocols, token auth, DLP, and upstream rejection hints             | Loopback `/connections/pi` and `/pi/v1/chat/completions` 503 tests. Native macOS/Windows client verification pending.                              |
+| `workbuddy`        | `/connections/workbuddy/v1/chat/completions`, `/workbuddy/*`                                                                              | `agent=workbuddy`; pinpoints config/model/key/upstream stages in dedicated and shared paths                | Loopback `/connections/workbuddy` and `/workbuddy/v1/chat/completions` 400 tests. Native macOS/Windows client verification pending.                |
+| `workbuddy-ai`     | `/connections/workbuddy-ai/v1/chat/completions`                                                                                           | `agent=workbuddy-ai`; isolated international edition attribution and upstream hints                        | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+| `qoder`            | `/connections/qoder/v1/chat/completions`, `/qoder/providers/:id/*`                                                                        | `agent=qoder`; records provider lookup, credential mismatch, protocol mismatch, and upstream status        | Loopback `/connections/qoder` and `/qoder/providers/missing` 400 tests. Native macOS/Windows client verification pending.                          |
+| `doubaowork`       | `/connections/doubaowork/*`, `/private/tool-risk/doubaowork`                                                                              | `agent=doubaowork`; covers connection diagnostics and tool-risk edition checks                             | Loopback `/connections/doubaowork` and `/private/tool-risk/doubaowork` 404 tests. Native macOS/Windows verification pending.                       |
+| `trae`             | `/connections/trae/v1/*`, `/upstream/trae/providers/:id/*`, `/private/trae/audit`, `/private/tool-risk/trae`                              | `agent=trae`; covers Chat/Responses, native Responses overrides, and bridge audit/tool-risk rejections     | Loopback `/connections/trae`, `/upstream/trae`, `/private/trae/audit`, `/private/tool-risk/trae` tests. Native macOS/Windows verification pending. |
+| `trae-intl`        | `/connections/trae-intl/v1/*`, `/upstream/trae-intl/providers/:id/*`, `/private/tool-risk/trae-intl`                                      | `agent=trae-intl`; isolated international edition attribution across connection and bridge paths           | Loopback `/connections/trae-intl` and `/private/tool-risk/trae-intl` tests. Native macOS/Windows verification pending.                             |
+| `kimi`             | `/connections/kimi/v1/chat/completions`, `/agents/kimi/providers/:id/*`                                                                   | `agent=kimi`; records disabled/missing backup, model allowlist, and upstream rejection hints               | Loopback `/connections/kimi` and `/agents/kimi` 400 tests. Native macOS/Windows client verification pending.                                       |
+| `qwen`             | `/connections/qwen/v1/chat/completions`, `/agents/qwen/providers/:id/*`                                                                   | `agent=qwen`; covers shared connection and native client backup/model validation diagnostics               | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+| `zcode`            | `/connections/zcode/v1/chat/completions`, `/agents/zcode/providers/:id/*`                                                                 | `agent=zcode`; covers shared connection and native client validation diagnostics                           | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+| `deepseek-harness` | `/connections/deepseek-harness/v1/*`, `/agents/deepseek-harness/providers/:id/*`                                                          | `agent=deepseek-harness`; covers Chat/Anthropic/Responses routing, continuation, and upstream hints        | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+| `glm`              | `/connections/glm/v1/chat/completions`, `/agents/glm/providers/:id/*`                                                                     | `agent=glm`; route inference and sanitizer parity retained for historical compatibility                    | Inventory parity and path inference unit tests.                                                                                                    |
+| `t3code`           | `/connections/t3code/v1/responses(/compact)`                                                                                              | `agent=t3code`; covers Responses replay, continuation, and upstream rejection diagnostics                  | Loopback 401/400/403/404/upstream-400 tests. Native macOS/Windows client verification pending.                                                     |
+
 ## Check-in confirmation and inactive activity labels
 
 The main and tray reward panels display a muted, expandable pill when the
@@ -8,29 +36,29 @@ the last cell reflects the confirmed current day or reward window. ZCode uses
 that cell for the current gift offer. The renderer consumes the existing
 account-scoped responses on macOS and Windows.
 
-| Agent ID | Entry point and adapter | Runtime and UI coverage | Verification plan |
-| --- | --- | --- | --- |
-| `claude` | Claude Code CLI | Daily check-in unavailable | Inventory review |
-| `claude-desktop` | Claude Desktop | Daily check-in unavailable | Inventory review |
-| `codex` | Codex CLI and desktop | Daily check-in unavailable | Inventory review |
-| `gemini` | Gemini CLI | Daily check-in unavailable | Inventory review |
-| `grokbuild` | Grok Build CLI | Daily check-in unavailable | Inventory review |
-| `opencode` | OpenCode CLI | Daily check-in unavailable | Inventory review |
-| `openclaw` | OpenClaw gateway | Daily check-in unavailable | Inventory review |
-| `hermes` | Hermes CLI | Daily check-in unavailable | Inventory review |
-| `pi` | Pi CLI | Daily check-in unavailable | Inventory review |
-| `workbuddy` | WorkBuddy China, native and browser check-in | Official history plus the current day's confirmation; inactive pill follows selected account | Calendar and account selection regressions |
-| `workbuddy-ai` | WorkBuddy International desktop | Daily check-in unavailable | Inventory review |
-| `qoder` | Qoder CN, native macOS and browser macOS/Windows rewards | Calendar uses the 10:00 UTC+8 window; muted pill when the active account has no offer | Calendar and main/tray renderer regressions |
-| `doubaowork` | Doubao Work, native campaign adapter | The rightmost step marks a confirmed day with or without a streak; inactive pill follows selected account | Progress, account selection and panel regressions |
-| `trae` | TRAE China IDE and Agent, native daily Credits bridge | Calendar marks the confirmed current UTC+8 day; muted pill for inactive rewards | Renderer and bridge regressions, plus installed macOS and Windows review |
-| `trae-intl` | TRAE International IDE and Agent, independent connection bridge | Daily check-in unavailable | Inventory review |
-| `kimi` | Kimi Code CLI | Daily check-in unavailable | Inventory review |
-| `qwen` | Qwen Code CLI | Daily check-in unavailable | Inventory review |
-| `zcode` | ZCode desktop, native gift-plan adapter | The last step marks a confirmed current offer; inactive pill remains expandable | Campaign and main/tray renderer regressions |
-| `deepseek-harness` | DeepSeek Harness CLI and desktop | Daily check-in unavailable | Inventory review |
-| `glm` | Legacy proxy and usage records | Daily check-in unavailable | Inventory review |
-| `t3code` | T3 Code desktop | Daily check-in unavailable | Inventory review |
+| Agent ID           | Entry point and adapter                                         | Runtime and UI coverage                                                                                   | Verification plan                                                        |
+| ------------------ | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `claude`           | Claude Code CLI                                                 | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `claude-desktop`   | Claude Desktop                                                  | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `codex`            | Codex CLI and desktop                                           | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `gemini`           | Gemini CLI                                                      | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `grokbuild`        | Grok Build CLI                                                  | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `opencode`         | OpenCode CLI                                                    | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `openclaw`         | OpenClaw gateway                                                | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `hermes`           | Hermes CLI                                                      | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `pi`               | Pi CLI                                                          | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `workbuddy`        | WorkBuddy China, native and browser check-in                    | Official history plus the current day's confirmation; inactive pill follows selected account              | Calendar and account selection regressions                               |
+| `workbuddy-ai`     | WorkBuddy International desktop                                 | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `qoder`            | Qoder CN, native macOS and browser macOS/Windows rewards        | Calendar uses the 10:00 UTC+8 window; muted pill when the active account has no offer                     | Calendar and main/tray renderer regressions                              |
+| `doubaowork`       | Doubao Work, native campaign adapter                            | The rightmost step marks a confirmed day with or without a streak; inactive pill follows selected account | Progress, account selection and panel regressions                        |
+| `trae`             | TRAE China IDE and Agent, native daily Credits bridge           | Calendar marks the confirmed current UTC+8 day; muted pill for inactive rewards                           | Renderer and bridge regressions, plus installed macOS and Windows review |
+| `trae-intl`        | TRAE International IDE and Agent, independent connection bridge | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `kimi`             | Kimi Code CLI                                                   | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `qwen`             | Qwen Code CLI                                                   | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `zcode`            | ZCode desktop, native gift-plan adapter                         | The last step marks a confirmed current offer; inactive pill remains expandable                           | Campaign and main/tray renderer regressions                              |
+| `deepseek-harness` | DeepSeek Harness CLI and desktop                                | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `glm`              | Legacy proxy and usage records                                  | Daily check-in unavailable                                                                                | Inventory review                                                         |
+| `t3code`           | T3 Code desktop                                                 | Daily check-in unavailable                                                                                | Inventory review                                                         |
 
 Verified the working tree over `4d25a673` on macOS 26.6.2 arm64 with Node
 20.20.2, pnpm 10.12.3, and Rust 1.98.1. The renderer build, type checking,
@@ -48,29 +76,29 @@ and native tray acceptance remain pending.
 
 ## November 27 Mina view, rows 5–12
 
-| Agent ID | Entry point and adapter | Runtime and UI coverage | Verification |
-| --- | --- | --- | --- |
-| `claude` | Claude Code CLI, managed Messages | Uses its own connection adapter. No check-in card. | Source scope review |
-| `claude-desktop` | Claude Desktop, managed Messages | Uses its own connection adapter. No check-in card. | Source scope review |
-| `codex` | Codex desktop and CLI, managed Responses | Uses the Codex configuration adapter. No check-in card. | Source scope review |
-| `gemini` | Gemini CLI, managed Gemini API | Uses its own connection adapter. No check-in card. | Source scope review |
-| `grokbuild` | Grok Build CLI, managed gateway | Uses its own connection adapter. No check-in card. | Source scope review |
-| `opencode` | OpenCode CLI, managed provider | Uses its own connection adapter. No check-in card. | Source scope review |
-| `openclaw` | OpenClaw gateway connection | Uses its own connection adapter. No check-in card. | Source scope review |
-| `hermes` | Hermes CLI, managed provider | Uses its own connection adapter. No check-in card. | Source scope review |
-| `pi` | Pi CLI, managed provider | Uses its own connection adapter. No check-in card. | Source scope review |
-| `workbuddy` | WorkBuddy China, native and authorized reward accounts | Separate calendar and preference commands. | Source scope review |
-| `workbuddy-ai` | WorkBuddy International, managed connection | Uses its own connection adapter. No check-in card. | Source scope review |
-| `qoder` | Qoder China, agent and tray panels, macOS native account and macOS/Windows browser accounts | Account-scoped auto preference and official daily confirmation | Account and mixed-campaign fixtures passed. Installed macOS and Windows pending. |
-| `doubaowork` | Doubao Work desktop, native reward accounts | Separate progress and preference commands. | Source scope review |
-| `trae` | TRAE China IDE and Agent, shared Chat catalog and CN reward bridge | Publish catalog, acknowledge the starting model, disconnect, authenticate, and save account preference | Bridge, loopback authentication and account fixtures passed. Installed macOS and Windows pending. |
-| `trae-intl` | TRAE International IDE and Agent, separate shared Chat catalog | Same connection lifecycle with separate edition credentials. No check-in card. | Bridge and connection lifecycle fixtures passed. Installed macOS and Windows pending. |
-| `kimi` | Kimi Code CLI, managed provider | Uses its own connection adapter. No check-in card. | Source scope review |
-| `qwen` | Qwen Code CLI, managed provider | Uses its own connection adapter. No check-in card. | Source scope review |
-| `zcode` | ZCode desktop, agent and tray reward panels | Shared account-scoped auto preference. Official claim flow uses its vendor adapter. | Account and reward helper fixtures passed. Installed macOS and Windows pending. |
-| `deepseek-harness` | DeepSeek Harness CLI and desktop | Uses its own connection adapter. No check-in card. | Source scope review |
-| `glm` | Historical data and proxy records | No managed connection or check-in card. | Source scope review |
-| `t3code` | T3 Code desktop | Uses its own connection adapter. No check-in card. | Source scope review |
+| Agent ID           | Entry point and adapter                                                                     | Runtime and UI coverage                                                                                | Verification                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `claude`           | Claude Code CLI, managed Messages                                                           | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `claude-desktop`   | Claude Desktop, managed Messages                                                            | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `codex`            | Codex desktop and CLI, managed Responses                                                    | Uses the Codex configuration adapter. No check-in card.                                                | Source scope review                                                                               |
+| `gemini`           | Gemini CLI, managed Gemini API                                                              | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `grokbuild`        | Grok Build CLI, managed gateway                                                             | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `opencode`         | OpenCode CLI, managed provider                                                              | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `openclaw`         | OpenClaw gateway connection                                                                 | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `hermes`           | Hermes CLI, managed provider                                                                | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `pi`               | Pi CLI, managed provider                                                                    | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `workbuddy`        | WorkBuddy China, native and authorized reward accounts                                      | Separate calendar and preference commands.                                                             | Source scope review                                                                               |
+| `workbuddy-ai`     | WorkBuddy International, managed connection                                                 | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `qoder`            | Qoder China, agent and tray panels, macOS native account and macOS/Windows browser accounts | Account-scoped auto preference and official daily confirmation                                         | Account and mixed-campaign fixtures passed. Installed macOS and Windows pending.                  |
+| `doubaowork`       | Doubao Work desktop, native reward accounts                                                 | Separate progress and preference commands.                                                             | Source scope review                                                                               |
+| `trae`             | TRAE China IDE and Agent, shared Chat catalog and CN reward bridge                          | Publish catalog, acknowledge the starting model, disconnect, authenticate, and save account preference | Bridge, loopback authentication and account fixtures passed. Installed macOS and Windows pending. |
+| `trae-intl`        | TRAE International IDE and Agent, separate shared Chat catalog                              | Same connection lifecycle with separate edition credentials. No check-in card.                         | Bridge and connection lifecycle fixtures passed. Installed macOS and Windows pending.             |
+| `kimi`             | Kimi Code CLI, managed provider                                                             | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `qwen`             | Qwen Code CLI, managed provider                                                             | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `zcode`            | ZCode desktop, agent and tray reward panels                                                 | Shared account-scoped auto preference. Official claim flow uses its vendor adapter.                    | Account and reward helper fixtures passed. Installed macOS and Windows pending.                   |
+| `deepseek-harness` | DeepSeek Harness CLI and desktop                                                            | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+| `glm`              | Historical data and proxy records                                                           | No managed connection or check-in card.                                                                | Source scope review                                                                               |
+| `t3code`           | T3 Code desktop                                                                             | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
 
 Rows 5 and 6 show Qoder CN. Saving preferences uses the account already
 identified in the panel. A confirmed daily campaign can mark the current
@@ -89,11 +117,11 @@ with the reported clients and accounts remain pending.
 
 ### TRAE synchronization latency and status indicator
 
-| Agent | Entry point and adapter | Runtime and UI | Verification plan |
-| --- | --- | --- | --- |
-| TRAE CN | Tools/Agent and tray, China edition's native bridge | Display a loader while connecting, reapplying, publishing, or confirming the starting model. Reuse verified matching rows during shared catalog updates. | China loopback and renderer fixtures for matching and changed metadata, credentials and missing rows. Installed macOS and Windows timing pending. |
-| TRAE International | Tools/Agent and tray, separate international bridge | Same loader and verified-row updates with international credentials and endpoint. | International renderer and connection-state fixtures. Installed macOS and Windows timing pending. |
-| Other Agents in the inventory above | Each Agent's own adapter and status row | Source scope review of the TRAE-specific status predicate and renderer. | Existing Agent connection suite. |
+| Agent                               | Entry point and adapter                             | Runtime and UI                                                                                                                                           | Verification plan                                                                                                                                 |
+| ----------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TRAE CN                             | Tools/Agent and tray, China edition's native bridge | Display a loader while connecting, reapplying, publishing, or confirming the starting model. Reuse verified matching rows during shared catalog updates. | China loopback and renderer fixtures for matching and changed metadata, credentials and missing rows. Installed macOS and Windows timing pending. |
+| TRAE International                  | Tools/Agent and tray, separate international bridge | Same loader and verified-row updates with international credentials and endpoint.                                                                        | International renderer and connection-state fixtures. Installed macOS and Windows timing pending.                                                 |
+| Other Agents in the inventory above | Each Agent's own adapter and status row             | Source scope review of the TRAE-specific status predicate and renderer.                                                                                  | Existing Agent connection suite.                                                                                                                  |
 
 The international desktop acknowledged a 177-model delivery in 159 seconds.
 The command that saved the connection intent took 28 ms. The original shared
@@ -143,55 +171,55 @@ stage across all supported Agents. Active tool
 continuations and opaque/signed provider state remain pinned to their observed
 upstream owner, and unknown tool-call continuations fail closed.
 
-| Agent ID | Entry point and protocol adapter | Runtime and template behavior | Verification |
-| --- | --- | --- | --- |
-| `claude` | Claude Code CLI `/connections/claude/v1/messages` (Anthropic) | Per-turn reselection after closed `tool_use`/`tool_result` rounds, inline image + unsigned thinking classification, and Anthropic prompt compaction routing | Loopback cross-Agent template matrix and unit fixtures. Native macOS and Windows client verification pending. |
-| `claude-desktop` | Desktop `/connections/claude-desktop/v1/messages` (Anthropic) with Desktop lead-model resolution | Same Anthropic per-turn reselection, multimodal classification, and compaction routing without mislabeling compaction as title generation | Loopback cross-Agent template matrix and unit fixtures. Native macOS and Windows client verification pending. |
-| `codex` | Desktop/CLI `/backend-api/codex/responses(/compact)` and `/intent/v1/responses(/compact)` (Responses) | Per-turn replay, empty reasoning cleanup, multimodal classification, and native/endpoint/header compaction with `varyai1:` checkpoints | Loopback cross-Agent template matrix and native replay/compaction suites. Native macOS and Windows client verification pending. |
-| `t3code` | Desktop managed Codex driver `/connections/t3code/v1/responses(/compact)` (Responses) | Shared Codex Responses replay (empty reasoning cleanup, per-turn reselection), multimodal classification, and endpoint/header compaction | Loopback cross-Agent template matrix and Responses checkpoint round-trip. Native macOS and Windows client verification pending. |
-| `grokbuild` | CLI `/connections/grokbuild/v1/responses(/compact)` and `/v1/chat/completions` (Responses/Chat) | Per-turn reselection after closed tool rounds, multimodal classification, and endpoint/header/prompt compaction | Loopback cross-Agent template matrix across Responses and Chat. Native macOS and Windows client verification pending. |
-| `gemini` | Gemini CLI `/connections/gemini/v1beta/models/*:generateContent` (Gemini Native) | Per-turn reselection after closed `functionCall`/`functionResponse` rounds, `inlineData` image classification, and `<state_snapshot>` compaction routing | Loopback cross-Agent template matrix and Gemini projection unit tests. Native macOS and Windows client verification pending. |
-| `opencode` | CLI `/connections/opencode/v1/chat/completions` (Chat) | Per-turn reselection after closed tool rounds, `image_url` classification, and OpenCode summarization compaction routing | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending. |
-| `openclaw` | Native provider registry `/connections/openclaw/v1/chat/completions` and `/gateway` (Chat) | Per-turn reselection after closed tool rounds, `image_url` classification, and structured checkpoint compaction routing | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending. |
-| `hermes` | CLI `/connections/hermes/v1/chat/completions` and `/v1/messages` (Chat/Anthropic) | Per-turn reselection after closed tool rounds, multimodal classification, and context-compression prompt routing across Chat and Anthropic | Loopback cross-Agent template matrix across Chat and Anthropic. Native macOS and Windows client verification pending. |
-| `pi` | CLI `/connections/pi` across Chat, Anthropic, and Responses | Per-turn reselection after closed tool rounds, multimodal classification, and prompt/endpoint compaction across all three protocols | Loopback cross-Agent template matrix across Chat, Anthropic, and Responses. Native macOS and Windows client verification pending. |
-| `workbuddy` | China Desktop `/connections/workbuddy/v1/chat/completions` (Chat) | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing alongside visible-history recovery | Loopback cross-Agent template matrix and WorkBuddy history suites. Native macOS and Windows client verification pending. |
-| `workbuddy-ai` | International Desktop `/connections/workbuddy-ai/v1/chat/completions` (Chat) | Same per-turn reselection, `image_url` classification, and prompt compaction routing in the international scope | Loopback cross-Agent template matrix and WorkBuddy history suites. Native macOS and Windows client verification pending. |
-| `qoder` | China Desktop `/connections/qoder/v1/chat/completions` (Chat) | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending. |
-| `doubaowork` | Desktop native audit integration | Dedicated audit integration without selectable VaryAI routing groups | Outside routing-group forwarding by design; source review. |
-| `trae` | China IDE/Agent `/connections/trae/v1/chat/completions` and `/v1/responses(/compact)` | Per-turn reselection (preserving rewritten Chat tool-ID matching), multimodal classification, and prompt/endpoint compaction | Loopback cross-Agent template matrix across Chat and Responses, plus TRAE projection tests. Native macOS and Windows client verification pending. |
-| `trae-intl` | International IDE/Agent `/connections/trae-intl/v1/chat/completions` and `/v1/responses(/compact)` | Same per-turn reselection, rewritten tool-ID matching, multimodal classification, and prompt/endpoint compaction in the international scope | Loopback cross-Agent template matrix across Chat and Responses. Native macOS and Windows client verification pending. |
-| `kimi` | CLI `/connections/kimi/v1/chat/completions` (Chat) | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending. |
-| `qwen` | CLI `/connections/qwen/v1/chat/completions` (Chat) | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending. |
-| `zcode` | Desktop `/connections/zcode/v1/chat/completions` (Chat) | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending. |
-| `deepseek-harness` | Desktop/CLI `/connections/deepseek-harness` across Chat, Anthropic, and Responses | Per-turn reselection after closed tool rounds, multimodal classification, and prompt/endpoint compaction alongside owned-tool-history recovery | Loopback cross-Agent template matrix across Chat, Anthropic, and Responses. Native macOS and Windows client verification pending. |
-| `glm` | Historical inactive identity retained for stored data compatibility | No active routing-group picker or connection ingress | Outside routing-group forwarding by design; source review. |
+| Agent ID           | Entry point and protocol adapter                                                                      | Runtime and template behavior                                                                                                                               | Verification                                                                                                                                      |
+| ------------------ | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude`           | Claude Code CLI `/connections/claude/v1/messages` (Anthropic)                                         | Per-turn reselection after closed `tool_use`/`tool_result` rounds, inline image + unsigned thinking classification, and Anthropic prompt compaction routing (including billing-header prefixes and preamble leads) | Loopback cross-Agent template matrix and unit fixtures. Native macOS and Windows client verification pending. |
+| `claude-desktop`   | Desktop `/connections/claude-desktop/v1/messages` (Anthropic) with Desktop lead-model resolution      | Same Anthropic per-turn reselection, multimodal classification, and compaction routing without mislabeling compaction as title generation                   | Loopback cross-Agent template matrix and unit fixtures. Native macOS and Windows client verification pending.                                     |
+| `codex`            | Desktop/CLI `/backend-api/codex/responses(/compact)` and `/intent/v1/responses(/compact)` (Responses) | Per-turn replay, empty reasoning cleanup, multimodal classification, and native/endpoint/header/user-prompt compaction (including closed `custom_tool_call` history and Chat-bridged empty-tools omission) with `varyai1:` checkpoints | Loopback cross-Agent template matrix and native replay/compaction suites. Native macOS and Windows client verification pending. |
+| `t3code`           | Desktop managed Codex driver `/connections/t3code/v1/responses(/compact)` (Responses)                 | Shared Codex Responses replay (empty reasoning cleanup, per-turn reselection), multimodal classification, and endpoint/header compaction                    | Loopback cross-Agent template matrix and Responses checkpoint round-trip. Native macOS and Windows client verification pending.                   |
+| `grokbuild`        | CLI `/connections/grokbuild/v1/responses(/compact)` and `/v1/chat/completions` (Responses/Chat)       | Per-turn reselection after closed tool rounds, multimodal classification, and endpoint/header/prompt compaction                                             | Loopback cross-Agent template matrix across Responses and Chat. Native macOS and Windows client verification pending.                             |
+| `gemini`           | Gemini CLI `/connections/gemini/v1beta/models/*:generateContent` (Gemini Native)                      | Per-turn reselection after closed `functionCall`/`functionResponse` rounds, `inlineData` image classification, and `<state_snapshot>` compaction routing    | Loopback cross-Agent template matrix and Gemini projection unit tests. Native macOS and Windows client verification pending.                      |
+| `opencode`         | CLI `/connections/opencode/v1/chat/completions` (Chat)                                                | Per-turn reselection after closed tool rounds, `image_url` classification, and OpenCode summarization compaction routing                                    | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending.                                                       |
+| `openclaw`         | Native provider registry `/connections/openclaw/v1/chat/completions` and `/gateway` (Chat)            | Per-turn reselection after closed tool rounds, `image_url` classification, and structured checkpoint compaction routing                                     | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending.                                                       |
+| `hermes`           | CLI `/connections/hermes/v1/chat/completions` and `/v1/messages` (Chat/Anthropic)                     | Per-turn reselection after closed tool rounds, multimodal classification, and context-compression prompt routing across Chat and Anthropic                  | Loopback cross-Agent template matrix across Chat and Anthropic. Native macOS and Windows client verification pending.                             |
+| `pi`               | CLI `/connections/pi` across Chat, Anthropic, and Responses                                           | Per-turn reselection after closed tool rounds, multimodal classification, and prompt/endpoint compaction across all three protocols                         | Loopback cross-Agent template matrix across Chat, Anthropic, and Responses. Native macOS and Windows client verification pending.                 |
+| `workbuddy`        | China Desktop `/connections/workbuddy/v1/chat/completions` (Chat)                                     | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing alongside visible-history recovery                 | Loopback cross-Agent template matrix and WorkBuddy history suites. Native macOS and Windows client verification pending.                          |
+| `workbuddy-ai`     | International Desktop `/connections/workbuddy-ai/v1/chat/completions` (Chat)                          | Same per-turn reselection, `image_url` classification, and prompt compaction routing in the international scope                                             | Loopback cross-Agent template matrix and WorkBuddy history suites. Native macOS and Windows client verification pending.                          |
+| `qoder`            | China Desktop `/connections/qoder/v1/chat/completions` (Chat)                                         | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing                                                    | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending.                                                       |
+| `doubaowork`       | Desktop native audit integration                                                                      | Dedicated audit integration without selectable VaryAI routing groups                                                                                        | Outside routing-group forwarding by design; source review.                                                                                        |
+| `trae`             | China IDE/Agent `/connections/trae/v1/chat/completions` and `/v1/responses(/compact)`                 | Per-turn reselection (preserving rewritten Chat tool-ID matching), multimodal classification, and prompt/endpoint compaction                                | Loopback cross-Agent template matrix across Chat and Responses, plus TRAE projection tests. Native macOS and Windows client verification pending. |
+| `trae-intl`        | International IDE/Agent `/connections/trae-intl/v1/chat/completions` and `/v1/responses(/compact)`    | Same per-turn reselection, rewritten tool-ID matching, multimodal classification, and prompt/endpoint compaction in the international scope                 | Loopback cross-Agent template matrix across Chat and Responses. Native macOS and Windows client verification pending.                             |
+| `kimi`             | CLI `/connections/kimi/v1/chat/completions` (Chat)                                                    | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing                                                    | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending.                                                       |
+| `qwen`             | CLI `/connections/qwen/v1/chat/completions` (Chat)                                                    | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing                                                    | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending.                                                       |
+| `zcode`            | Desktop `/connections/zcode/v1/chat/completions` (Chat)                                               | Per-turn reselection after closed tool rounds, `image_url` classification, and prompt compaction routing                                                    | Loopback cross-Agent template matrix. Native macOS and Windows client verification pending.                                                       |
+| `deepseek-harness` | Desktop/CLI `/connections/deepseek-harness` across Chat, Anthropic, and Responses                     | Per-turn reselection after closed tool rounds, multimodal classification, and prompt/endpoint compaction alongside owned-tool-history recovery              | Loopback cross-Agent template matrix across Chat, Anthropic, and Responses. Native macOS and Windows client verification pending.                 |
+| `glm`              | Historical inactive identity retained for stored data compatibility                                   | No active routing-group picker or connection ingress                                                                                                        | Outside routing-group forwarding by design; source review.                                                                                        |
 
 ## Live route graph titles for TRAE and WorkBuddy
 
-| Agent ID | Entry point and title source | Runtime and UI | Verification |
-| --- | --- | --- | --- |
-| `trae` | CN IDE and Agent windows, managed Chat/Responses, native renderer logs | Resolve the exact local conversation, including titles in rotated logs | Native macOS log evidence and gateway fixtures. Windows native verification pending. |
-| `trae-intl` | International IDE and Agent windows, separate managed Chat/Responses and renderer logs | Accept the international chat logger and keep edition-specific titles | Native macOS log evidence and gateway fixtures. Windows native verification pending. |
-| `workbuddy` | China Desktop and native SDK, managed Chat/Messages/Responses, China session database | Match the native conversation ID and display the current title | Both edition schemas observed on macOS. Gateway and database fixtures. Windows native verification pending. |
-| `workbuddy-ai` | International Desktop and native SDK, separate International session database | Same graph behavior with title lookup scoped to the international edition | Both edition schemas observed on macOS. Gateway and database fixtures. Windows native verification pending. |
-| `claude` | CLI Messages and local project logs | Existing explicit session title | Existing identity and graph regressions. |
-| `claude-desktop` | Desktop Messages | Existing session reference | Existing identity and graph regressions. |
-| `codex` | Desktop/CLI Responses and local thread index | Existing explicit thread title | Existing identity and graph regressions. |
-| `gemini` | CLI Gemini Native | Existing session reference | Existing identity and graph regressions. |
-| `grokbuild` | CLI Responses and local conversation logs | Existing explicit conversation title | Existing identity and graph regressions. |
-| `opencode` | CLI shared route and local session database | Existing explicit session title | Existing identity and graph regressions. |
-| `openclaw` | Native gateway and local Agent session store | Existing explicit session title | Existing identity and graph regressions. |
-| `hermes` | CLI shared Chat and local session store | Existing explicit session title | Existing identity and graph regressions. |
-| `pi` | CLI shared route and local session logs | Existing explicit session title | Existing identity and graph regressions. |
-| `qoder` | CN Desktop shared and native gateway | Existing session reference | Existing identity and graph regressions. |
-| `doubaowork` | Desktop native audit integration | No applicable graph title adapter | Source review. |
-| `kimi` | Native provider and shared route | Existing session reference | Existing identity and graph regressions. |
-| `qwen` | CLI shared route | Existing session reference | Existing identity and graph regressions. |
-| `zcode` | Desktop shared route and task index | Existing explicit session title | Existing identity and graph regressions. |
-| `deepseek-harness` | Desktop/CLI shared routes and local session store | Existing explicit session title | Existing identity and graph regressions. |
-| `glm` | Historical identity | No applicable graph title adapter | Source review. |
-| `t3code` | Desktop managed Codex and shared route | Existing session reference | Existing identity and graph regressions. |
+| Agent ID           | Entry point and title source                                                           | Runtime and UI                                                            | Verification                                                                                                |
+| ------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `trae`             | CN IDE and Agent windows, managed Chat/Responses, native renderer logs                 | Resolve the exact local conversation, including titles in rotated logs    | Native macOS log evidence and gateway fixtures. Windows native verification pending.                        |
+| `trae-intl`        | International IDE and Agent windows, separate managed Chat/Responses and renderer logs | Accept the international chat logger and keep edition-specific titles     | Native macOS log evidence and gateway fixtures. Windows native verification pending.                        |
+| `workbuddy`        | China Desktop and native SDK, managed Chat/Messages/Responses, China session database  | Match the native conversation ID and display the current title            | Both edition schemas observed on macOS. Gateway and database fixtures. Windows native verification pending. |
+| `workbuddy-ai`     | International Desktop and native SDK, separate International session database          | Same graph behavior with title lookup scoped to the international edition | Both edition schemas observed on macOS. Gateway and database fixtures. Windows native verification pending. |
+| `claude`           | CLI Messages and local project logs                                                    | Existing explicit session title                                           | Existing identity and graph regressions.                                                                    |
+| `claude-desktop`   | Desktop Messages                                                                       | Existing session reference                                                | Existing identity and graph regressions.                                                                    |
+| `codex`            | Desktop/CLI Responses and local thread index                                           | Existing explicit thread title                                            | Existing identity and graph regressions.                                                                    |
+| `gemini`           | CLI Gemini Native                                                                      | Existing session reference                                                | Existing identity and graph regressions.                                                                    |
+| `grokbuild`        | CLI Responses and local conversation logs                                              | Existing explicit conversation title                                      | Existing identity and graph regressions.                                                                    |
+| `opencode`         | CLI shared route and local session database                                            | Existing explicit session title                                           | Existing identity and graph regressions.                                                                    |
+| `openclaw`         | Native gateway and local Agent session store                                           | Existing explicit session title                                           | Existing identity and graph regressions.                                                                    |
+| `hermes`           | CLI shared Chat and local session store                                                | Existing explicit session title                                           | Existing identity and graph regressions.                                                                    |
+| `pi`               | CLI shared route and local session logs                                                | Existing explicit session title                                           | Existing identity and graph regressions.                                                                    |
+| `qoder`            | CN Desktop shared and native gateway                                                   | Existing session reference                                                | Existing identity and graph regressions.                                                                    |
+| `doubaowork`       | Desktop native audit integration                                                       | No applicable graph title adapter                                         | Source review.                                                                                              |
+| `kimi`             | Native provider and shared route                                                       | Existing session reference                                                | Existing identity and graph regressions.                                                                    |
+| `qwen`             | CLI shared route                                                                       | Existing session reference                                                | Existing identity and graph regressions.                                                                    |
+| `zcode`            | Desktop shared route and task index                                                    | Existing explicit session title                                           | Existing identity and graph regressions.                                                                    |
+| `deepseek-harness` | Desktop/CLI shared routes and local session store                                      | Existing explicit session title                                           | Existing identity and graph regressions.                                                                    |
+| `glm`              | Historical identity                                                                    | No applicable graph title adapter                                         | Source review.                                                                                              |
+| `t3code`           | Desktop managed Codex and shared route                                                 | Existing session reference                                                | Existing identity and graph regressions.                                                                    |
 
 The reported TRAE CN request had a matching native title event in
 `renderer.1.log`. The international client used the `trae-chat-core` log
@@ -226,11 +254,11 @@ Rust 1.98.1, Node 20.20.2 and pnpm 10.12.3.
 
 ## TRAE provider Responses routes after restarting VaryAI
 
-| Agent | Entry point and adapter | Runtime and UI checks | Verification |
-| --- | --- | --- | --- |
-| TRAE CN | VaryAI-managed provider profile and the native Responses adapter in IDE and Agent windows | Startup refreshes model entries owned by the current profile. The managed endpoint routes with either official-session audit setting. | The migrated existing chat used native Responses after only VaryAI restarted on macOS. Its reply, route graph and redaction toast were observed. Windows native verification pending. |
-| TRAE International | Separate provider namespace, edition bridge, and shared model catalog | The native Responses provider and shared catalog can coexist. Startup queues international delivery separately. Normal exit preserves the shared model IDs. | The same Agent chat used the shared GLM model after only VaryAI restarted on macOS. Its reply, route graph and redaction toast were observed. The standalone Responses provider has projection and loopback restart coverage. Standalone native and Windows verification pending. |
-| Other Agents in the inventory below | Their existing launch, connection and gateway entry points | Provider Responses projection and route delivery are scoped to the two TRAE editions. Hermes protocol conversion retains its branch of the same HTTP endpoint. | Source review and existing protocol regressions. |
+| Agent                               | Entry point and adapter                                                                   | Runtime and UI checks                                                                                                                                          | Verification                                                                                                                                                                                                                                                                      |
+| ----------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TRAE CN                             | VaryAI-managed provider profile and the native Responses adapter in IDE and Agent windows | Startup refreshes model entries owned by the current profile. The managed endpoint routes with either official-session audit setting.                          | The migrated existing chat used native Responses after only VaryAI restarted on macOS. Its reply, route graph and redaction toast were observed. Windows native verification pending.                                                                                             |
+| TRAE International                  | Separate provider namespace, edition bridge, and shared model catalog                     | The native Responses provider and shared catalog can coexist. Startup queues international delivery separately. Normal exit preserves the shared model IDs.    | The same Agent chat used the shared GLM model after only VaryAI restarted on macOS. Its reply, route graph and redaction toast were observed. The standalone Responses provider has projection and loopback restart coverage. Standalone native and Windows verification pending. |
+| Other Agents in the inventory below | Their existing launch, connection and gateway entry points                                | Provider Responses projection and route delivery are scoped to the two TRAE editions. Hermes protocol conversion retains its branch of the same HTTP endpoint. | Source review and existing protocol regressions.                                                                                                                                                                                                                                  |
 
 The previous code tied both endpoint projection and admission at the provider
 Responses endpoint to the official-session audit flag. The regression failed
@@ -268,11 +296,11 @@ The 14-report view lists five open TRAE CN issues in rows 3–7. This pass
 checks publication order, connection status after a restart, connection time,
 text auditing in Auto mode, and the source of conversation titles.
 
-| Agent | Entry point and adapter | Runtime and UI checks | Verification |
-| --- | --- | --- | --- |
-| `trae` | CN Desktop, shared model catalog and official-session audit | First publication with a non-first model, pending selection, inactive route, connection latency, text audit notification and live title | Isolated fixtures on macOS. Native macOS and Windows acceptance pending. |
-| `trae-intl` | International Desktop, separate outbox and shared model route | Same shared catalog and status cases, separate edition identity | Same synthetic catalog checks. Native macOS and Windows acceptance pending. |
-| Other Agents in the inventory below | Their individual desktop/CLI adapters and ingress paths | Their connection commands do not use the TRAE outbox or its status projection | Source review for scope |
+| Agent                               | Entry point and adapter                                       | Runtime and UI checks                                                                                                                   | Verification                                                                |
+| ----------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `trae`                              | CN Desktop, shared model catalog and official-session audit   | First publication with a non-first model, pending selection, inactive route, connection latency, text audit notification and live title | Isolated fixtures on macOS. Native macOS and Windows acceptance pending.    |
+| `trae-intl`                         | International Desktop, separate outbox and shared model route | Same shared catalog and status cases, separate edition identity                                                                         | Same synthetic catalog checks. Native macOS and Windows acceptance pending. |
+| Other Agents in the inventory below | Their individual desktop/CLI adapters and ingress paths       | Their connection commands do not use the TRAE outbox or its status projection                                                           | Source review for scope                                                     |
 
 On the first catalog delivery, the saved starting model now appears first.
 Changing that selection after delivery preserves the catalog order. Status
@@ -337,46 +365,46 @@ admission with the bound-key regression and both TRAE editions with a native
 Chat streaming fixture. The fixtures must show the original 520 in the trace
 and delivery of the fallback's output. Native acceptance remains pending.
 
-| Agent ID | Entry point and adapter | Runtime and UI | Verification plan |
-| --- | --- | --- | --- |
-| `claude` | Claude Code CLI and shared Messages | Shared retry and route trace | Managed ingress and Messages fixtures |
-| `claude-desktop` | Native Desktop Messages and managed connection | Shared retry and route trace | Managed ingress and Messages fixtures |
-| `codex` | Desktop/CLI native Responses and temporary group | Shared retry, route trace and preserved response ownership | Both Responses ingress paths and pinned continuations |
-| `gemini` | Gemini CLI connection and Gemini Native | Shared retry and route trace | Managed ingress and Gemini Native fixtures |
-| `grokbuild` | CLI managed provider connection | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `opencode` | CLI catalog and managed connection | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `openclaw` | Native provider registry and managed/external gateway | Shared retry and route trace | Managed ingress and external gateway fixtures |
-| `hermes` | CLI managed Chat connection | Shared retry and route trace | Managed ingress and Chat fixtures |
-| `pi` | CLI provider-scoped ingress | Shared retry and route trace | Managed ingress and Chat fixtures |
-| `workbuddy` | China Desktop, managed gateway and native Chat | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `workbuddy-ai` | International Desktop, managed gateway and native Chat | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `qoder` | China Desktop native adapter and managed gateway | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `doubaowork` | Native audit integration | Dedicated audit UI without selectable routing groups | Outside group forwarding, source review |
-| `trae` | China IDE/Agent bridge and managed Chat/Responses | Shared retry and route trace | Both managed Chat and Responses fixtures |
-| `trae-intl` | International IDE/Agent bridge and managed Chat/Responses | Shared retry and route trace | Both managed Chat and Responses fixtures |
-| `kimi` | Native provider projection and managed gateway | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `qwen` | CLI model settings and managed gateway | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `zcode` | Desktop model catalog and managed gateway | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `deepseek-harness` | Desktop/CLI native model catalog and managed gateway | Shared retry and route trace | Managed ingress and conversion fixtures |
-| `glm` | Historical identity retained for existing records | No active routing-group picker | Outside managed group forwarding, source review |
-| `t3code` | Desktop managed Codex instances and shared ingress | Shared retry and route trace | Managed ingress and Responses fixtures |
+| Agent ID           | Entry point and adapter                                   | Runtime and UI                                             | Verification plan                                     |
+| ------------------ | --------------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------- |
+| `claude`           | Claude Code CLI and shared Messages                       | Shared retry and route trace                               | Managed ingress and Messages fixtures                 |
+| `claude-desktop`   | Native Desktop Messages and managed connection            | Shared retry and route trace                               | Managed ingress and Messages fixtures                 |
+| `codex`            | Desktop/CLI native Responses and temporary group          | Shared retry, route trace and preserved response ownership | Both Responses ingress paths and pinned continuations |
+| `gemini`           | Gemini CLI connection and Gemini Native                   | Shared retry and route trace                               | Managed ingress and Gemini Native fixtures            |
+| `grokbuild`        | CLI managed provider connection                           | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `opencode`         | CLI catalog and managed connection                        | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `openclaw`         | Native provider registry and managed/external gateway     | Shared retry and route trace                               | Managed ingress and external gateway fixtures         |
+| `hermes`           | CLI managed Chat connection                               | Shared retry and route trace                               | Managed ingress and Chat fixtures                     |
+| `pi`               | CLI provider-scoped ingress                               | Shared retry and route trace                               | Managed ingress and Chat fixtures                     |
+| `workbuddy`        | China Desktop, managed gateway and native Chat            | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `workbuddy-ai`     | International Desktop, managed gateway and native Chat    | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `qoder`            | China Desktop native adapter and managed gateway          | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `doubaowork`       | Native audit integration                                  | Dedicated audit UI without selectable routing groups       | Outside group forwarding, source review               |
+| `trae`             | China IDE/Agent bridge and managed Chat/Responses         | Shared retry and route trace                               | Both managed Chat and Responses fixtures              |
+| `trae-intl`        | International IDE/Agent bridge and managed Chat/Responses | Shared retry and route trace                               | Both managed Chat and Responses fixtures              |
+| `kimi`             | Native provider projection and managed gateway            | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `qwen`             | CLI model settings and managed gateway                    | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `zcode`            | Desktop model catalog and managed gateway                 | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `deepseek-harness` | Desktop/CLI native model catalog and managed gateway      | Shared retry and route trace                               | Managed ingress and conversion fixtures               |
+| `glm`              | Historical identity retained for existing records         | No active routing-group picker                             | Outside managed group forwarding, source review       |
+| `t3code`           | Desktop managed Codex instances and shared ingress        | Shared retry and route trace                               | Managed ingress and Responses fixtures                |
 
 The loop uses the same code on macOS and Windows. Installed Agent self-tests
 are tracked separately from loopback fixtures.
 
 ## Harness connection without a session helper
 
-| Agents | Entry points and adapters | Runtime and UI | Verification |
-| --- | --- | --- | --- |
-| DeepSeek Harness | Desktop Cordis projection and credential store, main/tray connect and refresh | Do not install or check a session script. Use supplied native session IDs, with off-hot-path Magpie-style read-only `$DSH_HOME/sessions/` (`Convs`, `TurnConvs`, `ResponseIDs`, and fork safety) correlation for live route graph titles and async tool-risk observations on macOS and Windows; ambiguous or uncorrelated events remain unattributed. (`harness-session-id.mjs`, `harness-session-id.node.cjs`, `deepseek_harness/session.rs`, `sessionHeader`, and `x-vary-harness-session-id` ingress support have been removed.) | Temporary profile, session-index, trace, and tool-risk worker tests; Windows and macOS native acceptance pending. |
-| All other managed Agents and variants listed below | Existing native adapters and CLI/desktop entry points | No change to configuration, session extraction, forwarding or UI | Outside this Harness-only adapter; no new native acceptance claimed. |
+| Agents                                             | Entry points and adapters                                                     | Runtime and UI                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Verification                                                                                                      |
+| -------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| DeepSeek Harness                                   | Desktop Cordis projection and credential store, main/tray connect and refresh | Do not install or check a session script. Use supplied native session IDs, with off-hot-path Magpie-style read-only `$DSH_HOME/sessions/` (`Convs`, `TurnConvs`, `ResponseIDs`, and fork safety) correlation for live route graph titles and async tool-risk observations on macOS and Windows; ambiguous or uncorrelated events remain unattributed. (`harness-session-id.mjs`, `harness-session-id.node.cjs`, `deepseek_harness/session.rs`, `sessionHeader`, and `x-vary-harness-session-id` ingress support have been removed.) | Temporary profile, session-index, trace, and tool-risk worker tests; Windows and macOS native acceptance pending. |
+| All other managed Agents and variants listed below | Existing native adapters and CLI/desktop entry points                         | No change to configuration, session extraction, forwarding or UI                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Outside this Harness-only adapter; no new native acceptance claimed.                                              |
 
 ## Manual reconnect feedback
 
-| Agent IDs | Entry points and adapters | Runtime and UI | Verification |
-| --- | --- | --- | --- |
-| `deepseek-harness` | Main and tray Agents views, reconnect button and connection switch; shared Harness Desktop profile on Windows and macOS | Keep the recovery status and action in the row; show one result toast per explicit reconnect attempt, including retries; polling stays silent. When both managed entries are gone, rebuild from the current native files without first deleting the connection record. No forwarding or CLI protocol change. | Renderer failures and synthetic two-file reconnect, retry and disconnect regressions; native acceptance pending on both platforms. |
-| `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `t3code` | Existing entry points and native adapters in the inventory below | A reconnect button or recovery switch uses the shared manual-result toast. No change to which actions are available, native adapters or routing. | Parameterized renderer tests against the managed inventory; native acceptance pending. |
+| Agent IDs                                                                                                                                                                                                      | Entry points and adapters                                                                                               | Runtime and UI                                                                                                                                                                                                                                                                                               | Verification                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `deepseek-harness`                                                                                                                                                                                             | Main and tray Agents views, reconnect button and connection switch; shared Harness Desktop profile on Windows and macOS | Keep the recovery status and action in the row; show one result toast per explicit reconnect attempt, including retries; polling stays silent. When both managed entries are gone, rebuild from the current native files without first deleting the connection record. No forwarding or CLI protocol change. | Renderer failures and synthetic two-file reconnect, retry and disconnect regressions; native acceptance pending on both platforms. |
+| `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `t3code` | Existing entry points and native adapters in the inventory below                                                        | A reconnect button or recovery switch uses the shared manual-result toast. No change to which actions are available, native adapters or routing.                                                                                                                                                             | Parameterized renderer tests against the managed inventory; native acceptance pending.                                             |
 
 Historical `glm` has no managed row or manual reconnect action.
 
@@ -388,29 +416,29 @@ plan applies to unpinned requests. The gateway keeps the original status and
 rate-limit headers for scheduling. Pinned continuations retain their existing
 failure handling. No Agent picker or native configuration adapter changes.
 
-| Agent ID | Entry point and native adapter | Runtime and UI | Verification plan on macOS and Windows |
-| --- | --- | --- | --- |
-| `claude` | Shared Messages route and CLI settings | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `claude-desktop` | Dedicated Messages ingress and Desktop profile | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `codex` | Desktop/CLI managed and temporary Responses routes | Unpinned retries retain the rejection status when the body cannot be read. Pinned continuations retain their owner. | New loopback regression, existing replay fixtures, native pending |
-| `gemini` | Shared Gemini ingress and CLI settings | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `grokbuild` | CLI shared provider-selected ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `opencode` | CLI shared model catalog and provider-selected ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `openclaw` | Native provider and model registry or external gateway | Existing fallback on external gateway | Existing gateway fixtures, native pending |
-| `hermes` | Shared Chat ingress and CLI profile | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `pi` | Shared provider-scoped ingress and CLI model registry | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `workbuddy` | China Desktop shared and native Chat ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `workbuddy-ai` | International Desktop shared Chat ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `qoder` | China Desktop shared and native gateway | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `doubaowork` | Native audit integration | Dedicated audit UI | Source review, outside this forwarding path |
-| `trae` | China Desktop bridge and shared ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `trae-intl` | International Desktop bridge and shared ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `kimi` | Native provider projection and shared ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `qwen` | CLI model settings and shared ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `zcode` | Desktop model catalog and shared ingress | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `deepseek-harness` | Native model catalog and shared protocol routes | Existing fallback and route trace | Existing gateway fixtures, native pending |
-| `glm` | Historical app identity retained for existing data and proxy records | No managed picker or affected Responses path | Source review, outside this forwarding path |
-| `t3code` | Desktop managed Codex instances and shared ingress | Existing T3 Code route and trace | Existing gateway fixtures, native pending |
+| Agent ID           | Entry point and native adapter                                       | Runtime and UI                                                                                                      | Verification plan on macOS and Windows                            |
+| ------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `claude`           | Shared Messages route and CLI settings                               | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `claude-desktop`   | Dedicated Messages ingress and Desktop profile                       | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `codex`            | Desktop/CLI managed and temporary Responses routes                   | Unpinned retries retain the rejection status when the body cannot be read. Pinned continuations retain their owner. | New loopback regression, existing replay fixtures, native pending |
+| `gemini`           | Shared Gemini ingress and CLI settings                               | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `grokbuild`        | CLI shared provider-selected ingress                                 | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `opencode`         | CLI shared model catalog and provider-selected ingress               | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `openclaw`         | Native provider and model registry or external gateway               | Existing fallback on external gateway                                                                               | Existing gateway fixtures, native pending                         |
+| `hermes`           | Shared Chat ingress and CLI profile                                  | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `pi`               | Shared provider-scoped ingress and CLI model registry                | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `workbuddy`        | China Desktop shared and native Chat ingress                         | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `workbuddy-ai`     | International Desktop shared Chat ingress                            | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `qoder`            | China Desktop shared and native gateway                              | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `doubaowork`       | Native audit integration                                             | Dedicated audit UI                                                                                                  | Source review, outside this forwarding path                       |
+| `trae`             | China Desktop bridge and shared ingress                              | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `trae-intl`        | International Desktop bridge and shared ingress                      | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `kimi`             | Native provider projection and shared ingress                        | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `qwen`             | CLI model settings and shared ingress                                | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `zcode`            | Desktop model catalog and shared ingress                             | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `deepseek-harness` | Native model catalog and shared protocol routes                      | Existing fallback and route trace                                                                                   | Existing gateway fixtures, native pending                         |
+| `glm`              | Historical app identity retained for existing data and proxy records | No managed picker or affected Responses path                                                                        | Source review, outside this forwarding path                       |
+| `t3code`           | Desktop managed Codex instances and shared ingress                   | Existing T3 Code route and trace                                                                                    | Existing gateway fixtures, native pending                         |
 
 ## DeepSeek Harness restart with unknown freshness
 
@@ -430,6 +458,53 @@ session entry points and native adapters. The test plan checks macOS, Windows,
 unsupported hosts, and both layouts in the renderer. Native acceptance remains
 pending on both desktop platforms.
 
+## Windows desktop restart process identity
+
+DeepSeek Harness was registered for Windows restart and installation lookup, but
+its running-process scan fell back to the Claude Desktop executable name. This
+could skip the quit step and prevent restart verification. This repair covers
+process selection and relaunch only. Codex installation detection also accepts a
+classic desktop layout that the former Store-only restart adapter did not handle.
+The Windows follow-up keeps the verified package path and adds only known classic
+Codex desktop paths. Confirmation, routing, configuration and payloads are unchanged.
+The main and tray views continue to use the same lifecycle command. macOS
+identifies apps by bundle ID, so it does not need the Windows filename fix.
+
+| Agent ID           | Entry point and native adapter                                                             | Runtime and UI scope                                                                                                              | Verification                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `claude`           | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `claude-desktop`   | Desktop; macOS bundle and Windows `claude.exe`                                             | Keep its own process selection, not a fallback for another Agent                                                                  | Synthetic Windows mapping passed; native not run                                                  |
+| `codex`            | CLI and desktop; macOS bundle, Windows Store and classic desktop                           | Store activation for packaged Codex; verified executable relaunch for classic Codex; CLI and ChatGPT remain excluded              | Synthetic process identity, stopped/running lifecycle and launch selection passed; native pending |
+| `gemini`           | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `grokbuild`        | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `opencode`         | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `openclaw`         | Service/session                                                                            | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `hermes`           | Service/session                                                                            | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `pi`               | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `workbuddy`        | China desktop; macOS bundle and Windows `WorkBuddy.exe` with edition-specific path         | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `workbuddy-ai`     | International desktop; macOS bundle and Windows `WorkBuddy.exe` with edition-specific path | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `qoder`            | Qoder CN desktop; macOS bundle and Windows `Qoder CN.exe`                                  | Preserve process selection                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `doubaowork`       | macOS desktop audit launch                                                                 | No Windows lifecycle selector                                                                                                     | Synthetic Windows exclusion passed; native not run                                                |
+| `trae`             | TRAE CN desktop bridge; macOS bundle and Windows `Trae CN.exe`                             | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `trae-intl`        | TRAE International desktop bridge; macOS bundle and Windows `Trae.exe`                     | Preserve edition isolation                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `kimi`             | CLI session and macOS desktop bundle                                                       | No Windows lifecycle selector                                                                                                     | Synthetic Windows exclusion passed; native not run                                                |
+| `qwen`             | CLI session                                                                                | No desktop restart change                                                                                                         | Source review                                                                                     |
+| `zcode`            | Desktop; macOS bundle and Windows `ZCode.exe`                                              | Preserve process selection                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+| `deepseek-harness` | Desktop and separate CLI; macOS `com.deepseek.dsh`, Windows `DeepSeek Harness.exe`         | Select the verified desktop in the running and reopened states; do not select the CLI or same-name copies outside supported roots | Synthetic Windows lifecycle passed; macOS bundle identity regression retained; native not run     |
+| `glm`              | Historical identity only                                                                   | No managed desktop restart                                                                                                        | Source review                                                                                     |
+| `t3code`           | Desktop-managed Codex; macOS bundle and Windows standard/Alpha/Beta executable names       | Preserve variant selection                                                                                                        | Synthetic Windows mapping passed; native not run                                                  |
+
+The two new regressions failed with the original executable mapping and passed
+with the corrected one. On a Windows test machine, verify both supported install
+locations with the desktop running and stopped. For the running case, change the
+default model, confirm restart, verify the original process exits and a new
+instance opens, then check the model in a new session. On macOS, repeat the
+confirmed restart smoke test against the existing bundle adapter. For Codex, verify the Store and standard classic installers with the desktop
+running and stopped. Only the Store path uses package activation; automatic
+whole-app recovery remains Store-only. Verify that standalone and bundled CLI
+processes and the regular ChatGPT desktop are not selected. No native restart
+was performed for this repair.
+
 ## Gemini CLI disconnect guidance
 
 Gemini CLI's main and tray Agents views explain that an existing terminal
@@ -445,25 +520,25 @@ The open Chrome view contained 17 reports. Row numbers below refer to the
 observed flat list order. Older reports are compared with the current branch
 before deciding whether another change is needed.
 
-| Row | Report | Current evidence and acceptance |
-| --- | --- | --- |
-| 1 | Key that permits a group rejects direct member requests | A selected published group grants its available exact provider/model routes to bound local Agents, including direct selection. Native retest pending. |
-| 2 | Key that permits a direct model rejects a group containing it | Bound local Agents can use a published group with the key's allowed provider/model routes. The policy applies to initial attempts, fallback and the classifier. Native retest pending. |
-| 3 | DeepSeek Harness has no restart button after connection or model changes | Reproduced missing action when freshness is unknown or absent. Added the installed-desktop fallback with confirmation and unchanged identity checks. Native retest pending. |
-| 4 | ZCode starts with a different default model after restart | The recording shows a direct model in the restarted task composer while VaryAI shows a routing group. The installed build has a managed default and a matching rule on disk. Native new-chat readback with the reported configuration is pending. |
-| 5 | TRAE CN stays in the waiting state after restart with an incomplete catalog | Existing bridge delivery and native starting-model retry are present. The failed window/catalog state has not been reproduced in the reported client. |
-| 6 | TRAE CN produces no risk prompt or event | The attachment shows a normal chat with the official Auto model. See the text-audit follow-up above. |
-| 7 | TRAE CN first opens with the wrong default model | The existing startup selection retry waits for the native catalog and restored selection. The reported first-open path still needs a native retest. |
-| 8 | TRAE CN model connection is slow | Current source separates bridge reconnect work from the local switch lock. A timing trace from the affected operation is missing. |
-| 9 | TRAE CN routing graph lacks conversation titles | The live graph reads the native session-title updates described above. A native request without an explicit session ID still has no title. |
-| 10 | Gemini appears disconnected in VaryAI while the existing CLI displays its old model | The two screenshots show a disconnected VaryAI row and an open CLI model label. Added the existing restart guidance to Gemini's disconnect confirmation. The terminal's effective route remains unverified. |
-| 11 | Codex started at system login has a stale model and catalog | Current source has a separate desktop refresh and catalog cache lifecycle. The reported system-login startup sequence is unreproduced. |
-| 12 | Qoder CN calendar misses a successful daily claim | The existing campaign-window parser and cache-update repair covers the reported November 17 date pattern. Native verification with the reporter's account is pending. |
-| 13 | Qoder CN automatic check-in toggle is slow | Existing account-identity and settings-write changes separate preference persistence from reward observation. Native latency after the repair remains unmeasured. |
-| 14 | Easy and hard prompts use the hard-task member | Existing classifier fixtures verify both choices and deadline behavior for both WorkBuddy editions. The reported group and classifier outcome need a native retest. |
-| 15 | Compaction does not use the configured member | This branch already includes Codex compaction-rule and inline-history fixes. Installed-client retest of the original case is pending. |
-| 16 | Quota routing shows an unconfigured initial model | This branch already restricts matching-protocol preference to variants of the approved member. The original recording still needs correlation with an actual upstream attempt. |
-| 17 | Expiring-allowance group stops after a displayed 502 | The attachment identifies WorkBuddy AI and shows the final gateway error. The upstream status and continuation ownership are unknown. The explicit Chat HTTP 502 loopback regression passes for both WorkBuddy editions. A separate Codex regression reproduces and repairs failover when the rejection body cannot be read. The original WorkBuddy case remains open. |
+| Row | Report                                                                              | Current evidence and acceptance                                                                                                                                                                                                                                                                                                                                        |
+| --- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Key that permits a group rejects direct member requests                             | A selected published group grants its available exact provider/model routes to bound local Agents, including direct selection. Native retest pending.                                                                                                                                                                                                                  |
+| 2   | Key that permits a direct model rejects a group containing it                       | Bound local Agents can use a published group with the key's allowed provider/model routes. The policy applies to initial attempts, fallback and the classifier. Native retest pending.                                                                                                                                                                                 |
+| 3   | DeepSeek Harness has no restart button after connection or model changes            | Reproduced missing action when freshness is unknown or absent. Added the installed-desktop fallback with confirmation and unchanged identity checks. Native retest pending.                                                                                                                                                                                            |
+| 4   | ZCode starts with a different default model after restart                           | The recording shows a direct model in the restarted task composer while VaryAI shows a routing group. The installed build has a managed default and a matching rule on disk. Native new-chat readback with the reported configuration is pending.                                                                                                                      |
+| 5   | TRAE CN stays in the waiting state after restart with an incomplete catalog         | Existing bridge delivery and native starting-model retry are present. The failed window/catalog state has not been reproduced in the reported client.                                                                                                                                                                                                                  |
+| 6   | TRAE CN produces no risk prompt or event                                            | The attachment shows a normal chat with the official Auto model. See the text-audit follow-up above.                                                                                                                                                                                                                                                                   |
+| 7   | TRAE CN first opens with the wrong default model                                    | The existing startup selection retry waits for the native catalog and restored selection. The reported first-open path still needs a native retest.                                                                                                                                                                                                                    |
+| 8   | TRAE CN model connection is slow                                                    | Current source separates bridge reconnect work from the local switch lock. A timing trace from the affected operation is missing.                                                                                                                                                                                                                                      |
+| 9   | TRAE CN routing graph lacks conversation titles                                     | The live graph reads the native session-title updates described above. A native request without an explicit session ID still has no title.                                                                                                                                                                                                                             |
+| 10  | Gemini appears disconnected in VaryAI while the existing CLI displays its old model | The two screenshots show a disconnected VaryAI row and an open CLI model label. Added the existing restart guidance to Gemini's disconnect confirmation. The terminal's effective route remains unverified.                                                                                                                                                            |
+| 11  | Codex started at system login has a stale model and catalog                         | Current source has a separate desktop refresh and catalog cache lifecycle. The reported system-login startup sequence is unreproduced.                                                                                                                                                                                                                                 |
+| 12  | Qoder CN calendar misses a successful daily claim                                   | The existing campaign-window parser and cache-update repair covers the reported November 17 date pattern. Native verification with the reporter's account is pending.                                                                                                                                                                                                  |
+| 13  | Qoder CN automatic check-in toggle is slow                                          | Existing account-identity and settings-write changes separate preference persistence from reward observation. Native latency after the repair remains unmeasured.                                                                                                                                                                                                      |
+| 14  | Easy and hard prompts use the hard-task member                                      | Existing classifier fixtures verify both choices and deadline behavior for both WorkBuddy editions. The reported group and classifier outcome need a native retest.                                                                                                                                                                                                    |
+| 15  | Compaction does not use the configured member                                       | Fixed bounded-lead (`2048`-byte) Agent compaction prompt matching (including Codex user-message checkpoint compaction and Claude Code billing-header prefixes), empty-tools Chat/Anthropic `tool_choice`/`parallel_tool_calls` omission, closed `custom_tool_call` compaction portability, and agent-scoped deterministic compaction rule matching (`compaction_routes_codex_user_prompt_custom_tools_claude_billing_and_chat_bridge`). Installed-client Windows/macOS retest of the original case is pending. |
+| 16  | Quota routing shows an unconfigured initial model                                   | This branch already restricts matching-protocol preference to variants of the approved member. The original recording still needs correlation with an actual upstream attempt.                                                                                                                                                                                         |
+| 17  | Expiring-allowance group stops after a displayed 502                                | The attachment identifies WorkBuddy AI and shows the final gateway error. The upstream status and continuation ownership are unknown. The explicit Chat HTTP 502 loopback regression passes for both WorkBuddy editions. A separate Codex regression reproduces and repairs failover when the rejection body cannot be read. The original WorkBuddy case remains open. |
 
 Checked working tree over `25427309` on macOS 26.6.2 arm64 with Rust 1.98.1,
 Node 20.20.2, and pnpm 10.12.3. The missing Harness actions, missing Gemini
@@ -552,29 +627,29 @@ existing connection and route picker continue to identify the same group. The
 shared proxy must handle a member being disabled and re-enabled on macOS and
 Windows while preserving provider-owned conversation state.
 
-| Agent ID           | Entry point and wire adapter                              | Runtime and verification                                                                                            |
-| ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `workbuddy`        | Managed desktop and CLI, Chat Completions                 | Synthetic HTTP replay across member removal and re-enablement. Installed-client acceptance pending.                 |
-| `workbuddy-ai`     | Managed desktop and CLI, Chat Completions                 | Synthetic HTTP replay across member removal and re-enablement. Installed-client acceptance pending.                 |
-| `deepseek-harness` | Managed desktop, Chat Completions, Messages and Responses | Synthetic HTTP replay across member removal and re-enablement on each adapter. Installed-client acceptance pending. |
-| `claude`           | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `claude-desktop`   | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `codex`            | Existing adapters and routing entry points                | Codex Responses retains its independent replay policy.                                                              |
-| `gemini`           | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `grokbuild`        | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `opencode`         | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `openclaw`         | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `hermes`           | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `pi`               | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `qoder`            | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `doubaowork`       | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `trae`             | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `trae-intl`        | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `kimi`             | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `qwen`             | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
-| `zcode`            | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
+| Agent ID           | Entry point and wire adapter                                | Runtime and verification                                                                                            |
+| ------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `workbuddy`        | Managed desktop and CLI, Chat Completions                   | Synthetic HTTP replay across member removal and re-enablement. Installed-client acceptance pending.                 |
+| `workbuddy-ai`     | Managed desktop and CLI, Chat Completions                   | Synthetic HTTP replay across member removal and re-enablement. Installed-client acceptance pending.                 |
+| `deepseek-harness` | Managed desktop, Chat Completions, Messages and Responses   | Synthetic HTTP replay across member removal and re-enablement on each adapter. Installed-client acceptance pending. |
+| `claude`           | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `claude-desktop`   | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `codex`            | Existing adapters and routing entry points                  | Codex Responses retains its independent replay policy.                                                              |
+| `gemini`           | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `grokbuild`        | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `opencode`         | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `openclaw`         | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `hermes`           | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `pi`               | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `qoder`            | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `doubaowork`       | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `trae`             | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `trae-intl`        | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `kimi`             | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `qwen`             | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
+| `zcode`            | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
 | `glm`              | Transparent provider ingress with an existing route receipt | Outside WorkBuddy and Harness replay scope. Installed-client acceptance pending.                                    |
-| `t3code`           | Existing adapters and routing entry points                | Existing history policies remain in effect.                                                                         |
+| `t3code`           | Existing adapters and routing entry points                  | Existing history policies remain in effect.                                                                         |
 
 Retained tool ownership, opaque state, and incompatible destination replacement
 remain subject to the existing continuation checks. No native client restart
@@ -613,29 +688,29 @@ The change is in the Rust Codex Responses request planner. It does not alter
 structured tool authorization, tool results, request payloads, native model
 selection, or any Agent-specific configuration files.
 
-| Agent ID           | Entry point and adapter                           | Runtime and verification scope                                            |
-| ------------------ | ------------------------------------------------- | ------------------------------------------------------------------------- |
+| Agent ID           | Entry point and adapter                            | Runtime and verification scope                                                                                                                     |
+| ------------------ | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `codex`            | Desktop native Responses; standalone and CLI menus | Test same-thread reorder and tool-owner continuation through both ingresses. Verify official model dispatch separately. Installed clients pending. |
-| `deepseek-harness` | Managed Chat, Responses and Messages              | Existing replay policies remain unchanged. Rerun the managed Chat regression. |
-| `claude`           | Claude Code Messages                              | Existing planner and picker unchanged.                                    |
-| `claude-desktop`   | Claude Desktop Messages                           | Existing planner and picker unchanged.                                    |
-| `gemini`           | Gemini CLI native                                 | Existing planner and picker unchanged.                                    |
-| `grokbuild`        | Grok Build Responses                              | Existing planner and picker unchanged.                                    |
-| `opencode`         | OpenCode managed model registry                   | Existing planner and picker unchanged.                                    |
-| `openclaw`         | OpenClaw managed model registry                   | Existing planner and picker unchanged.                                    |
-| `hermes`           | Hermes managed model registry                     | Existing planner and picker unchanged.                                    |
-| `pi`               | Pi managed model registry                         | Existing planner and picker unchanged.                                    |
-| `workbuddy`        | WorkBuddy China desktop and CLI, Chat             | Existing planner and picker unchanged.                                    |
-| `workbuddy-ai`     | WorkBuddy international desktop and CLI, Chat     | Existing planner and picker unchanged.                                    |
-| `qoder`            | Qoder China managed Responses                     | Existing planner and picker unchanged.                                    |
-| `doubaowork`       | Official audit-only connection                    | No routing-group selection.                                               |
-| `trae`             | TRAE China bridge, Chat                           | Existing planner and picker unchanged.                                    |
-| `trae-intl`        | TRAE international bridge, Chat                   | Existing planner and picker unchanged.                                    |
-| `kimi`             | Kimi Code managed connection                      | Existing planner and picker unchanged.                                    |
-| `qwen`             | Qwen Code managed connection                      | Existing planner and picker unchanged.                                    |
-| `zcode`            | ZCode managed connection                          | Existing planner and picker unchanged.                                    |
-| `glm`              | GLM managed connection                            | Existing planner and picker unchanged; a GLM upstream is distinct from the GLM Agent. |
-| `t3code`           | T3 Code independent Codex backend                 | Separate Agent identity; existing planner and picker unchanged.           |
+| `deepseek-harness` | Managed Chat, Responses and Messages               | Existing replay policies remain unchanged. Rerun the managed Chat regression.                                                                      |
+| `claude`           | Claude Code Messages                               | Existing planner and picker unchanged.                                                                                                             |
+| `claude-desktop`   | Claude Desktop Messages                            | Existing planner and picker unchanged.                                                                                                             |
+| `gemini`           | Gemini CLI native                                  | Existing planner and picker unchanged.                                                                                                             |
+| `grokbuild`        | Grok Build Responses                               | Existing planner and picker unchanged.                                                                                                             |
+| `opencode`         | OpenCode managed model registry                    | Existing planner and picker unchanged.                                                                                                             |
+| `openclaw`         | OpenClaw managed model registry                    | Existing planner and picker unchanged.                                                                                                             |
+| `hermes`           | Hermes managed model registry                      | Existing planner and picker unchanged.                                                                                                             |
+| `pi`               | Pi managed model registry                          | Existing planner and picker unchanged.                                                                                                             |
+| `workbuddy`        | WorkBuddy China desktop and CLI, Chat              | Existing planner and picker unchanged.                                                                                                             |
+| `workbuddy-ai`     | WorkBuddy international desktop and CLI, Chat      | Existing planner and picker unchanged.                                                                                                             |
+| `qoder`            | Qoder China managed Responses                      | Existing planner and picker unchanged.                                                                                                             |
+| `doubaowork`       | Official audit-only connection                     | No routing-group selection.                                                                                                                        |
+| `trae`             | TRAE China bridge, Chat                            | Existing planner and picker unchanged.                                                                                                             |
+| `trae-intl`        | TRAE international bridge, Chat                    | Existing planner and picker unchanged.                                                                                                             |
+| `kimi`             | Kimi Code managed connection                       | Existing planner and picker unchanged.                                                                                                             |
+| `qwen`             | Qwen Code managed connection                       | Existing planner and picker unchanged.                                                                                                             |
+| `zcode`            | ZCode managed connection                           | Existing planner and picker unchanged.                                                                                                             |
+| `glm`              | GLM managed connection                             | Existing planner and picker unchanged; a GLM upstream is distinct from the GLM Agent.                                                              |
+| `t3code`           | T3 Code independent Codex backend                  | Separate Agent identity; existing planner and picker unchanged.                                                                                    |
 
 On macOS 26.6.2 arm64 with Rust 1.98.1, the new HTTP regression first
 reproduced the stale owner, then passed after the fix. The final focused run
@@ -756,29 +831,29 @@ Manual catalog discovery errors are handled in the same shared provider editor
 for all applicable Agents below. The renderer regression verifies dismissal in
 a new draft and retry in a saved provider. This is the form's error state.
 
-| Agent ID           | Discovery entry point in scope                           |
-| ------------------ | -------------------------------------------------------- |
-| `claude`           | Shared supplier or Gemini-compatible provider editor     |
-| `claude-desktop`   | Shared supplier or Gemini-compatible desktop editor      |
-| `codex`            | Shared supplier or Gemini-compatible provider editor     |
-| `gemini`           | Shared supplier or native Gemini provider editor         |
-| `grokbuild`        | Shared supplier model menu                               |
-| `opencode`         | Shared supplier or OpenCode provider form                |
-| `openclaw`         | Shared supplier or OpenClaw provider form                |
-| `hermes`           | Shared supplier or Hermes provider form                  |
-| `pi`               | Shared supplier or Gemini-compatible Pi provider form    |
-| `workbuddy`        | Shared supplier or China custom-provider form            |
-| `workbuddy-ai`     | Shared supplier or international custom-provider form    |
-| `qoder`            | Shared supplier or CN custom-provider form               |
-| `doubaowork`       | Official audit only                                      |
-| `trae`             | CN shared supplier model menu                           |
-| `trae-intl`        | International shared supplier model menu                |
-| `kimi`             | Shared supplier or managed provider form                 |
-| `qwen`             | Shared supplier or managed provider form                 |
-| `zcode`            | Shared supplier or managed provider form                 |
-| `deepseek-harness` | Shared supplier or managed provider form                 |
-| `glm`              | Shared supplier editor. Native projection missing        |
-| `t3code`           | Shared supplier model menu                               |
+| Agent ID           | Discovery entry point in scope                        |
+| ------------------ | ----------------------------------------------------- |
+| `claude`           | Shared supplier or Gemini-compatible provider editor  |
+| `claude-desktop`   | Shared supplier or Gemini-compatible desktop editor   |
+| `codex`            | Shared supplier or Gemini-compatible provider editor  |
+| `gemini`           | Shared supplier or native Gemini provider editor      |
+| `grokbuild`        | Shared supplier model menu                            |
+| `opencode`         | Shared supplier or OpenCode provider form             |
+| `openclaw`         | Shared supplier or OpenClaw provider form             |
+| `hermes`           | Shared supplier or Hermes provider form               |
+| `pi`               | Shared supplier or Gemini-compatible Pi provider form |
+| `workbuddy`        | Shared supplier or China custom-provider form         |
+| `workbuddy-ai`     | Shared supplier or international custom-provider form |
+| `qoder`            | Shared supplier or CN custom-provider form            |
+| `doubaowork`       | Official audit only                                   |
+| `trae`             | CN shared supplier model menu                         |
+| `trae-intl`        | International shared supplier model menu              |
+| `kimi`             | Shared supplier or managed provider form              |
+| `qwen`             | Shared supplier or managed provider form              |
+| `zcode`            | Shared supplier or managed provider form              |
+| `deepseek-harness` | Shared supplier or managed provider form              |
+| `glm`              | Shared supplier editor. Native projection missing     |
+| `t3code`           | Shared supplier model menu                            |
 
 Loopback regressions cover both Gemini format names, native success and
 pagination, and fallback to an authenticated OpenAI catalog. The saved-provider
@@ -799,29 +874,29 @@ converts or collects its stream. The Agent model picker, connection status and
 policy enforcement retain their existing behavior. Native passthrough retains
 its original response frames. The same Rust decoder runs on both platforms.
 
-| Agent ID           | Applicable adapter and entry point                           | Verification plan                     |
-| ------------------ | ------------------------------------------------------------ | ------------------------------------- |
-| `claude`           | Managed Messages and external Messages bridge                | Synthetic Anthropic output and errors |
-| `claude-desktop`   | Managed Desktop Messages bridge                              | Synthetic Anthropic output and errors |
-| `codex`            | Native Responses and routed Responses or Chat                | Synthetic Responses and Chat output   |
-| `gemini`           | Managed Gemini and external Gemini streaming bridge          | Live reproduction and Gemini fixture  |
-| `grokbuild`        | Managed native Responses, including converted routes         | Synthetic Responses output and errors |
-| `opencode`         | Managed configured protocol                                  | Shared protocol fixture               |
-| `openclaw`         | Managed configured protocol                                  | Shared protocol fixture               |
-| `hermes`           | Managed configured protocol                                  | Shared protocol fixture               |
-| `pi`               | Provider-scoped Responses, Messages, Chat and Gemini         | Shared four-protocol fixture           |
-| `workbuddy`        | China managed Chat bridge                                    | Synthetic Chat output and errors      |
-| `workbuddy-ai`     | International managed Chat bridge                            | Synthetic Chat output and errors      |
-| `qoder`            | CN managed custom model route                                | Shared protocol fixture               |
-| `doubaowork`       | Existing native route and separate audit path                | Shared decoder where conversion runs  |
-| `trae`             | CN managed custom-provider bridge                            | Synthetic Chat output and errors      |
-| `trae-intl`        | International managed custom-provider bridge                 | Synthetic Chat output and errors      |
-| `kimi`             | Managed custom-provider route                                | Shared protocol fixture               |
-| `qwen`             | Managed custom-provider route                                | Shared protocol fixture               |
-| `zcode`            | Managed custom-provider route                                | Shared protocol fixture               |
-| `deepseek-harness` | Managed Chat bridge                                          | Synthetic Chat output and errors      |
-| `glm`              | Transparent Responses ingress with an existing route receipt   | Synthetic replay; installed-client acceptance pending |
-| `t3code`           | Managed model menu and native route                          | Shared protocol fixture               |
+| Agent ID           | Applicable adapter and entry point                           | Verification plan                                     |
+| ------------------ | ------------------------------------------------------------ | ----------------------------------------------------- |
+| `claude`           | Managed Messages and external Messages bridge                | Synthetic Anthropic output and errors                 |
+| `claude-desktop`   | Managed Desktop Messages bridge                              | Synthetic Anthropic output and errors                 |
+| `codex`            | Native Responses and routed Responses or Chat                | Synthetic Responses and Chat output                   |
+| `gemini`           | Managed Gemini and external Gemini streaming bridge          | Live reproduction and Gemini fixture                  |
+| `grokbuild`        | Managed native Responses, including converted routes         | Synthetic Responses output and errors                 |
+| `opencode`         | Managed configured protocol                                  | Shared protocol fixture                               |
+| `openclaw`         | Managed configured protocol                                  | Shared protocol fixture                               |
+| `hermes`           | Managed configured protocol                                  | Shared protocol fixture                               |
+| `pi`               | Provider-scoped Responses, Messages, Chat and Gemini         | Shared four-protocol fixture                          |
+| `workbuddy`        | China managed Chat bridge                                    | Synthetic Chat output and errors                      |
+| `workbuddy-ai`     | International managed Chat bridge                            | Synthetic Chat output and errors                      |
+| `qoder`            | CN managed custom model route                                | Shared protocol fixture                               |
+| `doubaowork`       | Existing native route and separate audit path                | Shared decoder where conversion runs                  |
+| `trae`             | CN managed custom-provider bridge                            | Synthetic Chat output and errors                      |
+| `trae-intl`        | International managed custom-provider bridge                 | Synthetic Chat output and errors                      |
+| `kimi`             | Managed custom-provider route                                | Shared protocol fixture                               |
+| `qwen`             | Managed custom-provider route                                | Shared protocol fixture                               |
+| `zcode`            | Managed custom-provider route                                | Shared protocol fixture                               |
+| `deepseek-harness` | Managed Chat bridge                                          | Synthetic Chat output and errors                      |
+| `glm`              | Transparent Responses ingress with an existing route receipt | Synthetic replay; installed-client acceptance pending |
+| `t3code`           | Managed model menu and native route                          | Shared protocol fixture                               |
 
 The shared stream suite passed 15 tests. The Responses fixture covers an empty
 summary and a distinct summary with matching typed reasoning content. All four
@@ -841,29 +916,29 @@ binding eligibility and readiness. New picker selections save canonical route
 IDs. Existing saved IDs and binding enforcement continue through their existing
 paths.
 
-| Agent ID           | Existing policy entry point and adapter                  | Verification plan                         |
-| ------------------ | -------------------------------------------------------- | ----------------------------------------- |
-| `claude`           | Managed or legacy Messages routing                       | Shared catalog and existing policy tests  |
-| `claude-desktop`   | Managed or legacy Desktop Messages and model mapping     | Shared catalog and existing policy tests  |
-| `codex`            | Managed or legacy Chat/Responses and temporary sessions  | Shared catalog and existing policy tests  |
-| `gemini`           | Managed or legacy Gemini model from the URL              | Shared catalog and existing policy tests  |
-| `grokbuild`        | Managed or legacy Responses and compact                  | Shared catalog and existing policy tests  |
-| `opencode`         | Managed provider-scoped routing                          | Shared catalog and binding inventory      |
-| `openclaw`         | Managed routing with no automatic gateway-key binding    | Shared catalog and unavailable binding    |
-| `hermes`           | Managed provider-scoped routing                          | Shared catalog and binding inventory      |
-| `pi`               | Managed/provider-scoped native protocol routing          | Shared catalog and existing policy tests  |
-| `workbuddy`        | China managed or legacy custom/official Chat             | Shared catalog and binding inventory      |
-| `workbuddy-ai`     | International managed or legacy custom/official Chat     | Shared catalog and binding inventory      |
-| `qoder`            | CN managed or legacy custom/official model routing       | Shared catalog and binding inventory      |
-| `doubaowork`       | Existing native custom-provider and separate audit path   | Shared catalog and binding inventory      |
-| `trae`             | China native bridge and custom-provider routing          | Shared catalog and binding inventory      |
-| `trae-intl`        | International native bridge and custom-provider routing  | Shared catalog and binding inventory      |
-| `kimi`             | Managed or legacy native custom-provider routing         | Shared catalog and binding inventory      |
-| `qwen`             | Managed or legacy native custom-provider routing         | Shared catalog and binding inventory      |
-| `zcode`            | Managed or legacy native custom-provider routing         | Shared catalog and binding inventory      |
-| `deepseek-harness` | Managed provider-scoped Chat routing                     | Shared catalog and binding inventory      |
-| `glm`              | Gateway Agents directory without a GLM binding adapter   | Source assessment. Binding unsupported    |
-| `t3code`           | Managed model-menu and native route                      | Shared catalog and binding inventory      |
+| Agent ID           | Existing policy entry point and adapter                 | Verification plan                        |
+| ------------------ | ------------------------------------------------------- | ---------------------------------------- |
+| `claude`           | Managed or legacy Messages routing                      | Shared catalog and existing policy tests |
+| `claude-desktop`   | Managed or legacy Desktop Messages and model mapping    | Shared catalog and existing policy tests |
+| `codex`            | Managed or legacy Chat/Responses and temporary sessions | Shared catalog and existing policy tests |
+| `gemini`           | Managed or legacy Gemini model from the URL             | Shared catalog and existing policy tests |
+| `grokbuild`        | Managed or legacy Responses and compact                 | Shared catalog and existing policy tests |
+| `opencode`         | Managed provider-scoped routing                         | Shared catalog and binding inventory     |
+| `openclaw`         | Managed routing with no automatic gateway-key binding   | Shared catalog and unavailable binding   |
+| `hermes`           | Managed provider-scoped routing                         | Shared catalog and binding inventory     |
+| `pi`               | Managed/provider-scoped native protocol routing         | Shared catalog and existing policy tests |
+| `workbuddy`        | China managed or legacy custom/official Chat            | Shared catalog and binding inventory     |
+| `workbuddy-ai`     | International managed or legacy custom/official Chat    | Shared catalog and binding inventory     |
+| `qoder`            | CN managed or legacy custom/official model routing      | Shared catalog and binding inventory     |
+| `doubaowork`       | Existing native custom-provider and separate audit path | Shared catalog and binding inventory     |
+| `trae`             | China native bridge and custom-provider routing         | Shared catalog and binding inventory     |
+| `trae-intl`        | International native bridge and custom-provider routing | Shared catalog and binding inventory     |
+| `kimi`             | Managed or legacy native custom-provider routing        | Shared catalog and binding inventory     |
+| `qwen`             | Managed or legacy native custom-provider routing        | Shared catalog and binding inventory     |
+| `zcode`            | Managed or legacy native custom-provider routing        | Shared catalog and binding inventory     |
+| `deepseek-harness` | Managed provider-scoped Chat routing                    | Shared catalog and binding inventory     |
+| `glm`              | Gateway Agents directory without a GLM binding adapter  | Source assessment. Binding unsupported   |
+| `t3code`           | Managed model-menu and native route                     | Shared catalog and binding inventory     |
 
 Selected-model list follow-up coverage uses the same entry points in the table
 on macOS and Windows. For every listed Agent, the shared Keys form displays
@@ -936,29 +1011,29 @@ presentation. VA-12 applies to the existing profile capture picker when offered.
 The gateway protocol menu only selects a connection example. The existing
 availability metadata, native adapters, and runtime commands own behavior.
 
-| Agent ID           | Existing profile picker state      | Verification plan                                       |
-| ------------------ | ---------------------------------- | ------------------------------------------------------- |
-| `claude`           | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `claude-desktop`   | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `codex`            | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `gemini`           | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `grokbuild`        | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `opencode`         | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `openclaw`         | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `hermes`           | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `pi`               | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `workbuddy`        | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `workbuddy-ai`     | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `qoder`            | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `doubaowork`       | Unavailable with existing reason   | Synthetic picker passed; native macOS / Windows pending |
-| `trae`             | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `trae-intl`        | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `kimi`             | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `qwen`             | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `zcode`            | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `deepseek-harness` | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
-| `glm`              | Shared profile picker displays GLM as unavailable | Native setting schema and profile activation unavailable on macOS / Windows    |
-| `t3code`           | Selectable when reported available | Synthetic picker passed; native macOS / Windows pending |
+| Agent ID           | Existing profile picker state                     | Verification plan                                                           |
+| ------------------ | ------------------------------------------------- | --------------------------------------------------------------------------- |
+| `claude`           | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `claude-desktop`   | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `codex`            | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `gemini`           | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `grokbuild`        | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `opencode`         | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `openclaw`         | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `hermes`           | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `pi`               | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `workbuddy`        | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `workbuddy-ai`     | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `qoder`            | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `doubaowork`       | Unavailable with existing reason                  | Synthetic picker passed; native macOS / Windows pending                     |
+| `trae`             | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `trae-intl`        | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `kimi`             | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `qwen`             | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `zcode`            | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `deepseek-harness` | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
+| `glm`              | Shared profile picker displays GLM as unavailable | Native setting schema and profile activation unavailable on macOS / Windows |
+| `t3code`           | Selectable when reported available                | Synthetic picker passed; native macOS / Windows pending                     |
 
 The application picker fixture verified all 20 displayed entries. Renderer
 regressions exercised capture for each of the 19 available entries and checked
@@ -1073,6 +1148,78 @@ This is a required implementation and acceptance ledger, not a declaration that 
 
 For every Agent-facing change, assess all entries below against its entry point, protocol/native adapter, runtime behavior, UI state and supported platforms. Record implementation, synthetic regression and native acceptance separately. New Agents must be added here and assessed against existing cross-Agent features. Missing or unverified entries prevent an all-Agent completion claim unless the user explicitly accepts a narrower scope.
 
+## WorkBuddy AI Windows custom-install discovery (2026-11-30)
+
+This is an installation-presence fix, not a change to connection, protocol or
+restart authorization. Tools' installation refresh and desktop version checks
+use the same Windows discovery adapter. All connection and forwarding adapters
+and renderer behavior are unchanged. macOS still identifies WorkBuddy AI by its
+bundle ID, including renamed applications; Linux remains unchanged.
+
+The installer-key follow-up is scoped to the `workbuddy-ai` row. Add a
+Windows-only fallback for the international installer's own `InstallLocation`;
+require the international executable, not the legacy filename shared with China.
+The normal uninstall-registration path retains version reporting and takes
+precedence. No other row gains a registry key; the China, macOS and Linux
+adapters, connection protocols, and the Tools UI contract remain unchanged.
+
+| Agent ID           | Installation entry point / native adapter                       | Runtime and Tools state impact              | Verification                                                                |
+| ------------------ | --------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------- |
+| `claude`           | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `claude-desktop`   | Desktop detection and version                                   | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `codex`            | CLI and desktop detection and version                           | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `gemini`           | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `grokbuild`        | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `opencode`         | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `openclaw`         | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `hermes`           | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `pi`               | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `workbuddy`        | China desktop and CLI detection; macOS China bundle             | Does not count the international executable | Windows edition-isolation fixture passed; macOS bundle fixture not rerun    |
+| `workbuddy-ai`     | International Windows desktop detection; macOS international ID | Recognizes the registered `WorkBuddyAI.exe` | Windows custom/default path fixtures passed; macOS bundle fixture not rerun |
+| `qoder`            | Desktop detection and version                                   | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `doubaowork`       | Desktop detection and version                                   | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `trae`             | China desktop detection and version                             | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `trae-intl`        | International desktop detection and version                     | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `kimi`             | CLI and desktop detection and version                           | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `qwen`             | CLI detection                                                   | Unchanged                                   | Inventory assessed; native not retested                                     |
+| `zcode`            | Desktop detection and version                                   | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `deepseek-harness` | Desktop detection and version                                   | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+| `glm`              | Legacy provider ID; no managed installation entry               | Unchanged                                   | Inventory assessed                                                          |
+| `t3code`           | Stable, alpha and beta desktop detection and version            | Unchanged                                   | Windows snapshot fixture; native not retested                               |
+
+Verification on macOS 15.3.1 (arm64), Rust/Cargo 1.98.1, Node 24.11.0 and
+pnpm 10.12.3: working tree over `41f38c83`, including pre-existing diagnostics
+changes. Read-only inspection of the public WorkBuddy AI Windows installer
+confirmed the executable name; no application or installer was run.
+
+- The two new regressions failed before the fix. All 10 Windows discovery
+  fixtures passed after the fix in a standalone harness on macOS. The fixtures
+  do not read a live Windows registry.
+- `pnpm typecheck`, `pnpm build:renderer`, `pnpm test:unit` (5,062 tests),
+  `pnpm format:check`, and `pnpm audit --prod` passed. The development helper
+  checks passed; the Qoder codec helper reported one skip.
+- `cargo fmt --check`, `cargo check`, and `cargo clippy -- -D warnings` passed
+  with `--manifest-path src-tauri/Cargo.toml`. `cargo test --lib` could not
+  compile because the disk filled; `cargo test --no-fail-fast` was stopped
+  during compilation to avoid filling the disk again.
+- Native Windows installation and Tools rescan acceptance remain pending. No
+  commit, push or CI run was made for this change.
+
+Installer-key follow-up verification, on the same macOS version, toolchain and
+base revision with the current working-tree changes: the 12 Windows discovery
+fixtures passed on macOS, including the two new registry fixtures. The isolated
+adapter and fixtures also passed `cargo clippy --target x86_64-pc-windows-msvc
+--tests -- -D warnings` using the application's `winreg` version. This was a
+cross-target compile check, not execution on Windows.
+
+`pnpm typecheck`, `pnpm build:renderer`, `pnpm format:check`, `pnpm audit --prod`,
+`pnpm test:unit` (5,068 tests) and the documented helper checks passed (one Qoder
+codec skip). Repository `cargo fmt --check`, `cargo check` and
+`cargo clippy -- -D warnings` passed with `--manifest-path src-tauri/Cargo.toml`.
+The library test build hit `No space left on device`; the integration suite was
+not started because disk space was insufficient. No native registry or Tools
+rescan was exercised on Windows, and no commit, push or CI run was made.
+
 ## Windows 0.4.0 bug-fix sweep (macOS and Windows)
 
 This ledger covers the eight Windows tracker items 17–24. The installer,
@@ -1086,29 +1233,29 @@ uses. Native connection panics are contained at the Win32 callback boundary and
 at the diagnostics command boundary, and DeepSeek profile writes validate model
 entries before selecting one.
 
-| Agent ID           | Entry points and applicable fixes                                                                 | Verification status                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `claude`           | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel               | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `claude-desktop`   | Shared connection switch and detection; installer, taskbar and tray panel                          | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `codex`            | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel               | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `gemini`           | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel               | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `grokbuild`        | Grok CLI install path stays PowerShell-first; shared connection switch; installer and tray panel    | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `opencode`         | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel               | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `openclaw`         | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel               | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `hermes`           | PowerShell installer path unchanged; shared connection switch; installer, taskbar and tray panel    | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `pi`               | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel               | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `workbuddy`        | Windows CN registration aliases, LOCALAPPDATA root, CLI discovery, model control and connection     | Synthetic Windows fixture passed; native installed-client acceptance pending        |
-| `workbuddy-ai`     | Windows international registration aliases, LOCALAPPDATA root, model control and connection        | Synthetic Windows fixture passed; native installed-client acceptance pending        |
-| `qoder`            | Model-control connection switch; installer, taskbar and tray panel                                  | Synthetic regression passed; native installed-client acceptance pending             |
-| `doubaowork`       | Audit-only connection switch; installer, taskbar and tray panel                                     | Synthetic regression passed; native installed-client acceptance pending             |
-| `trae`             | TRAE China bridge connection switch; installer, taskbar and tray panel                              | Synthetic regression passed; native installed-client acceptance pending             |
-| `trae-intl`        | TRAE International bridge connection switch; installer, taskbar and tray panel                     | Synthetic regression passed; native installed-client acceptance pending             |
-| `kimi`             | CLI discovery; shared connection switch; installer, taskbar and tray panel                          | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `qwen`             | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel               | Synthetic regression passed; native installer and live Agent acceptance pending     |
-| `zcode`            | Desktop detection; shared connection switch; installer, taskbar and tray panel                      | Synthetic regression passed; native installed-client acceptance pending             |
-| `deepseek-harness` | Validated profile writes; shared connection switch; installer, taskbar and tray panel              | Synthetic regression passed; native installed-client acceptance pending             |
-| `glm`              | Shared installer, taskbar and tray UI. No GLM discovery or connection adapter                     | Source assessment. Native installed-client acceptance pending                       |
-| `t3code`           | Desktop detection; shared connection switch; installer, taskbar and tray panel                      | Synthetic regression passed; native installed-client acceptance pending             |
+| Agent ID           | Entry points and applicable fixes                                                                | Verification status                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `claude`           | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel             | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `claude-desktop`   | Shared connection switch and detection; installer, taskbar and tray panel                        | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `codex`            | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel             | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `gemini`           | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel             | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `grokbuild`        | Grok CLI install path stays PowerShell-first; shared connection switch; installer and tray panel | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `opencode`         | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel             | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `openclaw`         | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel             | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `hermes`           | PowerShell installer path unchanged; shared connection switch; installer, taskbar and tray panel | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `pi`               | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel             | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `workbuddy`        | Windows CN registration aliases, LOCALAPPDATA root, CLI discovery, model control and connection  | Synthetic Windows fixture passed; native installed-client acceptance pending    |
+| `workbuddy-ai`     | Windows international registration aliases, LOCALAPPDATA root, model control and connection      | Synthetic Windows fixture passed; native installed-client acceptance pending    |
+| `qoder`            | Model-control connection switch; installer, taskbar and tray panel                               | Synthetic regression passed; native installed-client acceptance pending         |
+| `doubaowork`       | Audit-only connection switch; installer, taskbar and tray panel                                  | Synthetic regression passed; native installed-client acceptance pending         |
+| `trae`             | TRAE China bridge connection switch; installer, taskbar and tray panel                           | Synthetic regression passed; native installed-client acceptance pending         |
+| `trae-intl`        | TRAE International bridge connection switch; installer, taskbar and tray panel                   | Synthetic regression passed; native installed-client acceptance pending         |
+| `kimi`             | CLI discovery; shared connection switch; installer, taskbar and tray panel                       | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `qwen`             | CLI install/update PATH; shared connection switch; installer, taskbar and tray panel             | Synthetic regression passed; native installer and live Agent acceptance pending |
+| `zcode`            | Desktop detection; shared connection switch; installer, taskbar and tray panel                   | Synthetic regression passed; native installed-client acceptance pending         |
+| `deepseek-harness` | Validated profile writes; shared connection switch; installer, taskbar and tray panel            | Synthetic regression passed; native installed-client acceptance pending         |
+| `glm`              | Shared installer, taskbar and tray UI. No GLM discovery or connection adapter                    | Source assessment. Native installed-client acceptance pending                   |
+| `t3code`           | Desktop detection; shared connection switch; installer, taskbar and tray panel                   | Synthetic regression passed; native installed-client acceptance pending         |
 
 ## WorkBuddy subscription upstreams
 
@@ -1567,29 +1714,29 @@ short opaque reference as clients that lack a verified native title reader.
 The reference appears when a route has a session digest. Rate availability
 depends on each provider's usage events and stream timing.
 
-| Agent ID           | Existing entry point and adapter   | Conversation display                                | Verification                    |
-| ------------------ | ---------------------------------- | --------------------------------------------------- | ------------------------------- |
-| `claude`           | Claude Code CLI                    | Custom title from exact session match               | Renderer passed, native pending |
-| `claude-desktop`   | Claude Desktop connection          | Short reference                                     | Renderer passed, native pending |
-| `codex`            | Codex CLI and desktop connection   | Thread title from the state DB or index             | Renderer passed, native pending |
-| `gemini`           | Gemini CLI                         | Short reference                                     | Renderer passed, native pending |
-| `grokbuild`        | Grok Build CLI                     | Generated title from exact session match            | Renderer passed, native pending |
-| `opencode`         | OpenCode connection                | Stored title from exact session match               | Renderer passed, native pending |
-| `openclaw`         | OpenClaw connection                | Display name when explicit session metadata matches | Renderer passed, native pending |
-| `hermes`           | Hermes CLI                         | Stored title from exact session match               | Renderer passed, native pending |
-| `pi`               | Pi CLI provider connection         | Explicit session name from exact session match      | Renderer passed, native pending |
-| `workbuddy`        | WorkBuddy China desktop and CLI    | Short reference                                     | Renderer passed, native pending |
-| `workbuddy-ai`     | WorkBuddy AI international desktop | Short reference                                     | Renderer passed, native pending |
-| `qoder`            | Qoder CN desktop                   | Short reference                                     | Renderer passed, native pending |
-| `doubaowork`       | Dedicated Doubao Work connection   | Short reference                                     | Renderer passed, native pending |
-| `trae`             | TRAE China connection              | Short reference                                     | Renderer passed, native pending |
-| `trae-intl`        | TRAE International connection      | Short reference                                     | Renderer passed, native pending |
-| `kimi`             | Kimi Code CLI and desktop          | Short reference                                     | Renderer passed, native pending |
-| `qwen`             | Qwen Code CLI                      | Short reference                                     | Renderer passed, native pending |
+| Agent ID           | Existing entry point and adapter   | Conversation display                                     | Verification                                                          |
+| ------------------ | ---------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------- |
+| `claude`           | Claude Code CLI                    | Custom title from exact session match                    | Renderer passed, native pending                                       |
+| `claude-desktop`   | Claude Desktop connection          | Short reference                                          | Renderer passed, native pending                                       |
+| `codex`            | Codex CLI and desktop connection   | Thread title from the state DB or index                  | Renderer passed, native pending                                       |
+| `gemini`           | Gemini CLI                         | Short reference                                          | Renderer passed, native pending                                       |
+| `grokbuild`        | Grok Build CLI                     | Generated title from exact session match                 | Renderer passed, native pending                                       |
+| `opencode`         | OpenCode connection                | Stored title from exact session match                    | Renderer passed, native pending                                       |
+| `openclaw`         | OpenClaw connection                | Display name when explicit session metadata matches      | Renderer passed, native pending                                       |
+| `hermes`           | Hermes CLI                         | Stored title from exact session match                    | Renderer passed, native pending                                       |
+| `pi`               | Pi CLI provider connection         | Explicit session name from exact session match           | Renderer passed, native pending                                       |
+| `workbuddy`        | WorkBuddy China desktop and CLI    | Short reference                                          | Renderer passed, native pending                                       |
+| `workbuddy-ai`     | WorkBuddy AI international desktop | Short reference                                          | Renderer passed, native pending                                       |
+| `qoder`            | Qoder CN desktop                   | Short reference                                          | Renderer passed, native pending                                       |
+| `doubaowork`       | Dedicated Doubao Work connection   | Short reference                                          | Renderer passed, native pending                                       |
+| `trae`             | TRAE China connection              | Short reference                                          | Renderer passed, native pending                                       |
+| `trae-intl`        | TRAE International connection      | Short reference                                          | Renderer passed, native pending                                       |
+| `kimi`             | Kimi Code CLI and desktop          | Short reference                                          | Renderer passed, native pending                                       |
+| `qwen`             | Qwen Code CLI                      | Short reference                                          | Renderer passed, native pending                                       |
 | `zcode`            | ZCode desktop on macOS and Windows | Native title from the local task index on exact ID match | macOS SQLite and stage regressions passed. Installed clients pending. |
-| `deepseek-harness` | DeepSeek Harness desktop           | Short reference                                     | Renderer passed, native pending |
-| `glm`              | Shared routing source cards        | No GLM native title reader or routing source        | Source review. Native pending   |
-| `t3code`           | T3 Code desktop                    | Short reference                                     | Renderer passed, native pending |
+| `deepseek-harness` | DeepSeek Harness desktop           | Short reference                                          | Renderer passed, native pending                                       |
+| `glm`              | Shared routing source cards        | No GLM native title reader or routing source             | Source review. Native pending                                         |
+| `t3code`           | T3 Code desktop                    | Short reference                                          | Renderer passed, native pending                                       |
 
 The conversation and rate changes were checked on the working tree over
 `fc0fe3c3`, using macOS 15.3.1 arm64, Node 24.11.0, pnpm 10.12.3 and Rust
@@ -1669,29 +1816,29 @@ model note, connection switch, and platform adapters use their existing paths.
 The reorder handle uses the leading gutter before the icon for every
 sortable desktop Agent row on macOS and Windows.
 
-| Agent ID           | Entry point and adapter                               | Runtime and UI scope                            |
-| ------------------ | ----------------------------------------------------- | ----------------------------------------------- |
-| `claude`           | Shared connection, Claude Code CLI                    | Shared                                          |
-| `claude-desktop`   | Shared connection, Claude Desktop                     | Shared                                          |
-| `codex`            | Shared connection, Codex CLI and desktop              | Shared                                          |
-| `gemini`           | Shared connection, Gemini CLI                         | Shared                                          |
-| `grokbuild`        | Shared connection, Grok Build CLI                     | Shared                                          |
-| `opencode`         | Shared connection, OpenCode                           | Shared                                          |
-| `openclaw`         | Shared connection, OpenClaw                           | Shared                                          |
-| `hermes`           | Shared connection, Hermes CLI                         | Shared                                          |
-| `pi`               | Shared connection, Pi CLI                             | Shared                                          |
-| `workbuddy`        | Shared connection, WorkBuddy China desktop and CLI    | Shared                                          |
-| `workbuddy-ai`     | Shared connection, WorkBuddy AI international desktop | Shared                                          |
-| `qoder`            | Shared connection, Qoder CN desktop                   | Shared                                          |
-| `doubaowork`       | Dedicated Doubao Work connection and launch           | Shared styling with existing dedicated controls |
-| `trae`             | Dedicated TRAE CN connection                          | Shared styling with existing dedicated controls |
-| `trae-intl`        | Dedicated TRAE International connection               | Shared styling with existing dedicated controls |
-| `kimi`             | Shared connection, Kimi Code CLI and desktop          | Shared                                          |
-| `qwen`             | Shared connection, Qwen Code CLI                      | Shared                                          |
-| `zcode`            | Shared connection, ZCode desktop                      | Shared                                          |
-| `deepseek-harness` | Shared connection, DeepSeek Harness desktop           | Shared                                          |
+| Agent ID           | Entry point and adapter                               | Runtime and UI scope                                     |
+| ------------------ | ----------------------------------------------------- | -------------------------------------------------------- |
+| `claude`           | Shared connection, Claude Code CLI                    | Shared                                                   |
+| `claude-desktop`   | Shared connection, Claude Desktop                     | Shared                                                   |
+| `codex`            | Shared connection, Codex CLI and desktop              | Shared                                                   |
+| `gemini`           | Shared connection, Gemini CLI                         | Shared                                                   |
+| `grokbuild`        | Shared connection, Grok Build CLI                     | Shared                                                   |
+| `opencode`         | Shared connection, OpenCode                           | Shared                                                   |
+| `openclaw`         | Shared connection, OpenClaw                           | Shared                                                   |
+| `hermes`           | Shared connection, Hermes CLI                         | Shared                                                   |
+| `pi`               | Shared connection, Pi CLI                             | Shared                                                   |
+| `workbuddy`        | Shared connection, WorkBuddy China desktop and CLI    | Shared                                                   |
+| `workbuddy-ai`     | Shared connection, WorkBuddy AI international desktop | Shared                                                   |
+| `qoder`            | Shared connection, Qoder CN desktop                   | Shared                                                   |
+| `doubaowork`       | Dedicated Doubao Work connection and launch           | Shared styling with existing dedicated controls          |
+| `trae`             | Dedicated TRAE CN connection                          | Shared styling with existing dedicated controls          |
+| `trae-intl`        | Dedicated TRAE International connection               | Shared styling with existing dedicated controls          |
+| `kimi`             | Shared connection, Kimi Code CLI and desktop          | Shared                                                   |
+| `qwen`             | Shared connection, Qwen Code CLI                      | Shared                                                   |
+| `zcode`            | Shared connection, ZCode desktop                      | Shared                                                   |
+| `deepseek-harness` | Shared connection, DeepSeek Harness desktop           | Shared                                                   |
 | `glm`              | GLM in shared Agent list inventory                    | Installed row lacks backend presence and connection data |
-| `t3code`           | Shared connection, T3 Code desktop                    | Shared                                          |
+| `t3code`           | Shared connection, T3 Code desktop                    | Shared                                                   |
 
 All 20 rows rendered with synthetic connection fixtures in Chromium on macOS.
 The preview exercised the light theme at 1160 × 720 and the dark theme at
@@ -2178,11 +2325,15 @@ and native acceptance limits.
 ## Application log export and operation diagnostics
 
 On 2026-11-18 the user explicitly narrowed diagnostic export to the current
-`varyai.log` only. This replaces the earlier all-Agent ZIP plan. On 2026-11-27
-the user explicitly directed exporting the raw `varyai.log` source bytes
-directly without export-time redaction. Settings exports a complete raw
-snapshot of this one file; native Agent logs, configurations, crash files,
-rotations and databases are outside the accepted scope.
+`varyai.log` only, and on 2026-11-27 directed exporting the raw `varyai.log`
+source bytes directly without export-time redaction. On 2026-11-30 the user
+upgraded `export_application_log` to export a strict-allowlist `.zip`
+diagnostic bundle (`varyai-diagnostics-YYYYMMDD-HHMMSS.zip`) containing the raw
+current `logs/varyai.log`, up to 2 newest rotated application logs, optional
+`crash/crash.log(.1)`, and a sanitized `diagnostics-summary.json` (with all 21
+Agents' takeover/connection status, live in-flight requests, and the last 200
+`[AgentDiag]` events); native Agent logs, configurations, and databases remain
+excluded.
 
 Before implementation, the following matrix records shared operation
 diagnostics and verification scope. Each row uses Settings for export and the
@@ -2265,7 +2416,7 @@ Responses item references; no native acceptance is implied by shared routing.
 | `qwen`             | Native provider Responses/Chat and shared connection; CLI    | Shared named-item recovery; native `/v1` suffix and UI preserved                | Shared/native-adapter HTTP passed (macOS); native unverified                                     |
 | `zcode`            | Native provider Responses and shared connection; desktop     | Shared named-item recovery; native projection/UI unchanged                      | Shared/native-adapter HTTP passed (macOS); native unverified                                     |
 | `deepseek-harness` | Native/shared provider-selected Responses/Chat/Messages      | Native/shared Responses recovery; existing picker                               | Shared/native-adapter HTTP passed (macOS); native unverified                                     |
-| `glm`              | Transparent Responses ingress with an existing route receipt | Bounded retry on upstream reasoning-item rejection                              | Synthetic HTTP fixture; installed-client acceptance pending                           |
+| `glm`              | Transparent Responses ingress with an existing route receipt | Bounded retry on upstream reasoning-item rejection                              | Synthetic HTTP fixture; installed-client acceptance pending                                      |
 | `t3code`           | Responses through managed Codex; desktop                     | Responses refusal recovery where this adapter uses Responses; existing picker   | Shared Responses HTTP passed (macOS); native unverified                                          |
 
 The independent native HTTP send adapter is also covered: `kimi`, `qwen`,
@@ -2744,28 +2895,28 @@ Source assessment covers every entry point. Native acceptance below is pending f
 
 Pre-implementation review found T3 Code absent from the desktop restart registry despite having a desktop configuration adapter. The shared UI also discarded the backend `restartRequired` flag and hid pending restart actions during configuration recovery. Harness has a macOS bundle adapter; process discovery, native reload and stopped clients are separate states. No running Harness desktop instance was observed during the read-only inspection, so that observation cannot establish the state at the user's model switch. This change must not claim that every model switch requires restarting or that existing conversations automatically change their model.
 
-| Agent              | macOS entry point                          | Windows entry point                          | Model-change UI assessment                                                                  |
-| ------------------ | ------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Claude Code        | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                               |
-| Claude Desktop     | Verified bundle                            | Native executable/package                    | Shared restart status; native retest pending                                                |
-| Codex              | Verified bundle and reload state           | Native package and reload state              | Shared restart status; route untouched                                                      |
-| Gemini CLI         | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                               |
-| Grok Build         | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                               |
-| OpenCode           | CLI integration                            | CLI integration                              | Desktop lifecycle absent; not claimed supported                                             |
-| OpenClaw           | CLI integration                            | CLI integration                              | Reload/reopen CLI; no desktop process restart                                               |
-| Hermes             | CLI integration                            | CLI integration                              | Reload/reopen CLI; no desktop process restart                                               |
-| Pi                 | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                               |
-| WorkBuddy          | Verified bundle and default-model readback | Native executable and default-model readback | Shared restart status; previous user acceptance predates this follow-up                     |
-| WorkBuddy AI       | Separate verified bundle and readback      | Separate native executable and readback      | Shared restart status; previous user acceptance predates this follow-up                     |
-| Qoder CN           | Verified bundle and readback               | Native executable and readback               | Shared restart status; native retest pending                                                |
-| Doubao Work        | Audit launch/restart                       | Native lifecycle adapter absent              | Audit-only; no managed default-model dropdown                                               |
-| TRAE CN            | Edition-bound bridge and bundle            | Edition-bound bridge and executable          | Shared restart status and native selection readback                                         |
-| TRAE International | Separate bridge and bundle                 | Separate bridge and executable               | Shared restart status and native selection readback                                         |
-| Kimi Code          | Verified desktop bundle; CLI also exists   | Native desktop lifecycle absent              | Desktop/CLI runtime distinction remains necessary                                           |
-| Qwen Code          | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                               |
-| ZCode              | Verified bundle                            | Verified executable paths                    | Default selection carries a supported reasoning option. Native acceptance pending.          |
-| DeepSeek Harness   | Verified bundle                            | Verified executable paths                    | Confirmed manual restart for current or stopped desktop. Native acceptance pending.         |
-| T3 Code            | Missing before this change                 | Missing before this change                   | Add verified bundle/native executable lifecycle and honor backend restart status            |
+| Agent              | macOS entry point                          | Windows entry point                          | Model-change UI assessment                                                          |
+| ------------------ | ------------------------------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Claude Code        | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                       |
+| Claude Desktop     | Verified bundle                            | Native executable/package                    | Shared restart status; native retest pending                                        |
+| Codex              | Verified bundle and reload state           | Native package and reload state              | Shared restart status; route untouched                                              |
+| Gemini CLI         | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                       |
+| Grok Build         | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                       |
+| OpenCode           | CLI integration                            | CLI integration                              | Desktop lifecycle absent; not claimed supported                                     |
+| OpenClaw           | CLI integration                            | CLI integration                              | Reload/reopen CLI; no desktop process restart                                       |
+| Hermes             | CLI integration                            | CLI integration                              | Reload/reopen CLI; no desktop process restart                                       |
+| Pi                 | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                       |
+| WorkBuddy          | Verified bundle and default-model readback | Native executable and default-model readback | Shared restart status; previous user acceptance predates this follow-up             |
+| WorkBuddy AI       | Separate verified bundle and readback      | Separate native executable and readback      | Shared restart status; previous user acceptance predates this follow-up             |
+| Qoder CN           | Verified bundle and readback               | Native executable and readback               | Shared restart status; native retest pending                                        |
+| Doubao Work        | Audit launch/restart                       | Native lifecycle adapter absent              | Audit-only; no managed default-model dropdown                                       |
+| TRAE CN            | Edition-bound bridge and bundle            | Edition-bound bridge and executable          | Shared restart status and native selection readback                                 |
+| TRAE International | Separate bridge and bundle                 | Separate bridge and executable               | Shared restart status and native selection readback                                 |
+| Kimi Code          | Verified desktop bundle; CLI also exists   | Native desktop lifecycle absent              | Desktop/CLI runtime distinction remains necessary                                   |
+| Qwen Code          | CLI                                        | CLI                                          | Reload/reopen CLI; no desktop process restart                                       |
+| ZCode              | Verified bundle                            | Verified executable paths                    | Default selection carries a supported reasoning option. Native acceptance pending.  |
+| DeepSeek Harness   | Verified bundle                            | Verified executable paths                    | Confirmed manual restart for current or stopped desktop. Native acceptance pending. |
+| T3 Code            | Missing before this change                 | Missing before this change                   | Add verified bundle/native executable lifecycle and honor backend restart status    |
 
 Session-label assessment: existing Agent identities remain unchanged. Pi's existing display normalization is extended to T3 Code so both historical raw IDs and new prefixed IDs display exactly one `t3code_` prefix in the event list and details. Missing IDs stay missing; filtering and persisted identity are not rewritten.
 
@@ -2863,7 +3014,7 @@ applications. Native per-Agent acceptance remains pending on every platform.
 | `hermes`           | Shared API routing; provider discovery                                                   | CLI session; no desktop restart action                                               | Shared TLS fixtures; native client not rechecked                   |
 | `zcode`            | Shared API routing; provider discovery                                                   | macOS desktop bundle; Windows/Linux restart unsupported                              | Synthetic macOS orchestration/TLS; native pending                  |
 | `deepseek-harness` | Shared API routing; provider discovery                                                   | macOS desktop bundle; Windows/Linux restart unsupported                              | Synthetic macOS orchestration/TLS; native pending                  |
-| `glm`              | Shared provider discovery and transparent forwarding from an existing route receipt                             | No GLM desktop lifecycle adapter                                                     | Source assessment. Native pending                                  |
+| `glm`              | Shared provider discovery and transparent forwarding from an existing route receipt      | No GLM desktop lifecycle adapter                                                     | Source assessment. Native pending                                  |
 | `t3code`           | Shared API routing; provider discovery                                                   | No native desktop lifecycle adapter                                                  | Shared TLS fixtures; native client not rechecked                   |
 | `trae`             | Existing native integration and shared provider discovery                                | Agents confirmation; domestic macOS bundle and Windows image; Linux unsupported      | Synthetic lifecycle/TLS; native integration not rechecked          |
 | `trae-intl`        | Existing native integration and shared provider discovery                                | Agents confirmation; international macOS bundle and Windows image; Linux unsupported | Synthetic lifecycle/TLS; native integration not rechecked          |
@@ -3112,10 +3263,10 @@ TRAE startup selection is applied after the native model catalog and saved
 selection are ready. The durable retry handles a window that is still loading.
 The Agent page continues to show pending selection until native confirmation.
 
-| Agent              | Entry point and adapter                                                                          | macOS and Windows verification                                           |
-| ------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Agent              | Entry point and adapter                                                                          | macOS and Windows verification                                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | TRAE CN            | Agent starting-model picker, native IDE and Agent window adapters                                | macOS readback identified an Auto-only mode interrupting delivery. Saved model delivery to newly opened windows and workspace scopes needs a native retest on macOS and Windows. |
-| TRAE International | Agent starting-model picker, separate edition bridge with the same IDE and Agent window adapters | Same native policy and scope handling. Native macOS and Windows acceptance pending. |
+| TRAE International | Agent starting-model picker, separate edition bridge with the same IDE and Agent window adapters | Same native policy and scope handling. Native macOS and Windows acceptance pending.                                                                                              |
 
 The TRAE adapter skips modes with a forced native selection other than Manual
 and attempts each applicable label and window independently. A ready window
@@ -3734,29 +3885,29 @@ converted call`, and `Upstream rejected forwarded call`) that bypass the log
 exporter's `request:` payload redaction regex without logging raw payloads or
 secrets. All changes are platform-independent across macOS and Windows.
 
-| Agent ID           | Entry point and adapter                                                                                        | Verification scope                                                                                    |
-| ------------------ | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `claude`           | Claude Code CLI (Anthropic `/v1/messages` ingress; IR Chat tool-result media extraction and Intent logging)    | Synthetic IR Anthropic-to-Chat media extraction (`tool_result` + mixed text) passed. Native pending   |
-| `claude-desktop`   | Claude Desktop (Anthropic `/v1/messages` ingress; shared IR Chat builder and Intent logging)                   | Covered by shared Anthropic IR builder regressions. Installed client pending                          |
-| `codex`            | Codex desktop and CLI (`browser_tabs` context, Responses-to-Chat tool media, DLP admission, Intent logging)    | Synthetic IR, HTTP proxy edge, legacy Chat/Anthropic, DLP, and Intent fixtures passed. Native pending |
-| `gemini`           | Gemini CLI (Gemini ingress; shared Intent conversion/forwarding diagnostics and IR Chat builder)               | Shared Intent and 12-edge IR routing regressions passed. Installed client pending                     |
-| `grokbuild`        | Grok Build CLI (Responses ingress/classic handlers, IR builder, and Intent rejection hints)                    | Shared IR Responses edge and Intent rejection hint fixtures passed. Installed client pending          |
-| `opencode`         | OpenCode (Chat/Responses/Anthropic IR routing and Intent rejection logging)                                    | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
-| `openclaw`         | OpenClaw (Chat/Anthropic IR routing and Intent rejection logging)                                              | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
-| `hermes`           | Hermes (Chat/Anthropic/Responses IR routing and Intent rejection logging)                                      | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
-| `pi`               | Pi (Responses/Chat/Anthropic IR routing and Intent rejection logging)                                          | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
-| `workbuddy`        | WorkBuddy China desktop (shared IR Chat builder, `completed_tool_history`, and Intent rejection logging)       | Shared IR and Intent unit regressions passed. Installed client pending                                |
-| `workbuddy-ai`     | WorkBuddy international desktop (shared IR Chat builder, `completed_tool_history`, and Intent logging)         | Shared IR and Intent unit regressions passed. Installed client pending                                |
-| `qoder`            | Qoder China desktop (shared Intent routing and diagnostics export redaction)                                   | Shared diagnostics and IR regressions passed. Installed client pending                                |
-| `doubaowork`       | Doubao Work desktop (shared Intent routing and diagnostics export redaction)                                   | Shared diagnostics and IR regressions passed. Installed client pending                                |
-| `trae`             | TRAE China desktop (shared Intent routing and diagnostics export redaction)                                    | Shared diagnostics and IR regressions passed. Installed client pending                                |
-| `trae-intl`        | TRAE International desktop (shared Intent routing and diagnostics export redaction)                            | Shared diagnostics and IR regressions passed. Installed client pending                                |
-| `kimi`             | Kimi Code CLI (shared Chat/Anthropic IR builder and Intent rejection logging)                                  | Shared IR and Intent regressions passed. Installed client pending                                     |
-| `qwen`             | Qwen Code CLI (shared Chat/Responses IR builder and Intent rejection logging)                                  | Shared IR and Intent regressions passed. Installed client pending                                     |
-| `zcode`            | ZCode desktop (shared Intent routing and diagnostics export redaction)                                         | Shared diagnostics and IR regressions passed. Installed client pending                                |
-| `deepseek-harness` | DeepSeek Harness CLI (shared Chat/Responses IR builder and Intent rejection logging)                           | Shared IR and Intent regressions passed. Installed client pending                                     |
-| `glm`              | Shared diagnostics export and canonical GLM Agent identity                                             | Codex ambient context is inapplicable. Native GLM tool-media and trace verification pending           |
-| `t3code`           | T3 Code desktop (shared Intent routing and diagnostics export redaction)                                       | Shared diagnostics and IR regressions passed. Installed client pending                                |
+| Agent ID           | Entry point and adapter                                                                                     | Verification scope                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `claude`           | Claude Code CLI (Anthropic `/v1/messages` ingress; IR Chat tool-result media extraction and Intent logging) | Synthetic IR Anthropic-to-Chat media extraction (`tool_result` + mixed text) passed. Native pending   |
+| `claude-desktop`   | Claude Desktop (Anthropic `/v1/messages` ingress; shared IR Chat builder and Intent logging)                | Covered by shared Anthropic IR builder regressions. Installed client pending                          |
+| `codex`            | Codex desktop and CLI (`browser_tabs` context, Responses-to-Chat tool media, DLP admission, Intent logging) | Synthetic IR, HTTP proxy edge, legacy Chat/Anthropic, DLP, and Intent fixtures passed. Native pending |
+| `gemini`           | Gemini CLI (Gemini ingress; shared Intent conversion/forwarding diagnostics and IR Chat builder)            | Shared Intent and 12-edge IR routing regressions passed. Installed client pending                     |
+| `grokbuild`        | Grok Build CLI (Responses ingress/classic handlers, IR builder, and Intent rejection hints)                 | Shared IR Responses edge and Intent rejection hint fixtures passed. Installed client pending          |
+| `opencode`         | OpenCode (Chat/Responses/Anthropic IR routing and Intent rejection logging)                                 | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
+| `openclaw`         | OpenClaw (Chat/Anthropic IR routing and Intent rejection logging)                                           | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
+| `hermes`           | Hermes (Chat/Anthropic/Responses IR routing and Intent rejection logging)                                   | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
+| `pi`               | Pi (Responses/Chat/Anthropic IR routing and Intent rejection logging)                                       | Shared IR routing and diagnostics regressions passed. Installed client pending                        |
+| `workbuddy`        | WorkBuddy China desktop (shared IR Chat builder, `completed_tool_history`, and Intent rejection logging)    | Shared IR and Intent unit regressions passed. Installed client pending                                |
+| `workbuddy-ai`     | WorkBuddy international desktop (shared IR Chat builder, `completed_tool_history`, and Intent logging)      | Shared IR and Intent unit regressions passed. Installed client pending                                |
+| `qoder`            | Qoder China desktop (shared Intent routing and diagnostics export redaction)                                | Shared diagnostics and IR regressions passed. Installed client pending                                |
+| `doubaowork`       | Doubao Work desktop (shared Intent routing and diagnostics export redaction)                                | Shared diagnostics and IR regressions passed. Installed client pending                                |
+| `trae`             | TRAE China desktop (shared Intent routing and diagnostics export redaction)                                 | Shared diagnostics and IR regressions passed. Installed client pending                                |
+| `trae-intl`        | TRAE International desktop (shared Intent routing and diagnostics export redaction)                         | Shared diagnostics and IR regressions passed. Installed client pending                                |
+| `kimi`             | Kimi Code CLI (shared Chat/Anthropic IR builder and Intent rejection logging)                               | Shared IR and Intent regressions passed. Installed client pending                                     |
+| `qwen`             | Qwen Code CLI (shared Chat/Responses IR builder and Intent rejection logging)                               | Shared IR and Intent regressions passed. Installed client pending                                     |
+| `zcode`            | ZCode desktop (shared Intent routing and diagnostics export redaction)                                      | Shared diagnostics and IR regressions passed. Installed client pending                                |
+| `deepseek-harness` | DeepSeek Harness CLI (shared Chat/Responses IR builder and Intent rejection logging)                        | Shared IR and Intent regressions passed. Installed client pending                                     |
+| `glm`              | Shared diagnostics export and canonical GLM Agent identity                                                  | Codex ambient context is inapplicable. Native GLM tool-media and trace verification pending           |
+| `t3code`           | T3 Code desktop (shared Intent routing and diagnostics export redaction)                                    | Shared diagnostics and IR regressions passed. Installed client pending                                |
 
 Verified the working tree based on `a8d0e03e` on macOS 15.3.1 (`24D70`)
 `arm64` with `rustc 1.98.1 (48a229cea 2026-09-01)`, Node `v24.11.0`, and pnpm
@@ -3788,8 +3939,8 @@ character of a matched secret (`[^\s>,\[\]"'}][^\s,\[\]"'}]*`) so `=>`
 assignments (for example `Password => "[REDACTED]"`) do not backtrack to `=`
 and fail final validation with `400 dlp_redaction_failed`.
 
-| Agent IDs                                                                                                                                                                                                    | Entry point and adapter                                                | Verification scope                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Agent IDs                                                                                                                                                                                                                          | Entry point and adapter                                                    | Verification scope                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code` | Shared Chat, Anthropic, Gemini, and Responses DLP adapters and `extractor` | Shared macOS synthetic HTTP and adapter regressions; native macOS/Windows pending |
 
 ## Shared intent selection after a tool round
@@ -3946,29 +4097,29 @@ permission as the group's routed attempt. The gateway reports a denied direct
 model with `403 model_not_allowed` and guidance to choose a permitted model.
 How each native client surfaces that response still requires native acceptance.
 
-| Agent | Entry point for the reported policy or catalog | Verification |
-| --- | --- | --- |
-| `claude` | Claude Code Messages and managed reasoning | Shared allowlist and gateway regressions. Native pending. |
-| `claude-desktop` | Claude Desktop Messages and native model IDs | Shared allowlist regressions and Desktop alias fixtures. Native pending. |
-| `codex` | CLI and desktop native, menu and temporary Responses | Shared allowlist and Codex request fixtures. Native pending. |
-| `gemini` | Gemini CLI native model URL and managed Responses | Shared allowlist and Gemini URL fixtures. Native pending. |
-| `grokbuild` | Grok Build native Responses and managed connection | Shared allowlist and Grok routing fixtures. Native pending. |
-| `opencode` | OpenCode managed Chat and Responses | Shared allowlist fixtures. Native pending. |
-| `openclaw` | OpenClaw managed or external gateway | Shared external allowlist fixtures. Native pending. |
-| `hermes` | Hermes managed Chat, Messages and Responses | Shared allowlist fixtures. Native pending. |
-| `pi` | Pi managed and provider-scoped routes | Shared allowlist and Pi route fixtures. Native pending. |
-| `workbuddy` | WorkBuddy China shared and native Chat | Shared allowlist and native adapter fixtures. Native pending. |
-| `workbuddy-ai` | WorkBuddy International shared and native Chat | Separate client adapters with shared allowlist fixtures. Native pending. |
-| `qoder` | Qoder China managed and native model path | Shared allowlist and native adapter fixtures. Native pending. |
-| `doubaowork` | Doubao Work native audit and provider catalog | Audit-only traffic retains its existing adapter and the shared catalog uses the same save validation. |
-| `trae` | TRAE China managed Chat and Responses | Shared allowlist fixtures. Native pending. |
-| `trae-intl` | TRAE International managed Chat and Responses | Separate client credentials with shared allowlist fixtures. Native pending. |
-| `kimi` | Kimi Code managed connection | Shared allowlist fixtures. Native pending. |
-| `qwen` | Qwen Code managed connection | Shared allowlist fixtures. Native pending. |
-| `zcode` | ZCode managed connection | Shared allowlist fixtures. Native pending. |
-| `deepseek-harness` | DeepSeek Harness CLI/desktop managed connection | Shared allowlist and direct model fixtures. Native pending. |
-| `glm` | Historical route identity with no managed connection | Source assessment. |
-| `t3code` | T3 Code managed Responses | Shared allowlist fixtures. Native pending. |
+| Agent              | Entry point for the reported policy or catalog       | Verification                                                                                          |
+| ------------------ | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `claude`           | Claude Code Messages and managed reasoning           | Shared allowlist and gateway regressions. Native pending.                                             |
+| `claude-desktop`   | Claude Desktop Messages and native model IDs         | Shared allowlist regressions and Desktop alias fixtures. Native pending.                              |
+| `codex`            | CLI and desktop native, menu and temporary Responses | Shared allowlist and Codex request fixtures. Native pending.                                          |
+| `gemini`           | Gemini CLI native model URL and managed Responses    | Shared allowlist and Gemini URL fixtures. Native pending.                                             |
+| `grokbuild`        | Grok Build native Responses and managed connection   | Shared allowlist and Grok routing fixtures. Native pending.                                           |
+| `opencode`         | OpenCode managed Chat and Responses                  | Shared allowlist fixtures. Native pending.                                                            |
+| `openclaw`         | OpenClaw managed or external gateway                 | Shared external allowlist fixtures. Native pending.                                                   |
+| `hermes`           | Hermes managed Chat, Messages and Responses          | Shared allowlist fixtures. Native pending.                                                            |
+| `pi`               | Pi managed and provider-scoped routes                | Shared allowlist and Pi route fixtures. Native pending.                                               |
+| `workbuddy`        | WorkBuddy China shared and native Chat               | Shared allowlist and native adapter fixtures. Native pending.                                         |
+| `workbuddy-ai`     | WorkBuddy International shared and native Chat       | Separate client adapters with shared allowlist fixtures. Native pending.                              |
+| `qoder`            | Qoder China managed and native model path            | Shared allowlist and native adapter fixtures. Native pending.                                         |
+| `doubaowork`       | Doubao Work native audit and provider catalog        | Audit-only traffic retains its existing adapter and the shared catalog uses the same save validation. |
+| `trae`             | TRAE China managed Chat and Responses                | Shared allowlist fixtures. Native pending.                                                            |
+| `trae-intl`        | TRAE International managed Chat and Responses        | Separate client credentials with shared allowlist fixtures. Native pending.                           |
+| `kimi`             | Kimi Code managed connection                         | Shared allowlist fixtures. Native pending.                                                            |
+| `qwen`             | Qwen Code managed connection                         | Shared allowlist fixtures. Native pending.                                                            |
+| `zcode`            | ZCode managed connection                             | Shared allowlist fixtures. Native pending.                                                            |
+| `deepseek-harness` | DeepSeek Harness CLI/desktop managed connection      | Shared allowlist and direct model fixtures. Native pending.                                           |
+| `glm`              | Historical route identity with no managed connection | Source assessment.                                                                                    |
+| `t3code`           | T3 Code managed Responses                            | Shared allowlist fixtures. Native pending.                                                            |
 
 Gateway keys treat individual `(provider_id, model_id)` pairs as the atomic
 permission unit across local bound Agents, Codex menu/native/temporary
@@ -3987,11 +4138,11 @@ drafts receive permissions from explicit models and the published catalog.
 The picker regression builds and validates a three-member group from a
 provider containing both real models and imported route aliases.
 
-| Entry / Agent | Path & adapter | Policy behavior verified | Verification |
-| --- | --- | --- | --- |
-| External `/gateway` | `/gateway/v1/models`, `/gateway/v1beta/models`, `/gateway/v1/{messages,responses,chat/completions}`, `/gateway/v1beta/models/*` | Expands group/member allowlists, enforces `GroupMemberPolicy` per target/classifier, keeps unpublished groups as 404 | Loopback regression (`agent_bound_model_allowlist_supports_groups_and_direct_members`, `gateway_key_expiry_group_permits_overlapping_smart_group_across_all_ingresses`) |
-| `codex` | `/intent/v1/responses(/compact)`, `/backend-api/codex/responses(/compact)`, temporary session token | Refreshes stale menu/native projection before policy check, resolves side requests (`side_session_alias`), enforces member allowlists on temporary sessions | Loopback regressions (`codex_enforce_agent_refreshes_stale_menu_before_policy_check`, `gateway_key_side_requests_authorize_active_session_group`, `gateway_key_expiry_group_permits_overlapping_smart_group_across_all_ingresses`) |
-| Managed Agents (`claude`, `claude-desktop`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`) | `/connections/{app}/...`, `/agents/{app}/...`, `/upstream/{app}/...`, Qoder official adapter | Expands member permissions across overlapping groups, resolves side requests to active session group, reroutes portable pinned continuations when permitted while failing opaque continuations closed | Loopback regressions (`agent_bound_model_allowlist_supports_groups_and_direct_members`, `gateway_key_side_requests_authorize_active_session_group`, `gateway_key_portable_pinned_continuation_reroutes_while_opaque_fails_closed`) |
+| Entry / Agent                                                                                                                                                                                                                | Path & adapter                                                                                                                  | Policy behavior verified                                                                                                                                                                              | Verification                                                                                                                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| External `/gateway`                                                                                                                                                                                                          | `/gateway/v1/models`, `/gateway/v1beta/models`, `/gateway/v1/{messages,responses,chat/completions}`, `/gateway/v1beta/models/*` | Expands group/member allowlists, enforces `GroupMemberPolicy` per target/classifier, keeps unpublished groups as 404                                                                                  | Loopback regression (`agent_bound_model_allowlist_supports_groups_and_direct_members`, `gateway_key_expiry_group_permits_overlapping_smart_group_across_all_ingresses`)                                                            |
+| `codex`                                                                                                                                                                                                                      | `/intent/v1/responses(/compact)`, `/backend-api/codex/responses(/compact)`, temporary session token                             | Refreshes stale menu/native projection before policy check, resolves side requests (`side_session_alias`), enforces member allowlists on temporary sessions                                           | Loopback regressions (`codex_enforce_agent_refreshes_stale_menu_before_policy_check`, `gateway_key_side_requests_authorize_active_session_group`, `gateway_key_expiry_group_permits_overlapping_smart_group_across_all_ingresses`) |
+| Managed Agents (`claude`, `claude-desktop`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`) | `/connections/{app}/...`, `/agents/{app}/...`, `/upstream/{app}/...`, Qoder official adapter                                    | Expands member permissions across overlapping groups, resolves side requests to active session group, reroutes portable pinned continuations when permitted while failing opaque continuations closed | Loopback regressions (`agent_bound_model_allowlist_supports_groups_and_direct_members`, `gateway_key_side_requests_authorize_active_session_group`, `gateway_key_portable_pinned_continuation_reroutes_while_opaque_fails_closed`) |
 
 The November 27 working tree over `02109704` was checked on macOS 26.6.2
 arm64 with Rust 1.98.1, Node 20.20.2 and pnpm 10.12.3. The Rust gateway
@@ -4019,26 +4170,231 @@ SOCKS5 proxies, dead loopback system-proxy fallback to direct connection,
 proxy-fingerprint-keyed client pool invalidation, and one-shot `connect_failed`
 proxy-refresh retries on non-DLP `reqwest` and `hyper_client` paths.
 
-| Agent ID | Entry point and adapter | Verification scope |
-| --- | --- | --- |
-| `claude` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `claude-desktop` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `codex` | Shared `http_client`, `forwarder`, `intent::Session::resolve_client()`, and `native_gateway` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `gemini` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `grokbuild` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `opencode` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `openclaw` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `hermes` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `pi` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `workbuddy` | Shared `http_client`, `forwarder`, `native_subscription`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `workbuddy-ai` | Shared `http_client`, `forwarder`, `native_subscription`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `qoder` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `doubaowork` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `trae` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `trae-intl` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `kimi` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `qwen` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `zcode` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `deepseek-harness` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
-| `glm` | Shared `http_client` and `forwarder` (retained historical Agent identity) | Shared unit regressions (macOS); native GLM client unsupported |
-| `t3code` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| Agent ID           | Entry point and adapter                                                                          | Verification scope                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `claude`           | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `claude-desktop`   | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `codex`            | Shared `http_client`, `forwarder`, `intent::Session::resolve_client()`, and `native_gateway`     | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `gemini`           | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `grokbuild`        | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `opencode`         | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `openclaw`         | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `hermes`           | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `pi`               | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `workbuddy`        | Shared `http_client`, `forwarder`, `native_subscription`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `workbuddy-ai`     | Shared `http_client`, `forwarder`, `native_subscription`, and Intent `Session::resolve_client()` | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `qoder`            | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `doubaowork`       | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `trae`             | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `trae-intl`        | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `kimi`             | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `qwen`             | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `zcode`            | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `deepseek-harness` | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+| `glm`              | Shared `http_client` and `forwarder` (retained historical Agent identity)                        | Shared unit regressions (macOS); native GLM client unsupported                                    |
+| `t3code`           | Shared `http_client`, `forwarder`, and Intent `Session::resolve_client()`                        | Shared synthetic proxy-switch and unit regressions (macOS); Windows/Linux and live client pending |
+
+## Installation presence after sign-in-only leftovers (2026-11-30)
+
+Installation discovery is presence-only. It never launches a client, writes a
+config, or prompts for a certificate. A sign-in file is not installation
+evidence: Codex `auth.json` no longer puts an otherwise absent Agent in the
+installed group, while `config.toml` still does. The renderer invalidates
+`agent-installations` after every connection mutation, so a Disconnect that
+restores or removes Vary's configuration immediately moves the row to the
+not-installed group instead of waiting for the 30-second poll. The existing
+Codex orphan-configuration path remains the explicit cleanup for a config that
+points at Vary's gateway without a recovery receipt.
+
+Entry points are `get_agent_installations`, the Tools / Agent installed and
+not-installed directory, Rescan installations, and the connection switch /
+Disconnect dialog. No protocol key, model parameter, header, or response
+semantic changes. The matrices below use synthetic fixtures only; no live
+credential, private config, or running application was used.
+
+| Agent ID | Presence source | Renderer refresh after a connection mutation | Verification |
+| --- | --- | --- | --- |
+| `claude` | CLI executable; `settings.json` under `CLAUDE_CONFIG_DIR`, `~/.claude/settings.json`, or `~/.claude.json` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `claude-desktop` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `codex` | CLI executable; desktop app; `config.toml` under `CODEX_HOME` or `~/.codex`; `auth.json` excluded | Shared invalidation plus existing orphan-config disconnect | Synthetic sign-in-only, config, and disconnect fixtures; native pending |
+| `gemini` | CLI executable; `~/.gemini/settings.json` or `.env` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `grokbuild` | `grok` CLI executable; `config.toml` under `GROK_HOME` or `~/.grok` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `opencode` | CLI executable; `opencode.json` / `opencode.jsonc` under `OPENCODE_CONFIG_DIR` or `~/.config/opencode` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `openclaw` | CLI executable; `~/.openclaw/openclaw.json` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `hermes` | CLI executable; `config.yaml` under `HERMES_HOME` or `~/.hermes` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `pi` | CLI executable; `settings.json` under `PI_CODING_AGENT_DIR` or `~/.pi/agent` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `workbuddy` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `workbuddy-ai` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `qoder` | Desktop app only; its config directory is explicitly not presence evidence | Shared installation-query invalidation | Synthetic no-config assertion; native pending |
+| `doubaowork` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `trae` | Desktop app / registered edition; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `trae-intl` | Separate international desktop edition; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `kimi` | CLI executable; `~/.kimi/config.toml` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `qwen` | CLI executable; `~/.qwen/settings.json` | Shared installation-query invalidation | Synthetic config fixture; native pending |
+| `zcode` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `deepseek-harness` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `t3code` | Desktop app only; no sign-in-only config mapping | Shared installation-query invalidation | UI fixture; native pending |
+| `glm` | Omitted from the Agent presence inventory by design | Not applicable; excluded from the Tools directory | Source assessment |
+
+Verification was run on Windows on a working tree based on `a69be4c3` with Node
+`v22.22.2`, pnpm `10.12.3`, and Rust/Cargo `1.100.0`. `pnpm typecheck`,
+`pnpm format:check`, the renderer build in a fresh temporary output directory,
+and the full 449-test `AgentConnectionsPage` suite passed. The two new Rust
+regressions passed in isolation. `cargo fmt --check`, `cargo check`, and
+`cargo clippy -- -D warnings` passed. The first full `cargo test --lib` run
+reported one unrelated Pi tool-event test failing; that test passed on an
+isolated rerun, and a complete `cargo test --lib` rerun passed with 7,846 tests
+and no failures. The full `cargo test` could not compile the untouched `import_export_sync`
+integration test because rustc `1.100.0` hit an internal compiler error in
+`tests/support.rs`; this is a toolchain defect, not a source failure.
+`pnpm test:unit` had 23 pre-existing build-script failures on this host
+(macOS signing fixtures and a Windows cross-build PATH assertion); no Agent,
+installation, or connection suite failed. A real uninstalled Codex client,
+native macOS behavior, and CI cross-platform acceptance remain unverified.
+
+## Side-request session following and speculative session-binding rollback
+
+2026-11-30
+
+Intent routing (`proxy::intent::mod`, `proxy::intent::native`, and `proxy::intent::trace`) aligns Codex background side turns (`thread_title`, `thread_title_reconsideration`, `title_generation`, `title`, `thread_description`, `thread_summary`, `composer_predictions`) and speculative pre-dispatch session bindings with Magpie semantics:
+
+- `Menu::resolve_group` resolves both `vary-provider/{id}` direct-model keys and `vary-auto/{id}` routing-group keys (preferring exact matches), and `execute()` records the caller's direct alias when present so side requests follow direct models as well as routing groups across `/intent/v1/responses`, `/backend-api/codex/responses`, and `/connections/<agent>/*` while enforcing `GroupMemberPolicy`.
+- `Native::configured_codex_model` provides a cold-start fallback from Codex `config.toml` when no main turn has run yet, and `Runtime::record_native_session` clears managed side-request redirection when a session moves to an official native model so official passthrough threads are never hijacked.
+- `execute()` snapshots prior session bindings and rolls back speculative pre-dispatch `bind_session` writes on definite pre-execution/HTTP rejections (`401`/`403`/non-2xx, `connect_failed`, exhausted failover loops), while preserving pinning on ambiguous mid-flight network or post-header failures.
+
+| Agent ID           | Entry point and adapter                                                                     | Runtime and policy behavior                                                                 | Verification                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `claude`           | `/connections/claude/v1/messages` -> `handle_global` -> `execute`                           | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `claude-desktop`   | `/connections/claude-desktop/v1/messages` -> `handle_global` -> `execute`                   | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `codex`            | `/intent/v1/responses`, `/backend-api/codex/responses`, `/connections/codex/*` -> `execute` | Active direct/group side following, cold-start `config.toml` fallback, native clearing, rollback | Loopback `/intent/v1/responses` & `/backend-api/codex/responses` regressions (macOS); native macOS/Windows pending |
+| `gemini`           | `/connections/gemini/v1beta/models/*` -> `handle_global` -> `execute`                       | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `grokbuild`        | `/connections/grokbuild/v1/responses` -> `handle_global` -> `execute`                       | Direct-model side following, `GroupMemberPolicy` non-bypass, speculative rollback           | Loopback `/connections/grokbuild/v1/responses` & policy regressions (macOS); native macOS/Windows client pending  |
+| `opencode`         | `/connections/opencode/v1/chat/completions` -> `handle_global` -> `execute`                 | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `openclaw`         | `/connections/openclaw/v1/chat/completions`, `/gateway/*` -> `handle_global` -> `execute`   | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `hermes`           | `/connections/hermes/v1/*` -> `handle_global` -> `execute`                                  | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `pi`               | `/connections/pi/v1/*` -> `handle_global` -> `execute`                                      | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `workbuddy`        | `/connections/workbuddy/v1/chat/completions` -> `handle_global` -> `execute`                | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `workbuddy-ai`     | `/connections/workbuddy-ai/v1/chat/completions` -> `handle_global` -> `execute`             | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `qoder`            | `/connections/qoder/v1/chat/completions` -> `handle_global` -> `execute`                    | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `doubaowork`       | `/connections/doubaowork/*` (dedicated audit integration)                                   | Outside shared intent-routing group forwarding by design                                    | Inventory check                                                                                                   |
+| `trae`             | `/connections/trae/v1/*` -> `handle_global` -> `execute`                                    | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `trae-intl`        | `/connections/trae-intl/v1/*` -> `handle_global` -> `execute`                               | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `kimi`             | `/connections/kimi/v1/chat/completions` -> `handle_global` -> `execute`                     | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `qwen`             | `/connections/qwen/v1/chat/completions` -> `handle_global` -> `execute`                     | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `zcode`            | `/connections/zcode/v1/chat/completions` -> `handle_global` -> `execute`                    | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `deepseek-harness` | `/connections/deepseek-harness/v1/*` -> `handle_global` -> `execute`                        | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+| `glm`              | Historical GLM identity                                                                     | No active intent-routing ingress                                                            | Inventory check                                                                                                   |
+| `t3code`           | `/connections/t3code/v1/responses` -> `handle_global` -> `execute`                          | Shared `resolve_group`, `GroupMemberPolicy` check, speculative `bind_session` rollback      | Shared `publication_tests` & `tests` loopback/unit regressions (macOS); native macOS/Windows client pending       |
+
+## Cache-inclusive token accounting, cross-source dedup, and failed-request logging
+
+2026-11-30
+
+Usage accounting (`proxy::intent::mod`, `proxy::intent::native`, `proxy::pi::mod`, `proxy::pi::usage`, `proxy::usage::logger`), cross-source session deduplication (`services::usage_stats`, `database::mod`), and frontend log presentation (`src/components/usage/RequestLogTable.tsx`, `src/types/usage.ts`) align token semantics, deduplication, and failure visibility:
+
+- `StreamObservation::finish` and classifier usage emission call `normalize_usage_for_storage` so cache-inclusive apps (`codex`, `gemini`, `grokbuild`) store `input_tokens` inclusive of `cache_read_tokens + cache_creation_tokens` matching `INPUT_TOKEN_SEMANTICS_TOTAL (1)`, while fresh-input apps preserve `INPUT_TOKEN_SEMANTICS_FRESH (2)`. Frontend `getFreshInputTokens` subtracts `cacheReadTokens + cacheCreationTokens` for cache-inclusive apps.
+- `effective_usage_log_filter` and `has_matching_proxy_usage_log` normalize cache-inclusive `input_tokens` differences across historical fresh-only proxy rows, protocol-converted `cache_creation_tokens` rows, and session-log rows; `Database::repair_intent_cache_inclusive_proxy_logs` runs once on startup (`Database::init`) to repair historical dirty cache-inclusive proxy rows and recalculate costs.
+- Failed requests across Intent Routing (`/intent/v1/responses`, `/connections/<agent>/*`, `/backend-api/codex/responses`), Native Codex official passthrough (`native-codex-official`), and Pi legacy gateway (`/pi/v1/*`) emit sanitized failure rows to `proxy_request_logs` (while recovered failovers log only the successful 2xx row, unobserved `Cancelled` client closes remain unlogged, and scoped `/pi/p/*` remains session-accounted).
+
+| Agent ID           | Token semantics & cross-source dedup                                                      | Failure logging entry point & adapter                                                       | Verification                                                                                                      |
+| ------------------ | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `claude`           | `FRESH (2)`; unchanged input, `effective_usage_log_filter` preserves fresh semantics      | `/connections/claude/*` -> `execute` -> `emit_failed_usage_log`                             | `StreamObservation` & `usage_stats` dedup/repair unit regressions (macOS); native macOS/Windows client pending    |
+| `claude-desktop`   | `FRESH (2)`; folded into `claude` display semantics                                       | `/connections/claude-desktop/*` -> `execute` -> `emit_failed_usage_log`                     | Shared `execute` & `usage_stats` regressions (macOS); native macOS/Windows client pending                         |
+| `codex`            | `TOTAL (1)`; `normalize_usage_for_storage` + `codex_session` dedup + one-time repair      | `/intent/v1/responses`, `/backend-api/codex/responses` (`native-codex-official`), `_routing`| `tests`, `publication_tests`, and `usage_stats` loopback/unit regressions (macOS); native macOS/Windows pending   |
+| `gemini`           | `TOTAL (1)`; `normalize_usage_for_storage` + `gemini_session` dedup + one-time repair     | `/connections/gemini/v1beta/models/*` -> `execute` -> `emit_failed_usage_log`               | `StreamObservation` & `usage_stats` regressions (macOS); native macOS/Windows client pending                      |
+| `grokbuild`        | `TOTAL (1)`; `normalize_usage_for_storage` + grok session guard + one-time repair         | `/connections/grokbuild/v1/responses` -> `execute` -> `emit_failed_usage_log`               | `StreamObservation` & `publication_tests` `403` failure-row regression (macOS); native macOS/Windows pending      |
+| `opencode`         | `FRESH (2)`; `opencode_session` dedup preserved                                           | `/connections/opencode/v1/chat/completions` -> `execute` -> `emit_failed_usage_log`         | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `openclaw`         | `FRESH (2)`                                                                               | `/connections/openclaw/*`, `/gateway/*` -> `execute` -> `emit_failed_usage_log`             | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `hermes`           | `FRESH (2)`                                                                               | `/connections/hermes/v1/*` -> `execute` -> `emit_failed_usage_log`                          | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `pi`               | `FRESH (2)`; `pi_session` accounts scoped `/pi/p/*`                                       | `/connections/pi/v1/*` -> `execute`; `/pi/v1/*` -> `proxy::pi::mod`; `/pi/p/*` skipped      | `proxy::pi::tests` legacy vs scoped failure logging regression (macOS); native macOS/Windows client pending       |
+| `workbuddy`        | `FRESH (2)`                                                                               | `/connections/workbuddy/v1/chat/completions` -> `execute` -> `emit_failed_usage_log`        | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `workbuddy-ai`     | `FRESH (2)`                                                                               | `/connections/workbuddy-ai/v1/chat/completions` -> `execute` -> `emit_failed_usage_log`     | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `qoder`            | `FRESH (2)`                                                                               | `/connections/qoder/v1/chat/completions` -> `execute` -> `emit_failed_usage_log`            | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `doubaowork`       | Dedicated audit integration (outside shared Intent/Pi gateway accounting)                 | Dedicated `forwarder` error logging                                                         | `handlers.rs` existing forwarder path; inventory check                                                            |
+| `trae`             | `FRESH (2)`                                                                               | `/connections/trae/v1/*` -> `execute` -> `emit_failed_usage_log`                            | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `trae-intl`        | `FRESH (2)`                                                                               | `/connections/trae-intl/v1/*` -> `execute` -> `emit_failed_usage_log`                       | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `kimi`             | `FRESH (2)`                                                                               | `/connections/kimi/v1/chat/completions` -> `execute` -> `emit_failed_usage_log`             | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `qwen`             | `FRESH (2)`                                                                               | `/connections/qwen/v1/chat/completions` -> `execute` -> `emit_failed_usage_log`             | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `zcode`            | `FRESH (2)`                                                                               | `/connections/zcode/v1/chat/completions` -> `execute` -> `emit_failed_usage_log`            | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+| `deepseek-harness` | `FRESH (2)`                                                                               | `/connections/deepseek-harness/v1/*` -> `execute` -> `emit_failed_usage_log`                | `StreamObservation` `deepseek-harness` regression (macOS); native macOS/Windows client pending                    |
+| `glm`              | Historical GLM identity                                                                   | No active intent-routing ingress                                                            | Inventory check                                                                                                   |
+| `t3code`           | `FRESH (2)`                                                                               | `/connections/t3code/v1/responses` -> `execute` -> `emit_failed_usage_log`                  | Shared `execute` regressions (macOS); native macOS/Windows client pending                                         |
+
+## Codex CLI distribution and repair
+
+Scope: the approved Codex CLI install and repair change. Inventory checked
+against `src/config/appConfig.tsx`, `VALID_TOOLS`, and the Agent connection
+registry. No provider, gateway, protocol, or desktop lifecycle changes.
+
+| Agent / platform | Entry and native adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| Codex CLI, Windows | Tools Install/Repair; PowerShell or existing npm prefix | Verify the same repaired entry | Windows shim fixture and renderer passed on macOS; Windows native pending |
+| Codex CLI, macOS | Tools Install/Repair; POSIX installer or existing npm prefix | Same; Homebrew remains Homebrew | POSIX fixtures passed; real npm repair in a temporary prefix passed; standalone and desktop UI-to-CLI native run pending |
+| Codex CLI, Linux | POSIX installer and npm | Same as macOS | Renderer and shared POSIX fixtures passed on macOS; Linux native pending |
+| Codex CLI, Windows-to-WSL | Configured distro, POSIX via `wsl.exe` | Never repair host npm for WSL | Bash repair fixture and renderer passed on macOS; Windows-to-WSL2 runtime pending |
+| Codex Desktop / ChatGPT | Existing desktop lifecycle | Unchanged | Inventory review |
+| Claude Code | Existing CLI lifecycle | Unchanged | Inventory review |
+| Claude Desktop | Existing desktop lifecycle | Unchanged | Inventory review |
+| Gemini CLI | Existing CLI lifecycle | Unchanged | Inventory review |
+| Grok Build | Existing CLI lifecycle | Unchanged | Inventory review |
+| OpenCode | Existing CLI lifecycle | Unchanged | Inventory review |
+| OpenClaw | Existing CLI lifecycle | Unchanged | Inventory review |
+| Hermes | Existing CLI lifecycle | Unchanged | Inventory review |
+| Pi | Existing CLI lifecycle | Unchanged | Inventory review |
+| WorkBuddy China | Existing desktop lifecycle | Unchanged | Inventory review |
+| WorkBuddy AI International | Existing desktop lifecycle | Unchanged | Inventory review |
+| Qoder CN | Existing desktop lifecycle | Unchanged | Inventory review |
+| Doubao Work | Existing desktop lifecycle | Unchanged | Inventory review |
+| TRAE China | Existing desktop lifecycle | Unchanged | Inventory review |
+| TRAE International | Existing desktop lifecycle | Unchanged | Inventory review |
+| Kimi Code CLI / Desktop | Existing discovery and desktop lifecycle | Unchanged | Inventory review |
+| Qwen Code | Existing CLI lifecycle | Unchanged | Inventory review |
+| ZCode | Existing desktop lifecycle | Unchanged | Inventory review |
+| DeepSeek Harness CLI / Desktop | Existing discovery and connection | Unchanged | Inventory review |
+| GLM | Legacy records only | No lifecycle controls | Inventory review |
+| T3 Code | Existing desktop lifecycle | Unchanged | Inventory review |
+
+Local verification used the working tree over `41f38c83` (including unrelated
+local changes) on macOS 15.3.1 arm64 with Node 24.11.0, npm 11.6.1, pnpm
+10.12.3, and Rust 1.98.1. `pnpm typecheck`, `pnpm format:check`,
+`pnpm build:renderer`, `pnpm test:unit` (5,068 tests), the CI helper suites and
+`pnpm audit --prod` passed. Cargo formatting, check, strict Clippy, and the
+library suite (8,033 passed, 21 ignored) and full `cargo test --no-fail-fast`
+passed with CI debug settings. The
+first library attempt ran out of disk space; a retry after clearing disposable
+build output passed. The native npm check removed the platform package from a
+temporary Codex 0.172.0 prefix, reproduced the startup error, and verified that
+an optional-dependency reinstall restored the original launcher without changing
+its version. This was not a native test of the Vary AI UI or official installer.
+Windows, Linux, and Windows-to-WSL2 CI acceptance is pending; no revision was
+committed or pushed for this change.
+
+## Agent installation detection for ZCode, Kimi, Qoder, and Qwen
+
+2026-11-30
+
+Scope: `desktop_apps::windows` (`layouts`, `registration_matches`, `%LOCALAPPDATA%` fallback) and `commands::misc` (`agent_cli_tool`, `build_tool_search_paths`, `cli_config_installed_with_env`) aligned with Magpie presence semantics across Windows and macOS while preserving empty-directory, sign-in-only, JetBrains-plugin-only, and international-edition exclusions.
+
+| Agent ID | Entry point and adapter | Desktop, CLI, and config presence behavior | Verification |
+| --- | --- | --- | --- |
+| `claude` | CLI executable + `$CLAUDE_CONFIG_DIR/settings.json`, `~/.claude/settings.json`, `~/.claude.json` | Unchanged existing CLI and config detection | `agent_installation_tests` (`all_installable_cli_agents`, `every_mapped_cli_config`) on macOS; native Windows pending |
+| `claude-desktop` | Desktop bundle / Squirrel / Store package / Uninstall registry | Unchanged existing desktop detection; not substituted with CLI | `desktop_apps::windows::tests` on macOS; native Windows pending |
+| `codex` | Desktop bundle / Store / Uninstall + CLI executable + `$CODEX_HOME/config.toml` | Unchanged existing desktop, CLI, and config detection | `desktop_apps::windows::tests`, `agent_installation_tests` on macOS; native Windows pending |
+| `gemini` | CLI executable + `~/.gemini/settings.json`, `~/.gemini/.env` | Unchanged existing CLI and config detection | `agent_installation_tests` on macOS; native Windows pending |
+| `grokbuild` | `grok` CLI executable + `$GROK_HOME/config.toml`, `~/.grok/config.toml` | Unchanged existing `grok` mapping and config detection | `agent_installation_tests` on macOS; native Windows pending |
+| `opencode` | CLI executable + `$OPENCODE_CONFIG_DIR` / `~/.config/opencode/opencode.json(c)` | Unchanged existing CLI and config detection | `agent_installation_tests` on macOS; native Windows pending |
+| `openclaw` | CLI executable + `~/.openclaw/openclaw.json` | Unchanged existing CLI and config detection | `agent_installation_tests` on macOS; native Windows pending |
+| `hermes` | CLI executable (including Python User `bin`/`Scripts`) + `$HERMES_HOME/config.yaml` | Unchanged existing CLI and config detection | `agent_installation_tests` on macOS; native Windows pending |
+| `pi` | CLI executable + `$PI_CODING_AGENT_DIR/settings.json`, `~/.pi/agent/settings.json` | Unchanged existing CLI and config detection | `agent_installation_tests` on macOS; native Windows pending |
+| `workbuddy` | China Desktop bundle / Uninstall / `%LOCALAPPDATA%` + CLI launcher | Unchanged CN-only registration matching and edition isolation | `desktop_apps::windows::tests`, `agent_installation_tests` on macOS; native Windows pending |
+| `workbuddy-ai` | International Desktop bundle / Uninstall / `%LOCALAPPDATA%` / installer key | Unchanged International-only matching and `WorkBuddyAI.exe` checks | `desktop_apps::windows::tests` on macOS; native Windows pending |
+| `qoder` | China Desktop (`Qoder CN` / `QoderCN` / `Qoder-CN`), `qoderclicn` CLI, `$QODERCN_CONFIG_DIR` / `~/.qoder-cn` | Accepts versioned/variant Uninstall `DisplayName`s and `%LOCALAPPDATA%` on Windows, maps `qoder` -> `qoderclicn`, and detects Qoder app status files or non-plugin-only `settings.json`; rejects empty `.qoder-cn`, `{"enabledPlugins":...}` only, and international `Qoder` | `desktop_apps::windows::tests`, `agent_installation_tests` on macOS; native Windows client verification pending |
+| `doubaowork` | Desktop bundle / Uninstall registry | Unchanged existing desktop detection | `desktop_apps::windows::tests` on macOS; native Windows pending |
+| `trae` | China Desktop (`Trae CN`) bundle / Uninstall | Unchanged existing CN desktop detection | `desktop_apps::windows::tests` on macOS; native Windows pending |
+| `trae-intl` | International Desktop (`Trae`) bundle / Uninstall | Unchanged existing International desktop detection | `desktop_apps::windows::tests` on macOS; native Windows pending |
+| `kimi` | Desktop (`Kimi Code` / `KimiCode` / `Kimi-Code`), CLI (`~/.kimi-code/bin`, Python `bin`/`Scripts`), config TOML | Accepts versioned/variant Windows Uninstall `DisplayName`s and `%LOCALAPPDATA%`, searches Windows/macOS Python script dirs, and checks `$KIMI_CODE_HOME`, `~/.kimi-code`, `$KIMI_SHARE_DIR`, `~/.kimi` `config.toml`; rejects sign-in-only files | `desktop_apps::windows::tests`, `agent_installation_tests` on macOS; native Windows client verification pending |
+| `qwen` | CLI (`qwen` + `~/.qwen/bin/qwen`, `~/.qwen/bin`) + `$QWEN_HOME/settings.json`, `~/.qwen/settings.json` | Adds Windows native installer binary paths (`~/.qwen/bin/qwen`, `~/.qwen/bin`) and `$QWEN_HOME/settings.json`; rejects sign-in-only `oauth_creds.json` | `agent_installation_tests` on macOS; native Windows client verification pending |
+| `zcode` | Desktop (`ZCode` / `Z-Code`) + `$ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` + `<home_or_dataBaseDir>/.zcode/v2/{provider_config,config}.json` | Accepts versioned/variant Windows Uninstall `DisplayName`s and `%LOCALAPPDATA%`, Windows `$HOME` override when `home == %USERPROFILE%`, and `setting.json` `dataBaseDir` (absolute only); rejects empty `.zcode/v2` and relative paths | `desktop_apps::windows::tests`, `agent_installation_tests` on macOS; native Windows client verification pending |
+| `deepseek-harness` | Desktop bundle / Uninstall + fallback installer key | Unchanged existing desktop detection | `desktop_apps::windows::tests` on macOS; native Windows pending |
+| `glm` | Historical identity | No active installation indicator | Inventory check |
+| `t3code` | Desktop bundle / Uninstall registry | Unchanged existing desktop detection | `desktop_apps::windows::tests` on macOS; native Windows pending |

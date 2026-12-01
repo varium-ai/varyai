@@ -10,16 +10,35 @@ use serde_json::{json, Value};
 
 pub(crate) async fn tool_risk(
     axum::extract::Path(app): axum::extract::Path<String>,
+    diag: Option<axum::Extension<super::request_diagnostics::RequestDiagnosticHandle>>,
     headers: HeaderMap,
     Json(value): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
-    let edition = trae_bridge::shared::Edition::parse(&app).ok_or(StatusCode::NOT_FOUND)?;
-    let token = headers
+    let diag = diag.map(|axum::Extension(h)| h);
+    let Some(edition) = trae_bridge::shared::Edition::parse(&app) else {
+        if let Some(diag) = &diag {
+            diag.record_error("route_parse", "edition_unknown", None, None, Vec::new());
+        }
+        return Err(StatusCode::NOT_FOUND);
+    };
+    if let Some(diag) = &diag {
+        diag.set_agent(edition.app());
+        diag.set_stage("auth");
+    }
+    let Some(token) = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    else {
+        if let Some(diag) = &diag {
+            diag.record_error("auth", "auth_missing", None, None, Vec::new());
+        }
+        return Err(StatusCode::UNAUTHORIZED);
+    };
     if !trae_bridge::tool_risk::authorized(edition, token) {
+        if let Some(diag) = &diag {
+            diag.record_error("auth", "auth_invalid", None, None, Vec::new());
+        }
         return Err(StatusCode::UNAUTHORIZED);
     }
     if crate::services::tool_risk::runtime::collection_enabled() {
@@ -34,10 +53,19 @@ pub(crate) async fn tool_risk(
 
 pub(crate) async fn audit(
     State(state): State<ProxyState>,
+    diag: Option<axum::Extension<super::request_diagnostics::RequestDiagnosticHandle>>,
     headers: HeaderMap,
     Json(mut value): Json<Value>,
 ) -> Result<Json<Value>, StatusCode> {
+    let diag = diag.map(|axum::Extension(h)| h);
+    if let Some(diag) = &diag {
+        diag.set_agent("trae");
+        diag.set_stage("auth");
+    }
     if !authorized(&headers) {
+        if let Some(diag) = &diag {
+            diag.record_error("auth", "auth_invalid", None, None, Vec::new());
+        }
         return Err(StatusCode::UNAUTHORIZED);
     }
     if value["health"] == true {
@@ -84,10 +112,12 @@ pub(crate) async fn audit(
         });
         return Ok(Json(json!({"recorded":true})));
     }
-    let body = value
-        .get_mut("body")
-        .filter(|v| v.is_object())
-        .ok_or(StatusCode::BAD_REQUEST)?;
+    let Some(body) = value.get_mut("body").filter(|v| v.is_object()) else {
+        if let Some(diag) = &diag {
+            diag.record_error("json_parse", "body_not_object", None, None, Vec::new());
+        }
+        return Err(StatusCode::BAD_REQUEST);
+    };
     if let Some(session) = session {
         body["metadata"] = json!({"session_id":session});
     }
@@ -99,7 +129,12 @@ pub(crate) async fn audit(
         Ok(blocked) => Ok(Json(
             json!({"blocked":blocked.is_some(),"body":if blocked.is_some(){Value::Null}else{body.clone()}}),
         )),
-        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error("dlp_inspect", "dlp_unavailable", None, None, Vec::new());
+            }
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        }
     }
 }
 

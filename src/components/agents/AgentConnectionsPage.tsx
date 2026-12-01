@@ -155,7 +155,7 @@ const websites: Record<AppId, string | null> = {
   pi: "https://pi.dev/",
   workbuddy: "https://www.workbuddy.cn/",
   "workbuddy-ai": "https://www.workbuddy.ai/",
-  codex: "https://developers.openai.com/codex/",
+  codex: "https://openai.com/chatgpt/download",
   opencode: "https://opencode.ai/",
   gemini: "https://geminicli.com/",
   grokbuild: "https://grok.com/",
@@ -453,6 +453,7 @@ export function AgentConnectionsPage({
     void Promise.allSettled(
       [
         "agent-connections",
+        "agent-installations",
         "agent-native-models",
         "agent-model-control",
         "proxyStatus",
@@ -761,7 +762,10 @@ export function AgentConnectionsPage({
     });
   function installButton(app: AppId) {
     const website = websites[app];
+    const repair =
+      app === "codex" && !!updates.cli.get(app)?.codex_missing_platform_package;
     const canInstall =
+      repair ||
       updates.installing === app ||
       (!installations.isError && installations.data?.[app] === false);
     return website && canInstall ? (
@@ -769,7 +773,8 @@ export function AgentConnectionsPage({
         app={app}
         updates={updates}
         disabled={rowBusy(app)}
-        onSelect={() => updates.requestInstall(app, website)}
+        repair={repair}
+        onSelect={() => updates.requestInstall(app, website, repair)}
       />
     ) : null;
   }

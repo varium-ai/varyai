@@ -28,6 +28,27 @@ trait Runtime {
     fn wait_back(&self) -> Result<(), String>;
 }
 
+fn process_names(app: &str) -> &'static [&'static str] {
+    match app {
+        "claude-desktop" => &["claude.exe"],
+        "workbuddy" | "workbuddy-ai" => &["WorkBuddy.exe"],
+        "codex" => &["ChatGPT.exe", "Codex.exe"],
+        "qoder" => &["Qoder CN.exe"],
+        "trae" => &["Trae CN.exe"],
+        "trae-intl" => &["Trae.exe"],
+        "t3code" => &["T3 Code.exe", "T3 Code (Alpha).exe", "T3 Code (Beta).exe"],
+        "zcode" => &["ZCode.exe"],
+        "deepseek-harness" => &["DeepSeek Harness.exe"],
+        _ => &[],
+    }
+}
+
+fn matches_process_name(app: &str, name: &str) -> bool {
+    process_names(app)
+        .iter()
+        .any(|exe| name.eq_ignore_ascii_case(exe))
+}
+
 fn normalize(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
 }
@@ -55,6 +76,7 @@ fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
     }
     if !programs.is_empty() {
         let relative: &[&str] = match app {
+            "codex" => &[r"Codex\Codex.exe"],
             "workbuddy" => &[r"WorkBuddy\WorkBuddy.exe"],
             "workbuddy-ai" => &[r"WorkBuddy AI\WorkBuddy.exe", r"WorkBuddy-AI\WorkBuddy.exe"],
             "qoder" => &[r"Qoder CN\Qoder CN.exe"],
@@ -68,6 +90,7 @@ fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
     }
     if !local.is_empty() {
         let relative = match app {
+            "codex" => Some(r"Programs\Codex\Codex.exe"),
             "qoder" => Some(r"Programs\Qoder CN\Qoder CN.exe"),
             "trae" => Some(r"Programs\Trae CN\Trae CN.exe"),
             "trae-intl" => Some(r"Programs\Trae\Trae.exe"),
@@ -116,16 +139,10 @@ fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
                 && image == format!("{local}\\programs\\qoder cn\\qoder cn.exe"));
     }
     if app == "codex" {
-        return !programs.is_empty()
-            && image
-                .strip_prefix(&format!("{programs}\\windowsapps\\"))
-                .is_some_and(|relative| {
-                    let pieces = relative.split('\\').collect::<Vec<_>>();
-                    pieces.len() == 3
-                        && pieces[0].starts_with("openai.codex_")
-                        && pieces[1] == "app"
-                        && pieces[2] == "chatgpt.exe"
-                });
+        return codex_store_image(&image, &programs)
+            || installed_images(app, local, &programs)
+                .iter()
+                .any(|path| normalize(path) == image);
     }
     if app != "claude-desktop" {
         return false;
@@ -153,6 +170,34 @@ fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
     (pieces.len() == 2 || (pieces.len() == 3 && pieces[1] == "app"))
         && (pieces[0].starts_with("claude_") || pieces[0].starts_with("anthropicpbc.claude_"))
         && pieces.last() == Some(&"claude.exe")
+}
+
+const CODEX_PACKAGE_FAMILY: &str = "OpenAI.Codex_2p2nqsd0c76g0";
+const CODEX_AUMID: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
+
+fn codex_store_image(image: &str, programs: &str) -> bool {
+    let programs = normalize(programs);
+    if programs.is_empty() {
+        return false;
+    }
+    let image = normalize(image);
+    let prefix = format!(r"{programs}\windowsapps\");
+    let Some(relative) = image.strip_prefix(&prefix) else {
+        return false;
+    };
+    let Some((package, image)) = relative.split_once('\\') else {
+        return false;
+    };
+    if !matches!(image, r"app\chatgpt.exe" | r"app\codex.exe") {
+        return false;
+    }
+    let parts = package.split('_').collect::<Vec<_>>();
+    let ["openai.codex", version, "x64" | "x86" | "arm64" | "neutral", "", "2p2nqsd0c76g0"] =
+        parts.as_slice()
+    else {
+        return false;
+    };
+    version.split('.').count() == 4 && version.split('.').all(|part| part.parse::<u16>().is_ok())
 }
 
 fn runs_script(args: &[String]) -> bool {
@@ -233,8 +278,25 @@ fn restart_with(
     restart_processes(runtime, processes, applied_ms, valid)
 }
 
-fn launch_aumid<'a>(app: &str, observed: Option<&'a str>) -> Option<&'a str> {
-    observed.or_else(|| (app == "codex").then_some("OpenAI.Codex_2p2nqsd0c76g0!App"))
+fn launch_aumid<'a>(app: &str, process: &'a Process, programs: &str) -> Option<&'a str> {
+    if app != "codex" {
+        return process.aumid.as_deref();
+    }
+    codex_store_image(&process.image, programs).then(|| {
+        process
+            .aumid
+            .as_deref()
+            .filter(|id| {
+                id.split_once('!').is_some_and(|(family, entry)| {
+                    family.eq_ignore_ascii_case(CODEX_PACKAGE_FAMILY)
+                        && !entry.is_empty()
+                        && entry.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                        })
+                })
+            })
+            .unwrap_or(CODEX_AUMID)
+    })
 }
 
 fn recover_with(runtime: &impl Runtime, valid: impl Fn() -> bool) -> Result<(), String> {
@@ -276,6 +338,56 @@ fn verified_replacement(live: &[Process], previous: &[Process]) -> Result<bool, 
     )
 }
 
+fn is_descendant_of(candidate: &Process, root: &Process, processes: &[Process]) -> bool {
+    let expected_image = normalize(&root.image);
+    if normalize(&candidate.image) != expected_image || candidate.created < root.created {
+        return false;
+    }
+    let mut current = candidate;
+    for _ in 0..=processes.len() {
+        if current.pid == root.pid && current.created == root.created {
+            return true;
+        }
+        let Some(parent) = processes
+            .iter()
+            .find(|process| process.pid == current.parent)
+        else {
+            return false;
+        };
+        if parent.pid == current.pid
+            || normalize(&parent.image) != expected_image
+            || parent.created < root.created
+            || parent.created > current.created
+        {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
+fn is_expected_shutdown_process(
+    candidate: &Process,
+    processes: &[Process],
+    main: &Process,
+    live: &[Process],
+) -> bool {
+    processes.contains(candidate)
+        || (live.contains(main)
+            && normalize(&candidate.image) == normalize(&main.image)
+            && candidate.created >= main.created
+            && is_descendant_of(candidate, main, live))
+}
+
+fn has_unexpected_live_process(live: &[Process], processes: &[Process], main: &Process) -> bool {
+    live.iter()
+        .any(|process| !is_expected_shutdown_process(process, processes, main, live))
+}
+
+fn same_instance_remaining(remaining: &[Process], processes: &[Process], main: &Process) -> bool {
+    remaining.contains(main) && !has_unexpected_live_process(remaining, processes, main)
+}
+
 fn restart_verified_processes(
     runtime: &impl Runtime,
     mut processes: Vec<Process>,
@@ -314,10 +426,14 @@ fn restart_verified_processes(
             if !valid() {
                 return Err(super::super::CONFLICT.into());
             }
-            if verified_replacement(&runtime.processes()?, &processes)? {
+            let live = runtime.processes()?;
+            if live.is_empty() {
+                Closed::Exited
+            } else if verified_replacement(&live, &processes)? {
                 return Ok(());
+            } else {
+                return Err(error);
             }
-            return Err(error);
         }
         Err(error) => return Err(error),
     };
@@ -326,12 +442,18 @@ fn restart_verified_processes(
             return Err(super::super::CONFLICT.into());
         }
         let remaining = runtime.processes()?;
-        if !remaining.contains(main) || remaining.iter().any(|process| !processes.contains(process))
-        {
+        if remaining.is_empty() {
+            // The app finished exiting right after wait_closed reported remains.
+        } else if manual && verified_replacement(&remaining, &processes)? {
+            return Ok(());
+        } else if same_instance_remaining(&remaining, &processes, main) {
+            runtime.end_tree(main)?;
+            runtime.wait_gone()?;
+        } else if remaining.iter().all(|process| processes.contains(process)) {
+            runtime.wait_gone()?;
+        } else {
             return Err(CHANGED.into());
         }
-        runtime.end_tree(main)?;
-        runtime.wait_gone()?;
     }
     if !valid() {
         return Err(super::super::CONFLICT.into());
@@ -369,30 +491,17 @@ fn complete_tree<T>(
 mod native;
 #[cfg(target_os = "windows")]
 pub(super) fn recover_codex(valid: impl Fn() -> bool) -> Result<(), String> {
-    recover_with(&native::Native { app: "codex" }, valid)
+    recover_with(&native::Native::codex_recovery(), valid)
 }
 
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn supported(app: &str) -> bool {
     // Only apps with verified Windows process identity can restart here.
-    // Other desktop agents keep macOS support via bundle identifiers.
-    matches!(
-        app,
-        "claude-desktop"
-            | "codex"
-            | "workbuddy"
-            | "workbuddy-ai"
-            | "qoder"
-            | "trae"
-            | "trae-intl"
-            | "t3code"
-            | "zcode"
-            | "deepseek-harness"
-    )
+    !process_names(app).is_empty()
 }
 #[cfg(target_os = "windows")]
 pub(super) fn running_executable(app: &str) -> Result<Option<std::path::PathBuf>, String> {
-    let processes = native::Native { app }.processes()?;
+    let processes = native::Native::new(app).processes()?;
     if processes.is_empty() {
         return Ok(None);
     }
@@ -405,7 +514,7 @@ pub(super) fn state(app: &str, applied_ms: Option<i64>) -> State {
     if !supported(app) {
         return State::Unsupported;
     }
-    native::Native { app }
+    native::Native::new(app)
         .processes()
         .map_or(State::Unknown, |processes| {
             freshness(&processes, applied_ms)
@@ -417,7 +526,7 @@ pub(super) fn launched_since(app: &str, since_ms: i64) -> Option<bool> {
     if !supported(app) {
         return None;
     }
-    let processes = native::Native { app }.processes().ok()?;
+    let processes = native::Native::new(app).processes().ok()?;
     super::launched_since_times(
         processes.iter().map(|process| {
             process
@@ -433,7 +542,7 @@ pub(super) fn restart_manual(app: &str) -> Result<(), String> {
     if !supported(app) {
         return Err("agentConnections.restartUnsupported".into());
     }
-    restart_manual_with(&native::Native { app })
+    restart_manual_with(&native::Native::new(app))
 }
 
 fn restart_manual_with(runtime: &impl Runtime) -> Result<(), String> {
@@ -453,7 +562,7 @@ pub(super) fn restart(
     if super::super::model_control::authorized(app) && state(app, applied_ms) == State::Stopped {
         return native::open_model_control(app, valid);
     }
-    let runtime = native::Native { app };
+    let runtime = native::Native::new(app);
     if app == "codex" {
         let processes = runtime.processes()?;
         restart_verified_processes(&runtime, processes, applied_ms, valid, true)
@@ -643,6 +752,95 @@ mod tests {
             r"C:\Program Files\Other\ZCode.exe",
         ] {
             assert!(!matches_image("zcode", image, local, programs));
+        }
+    }
+
+    #[test]
+    fn windows_process_names_match_only_registered_desktop_adapters() {
+        for (app, names) in [
+            ("claude-desktop", &["claude.exe"][..]),
+            ("codex", &["ChatGPT.exe", "Codex.exe"]),
+            ("workbuddy", &["WorkBuddy.exe"]),
+            ("workbuddy-ai", &["WorkBuddy.exe"]),
+            ("qoder", &["Qoder CN.exe"]),
+            ("trae", &["Trae CN.exe"]),
+            ("trae-intl", &["Trae.exe"]),
+            ("zcode", &["ZCode.exe"]),
+            ("deepseek-harness", &["DeepSeek Harness.exe"]),
+            (
+                "t3code",
+                &["T3 Code.exe", "T3 Code (Alpha).exe", "T3 Code (Beta).exe"],
+            ),
+        ] {
+            assert!(supported(app), "{app}");
+            for name in names {
+                assert!(
+                    matches_process_name(app, &name.to_ascii_uppercase()),
+                    "{app}"
+                );
+            }
+            assert!(!matches_process_name(app, ""), "{app}");
+            assert!(!matches_process_name(app, "dsh.exe"), "{app}");
+            assert_eq!(
+                matches_process_name(app, "claude.exe"),
+                app == "claude-desktop"
+            );
+        }
+        for app in [
+            "claude",
+            "gemini",
+            "grokbuild",
+            "opencode",
+            "openclaw",
+            "hermes",
+            "pi",
+            "doubaowork",
+            "kimi",
+            "qwen",
+            "glm",
+            "unknown",
+        ] {
+            assert!(!supported(app), "{app}");
+            assert!(!matches_process_name(app, "claude.exe"), "{app}");
+            assert!(!matches_process_name(app, "DeepSeek Harness.exe"), "{app}");
+        }
+    }
+
+    #[test]
+    fn confirmed_harness_restart_selects_and_reopens_the_running_windows_desktop() {
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        let app = "deepseek-harness";
+        for image in installed_images(app, local, programs) {
+            let select = || {
+                [
+                    ("DEEPSEEK HARNESS.EXE", image.as_str()),
+                    ("DeepSeek Harness.exe", r"C:\Downloads\DeepSeek Harness.exe"),
+                    ("dsh.exe", r"C:\Program Files\DeepSeek Harness\dsh.exe"),
+                    ("claude.exe", r"C:\Program Files\Claude\claude.exe"),
+                ]
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (name, image))| {
+                    matches_process_name(app, name) && matches_image(app, image, local, programs)
+                })
+                .map(|(index, (name, image))| Process {
+                    pid: 10 + index as u32,
+                    image: image.into(),
+                    args: vec![name.into()],
+                    ..process()
+                })
+                .collect::<Vec<_>>()
+            };
+            let running = select();
+            assert_eq!(running.len(), 1);
+            assert_eq!(running[0].image, image);
+            let runtime = Fake::new(vec![running, select(), vec![]], Closed::Exited);
+            assert_eq!(restart_manual_with(&runtime), Ok(()));
+            assert_eq!(
+                *runtime.events.borrow(),
+                ["close", "wait_closed", "launch", "wait_back"]
+            );
         }
     }
 
@@ -876,6 +1074,90 @@ mod tests {
             ));
         }
     }
+    const CODEX_STORE_IMAGE: &str = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1002.7124.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
+    const CODEX_CLASSIC_IMAGE: &str = r"C:\Program Files\Codex\Codex.exe";
+
+    #[test]
+    fn windows_codex_desktop_selects_store_and_classic_without_matching_cli() {
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        for (name, image) in [
+            ("ChatGPT.exe", CODEX_STORE_IMAGE),
+            (
+                "Codex.exe",
+                r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1002.7124.0_x64__2p2nqsd0c76g0\app\Codex.exe",
+            ),
+            ("CODEX.EXE", CODEX_CLASSIC_IMAGE),
+            (
+                "Codex.exe",
+                r"C:\Users\synthetic\AppData\Local\Programs\Codex\Codex.exe",
+            ),
+        ] {
+            assert!(matches_process_name("codex", name));
+            assert!(matches_image("codex", image, local, programs));
+            let running = vec![Process {
+                image: image.into(),
+                args: vec![name.into()],
+                ..process()
+            }];
+            let runtime = Fake::new(vec![running.clone(), running, vec![]], Closed::Exited);
+            assert_eq!(restart_manual_with(&runtime), Ok(()));
+            assert_eq!(
+                *runtime.events.borrow(),
+                ["close", "wait_closed", "launch", "wait_back"]
+            );
+        }
+        for image in [
+            r"C:\Users\synthetic\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe",
+            r"C:\Program Files\Codex\resources\codex.exe",
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1002.7124.0_x64__2p2nqsd0c76g0\app\resources\codex.exe",
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1002.7124.0_x64__wrong-publisher\app\Codex.exe",
+            r"C:\Program Files\WindowsApps\OpenAI.ChatGPT_1.0.0.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe",
+            r"C:\Downloads\Codex.exe",
+        ] {
+            assert!(!matches_image("codex", image, local, programs));
+        }
+        assert!(
+            installed_images("codex", local, programs).contains(&CODEX_CLASSIC_IMAGE.to_owned())
+        );
+    }
+
+    #[test]
+    fn stopped_codex_can_open_a_verified_classic_install() {
+        let images = installed_images("codex", "", r"C:\Program Files (x86)");
+        assert_eq!(images, [r"C:\Program Files (x86)\Codex\Codex.exe"]);
+        assert!(matches_image(
+            "codex",
+            &images[0],
+            "",
+            r"C:\Program Files (x86)"
+        ));
+        let runtime = Fake::new(vec![vec![]], Closed::Exited);
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(*runtime.events.borrow(), ["open_installed"]);
+    }
+
+    #[test]
+    fn windows_codex_relaunch_uses_package_activation_only_for_the_store_desktop() {
+        let programs = r"C:\Program Files";
+        let mut store = Process {
+            image: CODEX_STORE_IMAGE.into(),
+            ..process()
+        };
+        assert_eq!(launch_aumid("codex", &store, programs), Some(CODEX_AUMID));
+        let observed = "OpenAI.Codex_2p2nqsd0c76g0!Secondary";
+        store.aumid = Some(observed.into());
+        assert_eq!(launch_aumid("codex", &store, programs), Some(observed));
+        store.aumid = Some("Other.Package!App".into());
+        assert_eq!(launch_aumid("codex", &store, programs), Some(CODEX_AUMID));
+        store.image = CODEX_CLASSIC_IMAGE.into();
+        assert_eq!(launch_aumid("codex", &store, programs), None);
+        assert_eq!(
+            launch_aumid("workbuddy", &store, programs),
+            Some("Other.Package!App")
+        );
+    }
+
     #[test]
     fn codex_recovery_is_internal_and_never_launches_a_closed_app() {
         let runtime = Fake::new(vec![vec![]], Closed::Remains);
@@ -887,7 +1169,7 @@ mod tests {
             Err(super::super::super::CONFLICT.into())
         );
         let codex = Process {
-            image: r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0_x64\app\ChatGPT.exe".into(),
+            image: CODEX_STORE_IMAGE.into(),
             ..process()
         };
         let old = vec![codex];
@@ -904,18 +1186,9 @@ mod tests {
                 "wait_back"
             ]
         );
-        assert_eq!(
-            launch_aumid("codex", None),
-            Some("OpenAI.Codex_2p2nqsd0c76g0!App")
-        );
-        assert_eq!(
-            launch_aumid("codex", Some("observed!App")),
-            Some("observed!App")
-        );
-        assert_eq!(launch_aumid("workbuddy", None), None);
         assert!(matches_image(
             "codex",
-            r"C:\Program Files\WindowsApps\OpenAI.Codex_1.0_x64\app\ChatGPT.exe",
+            CODEX_STORE_IMAGE,
             "",
             r"C:\Program Files"
         ));
@@ -1034,5 +1307,190 @@ mod tests {
             Err(CHANGED.into())
         );
         assert!(runtime.events.borrow().is_empty());
+    }
+
+    #[test]
+    fn windows_codex_remains_that_exits_before_force_end_still_relaunches() {
+        let old = vec![Process {
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        }];
+        let runtime = Fake::new(vec![old.clone(), old, vec![], vec![]], Closed::Remains);
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            ["close", "wait_closed", "launch", "wait_back"]
+        );
+    }
+
+    #[test]
+    fn windows_codex_remains_with_only_original_child_waits_and_relaunches() {
+        let main = Process {
+            pid: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        };
+        let child = Process {
+            pid: 11,
+            parent: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into(), "--type=renderer".into()],
+            created: main.created + 1,
+            aumid: None,
+        };
+        let processes = vec![main, child.clone()];
+        let runtime = Fake::new(
+            vec![processes.clone(), processes, vec![child], vec![]],
+            Closed::Remains,
+        );
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            ["close", "wait_closed", "wait_gone", "launch", "wait_back"]
+        );
+    }
+
+    #[test]
+    fn windows_codex_remains_with_new_shutdown_child_under_main_ends_tree_and_relaunches() {
+        let main = Process {
+            pid: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        };
+        let shutdown_child = Process {
+            pid: 12,
+            parent: 10,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into(), "--type=utility".into()],
+            created: main.created + 5,
+            aumid: None,
+        };
+        let initial = vec![main.clone()];
+        let remaining = vec![main, shutdown_child];
+        let runtime = Fake::new(
+            vec![initial.clone(), initial, remaining, vec![]],
+            Closed::Remains,
+        );
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            [
+                "close",
+                "wait_closed",
+                "end",
+                "wait_gone",
+                "launch",
+                "wait_back"
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_wait_closed_allows_same_image_descendant_and_rejects_foreign_or_root_process() {
+        let main = Process {
+            pid: 10,
+            parent: 4,
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            created: 116_444_736_005_000_000,
+            aumid: None,
+        };
+        let original_child = Process {
+            pid: 11,
+            parent: 10,
+            created: main.created + 1,
+            ..main.clone()
+        };
+        let new_descendant = Process {
+            pid: 12,
+            parent: 11,
+            created: main.created + 10,
+            ..main.clone()
+        };
+        let older_process = Process {
+            pid: 13,
+            parent: 10,
+            created: main.created - 1,
+            ..main.clone()
+        };
+        let independent_root = Process {
+            pid: 14,
+            parent: 4,
+            created: main.created + 10,
+            ..main.clone()
+        };
+        let foreign_image = Process {
+            pid: 15,
+            parent: 10,
+            image: CODEX_CLASSIC_IMAGE.into(),
+            created: main.created + 10,
+            ..main.clone()
+        };
+        let processes = vec![main.clone(), original_child.clone()];
+
+        assert!(!has_unexpected_live_process(
+            &[main.clone(), original_child.clone()],
+            &processes,
+            &main,
+        ));
+        assert!(!has_unexpected_live_process(
+            &[main.clone(), original_child.clone(), new_descendant.clone()],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[main.clone(), older_process],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[main.clone(), independent_root],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[main.clone(), foreign_image],
+            &processes,
+            &main,
+        ));
+        assert!(has_unexpected_live_process(
+            &[original_child, new_descendant],
+            &processes,
+            &main,
+        ));
+    }
+
+    #[test]
+    fn windows_manual_restart_launches_when_wait_closed_changed_and_app_already_exited() {
+        let old = vec![Process {
+            image: CODEX_STORE_IMAGE.into(),
+            args: vec!["ChatGPT.exe".into()],
+            ..process()
+        }];
+        let mut runtime = Fake::new(vec![old.clone(), old, vec![], vec![]], Closed::Exited);
+        runtime.wait_changed = true;
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            ["close", "wait_closed", "launch", "wait_back"]
+        );
+    }
+
+    #[test]
+    fn windows_codex_launch_aumid_accepts_hyphen_and_underscore_app_ids() {
+        let programs = r"C:\Program Files";
+        let mut store = Process {
+            image: CODEX_STORE_IMAGE.into(),
+            ..process()
+        };
+        let valid_id = "OpenAI.Codex_2p2nqsd0c76g0!Codex_App-1";
+        store.aumid = Some(valid_id.into());
+        assert_eq!(launch_aumid("codex", &store, programs), Some(valid_id));
+
+        store.aumid = Some("OpenAI.Codex_2p2nqsd0c76g0!Bad/Entry".into());
+        assert_eq!(launch_aumid("codex", &store, programs), Some(CODEX_AUMID));
     }
 }

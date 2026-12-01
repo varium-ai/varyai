@@ -360,6 +360,9 @@ pub(in crate::proxy) fn rejection_hints(body: &[u8]) -> Vec<&'static str> {
     if body.len() > 64 * 1024 {
         return vec!["oversized_error"];
     }
+    if body.trim_ascii().is_empty() {
+        return vec!["empty_body"];
+    }
     let parsed = serde_json::from_slice::<Value>(body);
     let mut hints = Vec::new();
     let metadata = match &parsed {
@@ -383,7 +386,18 @@ pub(in crate::proxy) fn rejection_hints(body: &[u8]) -> Vec<&'static str> {
         }
         Err(_) => {
             hints.push("non_json");
-            vec![String::from_utf8_lossy(body).to_ascii_lowercase()]
+            let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+            let trimmed = lower.trim_start();
+            if trimmed.starts_with("<!doctype")
+                || trimmed.starts_with("<html")
+                || trimmed.starts_with('<')
+            {
+                hints.push("html_response");
+            }
+            if lower.contains("cloudflare") || lower.contains("cf-ray") {
+                hints.push("cloudflare");
+            }
+            vec![lower]
         }
     };
     for label in ["invalid", "unsupported"] {
@@ -412,12 +426,73 @@ pub(in crate::proxy) fn rejection_hints(body: &[u8]) -> Vec<&'static str> {
             "stream_options",
             "response_format",
             "web_search_options",
+            "invalid_request_error",
+            "authentication_error",
+            "permission_error",
+            "not_found_error",
+            "rate_limit_error",
+            "overloaded_error",
+            "server_error",
+            "api_error",
+            "insufficient_quota",
+            "billing",
+            "model_not_found",
+            "context_length",
+            "content_filter",
+            "bad_gateway",
+            "service_unavailable",
+            "gateway_timeout",
+            "upstream_timeout",
+            "model",
+            "input",
+            "system",
+            "developer",
+            "role",
+            "content",
+            "image",
+            "schema",
+            "ref",
+            "additional_properties",
+            "reasoning",
+            "thinking",
+            "budget_tokens",
+            "metadata",
+            "store",
+            "previous_response_id",
+            "defer_loading",
+            "tool_choice",
+            "function_call",
+            "tool_use",
+            "tool_result",
+            "betas",
+            "anthropic_version",
+            "temperature",
+            "top_p",
+            "stop",
+            "json_schema",
         ] {
             if metadata.iter().any(|field| {
                 field
                     .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                     .any(|token| token == label)
             }) {
+                hints.push(label);
+            }
+        }
+        for (phrase, label) in [
+            ("context length", "context_length"),
+            ("context window", "context_length"),
+            ("maximum context", "context_length"),
+            ("model not found", "model_not_found"),
+            ("does not exist", "model_not_found"),
+            ("insufficient quota", "insufficient_quota"),
+            ("content filter", "content_filter"),
+            ("bad gateway", "bad_gateway"),
+            ("service unavailable", "service_unavailable"),
+            ("gateway timeout", "gateway_timeout"),
+            ("upstream timeout", "upstream_timeout"),
+        ] {
+            if !hints.contains(&label) && metadata.iter().any(|field| field.contains(phrase)) {
                 hints.push(label);
             }
         }
@@ -485,11 +560,45 @@ mod rejection_tests {
         );
         assert_eq!(
             rejection_hints(b"<html>400 Request Header Too Large; synthetic-private</html>"),
-            vec!["non_json", "header_size"]
+            vec!["non_json", "html_response", "header_size"]
         );
         assert_eq!(
             rejection_hints(br#"{"error":{"message":"synthetic-private-only"}}"#),
             Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn rejection_hints_classify_empty_html_auth_context_and_server_errors() {
+        assert_eq!(rejection_hints(b""), vec!["empty_body"]);
+        assert_eq!(rejection_hints(b"   \n\t "), vec!["empty_body"]);
+        assert_eq!(
+            rejection_hints(b"<!DOCTYPE html><html>Cloudflare cf-ray synthetic-secret</html>"),
+            vec!["non_json", "html_response", "cloudflare"]
+        );
+        assert_eq!(
+            rejection_hints(
+                br#"{"error":{"type":"authentication_error","message":"Invalid API key; synthetic-secret"}}"#
+            ),
+            vec!["invalid", "authentication_error"]
+        );
+        assert_eq!(
+            rejection_hints(
+                br#"{"error":{"type":"server_error","code":"upstream_timeout","message":"Gateway timeout"}}"#
+            ),
+            vec!["server_error", "upstream_timeout", "gateway_timeout"]
+        );
+        assert_eq!(
+            rejection_hints(
+                br#"{"error":{"code":"model_not_found","message":"The model does not exist"}}"#
+            ),
+            vec!["model_not_found", "model"]
+        );
+        assert_eq!(
+            rejection_hints(
+                br#"{"error":{"code":"context_length_exceeded","message":"Maximum context length exceeded"}}"#
+            ),
+            vec!["context_length"]
         );
     }
 

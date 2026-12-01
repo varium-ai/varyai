@@ -1769,3 +1769,557 @@ fn workbuddy_account_or_model_unavailability_allows_only_an_unpinned_fallback() 
         assert!(retry_converted_rejection(&provider, 429, b"", None, false));
     }
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn definite_upstream_rejection_rolls_back_speculative_session_binding_while_ambiguous_failure_pins(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        database::Database,
+        proxy::{
+            security::{
+                get_security_runtime, runtime::set_security_runtime_for_test, SecurityRuntimeConfig,
+            },
+            server::ProxyServer,
+            ProxyConfig,
+        },
+    };
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct RestoreSecurity(SecurityRuntimeConfig);
+    impl Drop for RestoreSecurity {
+        fn drop(&mut self) {
+            set_security_runtime_for_test(self.0.clone());
+        }
+    }
+    let _restore_security = RestoreSecurity((*get_security_runtime()).clone());
+    set_security_runtime_for_test(SecurityRuntimeConfig::default());
+
+    let reject_first = Arc::new(AtomicBool::new(true));
+    let reject_second = Arc::new(AtomicBool::new(true));
+    let first_calls = Arc::new(AtomicUsize::new(0));
+    let second_calls = Arc::new(AtomicUsize::new(0));
+
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let a1 = l1.local_addr()?;
+    let t1 = tokio::spawn({
+        let reject_first = reject_first.clone();
+        let first_calls = first_calls.clone();
+        async move {
+            let app = Router::new().route(
+                "/v1/responses",
+                post(move || {
+                    let reject_first = reject_first.clone();
+                    let first_calls = first_calls.clone();
+                    async move {
+                        first_calls.fetch_add(1, Ordering::SeqCst);
+                        if reject_first.load(Ordering::SeqCst) {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({"error":{"message":"Synthetic 401 on 0"}})),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(json!({"id":"resp-0","object":"response","status":"completed","output":[]})),
+                            )
+                        }
+                    }
+                }),
+            );
+            let _ = axum::serve(l1, app).await;
+        }
+    });
+
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let a2 = l2.local_addr()?;
+    let t2 = tokio::spawn({
+        let reject_second = reject_second.clone();
+        let second_calls = second_calls.clone();
+        async move {
+            let app = Router::new().route(
+                "/v1/responses",
+                post(move || {
+                    let reject_second = reject_second.clone();
+                    let second_calls = second_calls.clone();
+                    async move {
+                        second_calls.fetch_add(1, Ordering::SeqCst);
+                        if reject_second.load(Ordering::SeqCst) {
+                            (
+                                StatusCode::UNAUTHORIZED,
+                                Json(json!({"error":{"message":"Synthetic 401 on 1"}})),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(json!({"id":"resp-1","object":"response","status":"completed","output":[]})),
+                            )
+                        }
+                    }
+                }),
+            );
+            let _ = axum::serve(l2, app).await;
+        }
+    });
+
+    // Ambiguous listener: accepts TCP connection, reads request bytes, drops without HTTP reply.
+    let l_ambig = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let a_ambig = l_ambig.local_addr()?;
+    let ambig_calls = Arc::new(AtomicUsize::new(0));
+    let t_ambig = tokio::spawn({
+        let ambig_calls = ambig_calls.clone();
+        async move {
+            while let Ok((mut socket, _)) = l_ambig.accept().await {
+                ambig_calls.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket.shutdown().await;
+                drop(socket);
+            }
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let target_from = |id: &str, url: String| -> Result<Target, Box<dyn std::error::Error>> {
+        Ok(Target {
+            provider_id: id.into(),
+            model: "synthetic-model".into(),
+            fixed_effort: None,
+            upstream: None,
+            effort: Default::default(),
+            url: url.parse()?,
+            headers: http::HeaderMap::from_iter([(
+                header::AUTHORIZATION,
+                http::HeaderValue::from_static("Bearer synthetic-key"),
+            )]),
+            official: false,
+            credentials: None,
+            scheduling: Arc::default(),
+        })
+    };
+
+    let group_two: RoutingGroup = serde_json::from_value(json!({
+        "id":"two-seats","name":"Two Seats","revision":0,"client":"codex","enabled":true,
+        "members":[
+            {"id":"m0","providerId":"p0","modelId":"synthetic-model"},
+            {"id":"m1","providerId":"p1","modelId":"synthetic-model"}
+        ],
+        "defaultMemberId":"m0","fallbackMemberIds":["m1"],
+        "intentRecognitionEnabled":false,"classifierTarget":null,"classificationBudgetMs":2000,"rules":[]
+    }))?;
+    let session_two = Arc::new(Session {
+        group: group_two,
+        targets: vec![
+            target_from("p0", format!("http://{a1}/v1/responses"))?,
+            target_from("p1", format!("http://{a2}/v1/responses"))?,
+        ],
+        classifier: None,
+        client: client.clone(),
+        created: Instant::now(),
+        bindings: Arc::default(),
+    });
+
+    let group_ambig: RoutingGroup = serde_json::from_value(json!({
+        "id":"ambig-seats","name":"Ambiguous Seats","revision":0,"client":"codex","enabled":true,
+        "members":[
+            {"id":"ma","providerId":"pa","modelId":"synthetic-model"},
+            {"id":"mb","providerId":"pb","modelId":"synthetic-model"}
+        ],
+        "defaultMemberId":"ma","fallbackMemberIds":["mb"],
+        "intentRecognitionEnabled":false,"classifierTarget":null,"classificationBudgetMs":2000,"rules":[]
+    }))?;
+    let session_ambig = Arc::new(Session {
+        group: group_ambig,
+        targets: vec![
+            target_from("pa", format!("http://{a_ambig}/v1/responses"))?,
+            target_from("pb", format!("http://{a2}/v1/responses"))?,
+        ],
+        classifier: None,
+        client: client.clone(),
+        created: Instant::now(),
+        bindings: Arc::default(),
+    });
+
+    let menu = Arc::new(Menu {
+        token: "synthetic-menu-token".into(),
+        models: Default::default(),
+        default_model: None,
+        omitted_entries: 0,
+        context_settings: Default::default(),
+        groups: HashMap::from([
+            ("vary-auto/two-seats".into(), session_two.clone()),
+            ("vary-auto/ambig-seats".into(), session_ambig.clone()),
+        ]),
+    });
+
+    let db = Arc::new(Database::memory()?);
+    let runtime = Arc::new(Runtime::default());
+    runtime.set_menu(menu.clone())?;
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    )
+    .with_intent_runtime(runtime.clone());
+    let info = server.start().await?;
+    let url = format!("http://127.0.0.1:{}/intent/v1/responses", info.port);
+
+    // Request 1: both candidates return 401 -> 502 routing_candidates_unavailable.
+    let resp1 = client
+        .post(&url)
+        .bearer_auth(&menu.token)
+        .header("session_id", "named-401-session")
+        .json(&json!({"model":"vary-auto/two-seats","input":"hello"}))
+        .send()
+        .await?;
+    assert_eq!(resp1.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+
+    // Now candidate 0 recovers (200), while candidate 1 still returns 401.
+    // Request 2 on the SAME session_id must NOT be pinned to candidate 1!
+    reject_first.store(false, Ordering::SeqCst);
+    let resp2 = client
+        .post(&url)
+        .bearer_auth(&menu.token)
+        .header("session_id", "named-401-session")
+        .json(&json!({"model":"vary-auto/two-seats","input":"retry"}))
+        .send()
+        .await?;
+    assert_eq!(
+        resp2.status(),
+        StatusCode::OK,
+        "retry after 401 failover exhaustion must not stay pinned to the last failing candidate"
+    );
+    assert_eq!(first_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+
+    // Ambiguous mid-flight failure: candidate 0 accepts connection and drops without HTTP response -> 502.
+    // Session MUST remain pinned to candidate 0 (not rolled back), so even if candidate 1 is healthy,
+    // a subsequent request on the same session_id stays pinned to candidate 0.
+    reject_second.store(false, Ordering::SeqCst);
+    let resp_ambig = client
+        .post(&url)
+        .bearer_auth(&menu.token)
+        .header("session_id", "named-ambig-session")
+        .json(&json!({"model":"vary-auto/ambig-seats","input":"hello"}))
+        .send()
+        .await?;
+    assert_eq!(resp_ambig.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(ambig_calls.load(Ordering::SeqCst), 1);
+
+    let resp_ambig_retry = client
+        .post(&url)
+        .bearer_auth(&menu.token)
+        .header("session_id", "named-ambig-session")
+        .json(&json!({"model":"vary-auto/ambig-seats","input":"retry"}))
+        .send()
+        .await?;
+    assert_eq!(resp_ambig_retry.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        ambig_calls.load(Ordering::SeqCst),
+        2,
+        "ambiguous mid-flight failure must keep the session pinned to candidate 0"
+    );
+    assert_eq!(
+        second_calls.load(Ordering::SeqCst),
+        1,
+        "pinned ambiguous session must not move to candidate 1"
+    );
+
+    server.stop().await?;
+    t1.abort();
+    t2.abort();
+    t_ambig.abort();
+    Ok(())
+}
+
+#[test]
+fn bindings_rollback_session_restores_prior_state_without_clobbering_concurrent_updates() {
+    let mut bindings = Bindings::default();
+    assert_eq!(bindings.session_snapshot("sess-a"), None);
+
+    // Roll back from None removes the speculative binding.
+    bindings.bind_session("sess-a", 1);
+    assert_eq!(bindings.session("sess-a"), Some(1));
+    bindings.rollback_session("sess-a", 1, None);
+    assert_eq!(bindings.session("sess-a"), None);
+
+    // Roll back restores prior (target, completed=true) snapshot.
+    bindings.bind_session("sess-b", 0);
+    bindings.complete_session("sess-b");
+    let prev = bindings.session_snapshot("sess-b");
+    assert_eq!(prev, Some((0, true)));
+    bindings.bind_session("sess-b", 2);
+    assert_eq!(bindings.session_snapshot("sess-b"), Some((2, false)));
+    bindings.rollback_session("sess-b", 2, prev);
+    assert_eq!(bindings.session_snapshot("sess-b"), Some((0, true)));
+
+    // Guard: do not clobber if another request changed target or completed the session.
+    bindings.bind_session("sess-c", 0);
+    bindings.bind_session("sess-c", 3);
+    bindings.rollback_session("sess-c", 0, None);
+    assert_eq!(bindings.session("sess-c"), Some(3));
+    bindings.complete_session("sess-c");
+    bindings.rollback_session("sess-c", 3, None);
+    assert_eq!(bindings.session_snapshot("sess-c"), Some((3, true)));
+}
+
+#[tokio::test]
+async fn stream_observation_normalizes_cache_inclusive_storage_and_logs_stream_failures_only(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::database::Database;
+    use crate::proxy::pi::usage::{Collector, Job};
+    use crate::services::pi_routing::catalog::Protocol;
+    use crate::services::usage_stats::{should_skip_session_insert, DedupKey};
+    use rusqlite::OptionalExtension;
+
+    let db = Arc::new(Database::memory()?);
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO model_pricing
+             (model_id, display_name, input_cost_per_million, output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES ('gpt-6.2-sol', 'GPT-6.2 Sol', '2', '10', '0.1', '2.5')",
+            [],
+        )?;
+    }
+    let store = Arc::new(trace::Store::default());
+
+    for (app_type, protocol, frame, expected_stored_input, expected_sem, expected_input_cost) in [
+        (
+            "codex",
+            Protocol::Responses,
+            "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6.2-sol\",\"usage\":{\"input_tokens\":58571,\"output_tokens\":304,\"input_tokens_details\":{\"cached_tokens\":52480}}}}\n\n",
+            58571u32,
+            1i64,
+            "0.012182",
+        ),
+        (
+            "gemini",
+            Protocol::Gemini,
+            "data: {\"modelVersion\":\"gpt-6.2-sol\",\"usageMetadata\":{\"promptTokenCount\":150,\"totalTokenCount\":170,\"cachedContentTokenCount\":100}}\n\n",
+            150u32,
+            1i64,
+            "0.0001",
+        ),
+        (
+            "grokbuild",
+            Protocol::Responses,
+            "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6.2-sol\",\"usage\":{\"input_tokens\":150,\"output_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":100}}}}\n\n",
+            150u32,
+            1i64,
+            "0.0001",
+        ),
+        (
+            "codex",
+            Protocol::Anthropic,
+            "data: {\"type\":\"message_delta\",\"message\":{\"model\":\"gpt-6.2-sol\",\"usage\":{\"input_tokens\":50,\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":10,\"output_tokens\":20}}}\n\n",
+            160u32,
+            1i64,
+            "0.0001",
+        ),
+        (
+            "claude",
+            Protocol::Anthropic,
+            "data: {\"type\":\"message_delta\",\"message\":{\"model\":\"gpt-6.2-sol\",\"usage\":{\"input_tokens\":50,\"cache_read_input_tokens\":100,\"output_tokens\":20}}}\n\n",
+            50u32,
+            2i64,
+            "0.0001",
+        ),
+        (
+            "deepseek-harness",
+            Protocol::Chat,
+            "data: {\"model\":\"gpt-6.2-sol\",\"choices\":[],\"usage\":{\"prompt_tokens\":150,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":100}}}\n\n",
+            50u32,
+            2i64,
+            "0.0001",
+        ),
+    ] {
+        let started = Instant::now();
+        let request_trace = store.begin(app_type, "grp", "Grp", "ordered", started);
+        let id = request_trace.id.clone();
+        let mut observation = StreamObservation {
+            observer: Observer::default(),
+            trace: request_trace,
+            collector: Collector::new(protocol),
+            job: Some(Job {
+                app_type,
+                db: db.clone(),
+                request_id: id.clone(),
+                provider_id: "synthetic-provider".into(),
+                request_model: "gpt-6.2-sol".into(),
+                session_id: None,
+                usage: Default::default(),
+                latency_ms: 0,
+                status: 200,
+                streaming: true,
+                error_message: None,
+            }),
+            started,
+            upstream_status: 200,
+            finished: false,
+        };
+        observation.collector.push(frame.as_bytes());
+        observation.finish(200, trace::State::Completed);
+
+        let row = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let row = db
+                    .conn
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT input_tokens, input_token_semantics, input_cost_usd
+                         FROM proxy_request_logs WHERE request_id = ?1",
+                        [&id],
+                        |row| {
+                            Ok((
+                                row.get::<_, u32>(0)?,
+                                row.get::<_, i64>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                if let Some(row) = row {
+                    return Ok::<_, rusqlite::Error>(row);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        assert_eq!(row.0, expected_stored_input, "{app_type} {protocol:?}");
+        assert_eq!(row.1, expected_sem, "{app_type} {protocol:?}");
+        assert_eq!(row.2, expected_input_cost, "{app_type} {protocol:?}");
+    }
+
+    // Verify codex_session dedup skips inserting duplicate when proxy row has total input.
+    {
+        let conn = db.conn.lock().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let codex_dedup = DedupKey {
+            app_type: "codex",
+            model: "gpt-6.2-sol",
+            input_tokens: 58571,
+            output_tokens: 304,
+            cache_read_tokens: 52480,
+            cache_creation_tokens: 0,
+            created_at: now,
+        };
+        assert!(should_skip_session_insert(
+            &conn,
+            "codex_session:test-1",
+            &codex_dedup
+        )?);
+        let converted_dedup = DedupKey {
+            app_type: "codex",
+            model: "gpt-6.2-sol",
+            input_tokens: 150,
+            output_tokens: 20,
+            cache_read_tokens: 100,
+            cache_creation_tokens: 0,
+            created_at: now,
+        };
+        assert!(should_skip_session_insert(
+            &conn,
+            "codex_session:test-2",
+            &converted_dedup
+        )?);
+    }
+
+    // Unobserved stream failure (502 Failed) writes a failed error row; unobserved Cancelled (499) does not.
+    let failed_trace = store.begin("codex", "grp", "Grp", "ordered", Instant::now());
+    let failed_id = failed_trace.id.clone();
+    let mut failed_obs = StreamObservation {
+        observer: Observer::default(),
+        trace: failed_trace,
+        collector: Collector::new(Protocol::Responses),
+        job: Some(Job {
+            app_type: "codex",
+            db: db.clone(),
+            request_id: failed_id.clone(),
+            provider_id: "synthetic-provider".into(),
+            request_model: "gpt-6.2-sol".into(),
+            session_id: None,
+            usage: Default::default(),
+            latency_ms: 0,
+            status: 200,
+            streaming: true,
+            error_message: None,
+        }),
+        started: Instant::now(),
+        upstream_status: 200,
+        finished: false,
+    };
+    failed_obs.finish(502, trace::State::Failed);
+
+    let failed_row = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let row = db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT status_code, error_message FROM proxy_request_logs WHERE request_id = ?1",
+                    [&failed_id],
+                    |row| Ok((row.get::<_, u16>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?;
+            if let Some(row) = row {
+                return Ok::<_, rusqlite::Error>(row);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(failed_row.0, 502);
+    assert_eq!(
+        failed_row.1.as_deref(),
+        Some("routing_upstream_stream_failed (502)")
+    );
+
+    let cancelled_trace = store.begin("codex", "grp", "Grp", "ordered", Instant::now());
+    let cancelled_id = cancelled_trace.id.clone();
+    let mut cancelled_obs = StreamObservation {
+        observer: Observer::default(),
+        trace: cancelled_trace,
+        collector: Collector::new(Protocol::Responses),
+        job: Some(Job {
+            app_type: "codex",
+            db: db.clone(),
+            request_id: cancelled_id.clone(),
+            provider_id: "synthetic-provider".into(),
+            request_model: "gpt-6.2-sol".into(),
+            session_id: None,
+            usage: Default::default(),
+            latency_ms: 0,
+            status: 200,
+            streaming: true,
+            error_message: None,
+        }),
+        started: Instant::now(),
+        upstream_status: 200,
+        finished: false,
+    };
+    cancelled_obs.finish(499, trace::State::Cancelled);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let cancelled_row: Option<u16> = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT status_code FROM proxy_request_logs WHERE request_id = ?1",
+            [&cancelled_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    assert_eq!(cancelled_row, None);
+
+    Ok(())
+}

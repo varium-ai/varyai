@@ -297,19 +297,19 @@ export interface CacheNormalizableLog {
   appType: string;
   inputTokens: number;
   cacheReadTokens: number;
+  cacheCreationTokens?: number;
 }
 
 /**
  * For a single request log, return the input token count with cache reads
- * removed. Anthropic-style providers already report `inputTokens` without
- * cache, so they pass through unchanged.
+ * (and protocol-bridged cache writes on cache-inclusive apps) removed.
+ * Anthropic-style providers already report `inputTokens` without cache,
+ * so they pass through unchanged.
  */
 export function getFreshInputTokens(log: CacheNormalizableLog): number {
-  if (
-    CACHE_INCLUSIVE_APP_TYPES.has(log.appType) &&
-    log.inputTokens >= log.cacheReadTokens
-  ) {
-    return log.inputTokens - log.cacheReadTokens;
+  const cached = log.cacheReadTokens + (log.cacheCreationTokens ?? 0);
+  if (CACHE_INCLUSIVE_APP_TYPES.has(log.appType) && log.inputTokens >= cached) {
+    return log.inputTokens - cached;
   }
   return log.inputTokens;
 }

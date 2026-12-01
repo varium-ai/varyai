@@ -139,10 +139,10 @@ impl Native {
             .model_map
             .get(model)
             .map_or(model, String::as_str);
-        Ok((
-            projection.menu.groups.get(mapped).cloned(),
-            mapped.to_owned(),
-        ))
+        match projection.menu.resolve_group_entry(mapped) {
+            Some((canonical, session)) => Ok((Some(session), canonical)),
+            None => Ok((None, mapped.to_owned())),
+        }
     }
     pub fn clear_menu(&self) {
         if let Ok(mut projection) = self.projection.write() {
@@ -227,6 +227,28 @@ impl Native {
         if let Ok(mut slot) = self.codex_config_path.write() {
             *slot = Some(path.to_path_buf());
         }
+    }
+    pub(crate) fn configured_codex_model(&self) -> Option<String> {
+        let config_path = self.codex_config_path.read().ok()?.clone()?;
+        let text = std::fs::read_to_string(&config_path).ok()?;
+        let parsed = toml::from_str::<toml::Value>(&text).ok()?;
+        let configured = parsed
+            .get("model")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())?;
+        let projection = self.projection.read().ok()?;
+        let projection = projection.as_ref()?;
+        let canonical = projection
+            .model_map
+            .get(configured)
+            .map(String::as_str)
+            .unwrap_or(configured);
+        projection
+            .menu
+            .resolve_group(canonical)
+            .is_some()
+            .then(|| canonical.to_owned())
     }
     pub(crate) fn should_probe_codex_recovery(&self, min_interval: std::time::Duration) -> bool {
         if !self.codex_used_up() {
@@ -548,13 +570,27 @@ pub(super) async fn execute_responses(
     generation: Option<u64>,
     started: Instant,
 ) -> axum::response::Response {
-    let agent = parts
+    let agent: &'static str = parts
         .extensions
         .get::<super::super::connections::Agent>()
         .map(|agent| agent.0)
         .unwrap_or(if external { "external" } else { "codex" });
+    let diag = super::super::request_diagnostics::from_extensions(&parts.extensions);
+    if let Some(diag) = &diag {
+        diag.set_agent(agent);
+        diag.set_stage("execute_responses");
+    }
     let trace_kind = super::trace::request_kind(&parts.headers, legacy);
+    let streaming = original["stream"] == true;
+    let request_model_name = original["model"]
+        .as_str()
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| session.group.alias());
     let fail = |status: StatusCode, code: &'static str| {
+        if let Some(diag) = &diag {
+            diag.record_error_if_unset("execute_responses", code);
+        }
         let trace = state.intent_runtime.traces.begin_with_kind(
             agent,
             &session
@@ -570,6 +606,20 @@ pub(super) async fn execute_responses(
             started,
             trace_kind,
         );
+        if !external {
+            super::emit_failed_usage_log(
+                state.db.clone(),
+                trace.id.clone(),
+                agent,
+                "_routing".to_string(),
+                request_model_name.clone(),
+                request_model_name.clone(),
+                status.as_u16(),
+                code.to_string(),
+                started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                streaming,
+            );
+        }
         trace.finish(status.as_u16(), super::trace::State::Failed);
         super::error(status, code)
     };
@@ -751,6 +801,9 @@ fn body_error(
         "NativeRequestBodyRejected request_id={request_id} status={} code={code} details={details}",
         status.as_u16()
     );
+    if let Some(diag) = super::super::request_diagnostics::from_extensions(&parts.extensions) {
+        diag.record_error(stage, code, Some(reason), None, Vec::new());
+    }
     let mut response = (
         status,
         axum::Json(serde_json::json!({"error":{
@@ -827,6 +880,11 @@ pub(crate) async fn admission(
     if !request.uri().path().starts_with("/backend-api/codex/") {
         return next.run(request).await;
     }
+    let diag = super::super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("codex");
+        diag.set_stage("admission");
+    }
     if !request
         .extensions()
         .get::<std::net::SocketAddr>()
@@ -834,6 +892,15 @@ pub(crate) async fn admission(
         || request.headers().contains_key(header::ORIGIN)
         || request.headers().contains_key("sec-fetch-site")
     {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "admission",
+                "routing_local_clients_only",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return super::error(StatusCode::FORBIDDEN, "routing_local_clients_only");
     }
     let context = Arc::new(Context::from_headers(request.headers()));
@@ -843,6 +910,9 @@ pub(crate) async fn admission(
             request.uri().path(),
             "/backend-api/codex/responses" | "/backend-api/codex/responses/compact"
         ) {
+        if let Some(diag) = &diag {
+            diag.set_stage("body_read");
+        }
         let (mut parts, body) = request.into_parts();
         let bytes = match read_body(&parts, body).await {
             Ok(bytes) => bytes,
@@ -866,6 +936,12 @@ pub(crate) async fn handle(
     axum::extract::State(state): axum::extract::State<super::super::server::ProxyState>,
     request: axum::extract::Request,
 ) -> axum::response::Response {
+    let started = Instant::now();
+    let diag = super::super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("codex");
+        diag.set_stage("native_ingress");
+    }
     let context = Arc::new(Context::from_headers(request.headers()));
     let path = request.uri().path();
     let models = request.method() == http::Method::GET && path == "/backend-api/codex/models";
@@ -877,6 +953,15 @@ pub(crate) async fn handle(
             .get(header::UPGRADE)
             .is_some_and(|h| h.as_bytes().eq_ignore_ascii_case(b"websocket"))
     {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "native_ingress",
+                "routing_native_use_http",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return super::error(StatusCode::UPGRADE_REQUIRED, "routing_native_use_http");
     }
     let mut projection = state.intent_runtime.native.projection().ok();
@@ -885,6 +970,9 @@ pub(crate) async fn handle(
         .is_some_and(|p| !p.menu.current(state.db.routing_generation()))
     {
         if !state.intent_runtime.ensure_menu_current(&state.db).await {
+            if let Some(diag) = &diag {
+                diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+            }
             return super::catalog_stale();
         }
         projection = state.intent_runtime.native.projection().ok();
@@ -892,6 +980,9 @@ pub(crate) async fn handle(
             .as_ref()
             .is_some_and(|p| !p.menu.current(state.db.routing_generation()))
         {
+            if let Some(diag) = &diag {
+                diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+            }
             return super::catalog_stale();
         }
     }
@@ -918,7 +1009,19 @@ pub(crate) async fn handle(
     let legacy = path == "/backend-api/codex/responses/compact";
     if request.method() != http::Method::POST || !(legacy || path == "/backend-api/codex/responses")
     {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "native_ingress",
+                "routing_endpoint_unsupported",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return super::error(StatusCode::NOT_FOUND, "routing_endpoint_unsupported");
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
     let bytes = match read_body(&parts, body).await {
@@ -932,45 +1035,173 @@ pub(crate) async fn handle(
     ] {
         parts.headers.remove(name);
     }
+    if let Some(diag) = &diag {
+        diag.set_stage("model_canonicalize");
+    }
     let mut original = match super::super::pi::json::parse(&bytes) {
         Ok(body) if body.is_object() => body,
-        _ => return super::error(StatusCode::BAD_REQUEST, "routing_invalid_json"),
+        _ => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "model_canonicalize",
+                    "routing_invalid_json",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            return super::error(StatusCode::BAD_REQUEST, "routing_invalid_json");
+        }
     };
     let bytes = match canonicalize_model(bytes, &mut original, &model_map) {
         Ok(bytes) => bytes,
-        Err(code) => return super::error(StatusCode::BAD_REQUEST, code),
+        Err(code) => {
+            if let Some(diag) = &diag {
+                diag.record_error("model_canonicalize", code, None, None, Vec::new());
+            }
+            return super::error(StatusCode::BAD_REQUEST, code);
+        }
     };
     if super::super::gateway::codex_model_changed(&parts.extensions, &original) {
+        if let Some(diag) = &diag {
+            diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+        }
         return super::catalog_stale();
     }
     let Some(model) = original["model"].as_str() else {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "model_canonicalize",
+                "routing_native_select_published_model",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return super::error(
             StatusCode::NOT_FOUND,
             "routing_native_select_published_model",
         );
     };
-    let Some(session) = menu
-        .as_ref()
-        .and_then(|menu| menu.groups.get(model))
-        .cloned()
-    else {
-        if parts
-            .extensions
-            .get::<super::super::gateway::GroupMemberPolicy>()
-            .is_some()
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, Some(model), Some("Responses"));
+    }
+    let consumer = format!("native-codex:{}", context.identity);
+    let side_request = super::trace::is_side_request(&parts.headers);
+    let group_policy = parts
+        .extensions
+        .get::<super::super::gateway::GroupMemberPolicy>();
+    let resolved = if side_request {
+        let redirected = match state
+            .intent_runtime
+            .side_session_route(&consumer, super::identity::named(&parts.headers))
         {
-            return super::super::gateway::policy_error_for(
+            super::SideSessionRoute::Managed(alias) => menu
+                .as_ref()
+                .and_then(|m| m.resolve_group(&alias))
+                .filter(|s| group_policy.is_none_or(|p| p.permits_session(s)))
+                .map(|s| (s, alias)),
+            super::SideSessionRoute::Unknown => state
+                .intent_runtime
+                .native
+                .configured_codex_model()
+                .and_then(|alias| {
+                    menu.as_ref()
+                        .and_then(|m| m.resolve_group(&alias))
+                        .filter(|s| group_policy.is_none_or(|p| p.permits_session(s)))
+                        .map(|s| (s, alias))
+                }),
+            super::SideSessionRoute::Native => None,
+        };
+        redirected.or_else(|| {
+            menu.as_ref()
+                .and_then(|m| m.resolve_group(model))
+                .map(|s| (s, model.to_owned()))
+        })
+    } else {
+        menu.as_ref()
+            .and_then(|m| m.resolve_group(model))
+            .map(|s| (s, model.to_owned()))
+    };
+    let Some((session, resolved_alias)) = resolved else {
+        if group_policy.is_some() {
+            if let Some(diag) = &diag {
+                diag.record_error("agent_policy", "model_not_allowed", None, None, Vec::new());
+            }
+            let response = super::super::gateway::policy_error_for(
                 "codex",
                 model,
                 super::super::gateway::GatewayError::Forbidden,
             );
+            super::emit_failed_usage_log(
+                state.db.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                "codex",
+                "_routing".to_string(),
+                model.to_owned(),
+                model.to_owned(),
+                response.status().as_u16(),
+                "model_not_allowed".to_string(),
+                started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                original["stream"] == true,
+            );
+            return response;
         }
         if super::native_gateway::is_vary_alias(model) {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "model_canonicalize",
+                    "routing_native_select_published_model",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            super::emit_failed_usage_log(
+                state.db.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                "codex",
+                "_routing".to_string(),
+                model.to_owned(),
+                model.to_owned(),
+                StatusCode::NOT_FOUND.as_u16(),
+                "routing_native_select_published_model".to_string(),
+                started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                original["stream"] == true,
+            );
             return super::error(
                 StatusCode::NOT_FOUND,
                 "routing_native_select_published_model",
             );
         }
+        if !side_request {
+            state
+                .intent_runtime
+                .record_native_session(&consumer, super::identity::named(&parts.headers));
+        }
+        if let Some(diag) = &diag {
+            diag.set_route_target(
+                Some("native-codex-official"),
+                Some(model),
+                Some("Responses"),
+            );
+            diag.set_stage("native_forward");
+        }
+        let streaming = original["stream"] == true;
+        let emit_native_failure = |status: u16, code: String| {
+            super::emit_failed_usage_log(
+                state.db.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                "codex",
+                "native-codex-official".to_string(),
+                model.to_owned(),
+                model.to_owned(),
+                status,
+                code,
+                started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                streaming,
+            );
+        };
         let mut inspected = original.clone();
         use super::super::security::http_restoration::{admit_http_request, RestorationAdmission};
         let endpoint = if legacy {
@@ -987,33 +1218,112 @@ pub(crate) async fn handle(
             &mut inspected,
             &parts.headers,
         ) {
-            Ok(RestorationAdmission::Intercepted(blocked)) => return blocked,
+            Ok(RestorationAdmission::Intercepted(blocked)) => {
+                if let Some(diag) = &diag {
+                    diag.record_error("dlp_inspect", "dlp_blocked", None, None, Vec::new());
+                }
+                emit_native_failure(
+                    blocked.status().as_u16(),
+                    super::super::security::http_restoration::DlpForwardError::Blocked
+                        .client_message()
+                        .to_string(),
+                );
+                return blocked;
+            }
             Ok(RestorationAdmission::Admitted(request)) => {
                 let response = match super::native_gateway::forward_restored(
                     endpoint,
                     parts.headers,
                     &request,
                     parts.uri.query(),
+                    diag.as_ref(),
                 )
                 .await
                 {
                     Ok(response) => response,
                     Err(super::super::error::ProxyError::DlpForward(error)) => {
-                        return error.into_codex_response()
+                        if let Some(diag) = &diag {
+                            diag.record_error(
+                                "native_forward",
+                                error.code(),
+                                Some(error.failure_class()),
+                                None,
+                                Vec::new(),
+                            );
+                        }
+                        let response = error.into_codex_response();
+                        let msg = if matches!(
+                            error,
+                            super::super::security::http_restoration::DlpForwardError::Blocked
+                        ) {
+                            error.client_message()
+                        } else {
+                            error.code()
+                        };
+                        emit_native_failure(response.status().as_u16(), msg.to_string());
+                        return response;
                     }
-                    Err(_) => {
+                    Err(ref err) => {
+                        if let Some(diag) = &diag {
+                            diag.record_proxy_error("native_forward", err);
+                        }
+                        emit_native_failure(
+                            StatusCode::BAD_GATEWAY.as_u16(),
+                            "routing_upstream_connection_failed".to_string(),
+                        );
                         return super::error(
                             StatusCode::BAD_GATEWAY,
                             "routing_upstream_connection_failed",
-                        )
+                        );
                     }
                 };
+                if !response.status().is_success() {
+                    let status = response.status().as_u16();
+                    emit_native_failure(
+                        status,
+                        format!("native_upstream_error (upstream {status})"),
+                    );
+                }
                 return observe_native_passthrough_response(&state.intent_runtime, response).await;
             }
             Err(super::super::error::ProxyError::DlpForward(error)) => {
-                return error.into_codex_response()
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "dlp_inspect",
+                        error.code(),
+                        Some(error.failure_class()),
+                        None,
+                        Vec::new(),
+                    );
+                }
+                let response = error.into_codex_response();
+                let msg = if matches!(
+                    error,
+                    super::super::security::http_restoration::DlpForwardError::Blocked
+                ) {
+                    error.client_message()
+                } else {
+                    error.code()
+                };
+                emit_native_failure(response.status().as_u16(), msg.to_string());
+                return response;
             }
-            Err(_) => return super::error(StatusCode::BAD_REQUEST, "routing_inspection_failed"),
+            Err(_) => {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "dlp_inspect",
+                        "routing_inspection_failed",
+                        None,
+                        None,
+                        Vec::new(),
+                    );
+                }
+                emit_native_failure(
+                    StatusCode::BAD_REQUEST.as_u16(),
+                    "routing_inspection_failed".to_string(),
+                );
+                return super::error(StatusCode::BAD_REQUEST, "routing_inspection_failed");
+            }
             Ok(RestorationAdmission::Passthrough) => {}
         }
         let bytes = if inspected == original {
@@ -1022,14 +1332,40 @@ pub(crate) async fn handle(
             match super::super::pi::json::encode_redacted(&bytes, &original, &inspected) {
                 Ok(payload) => bytes::Bytes::from(payload),
                 Err(_) => {
-                    return super::error(StatusCode::BAD_REQUEST, "routing_unsafe_payload_edit")
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "dlp_inspect",
+                            "routing_unsafe_payload_edit",
+                            None,
+                            None,
+                            Vec::new(),
+                        );
+                    }
+                    emit_native_failure(
+                        StatusCode::BAD_REQUEST.as_u16(),
+                        "routing_unsafe_payload_edit".to_string(),
+                    );
+                    return super::error(StatusCode::BAD_REQUEST, "routing_unsafe_payload_edit");
                 }
             }
         };
-        let response =
-            super::native_gateway::forward(endpoint, parts.headers, bytes, parts.uri.query()).await;
+        let response = super::native_gateway::forward_with_diag(
+            endpoint,
+            parts.headers,
+            bytes,
+            parts.uri.query(),
+            diag.as_ref(),
+        )
+        .await;
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            emit_native_failure(status, format!("native_upstream_error (upstream {status})"));
+        }
         return observe_native_passthrough_response(&state.intent_runtime, response).await;
     };
+    if let Some(diag) = &diag {
+        diag.set_stage("managed_route");
+    }
     if menu
         .as_ref()
         .is_some_and(|menu| !menu.current(state.db.routing_generation()))
@@ -1053,7 +1389,7 @@ pub(crate) async fn handle(
         Err(code) => return super::error(StatusCode::BAD_REQUEST, code),
     };
     let unmodified = original.clone();
-    let alias = original["model"].as_str().unwrap_or_default().to_owned();
+    let alias = resolved_alias;
     let store = match state.intent_runtime.native.checkpoints() {
         Ok(store) => store,
         Err(code) => return super::error(StatusCode::SERVICE_UNAVAILABLE, code),

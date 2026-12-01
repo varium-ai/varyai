@@ -1,6 +1,17 @@
 # WorkBuddy provider configuration
 
-VaryAI lists two independent tools: **WorkBuddy China** (`workbuddy`) and **WorkBuddy AI** (`workbuddy-ai`, international). Their website and installation shortcuts open [workbuddy.cn](https://www.workbuddy.cn/) and [workbuddy.ai](https://www.workbuddy.ai/) respectively. Desktop presence and version checks use each edition's own bundle identity, including renamed bundles, and ignore applications in Trash. Uninstalling one edition does not change the other edition's installation state. An uninstalled edition shows only installation and website shortcuts under **More tools**, without check-in, model selection, routing switches, stale versions or connection status.
+VaryAI lists two independent tools: **WorkBuddy China** (`workbuddy`) and **WorkBuddy AI** (`workbuddy-ai`, international). Their website and installation shortcuts open [workbuddy.cn](https://www.workbuddy.cn/) and [workbuddy.ai](https://www.workbuddy.ai/) respectively. On macOS, desktop presence and version checks use each edition's own bundle identity, including renamed bundles, and ignore applications in Trash. Uninstalling one edition does not change the other edition's installation state. An uninstalled edition shows only installation and website shortcuts under **More tools**, without check-in, model selection, routing switches, stale versions or connection status.
+
+On Windows, installation detection uses known installation folders and Windows
+uninstall registrations to find either edition. If the uninstall record does
+not identify WorkBuddy AI, VaryAI also reads the international installer's own
+`InstallLocation` in the Windows registry. This can find a custom location on
+another drive, provided `WorkBuddyAI.exe` is present there. The fallback only
+establishes presence; it does not infer a version or change the registry.
+Older international installs that use `WorkBuddy.exe`
+remain supported when the folder or registration identifies the international
+edition. Use **Check installations** in Tools after installing. The scan does
+not start the client, require sign-in or change restart support.
 
 Connection failures appear below the affected Agent, including when its compact details are collapsed. Retrying that Agent clears its previous error; actions on other Agents do not clear it. Enabling either WorkBuddy edition writes the current shared catalog over native entries with the same model IDs, including stale entries left without a connection receipt. The connection receipt saves the previous configuration so disconnecting restores the overwritten models. Unrelated native models and the array or object document shape are retained. The same explicit-enable behavior applies across Agents. File access, directory overlap and concurrent-write failures report an error below the affected Agent.
 

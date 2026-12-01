@@ -1182,9 +1182,7 @@ fn chat(r: &Request, host: Option<&str>) -> Result<Value, ProxyError> {
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    if body.get("tools").is_some()
-        || (!omitted_search && r.native.responses_tool_allowlist.is_none())
-    {
+    if body.get("tools").is_some() {
         if let Some(value) = choice(r, Protocol::Chat) {
             body["tool_choice"] = value;
         }
@@ -1834,16 +1832,16 @@ fn anthropic(r: &Request) -> Result<Value, ProxyError> {
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    if let Some(v) = choice(r, Protocol::Anthropic) {
-        body["tool_choice"] = v;
-    }
-    if r.parallel == Some(false)
-        && (body.get("tools").is_some() || r.native.responses_tool_allowlist.is_none())
-    {
-        if body.get("tool_choice").is_none() {
-            body["tool_choice"] = json!({"type":"auto"});
+    if body.get("tools").is_some() {
+        if let Some(v) = choice(r, Protocol::Anthropic) {
+            body["tool_choice"] = v;
         }
-        body["tool_choice"]["disable_parallel_tool_use"] = json!(true);
+        if r.parallel == Some(false) {
+            if body.get("tool_choice").is_none() {
+                body["tool_choice"] = json!({"type":"auto"});
+            }
+            body["tool_choice"]["disable_parallel_tool_use"] = json!(true);
+        }
     }
     anthropic_thinking(r, &mut body);
     if let Some(v) = &r.native.metadata {
@@ -3414,6 +3412,34 @@ mod tests {
             .is_some_and(|s| s.contains("history-result")));
         assert_eq!(messages[3]["role"], "user");
         assert!(messages[3]["content"].to_string().contains("dG9vbA=="));
+        Ok(())
+    }
+
+    #[test]
+    fn empty_tools_omit_tool_choice_and_parallel_tool_calls_on_chat_and_anthropic(
+    ) -> Result<(), ProxyError> {
+        let body = json!({
+            "model": "synthetic",
+            "input": [{"role": "user", "content": "Summarize"}],
+            "tools": [],
+            "tool_choice": "none",
+            "parallel_tool_calls": false
+        });
+        let parsed = super::super::parse::request(Protocol::Responses, &body, "/v1/responses")?;
+
+        let chat = request(&parsed, Protocol::Chat)?;
+        assert!(chat.get("tools").is_none());
+        assert!(chat.get("tool_choice").is_none());
+        assert!(chat.get("parallel_tool_calls").is_none());
+
+        let anthropic = request(&parsed, Protocol::Anthropic)?;
+        assert!(anthropic.get("tools").is_none());
+        assert!(anthropic.get("tool_choice").is_none());
+        assert!(anthropic.get("parallel_tool_calls").is_none());
+
+        let responses = request(&parsed, Protocol::Responses)?;
+        assert_eq!(responses["tool_choice"], "none");
+        assert_eq!(responses["parallel_tool_calls"], false);
         Ok(())
     }
 }

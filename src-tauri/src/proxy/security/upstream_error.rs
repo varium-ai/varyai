@@ -80,6 +80,9 @@ impl SafeUpstreamError {
     pub(crate) fn status(&self) -> StatusCode {
         self.status
     }
+    pub(crate) fn reason(&self) -> &'static str {
+        self.reason
+    }
     pub(crate) fn to_response(&self) -> Response {
         let body = self.body.clone().unwrap_or_else(|| {
             // Only fixed metadata is allocated outside the payload budget.

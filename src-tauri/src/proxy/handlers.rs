@@ -158,7 +158,17 @@ pub async fn handle_claude_desktop_messages(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    validate_claude_desktop_gateway_auth(&state, request.headers())?;
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("claude-desktop");
+        diag.set_stage("auth");
+    }
+    if let Err(err) = validate_claude_desktop_gateway_auth(&state, request.headers()) {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("auth", &err);
+        }
+        return Err(err);
+    }
     handle_messages_for_app(
         state,
         request,
@@ -173,17 +183,44 @@ pub async fn handle_claude_desktop_messages(
 
 pub async fn handle_claude_desktop_models(
     State(state): State<ProxyState>,
+    diag: Option<axum::Extension<super::request_diagnostics::RequestDiagnosticHandle>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, ProxyError> {
-    validate_claude_desktop_gateway_auth(&state, &headers)?;
+    let diag = diag.map(|axum::Extension(h)| h);
+    if let Some(diag) = &diag {
+        diag.set_agent("claude-desktop");
+        diag.set_stage("auth");
+    }
+    validate_claude_desktop_gateway_auth(&state, &headers).inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("auth", err);
+        }
+    })?;
     let providers = state
         .provider_router
         .select_providers("claude-desktop")
         .await
-        .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
-    let provider = providers.first().ok_or(ProxyError::NoAvailableProvider)?;
-    let response = crate::claude_desktop_config::model_list_response(provider)
-        .map_err(|e| ProxyError::ConfigError(e.to_string()))?;
+        .map_err(|e| {
+            let err = ProxyError::DatabaseError(e.to_string());
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("provider_lookup", &err);
+            }
+            err
+        })?;
+    let provider = providers.first().ok_or_else(|| {
+        let err = ProxyError::NoAvailableProvider;
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("provider_lookup", &err);
+        }
+        err
+    })?;
+    let response = crate::claude_desktop_config::model_list_response(provider).map_err(|e| {
+        let err = ProxyError::ConfigError(e.to_string());
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("model_list", &err);
+        }
+        err
+    })?;
     Ok(Json(response))
 }
 
@@ -196,6 +233,11 @@ async fn handle_messages_for_app(
     strip_prefix: Option<&'static str>,
     ingress: RequestIngress,
 ) -> Result<axum::response::Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent(app_type_str);
+        diag.set_stage("body_read");
+    }
     let (parts, body) = request.into_parts();
     let method = parts.method.clone();
     let uri = parts.uri;
@@ -204,10 +246,37 @@ async fn handle_messages_for_app(
     let body_bytes = body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| {
+            let err = ProxyError::Internal(format!("Failed to read request body: {e}"));
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "invalid_request",
+                    Some("body_read"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            err
+        })?
         .to_bytes();
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let mut body: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        let err = ProxyError::Internal(format!("Failed to parse request body: {e}"));
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "json_parse",
+                "invalid_request",
+                Some("json_parse"),
+                None,
+                Vec::new(),
+            );
+        }
+        err
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, body["model"].as_str(), Some("Anthropic"));
+        diag.set_stage("dlp_inspect");
+    }
 
     let route_scope = RestorationRouteScope::json_endpoint(
         Protocol::Anthropic,
@@ -221,7 +290,12 @@ async fn handle_messages_for_app(
         route_scope,
         &mut body,
         &headers,
-    )? {
+    )
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("dlp_inspect", err);
+        }
+    })? {
         super::security::http_restoration::RestorationAdmission::Passthrough => None,
         super::security::http_restoration::RestorationAdmission::Intercepted(response) => {
             return Ok(response)
@@ -229,6 +303,9 @@ async fn handle_messages_for_app(
         super::security::http_restoration::RestorationAdmission::Admitted(request) => Some(request),
     };
 
+    if let Some(diag) = &diag {
+        diag.set_stage("route_select");
+    }
     let mut ctx = RequestContext::new(
         &state,
         &body,
@@ -238,7 +315,21 @@ async fn handle_messages_for_app(
         app_type_str,
         dlp_request.as_deref(),
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("route_select", err);
+        }
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&ctx.provider.id),
+            Some(&ctx.request_model),
+            Some("Anthropic"),
+        );
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
 
     let raw_endpoint = uri
         .path_and_query()
@@ -273,6 +364,10 @@ async fn handle_messages_for_app(
         Err(mut err) => {
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
+            }
+            if let Some(diag) = &diag {
+                diag.set_route_target(Some(&ctx.provider.id), Some(&ctx.request_model), None);
+                diag.record_proxy_error("upstream_send", &err.error);
             }
             log_forward_error(&state, &ctx, is_stream, &err.error);
             if native_anthropic {
@@ -908,6 +1003,11 @@ pub(crate) async fn handle_chat_completions_with_ingress(
     request: axum::extract::Request,
     ingress: RequestIngress,
 ) -> Result<axum::response::Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("codex");
+        diag.set_stage("body_read");
+    }
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
     let uri = parts.uri;
@@ -916,11 +1016,42 @@ pub(crate) async fn handle_chat_completions_with_ingress(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| {
+            let err = ProxyError::Internal(format!("Failed to read request body: {e}"));
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "invalid_request",
+                    Some("body_read"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            err
+        })?
         .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_codex_request_body(&mut headers, body_bytes).inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("body_read", err);
+        }
+    })?;
+    let mut body: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        let err = ProxyError::Internal(format!("Failed to parse request body: {e}"));
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "json_parse",
+                "invalid_request",
+                Some("json_parse"),
+                None,
+                Vec::new(),
+            );
+        }
+        err
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, body["model"].as_str(), Some("Chat"));
+        diag.set_stage("dlp_inspect");
+    }
 
     let route_scope = RestorationRouteScope::json_endpoint(
         Protocol::Chat,
@@ -934,7 +1065,12 @@ pub(crate) async fn handle_chat_completions_with_ingress(
         route_scope,
         &mut body,
         &headers,
-    )? {
+    )
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("dlp_inspect", err);
+        }
+    })? {
         super::security::http_restoration::RestorationAdmission::Passthrough => None,
         super::security::http_restoration::RestorationAdmission::Intercepted(response) => {
             return Ok(response)
@@ -942,6 +1078,9 @@ pub(crate) async fn handle_chat_completions_with_ingress(
         super::security::http_restoration::RestorationAdmission::Admitted(request) => Some(request),
     };
 
+    if let Some(diag) = &diag {
+        diag.set_stage("route_select");
+    }
     let mut ctx = RequestContext::new(
         &state,
         &body,
@@ -951,7 +1090,21 @@ pub(crate) async fn handle_chat_completions_with_ingress(
         "codex",
         dlp_request.as_deref(),
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("route_select", err);
+        }
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&ctx.provider.id),
+            Some(&ctx.request_model),
+            Some("Chat"),
+        );
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
     let endpoint = endpoint_with_query(&uri, "/chat/completions");
 
     let is_stream = body
@@ -976,6 +1129,10 @@ pub(crate) async fn handle_chat_completions_with_ingress(
         Err(mut err) => {
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
+            }
+            if let Some(diag) = &diag {
+                diag.set_route_target(Some(&ctx.provider.id), Some(&ctx.request_model), None);
+                diag.record_proxy_error("upstream_send", &err.error);
             }
             log_forward_error(&state, &ctx, is_stream, &err.error);
             return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
@@ -1038,6 +1195,11 @@ async fn handle_responses_for_app(
     app_type_str: &'static str,
     ingress: RequestIngress,
 ) -> Result<axum::response::Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent(app_type_str);
+        diag.set_stage("body_read");
+    }
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
     let uri = parts.uri;
@@ -1046,11 +1208,42 @@ async fn handle_responses_for_app(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| {
+            let err = ProxyError::Internal(format!("Failed to read request body: {e}"));
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "invalid_request",
+                    Some("body_read"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            err
+        })?
         .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_codex_request_body(&mut headers, body_bytes).inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("body_read", err);
+        }
+    })?;
+    let mut body: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        let err = ProxyError::Internal(format!("Failed to parse request body: {e}"));
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "json_parse",
+                "invalid_request",
+                Some("json_parse"),
+                None,
+                Vec::new(),
+            );
+        }
+        err
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, body["model"].as_str(), Some("Responses"));
+        diag.set_stage("dlp_inspect");
+    }
 
     let route_scope = RestorationRouteScope::json_endpoint(
         Protocol::Responses,
@@ -1064,7 +1257,12 @@ async fn handle_responses_for_app(
         route_scope,
         &mut body,
         &headers,
-    )? {
+    )
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("dlp_inspect", err);
+        }
+    })? {
         super::security::http_restoration::RestorationAdmission::Passthrough => None,
         super::security::http_restoration::RestorationAdmission::Intercepted(response) => {
             return Ok(response)
@@ -1072,6 +1270,9 @@ async fn handle_responses_for_app(
         super::security::http_restoration::RestorationAdmission::Admitted(request) => Some(request),
     };
 
+    if let Some(diag) = &diag {
+        diag.set_stage("route_select");
+    }
     let mut ctx = RequestContext::new(
         &state,
         &body,
@@ -1081,7 +1282,21 @@ async fn handle_responses_for_app(
         app_type_str,
         dlp_request.as_deref(),
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("route_select", err);
+        }
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&ctx.provider.id),
+            Some(&ctx.request_model),
+            Some("Responses"),
+        );
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
     let endpoint = endpoint_with_query(&uri, "/responses");
 
     let is_stream = body
@@ -1092,8 +1307,12 @@ async fn handle_responses_for_app(
     // Captured before `body` is moved into the forwarder: the flat-name →
     // {namespace, name} map used to restore the native Responses upstream's
     // function-call names (see the namespace-restore dispatch below).
-    let namespace_restore_map =
-        build_codex_response_namespace_table(&body, dlp_request.as_deref())?;
+    let namespace_restore_map = build_codex_response_namespace_table(&body, dlp_request.as_deref())
+        .inspect_err(|err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("req_convert", err);
+            }
+        })?;
 
     let forwarder = ctx.create_forwarder(&state).with_dlp_request(dlp_request);
     let mut result = match forwarder
@@ -1112,6 +1331,10 @@ async fn handle_responses_for_app(
         Err(mut err) => {
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
+            }
+            if let Some(diag) = &diag {
+                diag.set_route_target(Some(&ctx.provider.id), Some(&ctx.request_model), None);
+                diag.record_proxy_error("upstream_send", &err.error);
             }
             log_forward_error(&state, &ctx, is_stream, &err.error);
             return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
@@ -1292,6 +1515,11 @@ async fn handle_codex_standalone_passthrough(
     request: axum::extract::Request,
     canonical_endpoint: &'static str,
 ) -> Result<axum::response::Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("codex");
+        diag.set_stage("body_read");
+    }
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
     let uri = parts.uri;
@@ -1300,11 +1528,42 @@ async fn handle_codex_standalone_passthrough(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| {
+            let err = ProxyError::Internal(format!("Failed to read request body: {e}"));
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "invalid_request",
+                    Some("body_read"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            err
+        })?
         .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_codex_request_body(&mut headers, body_bytes).inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("body_read", err);
+        }
+    })?;
+    let mut body: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        let err = ProxyError::InvalidRequest(format!("Failed to parse request body: {e}"));
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "json_parse",
+                "invalid_request",
+                Some("json_parse"),
+                None,
+                Vec::new(),
+            );
+        }
+        err
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, body["model"].as_str(), Some("Responses"));
+        diag.set_stage("dlp_inspect");
+    }
 
     let dlp_request = match super::security::http_restoration::admit_http_request(
         &state.restoration_gateway,
@@ -1314,7 +1573,12 @@ async fn handle_codex_standalone_passthrough(
         false,
         &mut body,
         &headers,
-    )? {
+    )
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("dlp_inspect", err);
+        }
+    })? {
         super::security::http_restoration::RestorationAdmission::Passthrough => None,
         super::security::http_restoration::RestorationAdmission::Intercepted(response) => {
             return Ok(response)
@@ -1322,6 +1586,9 @@ async fn handle_codex_standalone_passthrough(
         super::security::http_restoration::RestorationAdmission::Admitted(request) => Some(request),
     };
 
+    if let Some(diag) = &diag {
+        diag.set_stage("route_select");
+    }
     let mut ctx = RequestContext::new(
         &state,
         &body,
@@ -1331,7 +1598,21 @@ async fn handle_codex_standalone_passthrough(
         "codex",
         dlp_request.as_deref(),
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("route_select", err);
+        }
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&ctx.provider.id),
+            Some(&ctx.request_model),
+            Some("Responses"),
+        );
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
     let endpoint = endpoint_with_query(&uri, canonical_endpoint);
 
     let forwarder = ctx.create_forwarder(&state).with_dlp_request(dlp_request);
@@ -1351,6 +1632,10 @@ async fn handle_codex_standalone_passthrough(
         Err(mut err) => {
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
+            }
+            if let Some(diag) = &diag {
+                diag.set_route_target(Some(&ctx.provider.id), Some(&ctx.request_model), None);
+                diag.record_proxy_error("upstream_send", &err.error);
             }
             log_forward_error(&state, &ctx, false, &err.error);
             return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
@@ -1392,6 +1677,11 @@ async fn handle_responses_compact_for_app(
     tag: &'static str,
     app_type_str: &'static str,
 ) -> Result<axum::response::Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent(app_type_str);
+        diag.set_stage("body_read");
+    }
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
     let uri = parts.uri;
@@ -1400,11 +1690,42 @@ async fn handle_responses_compact_for_app(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| {
+            let err = ProxyError::Internal(format!("Failed to read request body: {e}"));
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "invalid_request",
+                    Some("body_read"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            err
+        })?
         .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_codex_request_body(&mut headers, body_bytes).inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("body_read", err);
+        }
+    })?;
+    let mut body: Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        let err = ProxyError::Internal(format!("Failed to parse request body: {e}"));
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "json_parse",
+                "invalid_request",
+                Some("json_parse"),
+                None,
+                Vec::new(),
+            );
+        }
+        err
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, body["model"].as_str(), Some("Responses"));
+        diag.set_stage("dlp_inspect");
+    }
 
     let route_scope = RestorationRouteScope::json_endpoint(
         Protocol::Responses,
@@ -1418,7 +1739,12 @@ async fn handle_responses_compact_for_app(
         route_scope,
         &mut body,
         &headers,
-    )? {
+    )
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("dlp_inspect", err);
+        }
+    })? {
         super::security::http_restoration::RestorationAdmission::Passthrough => None,
         super::security::http_restoration::RestorationAdmission::Intercepted(response) => {
             return Ok(response)
@@ -1426,6 +1752,9 @@ async fn handle_responses_compact_for_app(
         super::security::http_restoration::RestorationAdmission::Admitted(request) => Some(request),
     };
 
+    if let Some(diag) = &diag {
+        diag.set_stage("route_select");
+    }
     let mut ctx = RequestContext::new(
         &state,
         &body,
@@ -1435,7 +1764,21 @@ async fn handle_responses_compact_for_app(
         app_type_str,
         dlp_request.as_deref(),
     )
-    .await?;
+    .await
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("route_select", err);
+        }
+    })?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&ctx.provider.id),
+            Some(&ctx.request_model),
+            Some("Responses"),
+        );
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
     let endpoint = endpoint_with_query(&uri, "/responses/compact");
 
     let is_stream = body
@@ -1443,8 +1786,12 @@ async fn handle_responses_compact_for_app(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let codex_tool_context = transform_codex_chat::build_codex_tool_context_from_request(&body);
-    let namespace_restore_map =
-        build_codex_response_namespace_table(&body, dlp_request.as_deref())?;
+    let namespace_restore_map = build_codex_response_namespace_table(&body, dlp_request.as_deref())
+        .inspect_err(|err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("req_convert", err);
+            }
+        })?;
 
     let forwarder = ctx.create_forwarder(&state).with_dlp_request(dlp_request);
     let mut result = match forwarder
@@ -1463,6 +1810,10 @@ async fn handle_responses_compact_for_app(
         Err(mut err) => {
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
+            }
+            if let Some(diag) = &diag {
+                diag.set_route_target(Some(&ctx.provider.id), Some(&ctx.request_model), None);
+                diag.record_proxy_error("upstream_send", &err.error);
             }
             log_forward_error(&state, &ctx, is_stream, &err.error);
             return build_codex_proxy_error_response(&ctx, &endpoint, &err.error);
@@ -2914,6 +3265,11 @@ pub(crate) async fn handle_gemini_with_ingress(
     request: axum::extract::Request,
     ingress: RequestIngress,
 ) -> Result<axum::response::Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("gemini");
+        diag.set_stage("body_read");
+    }
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
     let headers = parts.headers;
@@ -2921,17 +3277,43 @@ pub(crate) async fn handle_gemini_with_ingress(
     let body_bytes = req_body
         .collect()
         .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
+        .map_err(|e| {
+            let err = ProxyError::Internal(format!("Failed to read request body: {e}"));
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "invalid_request",
+                    Some("body_read"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            err
+        })?
         .to_bytes();
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
     let mut body: Value = if body_bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+        serde_json::from_slice(&body_bytes).map_err(|e| {
+            let err = ProxyError::Internal(format!("Failed to parse request body: {e}"));
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "json_parse",
+                    "invalid_request",
+                    Some("json_parse"),
+                    None,
+                    Vec::new(),
+                );
+            }
+            err
+        })?
     };
 
+    if let Some(diag) = &diag {
+        diag.set_stage("dlp_inspect");
+    }
     // Handler-owned scope decides both admission and generation framing; `body.stream`
     // is not a Gemini terminal signal and never selects SSE here.
     let route_scope = RestorationRouteScope::gemini_endpoint(ingress, &method, &uri);
@@ -2943,7 +3325,12 @@ pub(crate) async fn handle_gemini_with_ingress(
             route_scope,
             &mut body,
             &headers,
-        )? {
+        )
+        .inspect_err(|err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("dlp_inspect", err);
+            }
+        })? {
             super::security::http_restoration::RestorationAdmission::Passthrough => {}
             super::security::http_restoration::RestorationAdmission::Intercepted(response) => {
                 return Ok(response)
@@ -2957,6 +3344,9 @@ pub(crate) async fn handle_gemini_with_ingress(
         .as_ref()
         .is_some_and(|request| request.is_native_gemini());
 
+    if let Some(diag) = &diag {
+        diag.set_stage("route_select");
+    }
     // Gemini 的模型名称在 URI 中
     let mut ctx = RequestContext::new(
         &state,
@@ -2967,8 +3357,22 @@ pub(crate) async fn handle_gemini_with_ingress(
         "gemini",
         dlp_request.as_deref(),
     )
-    .await?
+    .await
+    .inspect_err(|err| {
+        if let Some(diag) = &diag {
+            diag.record_proxy_error("route_select", err);
+        }
+    })?
     .with_model_from_uri(&uri);
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&ctx.provider.id),
+            Some(&ctx.request_model),
+            Some("Gemini"),
+        );
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
 
     // 提取完整的路径和查询参数
     let endpoint = uri
@@ -2995,6 +3399,10 @@ pub(crate) async fn handle_gemini_with_ingress(
         Err(mut err) => {
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
+            }
+            if let Some(diag) = &diag {
+                diag.set_route_target(Some(&ctx.provider.id), Some(&ctx.request_model), None);
+                diag.record_proxy_error("upstream_send", &err.error);
             }
             log_forward_error(&state, &ctx, is_stream, &err.error);
             if native_gemini {
@@ -4003,6 +4411,7 @@ mod tests {
                 codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
                 app_handle: None,
                 failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+                request_diagnostics: Default::default(),
             }
         }
         async fn run(

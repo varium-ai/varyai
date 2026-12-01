@@ -28,6 +28,8 @@ beforeEach(() => {
   });
   vi.mocked(settingsApi.exportApplicationLog).mockResolvedValue({
     sourceBytes: 200,
+    archiveBytes: 120,
+    fileCount: 3,
   });
 });
 

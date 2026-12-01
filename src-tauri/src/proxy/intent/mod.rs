@@ -65,6 +65,13 @@ pub(crate) type CatalogRefresher = Arc<
         + Sync,
 >;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SideSessionRoute {
+    Managed(String),
+    Native,
+    Unknown,
+}
+
 #[derive(Default)]
 pub(crate) struct Runtime {
     pub(crate) codex_activity: Arc<super::client_activity::Activity>,
@@ -78,7 +85,7 @@ pub(crate) struct Runtime {
     menu_refresher: RwLock<Option<CatalogRefresher>>,
     reserved: RwLock<std::collections::HashSet<String>>,
     conversations: scopes::Conversations,
-    session_models: RwLock<HashMap<(String, String), String>>,
+    session_models: RwLock<HashMap<(String, String), Option<String>>>,
     pub(crate) native: native::Native,
     ephemeral_checkpoints: std::sync::OnceLock<Result<Arc<checkpoint::Store>, &'static str>>,
     continuations: RwLock<Option<Arc<continuation::Store>>>,
@@ -145,6 +152,29 @@ pub(crate) struct Menu {
     pub groups: HashMap<String, Arc<Session>>,
 }
 impl Menu {
+    pub(crate) fn resolve_group_entry(&self, alias: &str) -> Option<(String, Arc<Session>)> {
+        if let Some(session) = self.groups.get(alias) {
+            return Some((alias.to_owned(), session.clone()));
+        }
+        // Direct models are keyed under `vary-provider/{id}` in `groups` while `RoutingGroup::alias()`
+        // returns `vary-auto/{id}` when `model_alias` is unset.
+        if let Some(id) = alias.strip_prefix("vary-auto/") {
+            let key = format!("vary-provider/{id}");
+            if let Some(session) = self.groups.get(&key) {
+                return Some((key, session.clone()));
+            }
+        }
+        if let Some(id) = alias.strip_prefix("vary-provider/") {
+            let key = format!("vary-auto/{id}");
+            if let Some(session) = self.groups.get(&key) {
+                return Some((key, session.clone()));
+            }
+        }
+        None
+    }
+    pub(crate) fn resolve_group(&self, alias: &str) -> Option<Arc<Session>> {
+        self.resolve_group_entry(alias).map(|(_, session)| session)
+    }
     pub(crate) fn stand_in_direct(&self, alias: &str) -> Option<&str> {
         if !alias.starts_with("auto/") || self.models.values().any(|model| model.alias == alias) {
             return None;
@@ -575,6 +605,12 @@ impl Runtime {
         })
     }
     pub(crate) fn record_session_model(&self, consumer: &str, named: Option<&str>, alias: &str) {
+        self.record_session_route(consumer, named, Some(alias.to_owned()));
+    }
+    pub(crate) fn record_native_session(&self, consumer: &str, named: Option<&str>) {
+        self.record_session_route(consumer, named, None);
+    }
+    fn record_session_route(&self, consumer: &str, named: Option<&str>, alias: Option<String>) {
         let Ok(mut map) = self.session_models.write() else {
             return;
         };
@@ -582,18 +618,37 @@ impl Runtime {
             map.clear();
         }
         if let Some(id) = named.filter(|id| !id.is_empty()) {
-            map.insert((consumer.to_owned(), id.to_owned()), alias.to_owned());
+            map.insert((consumer.to_owned(), id.to_owned()), alias.clone());
         }
-        map.insert((consumer.to_owned(), String::new()), alias.to_owned());
+        map.insert((consumer.to_owned(), String::new()), alias);
     }
-    pub(crate) fn side_session_alias(&self, consumer: &str, named: Option<&str>) -> Option<String> {
-        let map = self.session_models.read().ok()?;
+    pub(crate) fn side_session_route(
+        &self,
+        consumer: &str,
+        named: Option<&str>,
+    ) -> SideSessionRoute {
+        let Ok(map) = self.session_models.read() else {
+            return SideSessionRoute::Unknown;
+        };
         if let Some(id) = named.filter(|id| !id.is_empty()) {
-            if let Some(alias) = map.get(&(consumer.to_owned(), id.to_owned())) {
-                return Some(alias.clone());
+            if let Some(entry) = map.get(&(consumer.to_owned(), id.to_owned())) {
+                return match entry {
+                    Some(alias) => SideSessionRoute::Managed(alias.clone()),
+                    None => SideSessionRoute::Native,
+                };
             }
         }
-        map.get(&(consumer.to_owned(), String::new())).cloned()
+        match map.get(&(consumer.to_owned(), String::new())) {
+            Some(Some(alias)) => SideSessionRoute::Managed(alias.clone()),
+            Some(None) => SideSessionRoute::Native,
+            None => SideSessionRoute::Unknown,
+        }
+    }
+    pub(crate) fn side_session_alias(&self, consumer: &str, named: Option<&str>) -> Option<String> {
+        match self.side_session_route(consumer, named) {
+            SideSessionRoute::Managed(alias) => Some(alias),
+            SideSessionRoute::Native | SideSessionRoute::Unknown => None,
+        }
     }
     pub(crate) fn set_global_refresher(&self, refresher: CatalogRefresher) {
         let _ = self.global_refresher.set(refresher);
@@ -877,6 +932,36 @@ impl Bindings {
         if let Some(durable) = &self.durable {
             durable.persist(self);
         }
+    }
+    fn session_snapshot(&self, key: &str) -> Option<(usize, bool)> {
+        let hashed = continuation::hash("session", key);
+        self.sessions
+            .get(&hashed)
+            .copied()
+            .map(|target| (target, self.completed_sessions.contains(&hashed)))
+    }
+    fn rollback_session(&mut self, key: &str, attempted: usize, previous: Option<(usize, bool)>) {
+        let hashed = continuation::hash("session", key);
+        if self.sessions.get(&hashed) != Some(&attempted)
+            || self.completed_sessions.contains(&hashed)
+        {
+            return;
+        }
+        match previous {
+            Some((target, completed)) => {
+                self.sessions.insert(hashed.clone(), target);
+                if completed {
+                    self.completed_sessions.insert(hashed);
+                } else {
+                    self.completed_sessions.remove(&hashed);
+                }
+            }
+            None => {
+                self.sessions.remove(&hashed);
+                self.completed_sessions.remove(&hashed);
+            }
+        }
+        self.persist();
     }
     fn bind_session(&mut self, key: &str, target: usize) {
         // A received retryable failure may advance an unbound request's plan.
@@ -1534,14 +1619,71 @@ impl StreamObservation {
                 .usage(&self.collector.usage, self.observer.first_content);
             if let Some(mut job) = self.job.take() {
                 job.usage = std::mem::take(&mut self.collector.usage);
+                normalize_usage_for_storage(job.app_type, &mut job.usage);
                 job.latency_ms = self.started.elapsed().as_millis() as u64;
                 job.status = status;
+                super::pi::usage::emit(job);
+            }
+        } else if state == trace::State::Failed {
+            if let Some(mut job) = self.job.take() {
+                job.latency_ms = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                job.status = status;
+                job.error_message = Some(format!("routing_upstream_stream_failed ({status})"));
                 super::pi::usage::emit(job);
             }
         }
         self.trace.finish(status, state);
         self.finished = true;
     }
+}
+
+struct FailedAttempt {
+    provider_id: String,
+    model: String,
+    upstream_status: Option<u16>,
+}
+
+pub(super) fn normalize_usage_for_storage(
+    app_type: &str,
+    usage: &mut super::usage::parser::TokenUsage,
+) {
+    if crate::services::sql_helpers::is_cache_inclusive_app(app_type) {
+        usage.input_tokens = usage
+            .input_tokens
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.cache_creation_tokens);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_failed_usage_log(
+    db: Arc<crate::database::Database>,
+    request_id: String,
+    app_type: &'static str,
+    provider_id: String,
+    model: String,
+    request_model: String,
+    status: u16,
+    error_message: String,
+    latency_ms: u64,
+    streaming: bool,
+) {
+    super::pi::usage::emit(super::pi::usage::Job {
+        app_type,
+        db,
+        request_id,
+        provider_id,
+        request_model,
+        session_id: None,
+        usage: super::usage::parser::TokenUsage {
+            model: Some(model),
+            ..Default::default()
+        },
+        latency_ms,
+        status,
+        streaming,
+        error_message: Some(error_message),
+    });
 }
 
 impl Drop for StreamObservation {
@@ -1614,6 +1756,27 @@ fn conversion_failure_reason(error: &super::ProxyError) -> &'static str {
     }
 }
 
+fn protocol_pair_label(input: Protocol, output: Protocol) -> &'static str {
+    match (input, output) {
+        (Protocol::Responses, Protocol::Responses) => "Responses",
+        (Protocol::Responses, Protocol::Chat) => "Responses->Chat",
+        (Protocol::Responses, Protocol::Anthropic) => "Responses->Anthropic",
+        (Protocol::Responses, Protocol::Gemini) => "Responses->Gemini",
+        (Protocol::Chat, Protocol::Chat) => "Chat",
+        (Protocol::Chat, Protocol::Responses) => "Chat->Responses",
+        (Protocol::Chat, Protocol::Anthropic) => "Chat->Anthropic",
+        (Protocol::Chat, Protocol::Gemini) => "Chat->Gemini",
+        (Protocol::Anthropic, Protocol::Anthropic) => "Anthropic",
+        (Protocol::Anthropic, Protocol::Responses) => "Anthropic->Responses",
+        (Protocol::Anthropic, Protocol::Chat) => "Anthropic->Chat",
+        (Protocol::Anthropic, Protocol::Gemini) => "Anthropic->Gemini",
+        (Protocol::Gemini, Protocol::Gemini) => "Gemini",
+        (Protocol::Gemini, Protocol::Responses) => "Gemini->Responses",
+        (Protocol::Gemini, Protocol::Chat) => "Gemini->Chat",
+        (Protocol::Gemini, Protocol::Anthropic) => "Gemini->Anthropic",
+    }
+}
+
 fn error(status: StatusCode, code: &'static str) -> Response {
     let message = super::error_i18n::routing_message(code);
     let error_type = if status == StatusCode::TOO_MANY_REQUESTS {
@@ -1643,7 +1806,17 @@ pub(crate) async fn handle(
     request: Request,
 ) -> Response {
     let started = Instant::now();
-    let fail = error;
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_agent("codex");
+        diag.set_stage("auth");
+    }
+    let fail = |status: StatusCode, code: &'static str| {
+        if let Some(diag) = &diag {
+            diag.record_error_if_unset("intent_ingress", code);
+        }
+        error(status, code)
+    };
     if request
         .extensions()
         .get::<std::net::SocketAddr>()
@@ -1676,11 +1849,17 @@ pub(crate) async fn handle(
     if session.is_none() && menu.is_none() {
         return fail(StatusCode::UNAUTHORIZED, "routing_session_expired");
     }
+    if let Some(diag) = &diag {
+        diag.set_stage("catalog");
+    }
     if menu
         .as_ref()
         .is_some_and(|menu| !menu.current(state.db.routing_generation()))
     {
         if !state.intent_runtime.ensure_menu_current(&state.db).await {
+            if let Some(diag) = &diag {
+                diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+            }
             return catalog_stale();
         }
         menu = state.intent_runtime.menu.read().ok().and_then(|slot| {
@@ -1692,6 +1871,9 @@ pub(crate) async fn handle(
             .as_ref()
             .is_some_and(|menu| !menu.current(state.db.routing_generation()))
         {
+            if let Some(diag) = &diag {
+                diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+            }
             return catalog_stale();
         }
     }
@@ -1725,6 +1907,9 @@ pub(crate) async fn handle(
     {
         return fail(StatusCode::NOT_FOUND, "routing_endpoint_unsupported");
     }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
+    }
     let (parts, body) = request.into_parts();
     let bytes = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
         Ok(b) => b,
@@ -1747,39 +1932,65 @@ pub(crate) async fn handle(
         bytes
     };
     if super::gateway::codex_model_changed(&parts.extensions, &original) {
+        if let Some(diag) = &diag {
+            diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+        }
         return catalog_stale();
     }
+    let group_policy = parts.extensions.get::<super::gateway::GroupMemberPolicy>();
     let session = if trace::is_side_request(&parts.headers) {
-        let side_alias = state
+        let side_session = match state
             .intent_runtime
-            .side_session_alias("local-codex", identity::named(&parts.headers));
-        side_alias
-            .as_deref()
-            .and_then(|alias| menu.as_ref().and_then(|m| m.groups.get(alias)).cloned())
-            .or_else(|| {
-                menu.as_ref()
-                    .and_then(|m| {
-                        original["model"]
-                            .as_str()
-                            .and_then(|id| m.groups.get(id))
-                            .cloned()
-                    })
-                    .or(session.clone())
-            })
+            .side_session_route("local-codex", identity::named(&parts.headers))
+        {
+            SideSessionRoute::Managed(alias) => menu
+                .as_ref()
+                .and_then(|m| m.resolve_group(&alias))
+                .filter(|s| group_policy.is_none_or(|p| p.permits_session(s))),
+            SideSessionRoute::Unknown => state
+                .intent_runtime
+                .native
+                .configured_codex_model()
+                .and_then(|alias| menu.as_ref().and_then(|m| m.resolve_group(&alias)))
+                .filter(|s| group_policy.is_none_or(|p| p.permits_session(s))),
+            SideSessionRoute::Native => None,
+        };
+        side_session.or_else(|| {
+            menu.as_ref()
+                .and_then(|m| {
+                    original["model"]
+                        .as_str()
+                        .and_then(|id| m.resolve_group(id))
+                })
+                .or(session.clone())
+        })
     } else {
         menu.as_ref()
             .and_then(|m| {
                 original["model"]
                     .as_str()
-                    .and_then(|id| m.groups.get(id))
-                    .cloned()
+                    .and_then(|id| m.resolve_group(id))
             })
             .or(session)
     };
     let requested_model = original["model"].as_str().filter(|model| !model.is_empty());
+    if let Some(diag) = &diag {
+        diag.set_route_target(None, requested_model, None);
+    }
     let Some(session) = session else {
         return match requested_model {
-            Some(model) => reject_unrouted(&state, "codex", model),
+            Some(model) => {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "route_select",
+                        "routing_model_unavailable",
+                        None,
+                        None,
+                        Vec::new(),
+                    );
+                }
+                reject_unrouted(&state, "codex", model)
+            }
             None => fail(StatusCode::NOT_FOUND, "routing_model_unavailable"),
         };
     };
@@ -1788,7 +1999,18 @@ pub(crate) async fn handle(
         && original["model"] != format!("vary-auto/{}", session.group.id)
     {
         return match requested_model {
-            Some(model) => reject_unrouted(&state, "codex", model),
+            Some(model) => {
+                if let Some(diag) = &diag {
+                    diag.record_error(
+                        "route_select",
+                        "routing_model_unavailable",
+                        None,
+                        None,
+                        Vec::new(),
+                    );
+                }
+                reject_unrouted(&state, "codex", model)
+            }
             None => fail(StatusCode::NOT_FOUND, "routing_model_unavailable"),
         };
     }
@@ -1822,12 +2044,30 @@ pub(crate) fn catalog_stale() -> Response {
 /// Record a request whose model matched no routing group, so the routing page
 /// still shows the attempt. Routing semantics are unchanged: the caller still
 /// receives the same `routing_model_unavailable` rejection.
-fn reject_unrouted(state: &super::server::ProxyState, agent: &str, model: &str) -> Response {
+fn reject_unrouted(
+    state: &super::server::ProxyState,
+    agent: &'static str,
+    model: &str,
+) -> Response {
     let rejected =
         state
             .intent_runtime
             .traces
             .begin(agent, model, model, "unrouted", Instant::now());
+    if agent != "external" {
+        emit_failed_usage_log(
+            state.db.clone(),
+            rejected.id.clone(),
+            agent,
+            "_routing".to_string(),
+            model.to_string(),
+            model.to_string(),
+            StatusCode::NOT_FOUND.as_u16(),
+            "routing_model_unavailable".to_string(),
+            0,
+            false,
+        );
+    }
     rejected.step(trace::Kind::Rejected, None, None);
     rejected.finish(StatusCode::NOT_FOUND.as_u16(), trace::State::Failed);
     error(StatusCode::NOT_FOUND, "routing_model_unavailable")
@@ -1839,31 +2079,55 @@ pub(crate) async fn handle_global(
     alias: &str,
     ingress: RequestIngress,
 ) -> Response {
+    let diag = super::request_diagnostics::from_request(&request);
+    if let Some(diag) = &diag {
+        diag.set_stage("catalog");
+        diag.set_route_target(None, Some(alias), None);
+    }
     if !state.intent_runtime.ensure_global_current(&state.db).await {
+        if let Some(diag) = &diag {
+            diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
+        }
         return error(StatusCode::SERVICE_UNAVAILABLE, "routing_catalog_stale");
     }
     let generation = state.db.routing_generation();
-    let effective_alias = if trace::is_side_request(request.headers()) {
+    let group_policy = request
+        .extensions()
+        .get::<super::gateway::GroupMemberPolicy>();
+    let side_alias = if trace::is_side_request(request.headers()) {
         state
             .intent_runtime
             .side_session_alias(&consumer, identity::named(request.headers()))
-            .unwrap_or_else(|| alias.to_owned())
     } else {
-        alias.to_owned()
+        None
     };
     let session = match state.intent_runtime.global_snapshot() {
-        Ok(Some(menu)) => menu
-            .groups
-            .get(effective_alias.as_str())
-            .or_else(|| menu.groups.get(alias))
-            .filter(|session| ingress == RequestIngress::Direct || session.group.enabled)
-            .cloned(),
+        Ok(Some(menu)) => side_alias
+            .as_deref()
+            .and_then(|effective| menu.resolve_group(effective))
+            .filter(|session| {
+                (ingress == RequestIngress::Direct || session.group.enabled)
+                    && group_policy.is_none_or(|policy| policy.permits_session(session))
+            })
+            .or_else(|| {
+                menu.resolve_group(alias)
+                    .filter(|session| ingress == RequestIngress::Direct || session.group.enabled)
+            }),
         Ok(None) => None,
         Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "catalog",
+                    "routing_catalog_unavailable",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "routing_catalog_unavailable",
-            )
+            );
         }
     };
     let Some(session) = session else {
@@ -1872,6 +2136,15 @@ pub(crate) async fn handle_global(
             .get::<super::connections::Agent>()
             .map(|agent| agent.0)
             .unwrap_or("external");
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "route_select",
+                "routing_model_unavailable",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return reject_unrouted(&state, agent, alias);
     };
     let (parts, body) = request.into_parts();
@@ -1894,15 +2167,37 @@ pub(crate) async fn handle_global(
         Protocol::Responses
     };
     if !super::protocol_bridge::supported_query(parts.uri.path(), parts.uri.query()) {
+        if let Some(diag) = &diag {
+            diag.record_error(
+                "query_validate",
+                "routing_query_unsupported",
+                None,
+                None,
+                Vec::new(),
+            );
+        }
         return error(StatusCode::BAD_REQUEST, "routing_query_unsupported");
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
     }
     let bytes = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
         Ok(bytes) => bytes,
-        Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "routing_body_limit"),
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error("body_read", "routing_body_limit", None, None, Vec::new());
+            }
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "routing_body_limit");
+        }
     };
     let original = match super::pi::json::parse(&bytes) {
         Ok(value) if value.is_object() => value,
-        _ => return error(StatusCode::BAD_REQUEST, "routing_invalid_json"),
+        _ => {
+            if let Some(diag) = &diag {
+                diag.record_error("json_parse", "routing_invalid_json", None, None, Vec::new());
+            }
+            return error(StatusCode::BAD_REQUEST, "routing_invalid_json");
+        }
     };
     let external = parts
         .extensions
@@ -1972,11 +2267,16 @@ async fn execute(
     _generation: Option<u64>,
     started: Instant,
 ) -> Response {
-    let agent = parts
+    let consumer_app = parts
         .extensions
         .get::<super::connections::Agent>()
-        .map(|agent| agent.0)
-        .unwrap_or(if external { "external" } else { "codex" });
+        .map(|agent| agent.0);
+    let agent = consumer_app.unwrap_or(if external { "external" } else { "codex" });
+    let diag = super::request_diagnostics::from_extensions(&parts.extensions);
+    if let Some(diag) = &diag {
+        diag.set_agent(agent);
+        diag.set_stage("canonical_parse");
+    }
     let compact = parts.extensions.get::<native::Compact>().copied();
     let desktop_purpose = parts
         .extensions
@@ -2002,15 +2302,70 @@ async fn execute(
     );
     let count_tokens =
         protocol == Protocol::Anthropic && parts.uri.path() == "/v1/messages/count_tokens";
-    let fail = |status: StatusCode, code| {
+    let streaming = !count_tokens
+        && (original["stream"] == true
+            || (protocol == Protocol::Gemini
+                && endpoint
+                    .split('?')
+                    .next()
+                    .is_some_and(|p| p.ends_with(":streamGenerateContent"))));
+    let fallback_request_model = original["model"]
+        .as_str()
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| session.group.alias());
+    let emit_failure = |failed: Option<&FailedAttempt>, status: StatusCode, code: &str| {
+        if external || count_tokens {
+            return;
+        }
+        let app_type = consumer_app.unwrap_or("codex");
+        let (provider_id, model, effective_status) = match failed {
+            Some(attempt) => (
+                attempt.provider_id.clone(),
+                attempt.model.clone(),
+                attempt.upstream_status.unwrap_or_else(|| status.as_u16()),
+            ),
+            None => (
+                "_routing".to_string(),
+                fallback_request_model.clone(),
+                status.as_u16(),
+            ),
+        };
+        let message = match failed.and_then(|attempt| attempt.upstream_status) {
+            Some(up) if !code.contains(&up.to_string()) => format!("{code} (upstream {up})"),
+            _ => code.to_string(),
+        };
+        emit_failed_usage_log(
+            state.db.clone(),
+            trace.id.clone(),
+            app_type,
+            provider_id,
+            model,
+            fallback_request_model.clone(),
+            effective_status,
+            message,
+            started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            streaming,
+        );
+    };
+    let fail_with = |failed: Option<&FailedAttempt>, status: StatusCode, code: &'static str| {
+        if let Some(diag) = &diag {
+            diag.record_error_if_unset("intent_execute", code);
+        }
+        emit_failure(failed, status, code);
         trace.finish(status.as_u16(), trace::State::Failed);
         error(status, code)
     };
+    let fail = |status: StatusCode, code: &'static str| fail_with(None, status, code);
     let group_policy = parts.extensions.get::<super::gateway::GroupMemberPolicy>();
     if group_policy.is_some_and(|policy| !policy.current(state.db.routing_generation())) {
         return fail(StatusCode::SERVICE_UNAVAILABLE, "routing_catalog_stale");
     }
     let policy_rejected = || {
+        if let Some(diag) = &diag {
+            diag.record_error_if_unset("agent_policy", "model_not_allowed");
+        }
+        emit_failure(None, StatusCode::FORBIDDEN, "model_not_allowed");
         trace.finish(StatusCode::FORBIDDEN.as_u16(), trace::State::Failed);
         let alias = session
             .group
@@ -2031,13 +2386,6 @@ async fn execute(
         })
     };
     let native_request = parts.extensions.get::<Arc<native::Context>>().is_some();
-    let streaming = !count_tokens
-        && (original["stream"] == true
-            || (protocol == Protocol::Gemini
-                && endpoint
-                    .split('?')
-                    .next()
-                    .is_some_and(|p| p.ends_with(":streamGenerateContent"))));
     let responses_replay = protocol == Protocol::Responses && matches!(agent, "codex" | "t3code");
     let mut projection =
         match super::group_forward::canonical_request(protocol, &original, &endpoint) {
@@ -2067,11 +2415,23 @@ async fn execute(
     let desktop_probe = desktop_purpose == Some(super::connections::desktop::Purpose::Probe);
     let conversation = (!desktop_probe).then(|| identity::affinity(&parts.headers, &bytes));
     if !count_tokens && !desktop_probe && !trace::is_side_request(&parts.headers) {
-        state.intent_runtime.record_session_model(
-            &consumer,
-            named_conversation,
-            &session.group.alias(),
-        );
+        let recorded_alias = original["model"]
+            .as_str()
+            .filter(|model| {
+                ["vary-provider/", "vary-auto/", "auto/"]
+                    .iter()
+                    .any(|prefix| {
+                        model
+                            .strip_prefix(prefix)
+                            .is_some_and(|suffix| suffix == session.group.id)
+                    })
+                    || *model == session.group.alias()
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| session.group.alias());
+        state
+            .intent_runtime
+            .record_session_model(&consumer, named_conversation, &recorded_alias);
     }
     let named_conversation = named_conversation.is_some();
     if let Some(key) = &conversation {
@@ -2208,11 +2568,9 @@ async fn execute(
                 && !rule.pause
                 && rule.description.is_empty()
                 && rule.conditions.as_ref().is_some_and(|conditions| {
-                    *conditions
-                        == crate::services::intent_routing::rules::Conditions {
-                            compact: true,
-                            ..Default::default()
-                        }
+                    conditions.compact
+                        && (conditions.agents.is_empty()
+                            || conditions.agents.iter().any(|allowed| allowed == agent))
                 })
         });
     let compact_inline_tools_shape =
@@ -2228,7 +2586,14 @@ async fn execute(
     let codex_inline_replay = codex_per_turn
         .then(|| codex_replay::inline_tool_history(&projection, false))
         .flatten();
-    let (mut pinned, mut affinity, checkpoint_owner, last_input_tokens, closed_tool_turn) = {
+    let (
+        mut pinned,
+        mut affinity,
+        checkpoint_owner,
+        last_input_tokens,
+        closed_tool_turn,
+        prior_session_binding,
+    ) = {
         let bindings = match scoped.bindings.lock() {
             Ok(bindings) => bindings,
             Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "routing_state_unavailable"),
@@ -2343,8 +2708,11 @@ async fn execute(
                 || compact_inline_tools
                 || ((completed || route_compaction)
                     && length::portable_ignoring(&projection, |item| {
-                        // Codex sends inline browser context in both turns and summaries.
-                        responses_replay && codex_replay::is_page_context(item)
+                        // Codex sends inline browser context and non-opaque replay markers in both turns and summaries.
+                        responses_replay
+                            && (codex_replay::is_page_context(item)
+                                || length::empty_reasoning(item)
+                                || codex_replay::is_reasoning_preference(item))
                     })))
         {
             match session.group.affinity.as_str() {
@@ -2363,12 +2731,16 @@ async fn execute(
         } else {
             None
         };
+        let prior_session_binding = conversation
+            .as_deref()
+            .and_then(|key| bindings.session_snapshot(key));
         (
             pinned,
             affinity,
             checkpoint_owner,
             bindings.last_input_tokens,
             closed_tool_turn,
+            prior_session_binding,
         )
     };
     if let Some(forced) = parts.extensions.get::<native::ForcedTarget>() {
@@ -2404,10 +2776,6 @@ async fn execute(
         }
     }
     let mut body = original.clone();
-    let consumer_app = parts
-        .extensions
-        .get::<super::connections::Agent>()
-        .map(|agent| agent.0);
     let wire_app = match protocol {
         Protocol::Responses | Protocol::Chat => crate::app_config::AppType::Codex,
         Protocol::Anthropic => crate::app_config::AppType::Claude,
@@ -2416,11 +2784,34 @@ async fn execute(
     let inspection_app = consumer_app
         .and_then(|app| app.parse::<crate::app_config::AppType>().ok())
         .unwrap_or_else(|| wire_app.clone());
-    let security_failure = |error: super::security::http_restoration::DlpForwardError| {
-        let response = error.into_routed_app_response(&wire_app);
-        trace.finish(response.status().as_u16(), trace::State::Failed);
-        response
-    };
+    let security_failure =
+        |failed: Option<&FailedAttempt>,
+         error: super::security::http_restoration::DlpForwardError| {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "dlp_inspect",
+                    error.code(),
+                    Some(error.failure_class()),
+                    None,
+                    Vec::new(),
+                );
+            }
+            let response = error.into_routed_app_response(&wire_app);
+            let code = if matches!(
+                error,
+                super::security::http_restoration::DlpForwardError::Blocked
+            ) {
+                error.client_message()
+            } else {
+                error.code()
+            };
+            emit_failure(failed, response.status(), code);
+            trace.finish(response.status().as_u16(), trace::State::Failed);
+            response
+        };
+    if let Some(diag) = &diag {
+        diag.set_stage("dlp_inspect");
+    }
     let tool_session_id =
         super::security::audit_session_id(&inspection_app, &parts.headers, &original);
     let dlp_request: Option<Arc<super::security::http_restoration::DlpHttpRequest>> = if external {
@@ -2438,12 +2829,17 @@ async fn execute(
                 Some(Arc::from(request))
             }
             Ok(super::security::http_restoration::RestorationAdmission::Intercepted(response)) => {
+                emit_failure(
+                    None,
+                    response.status(),
+                    super::security::http_restoration::DlpForwardError::Blocked.client_message(),
+                );
                 trace.finish(response.status().as_u16(), trace::State::Failed);
                 return response;
             }
             Ok(super::security::http_restoration::RestorationAdmission::Passthrough) => None,
             Err(super::ProxyError::DlpForward(error)) => {
-                return security_failure(error);
+                return security_failure(None, error);
             }
             Err(_) => return fail(StatusCode::BAD_REQUEST, "routing_inspection_failed"),
         }
@@ -2464,6 +2860,11 @@ async fn execute(
     };
     match inspection {
         Ok(Some(blocked)) => {
+            emit_failure(
+                None,
+                blocked.status(),
+                super::security::http_restoration::DlpForwardError::Blocked.client_message(),
+            );
             trace.finish(blocked.status().as_u16(), trace::State::Failed);
             return blocked;
         }
@@ -2479,7 +2880,7 @@ async fn execute(
         Some(request) => match request.routing_projection(&canonical_projection) {
             Ok(body) => Some(body),
             Err(error) => {
-                return security_failure(error);
+                return security_failure(None, error);
             }
         },
         None => None,
@@ -2637,12 +3038,7 @@ async fn execute(
                             if !external && telemetry.dispatched {
                                 let app_type = consumer_app.unwrap_or("codex");
                                 let mut usage = telemetry.usage.unwrap_or_default();
-                                if crate::services::sql_helpers::is_cache_inclusive_app(app_type) {
-                                    usage.input_tokens = usage
-                                        .input_tokens
-                                        .saturating_add(usage.cache_read_tokens)
-                                        .saturating_add(usage.cache_creation_tokens);
-                                }
+                                normalize_usage_for_storage(app_type, &mut usage);
                                 let status = if telemetry.status == 0 {
                                     502
                                 } else {
@@ -2923,6 +3319,9 @@ async fn execute(
     if !paused.is_empty() {
         trace.step(trace::Kind::Paused, None, None);
     }
+    if let Some(diag) = &diag {
+        diag.set_stage("route_select");
+    }
     let mut attempted = false;
     let mut credentials_unavailable = false;
     let mut connect_failed = false;
@@ -2943,6 +3342,11 @@ async fn execute(
     let mut replay_recovery = replay_recovery::Recovery::default();
     let mut reset_deferred = std::collections::VecDeque::<(usize, usize, String)>::new();
     let mut reset_checked = std::collections::HashSet::<String>::new();
+    let mut speculative_bind: Option<usize> = None;
+    let mut last_failed: Option<FailedAttempt> = None;
+    let fail = |failed: Option<&FailedAttempt>, status: StatusCode, code: &'static str| {
+        fail_with(failed, status, code)
+    };
     'attempts: loop {
         if attempts.is_empty()
             && !reset_deferred.is_empty()
@@ -3007,7 +3411,17 @@ async fn execute(
             break;
         }
         let Some(target) = session.targets.get(index) else {
-            return fail(StatusCode::BAD_REQUEST, "routing_invalid_target");
+            rollback_speculative_session(
+                &scoped,
+                conversation.as_deref(),
+                &mut speculative_bind,
+                prior_session_binding,
+            );
+            return fail(
+                last_failed.as_ref(),
+                StatusCode::BAD_REQUEST,
+                "routing_invalid_target",
+            );
         };
         let retry_bad_request = session.group.enabled
             && pinned.is_none()
@@ -3048,8 +3462,14 @@ async fn execute(
         }
         if has_images && target.effort.images == Some(false) {
             trace.step(trace::Kind::Images, Some(candidate), None);
+            last_failed = Some(FailedAttempt {
+                provider_id: target.provider_id.clone(),
+                model: target.model.clone(),
+                upstream_status: None,
+            });
             if pinned.is_some() {
                 return fail(
+                    last_failed.as_ref(),
                     StatusCode::BAD_REQUEST,
                     "routing_target_does_not_support_images",
                 );
@@ -3087,6 +3507,7 @@ async fn execute(
         if count_tokens && (output != Protocol::Anthropic || workbuddy_upstream) {
             let Some(tokens) = estimated_tokens else {
                 return fail(
+                    None,
                     StatusCode::BAD_REQUEST,
                     "routing_token_estimate_unavailable",
                 );
@@ -3100,7 +3521,13 @@ async fn execute(
             && !compact.is_some_and(|c| c.native && c.operation == compaction::Operation::Legacy)
             && (body["stream"] != true || body["store"] != false)
         {
+            last_failed = Some(FailedAttempt {
+                provider_id: target.provider_id.clone(),
+                model: target.model.clone(),
+                upstream_status: None,
+            });
             return fail(
+                last_failed.as_ref(),
                 StatusCode::BAD_REQUEST,
                 "routing_official_requires_stream_and_store_false",
             );
@@ -3123,7 +3550,24 @@ async fn execute(
         }
         let payload = match super::pi::json::encode_redacted(&bytes, &original, &selected_body) {
             Ok(payload) => payload,
-            Err(_) => return fail(StatusCode::BAD_REQUEST, "routing_unsafe_payload_edit"),
+            Err(_) => {
+                rollback_speculative_session(
+                    &scoped,
+                    conversation.as_deref(),
+                    &mut speculative_bind,
+                    prior_session_binding,
+                );
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: None,
+                });
+                return fail(
+                    last_failed.as_ref(),
+                    StatusCode::BAD_REQUEST,
+                    "routing_unsafe_payload_edit",
+                );
+            }
         };
         let payload = if count_tokens {
             payload
@@ -3148,11 +3592,22 @@ async fn execute(
             ) {
                 Ok(payload) => payload,
                 Err(code) => {
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
                     if pinned.is_none() {
                         last_bad_request = Some(code);
                         continue;
                     }
-                    return fail(StatusCode::BAD_REQUEST, code);
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    return fail(last_failed.as_ref(), StatusCode::BAD_REQUEST, code);
                 }
             }
         };
@@ -3172,22 +3627,49 @@ async fn execute(
                         "[Intent] Conversion rejected: agent={agent} from={protocol:?} to={output:?} official=true specialized=false reason={}",
                         conversion_failure_reason(&err)
                     );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
                     if pinned.is_none() {
                         conversion_rejected = true;
                         continue;
                     }
-                    return fail(StatusCode::BAD_REQUEST, "routing_request_conversion_failed");
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_REQUEST,
+                        "routing_request_conversion_failed",
+                    );
                 }
             }
         } else {
             payload
         };
         if dlp_request.is_some() && (target.upstream.is_none() || official_conversion) {
+            last_failed = Some(FailedAttempt {
+                provider_id: target.provider_id.clone(),
+                model: target.model.clone(),
+                upstream_status: None,
+            });
             if pinned.is_none() {
                 dlp_restore_unsupported = true;
                 continue;
             }
+            rollback_speculative_session(
+                &scoped,
+                conversation.as_deref(),
+                &mut speculative_bind,
+                prior_session_binding,
+            );
             return security_failure(
+                last_failed.as_ref(),
                 super::security::http_restoration::DlpForwardError::RestoreUnsupported,
             );
         }
@@ -3208,11 +3690,17 @@ async fn execute(
                 Ok(Ok(provider)) => Some(provider),
                 _ => {
                     credentials_unavailable = true;
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(401),
+                    });
                     if pinned.is_none() {
                         trace.step(trace::Kind::Rejected, Some(candidate), Some(401));
                         continue;
                     }
                     return fail(
+                        last_failed.as_ref(),
                         StatusCode::UNAUTHORIZED,
                         "routing_account_changed_or_expired",
                     );
@@ -3234,10 +3722,19 @@ async fn execute(
             Ok(value) => value,
             Err(_) => {
                 credentials_unavailable = true;
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: Some(401),
+                });
                 if pinned.is_none() {
                     continue;
                 }
-                return fail(StatusCode::UNAUTHORIZED, "routing_account_unavailable");
+                return fail(
+                    last_failed.as_ref(),
+                    StatusCode::UNAUTHORIZED,
+                    "routing_account_unavailable",
+                );
             }
         };
         let mut headers = resolved_transport
@@ -3245,7 +3742,19 @@ async fn execute(
             .map(|(_, headers)| headers.clone())
             .unwrap_or_else(|| target.headers.clone());
         if target.official && crate::codex_client::apply_identity(&mut headers).is_err() {
+            rollback_speculative_session(
+                &scoped,
+                conversation.as_deref(),
+                &mut speculative_bind,
+                prior_session_binding,
+            );
+            last_failed = Some(FailedAttempt {
+                provider_id: target.provider_id.clone(),
+                model: target.model.clone(),
+                upstream_status: None,
+            });
             return fail(
+                last_failed.as_ref(),
                 StatusCode::BAD_GATEWAY,
                 "routing_client_identity_unavailable",
             );
@@ -3256,20 +3765,47 @@ async fn execute(
                     tokio::time::timeout(Duration::from_secs(30), credentials.token()).await;
                 let Ok(Some(token)) = refreshed else {
                     credentials_unavailable = true;
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(401),
+                    });
                     if pinned.is_none() {
                         continue;
                     }
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
                     return fail(
+                        last_failed.as_ref(),
                         StatusCode::UNAUTHORIZED,
                         "routing_account_changed_or_expired",
                     );
                 };
                 let Ok(value) = http::HeaderValue::from_str(&format!("Bearer {token}")) else {
                     credentials_unavailable = true;
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(401),
+                    });
                     if pinned.is_none() {
                         continue;
                     }
-                    return fail(StatusCode::UNAUTHORIZED, "routing_account_unavailable");
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::UNAUTHORIZED,
+                        "routing_account_unavailable",
+                    );
                 };
                 headers.insert(header::AUTHORIZATION, value);
             }
@@ -3295,18 +3831,48 @@ async fn execute(
             .filter(|_| !count_tokens && checkpoint_owner.is_none())
         {
             if let Err(code) = scoped.update(|bindings| bindings.bind_session(key, index)) {
-                return fail(StatusCode::SERVICE_UNAVAILABLE, code);
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: None,
+                });
+                return fail(last_failed.as_ref(), StatusCode::SERVICE_UNAVAILABLE, code);
             }
+            speculative_bind = Some(index);
         }
         if let Some(selected) = parts.extensions.get::<native::CheckpointTarget>() {
             let Ok(mut selected) = selected.0.write() else {
-                return fail(StatusCode::SERVICE_UNAVAILABLE, "routing_state_unavailable");
+                rollback_speculative_session(
+                    &scoped,
+                    conversation.as_deref(),
+                    &mut speculative_bind,
+                    prior_session_binding,
+                );
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: None,
+                });
+                return fail(
+                    last_failed.as_ref(),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "routing_state_unavailable",
+                );
             };
             *selected = Some(checkpoint_owner.unwrap_or(index));
         }
         attempted = true;
         trace.observe_account(candidate, &target.scheduling);
         trace.step(trace::Kind::Attempt, Some(candidate), None);
+        if let Some(diag) = &diag {
+            diag.record_attempt();
+            diag.set_route_target(
+                Some(&target.provider_id),
+                Some(&target.model),
+                Some(protocol_pair_label(protocol, output)),
+            );
+            diag.set_stage("upstream_send");
+        }
         let attempt_started = Instant::now();
         let first_content_deadline = (streaming
             && session.group.first_token > 0
@@ -3329,11 +3895,43 @@ async fn execute(
                 .or(preferred_native.as_ref().map(|(_, u)| u))
                 .or(target.upstream.as_ref())
             else {
-                return fail(StatusCode::BAD_GATEWAY, "routing_conversion_misconfigured");
+                rollback_speculative_session(
+                    &scoped,
+                    conversation.as_deref(),
+                    &mut speculative_bind,
+                    prior_session_binding,
+                );
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: None,
+                });
+                return fail(
+                    last_failed.as_ref(),
+                    StatusCode::BAD_GATEWAY,
+                    "routing_conversion_misconfigured",
+                );
             };
             let mut bridge_body = match super::pi::json::parse(&payload) {
                 Ok(body) => body,
-                Err(_) => return fail(StatusCode::BAD_REQUEST, "routing_invalid_json"),
+                Err(_) => {
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_REQUEST,
+                        "routing_invalid_json",
+                    );
+                }
             };
             bridge_body["model"] = Value::String(target.model.clone());
             if matches!(agent, "workbuddy" | "workbuddy-ai")
@@ -3413,7 +4011,24 @@ async fn execute(
             let forwarded = match wait_for_attempt(attempt_deadline, forward).await {
                 Ok(result) => result,
                 Err(AttemptWait::Deadline) => {
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    if let Some(diag) = &diag {
+                        diag.record_retry("first_token_timeout", None, &[]);
+                    }
                     if retry_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        if let Some(diag) = &diag {
+                            diag.record_error(
+                                "upstream_send",
+                                "routing_first_token_timeout",
+                                Some("first_token_timeout"),
+                                None,
+                                Vec::new(),
+                            );
+                        }
                         break;
                     }
                     trace.step(trace::Kind::FirstTokenTimeout, Some(candidate), None);
@@ -3422,6 +4037,9 @@ async fn execute(
             };
             let record_retryable_rejection = |transient: &mut Vec<(usize, usize)>, status: u16| {
                 trace.step(trace::Kind::Rejected, Some(candidate), Some(status));
+                if let Some(diag) = &diag {
+                    diag.record_retry("upstream_failover", Some(status), &[]);
+                }
                 if status == 429 {
                     target
                         .scheduling
@@ -3449,15 +4067,41 @@ async fn execute(
             match forwarded {
                 Ok(response) => response,
                 Err(super::ProxyError::DlpForward(error)) => {
-                    return security_failure(error);
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return security_failure(last_failed.as_ref(), error);
                 }
                 Err(super::ProxyError::UpstreamError {
                     status,
                     body: error_body,
                 }) if length::overflow(status, error_body.as_deref().unwrap_or("").as_bytes()) => {
                     trace.step(trace::Kind::Context, Some(candidate), Some(status));
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(status),
+                    });
                     if pinned.is_some() {
-                        return fail(StatusCode::BAD_REQUEST, "context_length_exceeded");
+                        rollback_speculative_session(
+                            &scoped,
+                            conversation.as_deref(),
+                            &mut speculative_bind,
+                            prior_session_binding,
+                        );
+                        return fail(
+                            last_failed.as_ref(),
+                            StatusCode::BAD_REQUEST,
+                            "context_length_exceeded",
+                        );
                     }
                     overflowed = true;
                     overflow_tokens = if status == 413 {
@@ -3532,6 +4176,11 @@ async fn execute(
                         resp
                     } else {
                         let bytes = body.as_deref().unwrap_or_default().as_bytes();
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: Some(status),
+                        });
                         if retry_converted(status, bytes) {
                             record_retryable_rejection(&mut transient, status);
                             continue;
@@ -3542,10 +4191,26 @@ async fn execute(
                                     super::protocol_bridge::grok::rejection_code(bytes)
                                 });
                         let hints = super::protocol_bridge::grok::rejection_hints(bytes);
+                        if let Some(diag) = &diag {
+                            diag.record_error(
+                                "upstream_rejected",
+                                code,
+                                None,
+                                Some(status),
+                                hints.clone(),
+                            );
+                        }
                         log::warn!(
                             "[Intent] Upstream rejected converted call: status={status}, code={code}, hints={hints:?}"
                         );
+                        rollback_speculative_session(
+                            &scoped,
+                            conversation.as_deref(),
+                            &mut speculative_bind,
+                            prior_session_binding,
+                        );
                         return fail(
+                            last_failed.as_ref(),
                             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
                             code,
                         );
@@ -3554,6 +4219,11 @@ async fn execute(
                 Err(super::ProxyError::UpstreamError { status, ref body })
                     if retry_converted(status, body.as_deref().unwrap_or_default().as_bytes()) =>
                 {
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(status),
+                    });
                     record_retryable_rejection(&mut transient, status);
                     continue;
                 }
@@ -3562,6 +4232,14 @@ async fn execute(
                         || (pinned.is_none() && failover_status(error.status().as_u16())) =>
                 {
                     let status = error.status().as_u16();
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(status),
+                    });
+                    if let Some(diag) = &diag {
+                        diag.record_retry("safe_upstream_failover", Some(status), &[]);
+                    }
                     log::warn!(
                         "[Intent] SafeUpstream rejected converted call (will failover): agent={agent} {error}"
                     );
@@ -3569,20 +4247,83 @@ async fn execute(
                     continue;
                 }
                 Err(ref err @ super::ProxyError::InvalidRequest(_)) => {
+                    let reason = conversion_failure_reason(err);
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "req_convert",
+                            "routing_request_conversion_failed",
+                            Some(reason),
+                            None,
+                            Vec::new(),
+                        );
+                    }
                     log::warn!(
-                        "[Intent] Conversion rejected: agent={agent} from={protocol:?} to={output:?} official=false specialized={specialized} reason={}",
-                        conversion_failure_reason(err)
+                        "[Intent] Conversion rejected: agent={agent} from={protocol:?} to={output:?} official=false specialized={specialized} reason={reason}"
                     );
-                    return fail(StatusCode::BAD_REQUEST, "routing_request_conversion_failed");
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_REQUEST,
+                        "routing_request_conversion_failed",
+                    );
                 }
                 Err(super::ProxyError::TransformError(_)) => {
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "resp_convert",
+                            "routing_response_conversion_failed",
+                            Some("transform_error"),
+                            None,
+                            Vec::new(),
+                        );
+                    }
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
                     return fail(
+                        last_failed.as_ref(),
                         StatusCode::BAD_GATEWAY,
                         "routing_response_conversion_failed",
                     );
                 }
                 Err(super::ProxyError::ConfigError(_)) => {
-                    return fail(StatusCode::BAD_GATEWAY, "routing_conversion_misconfigured");
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "req_convert",
+                            "routing_conversion_misconfigured",
+                            Some("config_error"),
+                            None,
+                            Vec::new(),
+                        );
+                    }
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_GATEWAY,
+                        "routing_conversion_misconfigured",
+                    );
                 }
                 Err(super::ProxyError::UpstreamError { status, body }) => {
                     // Classify only into fixed codes. Never log or return the body.
@@ -3590,27 +4331,95 @@ async fn execute(
                     let code = super::native_subscription::rejection_code(upstream, status, bytes)
                         .unwrap_or_else(|| super::protocol_bridge::grok::rejection_code(bytes));
                     let hints = super::protocol_bridge::grok::rejection_hints(bytes);
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "upstream_rejected",
+                            code,
+                            None,
+                            Some(status),
+                            hints.clone(),
+                        );
+                    }
                     log::warn!(
                         "[Intent] Upstream rejected converted call: status={status}, code={code}, hints={hints:?}"
                     );
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(status),
+                    });
                     return fail(
+                        last_failed.as_ref(),
                         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
                         code,
                     );
                 }
                 Err(super::ProxyError::SafeUpstream(error)) => {
                     let status = error.status().as_u16();
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "upstream_rejected",
+                            "upstream_error",
+                            Some(error.reason()),
+                            Some(status),
+                            Vec::new(),
+                        );
+                    }
                     log::warn!(
                         "[Intent] SafeUpstream rejected converted call: agent={agent} {error}"
                     );
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: Some(status),
+                    });
+                    emit_failure(last_failed.as_ref(), error.status(), "upstream_error");
                     trace.finish(status, trace::State::Failed);
                     return error.to_response();
                 }
-                Err(_) => {
+                Err(ref err) => {
+                    if matches!(err, super::ProxyError::ForwardFailed(msg) if msg == "connect_failed")
+                    {
+                        rollback_speculative_session(
+                            &scoped,
+                            conversation.as_deref(),
+                            &mut speculative_bind,
+                            prior_session_binding,
+                        );
+                    }
+                    if let Some(diag) = &diag {
+                        let (_, detail) =
+                            super::request_diagnostics::classify_proxy_error_detail(err);
+                        diag.record_error(
+                            "upstream_send",
+                            "routing_upstream_connection_failed",
+                            Some(detail),
+                            None,
+                            Vec::new(),
+                        );
+                    }
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
                     return fail(
+                        last_failed.as_ref(),
                         StatusCode::BAD_GATEWAY,
                         "routing_upstream_connection_failed",
-                    )
+                    );
                 }
             }
         } else {
@@ -3618,10 +4427,22 @@ async fn execute(
                 Some((url, _)) => match reqwest::Url::parse(url) {
                     Ok(url) => url,
                     Err(_) => {
+                        rollback_speculative_session(
+                            &scoped,
+                            conversation.as_deref(),
+                            &mut speculative_bind,
+                            prior_session_binding,
+                        );
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: None,
+                        });
                         return fail(
+                            last_failed.as_ref(),
                             StatusCode::BAD_GATEWAY,
                             "routing_upstream_connection_failed",
-                        )
+                        );
                     }
                 },
                 None => preferred_native
@@ -3631,7 +4452,22 @@ async fn execute(
             };
             if count_tokens {
                 let Some(base) = url.path().strip_suffix("/messages") else {
-                    return fail(StatusCode::BAD_REQUEST, "routing_token_count_unsupported");
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_REQUEST,
+                        "routing_token_count_unsupported",
+                    );
                 };
                 let path = format!("{base}/messages/count_tokens");
                 url.set_path(&path);
@@ -3649,7 +4485,22 @@ async fn execute(
             }
             if compact.is_some_and(|c| c.native && c.operation == compaction::Operation::Legacy) {
                 let Some(base) = url.path().strip_suffix("/responses") else {
-                    return fail(StatusCode::BAD_REQUEST, "routing_compaction_unsupported");
+                    rollback_speculative_session(
+                        &scoped,
+                        conversation.as_deref(),
+                        &mut speculative_bind,
+                        prior_session_binding,
+                    );
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_REQUEST,
+                        "routing_compaction_unsupported",
+                    );
                 };
                 let path = format!("{base}/responses/compact");
                 url.set_path(&path);
@@ -3699,7 +4550,25 @@ async fn execute(
                 let dispatched = match wait_for_attempt(attempt_deadline, dispatch).await {
                     Ok(result) => result,
                     Err(AttemptWait::Deadline) => {
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: None,
+                        });
+                        if let Some(diag) = &diag {
+                            diag.record_retry("first_token_timeout", None, &[]);
+                        }
                         if retry_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                            if let Some(diag) = &diag {
+                                diag.record_error(
+                                    "upstream_send",
+                                    "routing_first_token_timeout",
+                                    Some("first_token_timeout"),
+                                    None,
+                                    Vec::new(),
+                                );
+                            }
+                            speculative_bind = None;
                             break 'attempts;
                         }
                         trace.step(trace::Kind::FirstTokenTimeout, Some(candidate), None);
@@ -3722,15 +4591,49 @@ async fn execute(
                         if msg == "connect_failed" && pinned.is_none() =>
                     {
                         connect_failed = true;
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: None,
+                        });
+                        if let Some(diag) = &diag {
+                            diag.record_retry("connect_failed", Some(502), &[]);
+                        }
                         trace.step(trace::Kind::Rejected, Some(candidate), Some(502));
                         continue 'attempts;
                     }
                     // Ambiguous network failures are never replayed at another account.
-                    Err(_) => {
+                    Err(ref err) => {
+                        if matches!(err, super::ProxyError::ForwardFailed(msg) if msg == "connect_failed")
+                        {
+                            rollback_speculative_session(
+                                &scoped,
+                                conversation.as_deref(),
+                                &mut speculative_bind,
+                                prior_session_binding,
+                            );
+                        }
+                        if let Some(diag) = &diag {
+                            let (_, detail) =
+                                super::request_diagnostics::classify_proxy_error_detail(err);
+                            diag.record_error(
+                                "upstream_send",
+                                "routing_upstream_connection_failed",
+                                Some(detail),
+                                None,
+                                Vec::new(),
+                            );
+                        }
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: None,
+                        });
                         return fail(
+                            last_failed.as_ref(),
                             StatusCode::BAD_GATEWAY,
                             "routing_upstream_connection_failed",
-                        )
+                        );
                     }
                 };
                 let probe_status = response.status().as_u16();
@@ -3749,11 +4652,43 @@ async fn execute(
                         {
                             Ok(result) => result,
                             Err(_) if probe_status == 400 && retry_bad_request => {
+                                last_failed = Some(FailedAttempt {
+                                    provider_id: target.provider_id.clone(),
+                                    model: target.model.clone(),
+                                    upstream_status: Some(400),
+                                });
+                                if let Some(diag) = &diag {
+                                    diag.record_retry("named_recovery_failover", Some(400), &[]);
+                                }
                                 trace.step(trace::Kind::Rejected, Some(candidate), Some(400));
                                 continue 'attempts;
                             }
                             Err(_) => {
-                                return fail(StatusCode::BAD_GATEWAY, "routing_upstream_rejected")
+                                if let Some(diag) = &diag {
+                                    diag.record_error(
+                                        "upstream_error_read",
+                                        "routing_upstream_rejected",
+                                        Some("named_recovery_timeout"),
+                                        Some(probe_status),
+                                        Vec::new(),
+                                    );
+                                }
+                                rollback_speculative_session(
+                                    &scoped,
+                                    conversation.as_deref(),
+                                    &mut speculative_bind,
+                                    prior_session_binding,
+                                );
+                                last_failed = Some(FailedAttempt {
+                                    provider_id: target.provider_id.clone(),
+                                    model: target.model.clone(),
+                                    upstream_status: Some(probe_status),
+                                });
+                                return fail(
+                                    last_failed.as_ref(),
+                                    StatusCode::BAD_GATEWAY,
+                                    "routing_upstream_rejected",
+                                );
                             }
                         };
                     if let Some(next) =
@@ -3788,7 +4723,33 @@ async fn execute(
                             Default::default(),
                         );
                     }
-                    _ => return fail(StatusCode::BAD_GATEWAY, "routing_upstream_rejected"),
+                    _ => {
+                        if let Some(diag) = &diag {
+                            diag.record_error(
+                                "upstream_error_read",
+                                "routing_upstream_rejected",
+                                Some("error_body_read_failed"),
+                                Some(status.as_u16()),
+                                Vec::new(),
+                            );
+                        }
+                        rollback_speculative_session(
+                            &scoped,
+                            conversation.as_deref(),
+                            &mut speculative_bind,
+                            prior_session_binding,
+                        );
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: Some(status.as_u16()),
+                        });
+                        return fail(
+                            last_failed.as_ref(),
+                            StatusCode::BAD_GATEWAY,
+                            "routing_upstream_rejected",
+                        );
+                    }
                 };
                 let allow_compaction = compact.is_none()
                     && !native_request
@@ -3834,7 +4795,17 @@ async fn execute(
                 .failed(response.headers(), chrono::Utc::now().timestamp());
         }
         trace.observe_account(candidate, &target.scheduling);
+        if !status.is_success() {
+            last_failed = Some(FailedAttempt {
+                provider_id: target.provider_id.clone(),
+                model: target.model.clone(),
+                upstream_status: Some(status.as_u16()),
+            });
+        }
         if pinned.is_none() && failover_status(status.as_u16()) {
+            if let Some(diag) = &diag {
+                diag.record_retry("upstream_failover", Some(status.as_u16()), &[]);
+            }
             if matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504) {
                 transient.push((candidate, index));
             }
@@ -3842,16 +4813,34 @@ async fn execute(
         }
         if !status.is_success() {
             let mut error_bytes = None;
-            if matches!(status.as_u16(), 400 | 413 | 422) {
+            if matches!(
+                status.as_u16(),
+                400 | 401 | 403 | 404 | 410 | 413 | 422 | 429 | 500 | 502 | 503 | 504
+            ) {
+                if let Some(diag) = &diag {
+                    diag.set_stage("upstream_error_read");
+                }
                 let upstream_error = tokio::time::timeout(
                     Duration::from_secs(5),
                     response.bytes_with_limit(64 * 1024),
                 )
                 .await;
                 if let Ok(Ok(bytes)) = upstream_error {
-                    if length::overflow(status.as_u16(), &bytes) {
+                    if matches!(status.as_u16(), 400 | 413 | 422)
+                        && length::overflow(status.as_u16(), &bytes)
+                    {
                         if pinned.is_some() {
-                            return fail(StatusCode::BAD_REQUEST, "context_length_exceeded");
+                            rollback_speculative_session(
+                                &scoped,
+                                conversation.as_deref(),
+                                &mut speculative_bind,
+                                prior_session_binding,
+                            );
+                            return fail(
+                                last_failed.as_ref(),
+                                StatusCode::BAD_REQUEST,
+                                "context_length_exceeded",
+                            );
                         }
                         overflowed = true;
                         overflow_tokens = if status.as_u16() == 413 {
@@ -3865,25 +4854,53 @@ async fn execute(
                     error_bytes = Some(bytes);
                 }
             }
-            if status == StatusCode::BAD_REQUEST && retry_bad_request {
-                continue;
-            }
             let hints = error_bytes
                 .as_deref()
                 .map(super::protocol_bridge::grok::rejection_hints)
                 .unwrap_or_default();
+            if status == StatusCode::BAD_REQUEST && retry_bad_request {
+                if let Some(diag) = &diag {
+                    diag.record_retry("upstream_400", Some(400), &hints);
+                }
+                continue;
+            }
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "upstream_rejected",
+                    "routing_upstream_rejected",
+                    None,
+                    Some(status.as_u16()),
+                    hints.clone(),
+                );
+            }
             log::warn!(
                 "[Intent] Upstream rejected forwarded call: status={}, official={official_conversion}, hints={hints:?}",
                 status.as_u16()
             );
-            return fail(StatusCode::BAD_GATEWAY, "routing_upstream_rejected");
+            rollback_speculative_session(
+                &scoped,
+                conversation.as_deref(),
+                &mut speculative_bind,
+                prior_session_binding,
+            );
+            return fail(
+                last_failed.as_ref(),
+                StatusCode::BAD_GATEWAY,
+                "routing_upstream_rejected",
+            );
         }
         if response
             .headers()
             .get(header::CONTENT_ENCODING)
             .is_some_and(|v| v != "identity")
         {
+            last_failed = Some(FailedAttempt {
+                provider_id: target.provider_id.clone(),
+                model: target.model.clone(),
+                upstream_status: Some(status.as_u16()),
+            });
             return fail(
+                last_failed.as_ref(),
                 StatusCode::BAD_GATEWAY,
                 "routing_upstream_encoding_unsupported",
             );
@@ -3895,6 +4912,9 @@ async fn execute(
             trace.record(Some(&target.model));
         }
         let response = if official_conversion {
+            if let Some(diag) = &diag {
+                diag.set_stage("resp_convert");
+            }
             // The official request always asks for SSE. Some successful replies
             // omit its media type; the wire decoder still verifies every event
             // and requires a terminal response before reporting completion.
@@ -3946,8 +4966,26 @@ async fn execute(
             match wait_for_attempt(attempt_deadline, convert).await {
                 Ok(Ok(response)) => response,
                 Err(AttemptWait::Deadline) => {
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "resp_convert",
+                            "routing_upstream_response_invalid",
+                            Some("official_bridge_deadline"),
+                            None,
+                            Vec::new(),
+                        );
+                    }
                     log::warn!("[Intent] Official bridge response deadline elapsed");
-                    return fail(StatusCode::BAD_GATEWAY, "routing_upstream_response_invalid");
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_GATEWAY,
+                        "routing_upstream_response_invalid",
+                    );
                 }
                 Ok(Err(error)) => {
                     let kind = match error {
@@ -3956,8 +4994,26 @@ async fn execute(
                         super::ProxyError::Timeout(_) => "timeout",
                         _ => "other",
                     };
+                    if let Some(diag) = &diag {
+                        diag.record_error(
+                            "resp_convert",
+                            "routing_upstream_response_invalid",
+                            Some(kind),
+                            None,
+                            Vec::new(),
+                        );
+                    }
                     log::warn!("[Intent] Official bridge response failed sse={upstream_sse} json={upstream_json} kind={kind}");
-                    return fail(StatusCode::BAD_GATEWAY, "routing_upstream_response_invalid");
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    return fail(
+                        last_failed.as_ref(),
+                        StatusCode::BAD_GATEWAY,
+                        "routing_upstream_response_invalid",
+                    );
                 }
             }
         } else {
@@ -4008,10 +5064,16 @@ async fn execute(
                         break;
                     }
                     Ok(Some(Err(_))) => {
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: None,
+                        });
                         return fail(
+                            last_failed.as_ref(),
                             StatusCode::BAD_GATEWAY,
                             "routing_upstream_connection_failed",
-                        )
+                        );
                     }
                     Ok(Some(Ok(bytes))) => {
                         buffered_bytes = buffered_bytes.saturating_add(bytes.len());
@@ -4031,13 +5093,24 @@ async fn execute(
                 }
             }
             if timed_out {
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: None,
+                });
                 if retry_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    speculative_bind = None;
                     break;
                 }
                 trace.step(trace::Kind::FirstTokenTimeout, Some(candidate), None);
                 continue;
             }
             if probe.failed && probe.first_content.is_none() && !probe.pending_tools {
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: Some(502),
+                });
                 if status != 400 {
                     target
                         .scheduling
@@ -4052,7 +5125,12 @@ async fn execute(
         trace.observe_account(candidate, &target.scheduling);
         if let Some(key) = conversation.as_ref().filter(|_| checkpoint_owner.is_none()) {
             if let Err(code) = scoped.update(|bindings| bindings.bind_session(key, index)) {
-                return fail(StatusCode::SERVICE_UNAVAILABLE, code);
+                last_failed = Some(FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: None,
+                });
+                return fail(last_failed.as_ref(), StatusCode::SERVICE_UNAVAILABLE, code);
             }
         }
         let mut observer = Observer::default();
@@ -4206,36 +5284,74 @@ async fn execute(
         *response.headers_mut() = response_headers;
         return response;
     }
+    rollback_speculative_session(
+        &scoped,
+        conversation.as_deref(),
+        &mut speculative_bind,
+        prior_session_binding,
+    );
     if dlp_restore_unsupported && !attempted {
         return security_failure(
+            last_failed.as_ref(),
             super::security::http_restoration::DlpForwardError::RestoreUnsupported,
         );
     }
     if conversion_rejected && !attempted {
-        return fail(StatusCode::BAD_REQUEST, "routing_request_conversion_failed");
+        return fail(
+            last_failed.as_ref(),
+            StatusCode::BAD_REQUEST,
+            "routing_request_conversion_failed",
+        );
     }
     if let Some(code) = last_bad_request.filter(|_| !attempted) {
-        return fail(StatusCode::BAD_REQUEST, code);
+        return fail(last_failed.as_ref(), StatusCode::BAD_REQUEST, code);
     }
     if connect_failed && !attempted {
         return fail(
+            last_failed.as_ref(),
             StatusCode::BAD_GATEWAY,
             "routing_upstream_connection_failed",
         );
     }
     if credentials_unavailable && !attempted {
         return fail(
+            last_failed.as_ref(),
             StatusCode::UNAUTHORIZED,
             "routing_account_changed_or_expired",
         );
     }
     if has_images && !attempted {
-        return fail(StatusCode::BAD_REQUEST, "routing_no_image_candidate");
+        return fail(
+            last_failed.as_ref(),
+            StatusCode::BAD_REQUEST,
+            "routing_no_image_candidate",
+        );
     }
     if overflowed {
-        return fail(StatusCode::BAD_REQUEST, "context_length_exceeded");
+        return fail(
+            last_failed.as_ref(),
+            StatusCode::BAD_REQUEST,
+            "context_length_exceeded",
+        );
     }
-    fail(StatusCode::BAD_GATEWAY, "routing_candidates_unavailable")
+    fail(
+        last_failed.as_ref(),
+        StatusCode::BAD_GATEWAY,
+        "routing_candidates_unavailable",
+    )
+}
+
+fn rollback_speculative_session(
+    scoped: &scopes::Conversation,
+    conversation: Option<&str>,
+    speculative_bind: &mut Option<usize>,
+    previous: Option<(usize, bool)>,
+) {
+    if let (Some(key), Some(bound_index)) = (conversation, speculative_bind.take()) {
+        let _ = scoped.update(|bindings| {
+            bindings.rollback_session(key, bound_index, previous);
+        });
+    }
 }
 
 fn target_output_protocol(target: &Target) -> Protocol {

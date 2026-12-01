@@ -38,6 +38,7 @@ pub(crate) mod qoder;
 pub(crate) mod qoder_codec;
 pub(crate) mod qoder_tls;
 pub(crate) mod qoder_usage;
+pub(crate) mod request_diagnostics;
 pub mod response_processor;
 mod responses_replay;
 pub mod security;

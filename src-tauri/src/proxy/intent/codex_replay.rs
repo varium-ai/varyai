@@ -168,12 +168,23 @@ pub(super) fn portable_compaction_tools(body: &Value) -> bool {
         };
         match item["type"].as_str() {
             Some("function_call") if full_call(item) => {
-                if calls.len() >= 4096 || calls.insert(id, true).is_some() {
+                if calls.len() >= 4096 || calls.insert(id, (false, true)).is_some() {
+                    return false;
+                }
+            }
+            Some("custom_tool_call") if full_custom_call(item) => {
+                if calls.len() >= 4096 || calls.insert(id, (true, true)).is_some() {
                     return false;
                 }
             }
             Some("function_call_output") if full_output(item) => {
-                let Some(open @ true) = calls.get_mut(id) else {
+                let Some((false, open @ true)) = calls.get_mut(id) else {
+                    return false;
+                };
+                *open = false;
+            }
+            Some("custom_tool_call_output") if full_custom_output(item) => {
+                let Some((true, open @ true)) = calls.get_mut(id) else {
                     return false;
                 };
                 *open = false;
@@ -181,7 +192,11 @@ pub(super) fn portable_compaction_tools(body: &Value) -> bool {
             _ => return false,
         }
     }
-    !calls.is_empty() && calls.values().all(|open| !open)
+    !calls.is_empty() && calls.values().all(|(_, open)| !open)
+}
+
+pub(super) fn is_reasoning_preference(item: &Value) -> bool {
+    reasoning_preference(item)
 }
 
 // Codex can include the model picker's reasoning preference in the transcript.
@@ -325,6 +340,20 @@ fn full_output(item: &Value) -> bool {
     item_fields(item, &["call_id", "output", "status"])
         && completed(item)
         && text_parts(&item["output"], &["input_text", "text"])
+}
+
+fn full_custom_call(item: &Value) -> bool {
+    item_fields(item, &["call_id", "name", "namespace", "input", "status"])
+        && completed(item)
+        && nonempty_bounded(&item["name"]).is_some()
+        && (item["namespace"].is_null() || nonempty_bounded(&item["namespace"]).is_some())
+        && item["input"]
+            .as_str()
+            .is_some_and(|input| input.len() <= 1024 * 1024)
+}
+
+fn full_custom_output(item: &Value) -> bool {
+    full_output(item)
 }
 
 pub(crate) fn is_page_context(item: &Value) -> bool {
@@ -485,6 +514,28 @@ mod tests {
             .expect("fixture history")
             .remove(2);
         assert!(!portable_compaction_tools(&body));
+
+        let custom_closed = json!({"input": [
+            {"role": "user", "content": "Patch file"},
+            {"type": "custom_tool_call", "call_id": "patch-1", "name": "apply_patch", "input": "*** Begin Patch\n*** End Patch"},
+            {"type": "custom_tool_call_output", "call_id": "patch-1", "output": "Done"}
+        ]});
+        assert!(portable_compaction_tools(&custom_closed));
+
+        let mut custom_open = custom_closed.clone();
+        custom_open["input"]
+            .as_array_mut()
+            .expect("fixture history")
+            .pop();
+        assert!(!portable_compaction_tools(&custom_open));
+
+        let mut custom_mismatched = custom_closed.clone();
+        custom_mismatched["input"][2]["type"] = json!("function_call_output");
+        assert!(!portable_compaction_tools(&custom_mismatched));
+
+        let mut custom_opaque = custom_closed;
+        custom_opaque["input"][1]["encrypted_content"] = json!("synthetic-seal");
+        assert!(!portable_compaction_tools(&custom_opaque));
     }
 
     #[test]

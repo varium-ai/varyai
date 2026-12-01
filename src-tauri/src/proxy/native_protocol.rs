@@ -24,12 +24,29 @@ pub(super) async fn handle(
     axum::extract::Path((app, id, path)): axum::extract::Path<(String, String, String)>,
     request: axum::extract::Request,
 ) -> Result<Response, ProxyError> {
+    let diag = super::request_diagnostics::from_request(&request);
+    let fail_detail = |stage: &'static str, detail: &'static str| {
+        if let Some(diag) = &diag {
+            diag.record_error(stage, "config_error", Some(detail), None, Vec::new());
+        }
+        invalid()
+    };
+    if let Some(diag) = &diag {
+        diag.set_route_target(Some(&id), None, None);
+        diag.set_stage("route_parse");
+    }
     let app_type = match app.as_str() {
         "hermes" => AppType::Hermes,
         "trae" => AppType::Trae,
         "trae-intl" => AppType::TraeIntl,
-        _ => return Err(invalid()),
+        _ => return Err(fail_detail("route_parse", "unsupported_app")),
     };
+    if let Some(diag) = &diag {
+        diag.set_agent(
+            super::request_diagnostics::canonical_agent_id(app_type.as_str()).unwrap_or("unknown"),
+        );
+        diag.set_stage("auth");
+    }
     let supplied = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -41,19 +58,25 @@ pub(super) async fn handle(
             .and_then(|v| v.to_str().ok())
             == Some("varyai-local");
     if !supplied {
+        if let Some(diag) = &diag {
+            diag.record_error("auth", "auth_error", Some("auth_failed"), None, Vec::new());
+        }
         return Err(ProxyError::AuthError(
             "Invalid local routing credential".into(),
         ));
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("provider_lookup");
     }
     let started = Instant::now();
     let db = state.db.clone();
     let provider = tokio::task::spawn_blocking(move || db.get_provider_by_id(&id, &app))
         .await
-        .map_err(|_| invalid())?
-        .map_err(|_| invalid())?;
+        .map_err(|_| fail_detail("provider_lookup", "provider_lookup_join_failed"))?
+        .map_err(|_| fail_detail("provider_lookup", "provider_lookup_failed"))?;
     let provider = provider
         .filter(|p| p.category.as_deref() != Some("official"))
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| fail_detail("provider_lookup", "provider_not_found"))?;
     let responses_route = matches!(app_type, AppType::Trae | AppType::TraeIntl)
         && path == "v1/responses"
         && crate::services::upstream_protocol::trae_native_responses(&provider);
@@ -65,18 +88,40 @@ pub(super) async fn handle(
                 .and_then(|meta| meta.live_config_managed)
                 != Some(true))
     {
-        return Err(invalid());
+        return Err(fail_detail("admission", "responses_admission_failed"));
     }
-    if !responses_route && !needs_conversion(&provider, request.uri())? {
-        return Err(invalid());
+    if !responses_route
+        && !needs_conversion(&provider, request.uri())
+            .map_err(|_| fail_detail("route_parse", "conversion_check_failed"))?
+    {
+        return Err(fail_detail("route_parse", "conversion_not_needed"));
+    }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
     let bytes = axum::body::to_bytes(body, 100 * 1024 * 1024)
         .await
-        .map_err(|_| invalid())?;
-    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes)?;
-    let mut payload: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let model = payload["model"].as_str().ok_or_else(invalid)?.to_owned();
+        .map_err(|_| fail_detail("body_read", "body_read"))?;
+    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes).inspect_err(
+        |err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("body_read", err);
+            }
+        },
+    )?;
+    if let Some(diag) = &diag {
+        diag.set_stage("json_parse");
+    }
+    let mut payload: Value =
+        serde_json::from_slice(&bytes).map_err(|_| fail_detail("json_parse", "json_parse"))?;
+    let model = payload["model"]
+        .as_str()
+        .ok_or_else(|| fail_detail("model_validate", "missing_model"))?
+        .to_owned();
+    if let Some(diag) = &diag {
+        diag.set_route_target(Some(&provider.id), Some(&model), None);
+    }
     if !provider.settings_config["models"]
         .as_array()
         .is_some_and(|models| {
@@ -85,7 +130,7 @@ pub(super) async fn handle(
                 .any(|m| m["model"] == model || m["id"] == model)
         })
     {
-        return Err(invalid());
+        return Err(fail_detail("model_validate", "model_not_allowed"));
     }
     if responses_route {
         let trace = state.intent_runtime.traces.begin(
@@ -367,6 +412,11 @@ pub(super) async fn forward(
     } else {
         format!("{endpoint}?{query}")
     };
+    let diag = super::request_diagnostics::from_extensions(&parts.extensions);
+    if let Some(diag) = &diag {
+        diag.record_attempt();
+        diag.set_stage("upstream_send");
+    }
     let (response, _, model, _, _) = forwarder
         .forward(
             &app,
@@ -378,7 +428,12 @@ pub(super) async fn forward(
             &parts.extensions,
             &super::providers::ClaudeAdapter::new(),
         )
-        .await?;
+        .await
+        .inspect_err(|err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("upstream_send", err);
+            }
+        })?;
     let trace = parts
         .extensions
         .get::<super::gateway::GatewayUpstreamModel>()

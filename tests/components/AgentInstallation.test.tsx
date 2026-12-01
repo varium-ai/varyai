@@ -343,6 +343,7 @@ describe("Agent installation shortcuts", () => {
     expect(agentConnectionsApi.set).not.toHaveBeenCalled();
   });
   it.each([
+    ["codex", "https://openai.com/chatgpt/download"],
     ["workbuddy", "https://www.workbuddy.cn/"],
     ["workbuddy-ai", "https://www.workbuddy.ai/"],
   ])(

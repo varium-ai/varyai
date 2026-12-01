@@ -249,6 +249,40 @@ fn runtime_log_level_allows(level: log::Level, max_level: log::LevelFilter) -> b
     max_level.to_level().is_some_and(|maximum| level <= maximum)
 }
 
+fn is_noisy_dependency_target(target: &str) -> bool {
+    const NOISY_PREFIXES: &[&str] = &[
+        "hyper",
+        "hyper_util",
+        "h2",
+        "reqwest",
+        "rustls",
+        "mio",
+        "tokio",
+        "tao",
+        "wry",
+        "tungstenite",
+        "want",
+        "tower",
+        "sqlx",
+    ];
+    NOISY_PREFIXES.iter().any(|prefix| {
+        target == *prefix
+            || target
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.starts_with("::"))
+    })
+}
+
+fn runtime_log_record_allows(target: &str, level: log::Level, max_level: log::LevelFilter) -> bool {
+    if !runtime_log_level_allows(level, max_level) {
+        return false;
+    }
+    if is_noisy_dependency_target(target) {
+        return level <= log::Level::Warn;
+    }
+    true
+}
+
 fn display_log_target(target: &str) -> std::borrow::Cow<'_, str> {
     for (legacy, current) in [("cc_switch_lib", "vary_ai_lib"), ("cc_switch", "vary_ai")] {
         if target == legacy {
@@ -516,7 +550,11 @@ pub fn run() {
                         // plugin-log 的前端 command 会直达 logger，绕过 log 宏的全局
                         // max_level；在分发层补一次过滤，确保动态总开关同样约束前端日志。
                         .filter(|metadata| {
-                            runtime_log_level_allows(metadata.level(), log::max_level())
+                            runtime_log_record_allows(
+                                metadata.target(),
+                                metadata.level(),
+                                log::max_level(),
+                            )
                         })
                         .targets([
                             Target::new(TargetKind::Stdout),
@@ -534,9 +572,15 @@ pub fn run() {
                         .format(|out, message, record| {
                             let now = TimezoneStrategy::UseLocal.get_now();
                             out.finish(format_args!(
-                                "[{}][{:02}:{:02}:{:02}][{}][{}] {}",
-                                now.date(), now.hour(), now.minute(), now.second(),
-                                record.level(), display_log_target(record.target()), message
+                                "[{}][{:02}:{:02}:{:02}.{:03}][{}][{}] {}",
+                                now.date(),
+                                now.hour(),
+                                now.minute(),
+                                now.second(),
+                                now.millisecond(),
+                                record.level(),
+                                display_log_target(record.target()),
+                                message
                             ));
                         })
                         .build(),
@@ -2796,6 +2840,79 @@ mod tests {
             log::Level::Debug,
             log::LevelFilter::Info
         ));
+    }
+
+    #[test]
+    fn runtime_log_record_suppresses_noisy_dependencies_below_warn() {
+        for target in [
+            "hyper::proto::h1",
+            "hyper_util::client::legacy",
+            "h2::codec",
+            "reqwest::connect",
+            "rustls::client::hs",
+            "mio::poll",
+            "tokio::task",
+            "tao::platform_impl",
+            "wry::webview",
+            "tungstenite::protocol",
+            "want",
+            "tower::buffer",
+            "sqlx::query",
+        ] {
+            assert!(!super::runtime_log_record_allows(
+                target,
+                log::Level::Info,
+                log::LevelFilter::Trace
+            ));
+            assert!(!super::runtime_log_record_allows(
+                target,
+                log::Level::Debug,
+                log::LevelFilter::Trace
+            ));
+            assert!(!super::runtime_log_record_allows(
+                target,
+                log::Level::Trace,
+                log::LevelFilter::Trace
+            ));
+            assert!(super::runtime_log_record_allows(
+                target,
+                log::Level::Warn,
+                log::LevelFilter::Debug
+            ));
+            assert!(super::runtime_log_record_allows(
+                target,
+                log::Level::Error,
+                log::LevelFilter::Error
+            ));
+            assert!(!super::runtime_log_record_allows(
+                target,
+                log::Level::Warn,
+                log::LevelFilter::Error
+            ));
+            assert!(!super::runtime_log_record_allows(
+                target,
+                log::Level::Warn,
+                log::LevelFilter::Off
+            ));
+        }
+
+        for app_target in [
+            "cc_switch_lib::proxy::request_diagnostics",
+            "vary_ai_lib::proxy",
+            "frontend",
+            "hyperion::custom",
+        ] {
+            assert!(super::runtime_log_record_allows(
+                app_target,
+                log::Level::Debug,
+                log::LevelFilter::Debug
+            ));
+            assert!(super::runtime_log_record_allows(
+                app_target,
+                log::Level::Trace,
+                log::LevelFilter::Trace
+            ));
+        }
     }
 
     #[test]

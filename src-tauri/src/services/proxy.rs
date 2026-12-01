@@ -1463,6 +1463,10 @@ impl ProxyService {
         })
     }
 
+    pub(crate) fn is_agent_connection_active(&self, app: &str) -> bool {
+        self.intent_runtime.connections.active(app)
+    }
+
     pub(crate) fn doubaowork_connection_status(&self) -> (bool, bool) {
         let active = self.doubaowork.active();
         let waiting = !active

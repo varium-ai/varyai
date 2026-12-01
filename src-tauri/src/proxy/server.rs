@@ -53,6 +53,8 @@ pub struct ProxyState {
     pub failover_manager: Arc<FailoverSwitchManager>,
     /// 可逆 DLP 恢复网关
     pub(crate) restoration_gateway: super::security::http_restoration::RestorationGateway,
+    /// Per-request diagnostics and stall watchdog registry
+    pub(crate) request_diagnostics: super::request_diagnostics::RequestDiagnosticsRegistry,
 }
 
 /// 代理HTTP服务器
@@ -91,6 +93,7 @@ impl ProxyServer {
             failover_manager,
             restoration_gateway: super::security::http_restoration::RestorationGateway::new_default(
             ),
+            request_diagnostics: super::request_diagnostics::RequestDiagnosticsRegistry::new(),
         };
 
         Self {
@@ -171,8 +174,13 @@ impl ProxyServer {
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
             let mut shutdown_rx = shutdown_rx;
+            let mut watchdog = tokio::time::interval(std::time::Duration::from_secs(2));
+            watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
+                    _ = watchdog.tick() => {
+                        state.request_diagnostics.scan_stalled(std::time::Instant::now());
+                    }
                     result = listener.accept() => {
                         let (stream, remote_addr) = match result {
                             Ok(v) => v,
@@ -482,6 +490,10 @@ impl ProxyServer {
             .layer(axum::middleware::from_fn_with_state(
                 self.state.intent_runtime.codex_activity.clone(),
                 super::client_activity::observe,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                self.state.request_diagnostics.clone(),
+                super::request_diagnostics::observe,
             ))
             .with_state(self.state.clone())
     }

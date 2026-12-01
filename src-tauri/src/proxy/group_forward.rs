@@ -529,6 +529,7 @@ mod tests {
             failover_manager: Arc::new(super::super::failover_switch::FailoverSwitchManager::new(
                 db,
             )),
+            request_diagnostics: Default::default(),
         }
     }
 

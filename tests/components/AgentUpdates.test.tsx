@@ -1341,6 +1341,148 @@ describe("Agent versions and updates", () => {
     expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
   });
 
+  it.each(["windows", "macos", "linux", "wsl"] as const)(
+    "repairs a broken Codex npm entry on %s only after confirmation",
+    async (env_type) => {
+      let repaired = false;
+      vi.mocked(settingsApi.getToolVersions).mockImplementation(
+        async (tools) => {
+          const tool = tools![0];
+          return tool === "codex" && !repaired
+            ? [
+                {
+                  ...versions(tool)[0],
+                  version: null,
+                  env_type,
+                  installed_but_broken: true,
+                  codex_missing_platform_package: true,
+                },
+              ]
+            : versions(tool);
+        },
+      );
+      vi.mocked(settingsApi.runToolLifecycleAction).mockImplementation(
+        async () => {
+          repaired = true;
+        },
+      );
+      mount();
+      const row = await screen.findByRole("article", { name: "apps.codex" });
+      const repair = await within(row).findByRole("button", {
+        name: "agentInstall.repair",
+      });
+      fireEvent.click(repair);
+      expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "agentInstall.repairNow" }),
+      );
+      expect(
+        await screen.findByText("agentInstall.repaired"),
+      ).toBeInTheDocument();
+      expect(settingsApi.runToolLifecycleAction).toHaveBeenCalledWith(
+        ["codex"],
+        "repair",
+      );
+      expect(
+        within(row).queryByRole("button", { name: "agentInstall.repair" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("does not show an install button for installed Codex when only the CLI is missing", async () => {
+    let settled = false;
+    vi.mocked(settingsApi.getToolVersions).mockImplementation(async (tools) => {
+      const tool = tools![0];
+      const result =
+        tool === "codex"
+          ? [{ ...versions(tool)[0], version: null, codex_cli_not_found: true }]
+          : versions(tool);
+      if (tool === "codex") settled = true;
+      return result;
+    });
+    mount();
+    const row = await screen.findByRole("article", { name: "apps.codex" });
+    await waitFor(() => {
+      expect(settingsApi.getToolVersions).toHaveBeenCalledWith(["codex"]);
+      expect(settled).toBe(true);
+    });
+    await act(async () => {});
+    expect(
+      within(row).queryByRole("button", { name: "agentInstall.install" }),
+    ).not.toBeInTheDocument();
+    expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+  });
+
+  it("opens Codex's official website when installing from the Not Installed tab", async () => {
+    vi.mocked(settingsApi.openExternal).mockResolvedValue(undefined);
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      claude: true,
+      codex: false,
+    });
+    mount();
+    const notInstalledTab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(notInstalledTab);
+    fireEvent.click(notInstalledTab);
+    const row = await screen.findByRole("group", { name: "apps.codex" });
+    fireEvent.click(
+      await within(row).findByRole("button", { name: "agentInstall.install" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("agentInstall.websiteHint"),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "agentInstall.openWebsite" }),
+    );
+    await waitFor(() =>
+      expect(settingsApi.openExternal).toHaveBeenCalledWith(
+        "https://openai.com/chatgpt/download",
+      ),
+    );
+    expect(
+      await screen.findByText(/agentInstall\.websiteOpened/),
+    ).toBeInTheDocument();
+    expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+  });
+
+  it("does not report a failed Codex repair as successful when another copy is runnable", async () => {
+    vi.mocked(settingsApi.getToolVersions).mockImplementation(async (tools) => {
+      const tool = tools![0];
+      return tool === "codex"
+        ? [
+            {
+              ...versions(tool)[0],
+              version: null,
+              installed_but_broken: true,
+              codex_missing_platform_package: true,
+            },
+          ]
+        : versions(tool);
+    });
+    vi.mocked(settingsApi.runToolLifecycleAction).mockImplementation(
+      async () => {
+        vi.mocked(settingsApi.getToolVersions).mockResolvedValue(
+          versions("codex"),
+        );
+        throw "codex_cli_unverified";
+      },
+    );
+    mount();
+    const row = await screen.findByRole("article", { name: "apps.codex" });
+    fireEvent.click(
+      await within(row).findByRole("button", { name: "agentInstall.repair" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "agentInstall.repairNow" }),
+    );
+    expect(
+      await screen.findByText("agentInstall.repairFailed"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("agentInstall.repaired")).not.toBeInTheDocument();
+  });
+
   it("shows a dedicated message when CLI installation fails due to missing Node/npm", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
       claude: false,

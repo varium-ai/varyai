@@ -50,6 +50,7 @@ fn state(db: Arc<Database>) -> ProxyState {
             &["chinese_phone_number"],
             64 * 1024 * 1024,
         ),
+        request_diagnostics: Default::default(),
     }
 }
 

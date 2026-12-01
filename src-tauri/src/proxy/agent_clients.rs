@@ -21,10 +21,28 @@ pub(crate) async fn handle(
     Path((app, id, path)): Path<(String, String, String)>,
     request: Request,
 ) -> Result<Response, ProxyError> {
-    if !native::supported(&app) && app != "trae" {
-        return Err(invalid());
+    let diag = super::request_diagnostics::from_request(&request);
+    let fail_detail = |stage: &'static str, detail: &'static str| {
+        if let Some(diag) = &diag {
+            diag.record_error(stage, "invalid_request", Some(detail), None, Vec::new());
+        }
+        invalid()
+    };
+    if let Some(diag) = &diag {
+        diag.set_route_target(Some(&id), None, None);
+        diag.set_stage("route_parse");
     }
-    let app_type = AppType::from_str(&app).map_err(|_| invalid())?;
+    if !native::supported(&app) && app != "trae" {
+        return Err(fail_detail("route_parse", "unsupported_app"));
+    }
+    let app_type =
+        AppType::from_str(&app).map_err(|_| fail_detail("route_parse", "unsupported_app"))?;
+    if let Some(diag) = &diag {
+        diag.set_agent(
+            super::request_diagnostics::canonical_agent_id(app_type.as_str()).unwrap_or("unknown"),
+        );
+        diag.set_stage("backup_lookup");
+    }
     let db = state.db.clone();
     let lookup = app.clone();
     let backup = tokio::task::spawn_blocking(move || {
@@ -36,28 +54,34 @@ pub(crate) async fn handle(
         futures::executor::block_on(db.get_live_backup(&lookup))
     })
     .await
-    .map_err(|_| invalid())?
-    .map_err(|_| invalid())?
-    .ok_or_else(invalid)?;
-    let backup: Backup = serde_json::from_str(&backup.original_config).map_err(|_| invalid())?;
+    .map_err(|_| fail_detail("backup_lookup", "route_disabled"))?
+    .map_err(|_| fail_detail("backup_lookup", "route_disabled"))?
+    .ok_or_else(|| fail_detail("backup_lookup", "backup_missing"))?;
+    let backup: Backup = serde_json::from_str(&backup.original_config)
+        .map_err(|_| fail_detail("backup_lookup", "backup_invalid"))?;
     let route = backup
         .routes
         .iter()
         .find(|r| r.id == id)
-        .ok_or_else(invalid)?;
-    let local = url::Url::parse(&route.local).map_err(|_| invalid())?;
+        .ok_or_else(|| fail_detail("backup_lookup", "route_not_found"))?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(Some(&route.provider_id), None, None);
+        diag.set_stage("route_parse");
+    }
+    let local = url::Url::parse(&route.local)
+        .map_err(|_| fail_detail("route_parse", "invalid_local_url"))?;
     let prefix = format!("/agents/{app}/providers/{id}");
     let base_path = local
         .path()
         .strip_prefix(&prefix)
-        .ok_or_else(invalid)?
+        .ok_or_else(|| fail_detail("route_parse", "path_mismatch"))?
         .trim_matches('/');
     let suffix = if base_path.is_empty() {
         path.as_str()
     } else {
         path.strip_prefix(base_path)
             .and_then(|p| p.strip_prefix('/'))
-            .ok_or_else(invalid)?
+            .ok_or_else(|| fail_detail("route_parse", "path_mismatch"))?
     };
     let is_model = (matches!(
         suffix,
@@ -65,19 +89,32 @@ pub(crate) async fn handle(
     ) || (app == "qwen" && suffix == "v1/responses"))
         && request.method() == http::Method::POST;
     if !is_model && !(suffix == "models" && request.method() == http::Method::GET) {
-        return Err(invalid());
+        return Err(fail_detail("route_parse", "method_or_endpoint_not_allowed"));
     }
     #[cfg(test)]
     if let Ok(dir) = std::env::var("VARYAI_LIVE_TEST_DIR") {
         let _ = std::fs::write(std::path::Path::new(&dir).join("endpoint-suffix"), suffix);
     }
+    if let Some(diag) = &diag {
+        diag.set_stage("body_read");
+    }
     let (mut parts, body) = request.into_parts();
     let bytes = to_bytes(body, 100 * 1024 * 1024)
         .await
-        .map_err(|_| invalid())?;
-    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes)?;
+        .map_err(|_| fail_detail("body_read", "body_read"))?;
+    let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes).inspect_err(
+        |err| {
+            if let Some(diag) = &diag {
+                diag.record_proxy_error("body_read", err);
+            }
+        },
+    )?;
+    if let Some(diag) = &diag {
+        diag.set_stage("json_parse");
+    }
     let mut payload = if is_model {
-        serde_json::from_slice::<Value>(&bytes).map_err(|_| invalid())?
+        serde_json::from_slice::<Value>(&bytes)
+            .map_err(|_| fail_detail("json_parse", "json_parse"))?
     } else {
         Value::Null
     };
@@ -94,13 +131,24 @@ pub(crate) async fn handle(
     } else {
         None
     };
-    let mut target = url::Url::parse(&route.upstream).map_err(|_| invalid())?;
+    if let Some(diag) = &diag {
+        diag.set_route_target(
+            Some(&route.provider_id),
+            (!model.is_empty()).then_some(model.as_str()),
+            protocol.map(|p| p.format()),
+        );
+    }
+    let mut target = url::Url::parse(&route.upstream)
+        .map_err(|_| fail_detail("route_parse", "invalid_upstream_url"))?;
     target.set_path(&format!("{}/{suffix}", target.path().trim_end_matches('/')));
     target.set_query(parts.uri.query());
     let mut dlp_request = None;
     if is_model {
         if !route.models.is_empty() && !route.models.contains(&model) {
-            return Err(invalid());
+            return Err(fail_detail("model_validate", "model_not_allowed"));
+        }
+        if let Some(diag) = &diag {
+            diag.set_stage("dlp_inspect");
         }
         if let Some(protocol) = protocol {
             let endpoint_path = match target.query() {
@@ -114,7 +162,12 @@ pub(crate) async fn handle(
                 &endpoint_path,
                 &mut payload,
                 &parts.headers,
-            )? {
+            )
+            .inspect_err(|err| {
+                if let Some(diag) = &diag {
+                    diag.record_proxy_error("dlp_inspect", err);
+                }
+            })? {
                 super::security::http_restoration::RestorationAdmission::Admitted(request) => {
                     dlp_request = Some(std::sync::Arc::new(*request));
                 }
@@ -131,7 +184,12 @@ pub(crate) async fn handle(
                 &app_type,
                 &mut payload,
                 &parts.headers,
-            )?;
+            )
+            .inspect_err(|err| {
+                if let Some(diag) = &diag {
+                    diag.record_proxy_error("dlp_inspect", err);
+                }
+            })?;
             #[cfg(test)]
             if let Ok(dir) = std::env::var("VARYAI_LIVE_TEST_DIR") {
                 let after = payload.to_string();

@@ -133,11 +133,12 @@ pub(crate) fn emit(job: Job) {
                             let id = job.request_id;
                             if let Some(error_message) = job.error_message {
                                 if logger
-                                    .log_error_with_context(
+                                    .log_error_with_request_model(
                                         id,
                                         job.provider_id,
                                         job.app_type.into(),
                                         model,
+                                        job.request_model,
                                         job.status,
                                         error_message,
                                         job.latency_ms,

@@ -377,19 +377,39 @@ fn model_key(value: &Value) -> Option<String> {
 /// Relay an official native endpoint. Only transport framing headers are
 /// removed; application headers and the response's status, headers and body
 /// remain intact.
+#[cfg(test)]
 pub(crate) async fn forward(
     endpoint: Endpoint,
     source_headers: HeaderMap,
     body: Bytes,
     query: Option<&str>,
 ) -> Response {
+    forward_with_diag(endpoint, source_headers, body, query, None).await
+}
+
+pub(crate) async fn forward_with_diag(
+    endpoint: Endpoint,
+    source_headers: HeaderMap,
+    body: Bytes,
+    query: Option<&str>,
+    diag: Option<&super::super::request_diagnostics::RequestDiagnosticHandle>,
+) -> Response {
     let mut current_client = match client() {
         Ok(client) => client,
         Err(_) => {
+            if let Some(diag) = diag {
+                diag.record_error(
+                    "native_forward",
+                    "routing_upstream_connection_failed",
+                    Some("client_init_failed"),
+                    None,
+                    Vec::new(),
+                );
+            }
             return super::error(
                 StatusCode::BAD_GATEWAY,
                 "routing_upstream_connection_failed",
-            )
+            );
         }
     };
     let url = target_url(endpoint, &source_headers, query);
@@ -399,6 +419,10 @@ pub(crate) async fn forward(
     let mut recovery = super::super::responses_replay::Recovery::default();
     let mut proxy_refreshed = false;
     loop {
+        if let Some(diag) = diag {
+            diag.record_attempt();
+            diag.set_stage("upstream_send");
+        }
         let request = current_client
             .post(&url)
             .headers(outbound_headers(&source_headers))
@@ -416,34 +440,97 @@ pub(crate) async fn forward(
                     && super::super::http_client::refresh_on_connect_failure().await =>
             {
                 proxy_refreshed = true;
+                if let Some(diag) = diag {
+                    diag.record_retry("proxy_refresh_connect_failed", None, &[]);
+                }
                 if let Ok(refreshed) = client() {
                     current_client = refreshed;
                     continue;
+                }
+                if let Some(diag) = diag {
+                    diag.record_error(
+                        "upstream_send",
+                        "routing_upstream_connection_failed",
+                        Some("client_refresh_failed"),
+                        None,
+                        Vec::new(),
+                    );
                 }
                 return super::error(
                     StatusCode::BAD_GATEWAY,
                     "routing_upstream_connection_failed",
                 );
             }
-            Err(_) => {
+            Err(ref err) => {
+                if let Some(diag) = diag {
+                    let (_, detail) =
+                        super::super::request_diagnostics::classify_proxy_error_detail(err);
+                    diag.record_error(
+                        "upstream_send",
+                        "routing_upstream_connection_failed",
+                        Some(detail),
+                        None,
+                        Vec::new(),
+                    );
+                }
                 return super::error(
                     StatusCode::BAD_GATEWAY,
                     "routing_upstream_connection_failed",
-                )
+                );
             }
         };
         if !matches!(endpoint, Endpoint::Responses) {
+            record_native_relay_diag(diag, &upstream);
             return relay(upstream);
         }
         let (upstream, id) = recovery.inspect(upstream).await;
         if let Some(next) =
             id.and_then(|id| super::super::responses_replay::remove_wire(&body, &id))
         {
+            if let Some(diag) = diag {
+                diag.record_retry(
+                    "responses_replay_recovery",
+                    Some(upstream.status().as_u16()),
+                    &[],
+                );
+            }
             body = next.into();
             continue;
         }
+        record_native_relay_diag(diag, &upstream);
         return relay(upstream);
     }
+}
+
+fn record_native_relay_diag(
+    diag: Option<&super::super::request_diagnostics::RequestDiagnosticHandle>,
+    upstream: &super::super::hyper_client::ProxyResponse,
+) {
+    let Some(diag) = diag else {
+        return;
+    };
+    let status = upstream.status().as_u16();
+    if status < 400 {
+        return;
+    }
+    let content_hint = match upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(ct) if ct.contains("json") => "json",
+        Some(ct) if ct.contains("html") => "html_response",
+        Some(ct) if ct.contains("text/plain") => "non_json",
+        None => "empty",
+        _ => "other",
+    };
+    diag.record_error(
+        "native_relay",
+        "upstream_error",
+        Some(content_hint),
+        Some(status),
+        Vec::new(),
+    );
 }
 
 fn target_url(endpoint: Endpoint, source_headers: &HeaderMap, query: Option<&str>) -> String {
@@ -470,6 +557,7 @@ pub(crate) async fn forward_restored(
     source_headers: HeaderMap,
     request: &super::super::security::http_restoration::DlpHttpRequest,
     query: Option<&str>,
+    diag: Option<&super::super::request_diagnostics::RequestDiagnosticHandle>,
 ) -> Result<Response, super::super::error::ProxyError> {
     use super::super::{
         error::ProxyError,
@@ -529,13 +617,30 @@ pub(crate) async fn forward_restored(
         attempt
             .validate_final_send_history(&body)
             .map_err(ProxyError::DlpForward)?;
+        if let Some(diag) = diag {
+            diag.record_attempt();
+            diag.set_stage("upstream_send");
+        }
         attempt.record_permitted_attempt(PROVIDER, None);
         let upstream = super::super::http_client::send_with_header_timeout(
             reqwest::RequestBuilder::from_parts(client.clone(), outgoing),
             timeout,
         )
         .await
-        .map_err(|_| ProxyError::DlpForward(DlpForwardError::Unavailable))?;
+        .map_err(|err| {
+            if let Some(diag) = diag {
+                let (_, detail) =
+                    super::super::request_diagnostics::classify_proxy_error_detail(&err);
+                diag.record_error(
+                    "upstream_send",
+                    "dlp_forward_unavailable",
+                    Some(detail),
+                    None,
+                    Vec::new(),
+                );
+            }
+            ProxyError::DlpForward(DlpForwardError::Unavailable)
+        })?;
         let upstream = ProxyResponse::Reqwest(upstream);
         if !matches!(endpoint, Endpoint::Responses) {
             break upstream;
@@ -566,10 +671,19 @@ pub(crate) async fn forward_restored(
         )));
     }
     if !upstream.status().is_success() {
-        return Ok(request
+        let err = request
             .read_upstream_error(upstream, &Value::Null, &[], Some(&credentials), timeout)
-            .await
-            .to_response());
+            .await;
+        if let Some(diag) = diag {
+            diag.record_error(
+                "native_relay",
+                "upstream_error",
+                Some(err.reason()),
+                Some(err.status().as_u16()),
+                Vec::new(),
+            );
+        }
+        return Ok(err.to_response());
     }
     // The official service can omit Content-Type on an SSE reply. Honor the
     // explicit stream request and send the original bytes through the normal
