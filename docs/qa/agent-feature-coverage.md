@@ -1,5 +1,37 @@
 # Agent feature coverage
 
+## Native sessions and cross-Agent continuation (in progress, 2026-12-01)
+
+The [per-Agent source and capability matrix](../research/magpie-session-sources.md#per-agent-coverage-and-work-queue) distinguishes native history, gateway evidence and title/usage-only adapters for every registered ID. The [final implementation plan](../design/sessions-execution-plan.md) prioritizes Codex and Claude Code. See the [self-test candidate](session-history-self-test.md) for the native CLI evidence and boundaries. The legacy global scan, raw-path read, hard-delete and free-form launch commands are not registered in the production workspace. Independent usage/accounting readers are unchanged.
+
+| Agent ID | Entry point | Conversation History workspace and verification |
+| --- | --- | --- |
+| `claude` | Claude Code CLI | Per-home grant, main branch, bounded detail and confirmed fork to/from Codex. macOS Claude Code 2.1.323 read the generated copy and supplied the early turn to a loopback provider. Not a Claude Desktop grant; Windows native test pending. |
+| `codex` | CLI and desktop | Per-home grant, legacy and verified complete paginated rollouts, original-ID resume and confirmed fork to/from Claude. macOS Codex CLI 0.171.0 read the generated copy and supplied the early turn to a loopback provider. Desktop creation/discovery/continuation and Windows native verification pending. |
+| `claude-desktop` | Chat, Code, Cowork | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `gemini` | CLI | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `opencode` | CLI | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `openclaw` | gateway-managed agents | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `hermes` | CLI/profiles | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `pi` | CLI | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `grokbuild` | CLI | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `deepseek-harness` | CLI/desktop | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `workbuddy` | China | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `workbuddy-ai` | international | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `qoder` | China | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `kimi` | CLI/desktop Work | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `qwen` | CLI | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `zcode` | desktop/CLI data | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `trae` | CN IDE/Agent | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `trae-intl` | international IDE/Agent | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `doubaowork` | desktop | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `t3code` | desktop/provider instances | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `glm` | historical ID | Historical attribution only; no managed home, grant or continuation action. |
+
+Home precedence: explicit Vary override, then the Agent environment variable, then the default home. The permission is keyed by Agent and canonical home, not by provider or router state; a changed home requires a new grant. Windows UNC/WSL homes are not probed. Live-provider, macOS desktop, Windows native and Windows-to-WSL2 gates remain open.
+
+**Local checks (2026-12-01):** `codex/session-history`, working tree based on `5a6ccd21`, local history UI, permission checks, native readers/writers, gateway observations and tests. macOS 26.6.2 arm64; Node 22.12.0, pnpm 10.12.3, Rust/Cargo 1.98.1. Typecheck, formatting, renderer build, full Vitest suite (5,098 passed), eight CI helper suites and production audit passed. The final additional gateway-only UI regression passed in a focused 13-test run. Cargo fmt check, check, strict Clippy, library tests (8,058 passed, 22 ignored) and full `cargo test --no-fail-fast` passed. The opt-in native smoke ran separately and passed both directions with installed CLIs and a loopback provider. The local arm64 app bundle passed ad-hoc `codesign --verify --deep --strict`; it was not installed or launched. No release signing, remote CI or cross-platform acceptance is claimed.
+
 ## Pi supplier model picker
 
 - `pi`: The managed Pi CLI connection on macOS and Windows publishes the shared menu in supplier order, with one current `model · supplier` ID/name per route. Refresh must preserve historical wire mappings and translate managed default and scoped selections. The standalone Pi provider integration is unchanged. Synthetic projection and migration checks are separate from native CLI acceptance; Windows native retest is pending.

@@ -81,7 +81,8 @@ base64 = "0.22"
 rusqlite = { version = "0.31", features = ["bundled", "backup", "hooks"] }
 indexmap = { version = "2", features = ["serde"] }
 rust_decimal = "1.33"
-uuid = { version = "1.11", features = ["v4"] }
+uuid = { version = "1.11", features = ["v4", "v7"] }
+cap-std = "3.4"
 sha2 = "0.10"
 ring = "0.17"
 hmac = "0.12"

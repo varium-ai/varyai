@@ -451,6 +451,39 @@ impl Store {
         hash.finalize().into()
     }
 
+    pub(crate) fn history_match_key(&self, agent: &str, id: &str) -> String {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        URL_SAFE_NO_PAD.encode(self.native_session_digest(agent, id))
+    }
+
+    // Only explicit native identities from observed local chat requests, never affinity keys.
+    pub(crate) fn history_observations(&self) -> Result<Vec<HistoryObservation>, &'static str> {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let rows = self
+            .rows
+            .try_read()
+            .map_err(|_| "sessionHistory.readFailed")?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let digest = r.native_session?;
+                if r.kind.is_some()
+                    || !matches!(r.agent.as_str(), "codex" | "claude")
+                    || !seen.insert((r.agent.as_str(), digest))
+                {
+                    return None;
+                }
+                Some(HistoryObservation {
+                    key: URL_SAFE_NO_PAD.encode(digest),
+                    agent: r.agent.clone(),
+                    model: r.model.clone(),
+                    updated: r.started_at,
+                })
+            })
+            .collect())
+    }
+
     pub(crate) fn attach_trae_sessions(&self, requests: &mut [Route]) {
         use crate::{
             services::trae_bridge::shared::Edition, session_manager::providers::trae::session_turns,
@@ -947,6 +980,14 @@ pub(crate) struct LiveRoute {
     route: Route,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_title: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct HistoryObservation {
+    key: String,
+    agent: String,
+    model: String,
+    updated: i64,
 }
 
 #[derive(Serialize)]

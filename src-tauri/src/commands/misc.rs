@@ -3482,6 +3482,22 @@ fn default_install(installs: &[ToolInstallation]) -> Option<&ToolInstallation> {
     })
 }
 
+pub(crate) fn session_cli(
+    agent: crate::session_manager::access::Agent,
+) -> Result<PathBuf, &'static str> {
+    let tool = match agent {
+        crate::session_manager::access::Agent::Claude => "claude",
+        crate::session_manager::access::Agent::Codex => "codex",
+    };
+    locate_default_tool(
+        tool,
+        CommandDeadline::from_timeout(Some(std::time::Duration::from_secs(3))),
+    )
+    .ok()
+    .filter(|p| p.is_absolute() && p.is_file())
+    .ok_or("sessionHistory.cliMissing")
+}
+
 fn locate_default_tool(
     tool: &str,
     deadline: Option<CommandDeadline>,

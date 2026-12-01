@@ -47,6 +47,7 @@
 
 ## Design specifications (not release promises)
 
+- [Sessions: final implementation plan](design/sessions-execution-plan.md) — [Magpie source analysis and per-Agent matrix](research/magpie-session-sources.md)
 - [Multi-agent profiles](design/profile-schemes.md)
 - [Unified Security Events](design/security-events-unified-entry-spec.md)
 - [Reversible DLP tokenization proposal — not implemented](design/security-dlp-reversible-tokenization-spec.md)

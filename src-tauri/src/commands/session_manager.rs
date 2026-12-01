@@ -1,6 +1,73 @@
 #![allow(non_snake_case)]
 
-use crate::session_manager;
+use crate::session_manager::history;
+use crate::session_manager::{self, access};
+
+#[tauri::command]
+pub async fn list_native_history(
+    state: tauri::State<'_, crate::store::AppState>,
+    agent: access::Agent,
+    offset: usize,
+) -> history::Result<history::Page> {
+    let store = state.proxy_service.intent_runtime.traces.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut page = history::list(agent, offset)?;
+        for row in &mut page.rows {
+            row.match_key = Some(store.history_match_key(
+                match agent {
+                    access::Agent::Claude => "claude",
+                    access::Agent::Codex => "codex",
+                },
+                &row.native_id,
+            ));
+        }
+        Ok(page)
+    })
+    .await
+    .map_err(|_| "sessionHistory.readFailed")?
+}
+#[tauri::command]
+pub(crate) fn recent_history_observations(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> history::Result<Vec<crate::proxy::intent::trace::HistoryObservation>> {
+    state
+        .proxy_service
+        .intent_runtime
+        .traces
+        .history_observations()
+}
+#[tauri::command]
+pub async fn read_native_history(
+    reference: history::Reference,
+    offset: usize,
+) -> history::Result<history::Detail> {
+    tauri::async_runtime::spawn_blocking(move || history::detail(reference, offset))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
+}
+#[tauri::command]
+pub async fn continue_native_history(action: history::Action) -> history::Result<history::Receipt> {
+    tauri::async_runtime::spawn_blocking(move || history::action(action))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
+}
+
+#[tauri::command]
+pub async fn list_session_history_access() -> Result<Vec<access::Access>, &'static str> {
+    tauri::async_runtime::spawn_blocking(access::list)
+        .await
+        .map_err(|_| "sessionHistory.error")?
+}
+
+#[tauri::command]
+pub async fn set_session_history_access(
+    agent: access::Agent,
+    scope: Option<String>,
+) -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(move || access::update(agent, scope.as_deref()))
+        .await
+        .map_err(|_| "sessionHistory.error")?
+}
 
 #[tauri::command]
 pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String> {

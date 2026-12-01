@@ -52,3 +52,60 @@ export const sessionsApi = {
     });
   },
 };
+
+export type HistoryAgent = "codex" | "claude";
+export interface HistoryAccess {
+  agent: HistoryAgent;
+  home: string | null;
+  scope: string | null;
+  granted: boolean;
+  hasSavedGrant: boolean;
+}
+
+export const historyAccessApi = {
+  list: () => invoke<HistoryAccess[]>("list_session_history_access"),
+  set: (agent: HistoryAgent, scope: string | null) =>
+    invoke<void>("set_session_history_access", { agent, scope }),
+};
+
+export type HistoryRef = { agent: HistoryAgent; key: string };
+export type HistoryRow = {
+  matchKey?: string | null;
+  reference: HistoryRef;
+  title: string;
+  project: string | null;
+  updated: number;
+  archived: boolean;
+  nativeId: string;
+};
+export type HistoryDetail = {
+  messages: { role: string; text: string; images: number }[];
+  next: number | null;
+  complete: boolean;
+  revision: string;
+  project: string | null;
+};
+export const nativeHistoryApi = {
+  observations: () =>
+    invoke<
+      { agent: HistoryAgent; key: string; model: string; updated: number }[]
+    >("recent_history_observations"),
+  list: (agent: HistoryAgent, offset: number) =>
+    invoke<{ rows: HistoryRow[]; next: number | null; partial: boolean }>(
+      "list_native_history",
+      { agent, offset },
+    ),
+  read: (reference: HistoryRef, offset: number) =>
+    invoke<HistoryDetail>("read_native_history", { reference, offset }),
+  act: (action: {
+    reference: HistoryRef;
+    revision: string;
+    target: HistoryAgent;
+    targetScope: string;
+    open: boolean;
+  }) =>
+    invoke<{ command: string; id: string; opened: boolean }>(
+      "continue_native_history",
+      { action },
+    ),
+};
