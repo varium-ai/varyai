@@ -7,15 +7,20 @@ function applyDefault(scope, plan) {
     typeof value === "string" &&
     value.length > 0 &&
     value.length <= 512 &&
-    !/[\u0000-\u001f\u007f?#@\\]/.test(value) &&
+    !/[\u0000-\u001f\u007f?\\]/.test(value) &&
+    !value.includes("://");
+  const safeQoderKey = (value) =>
+    typeof value === "string" &&
+    value.length > 5 &&
+    value.length <= 517 &&
+    value.startsWith("byok:") &&
+    !/[\u0000-\u001f\u007f\s?\\]/.test(value) &&
     !value.includes("://");
   if (
     !["workbuddy", "workbuddy-ai", "qoder"].includes(plan.app) ||
     !safe(plan.revision) ||
     !safe(plan.model) ||
-    (plan.app === "qoder" &&
-      !plan.restore &&
-      (!safe(plan.nativeKey) || !plan.nativeKey.startsWith("byok:")))
+    (plan.app === "qoder" && !plan.restore && !safeQoderKey(plan.nativeKey))
   )
     throw Error("model_default_unavailable");
   const base =
@@ -33,7 +38,7 @@ function applyDefault(scope, plan) {
     if (typeof text !== "string" || text.length > 4096) return false;
     try {
       const value = JSON.parse(text);
-      if (plan.app === "qoder") return safe(value);
+      if (plan.app === "qoder") return safe(value) || safeQoderKey(value);
       return (
         !!value &&
         !Array.isArray(value) &&

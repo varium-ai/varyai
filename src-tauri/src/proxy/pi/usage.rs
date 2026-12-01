@@ -110,88 +110,7 @@ pub(crate) fn emit(job: Job) {
         return;
     };
     if slot.as_ref().is_none_or(|tx| tx.is_closed()) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        *slot = Some({
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<Job>(1000);
-            runtime.spawn(async move {
-                let mut batch = Vec::with_capacity(50);
-                loop {
-                    if rx.recv_many(&mut batch, 50).await == 0 {
-                        break;
-                    }
-                    let jobs = std::mem::take(&mut batch);
-                    let result = tokio::task::spawn_blocking(move || {
-                        for job in jobs {
-                            let logger = UsageLogger::new(&job.db);
-                            let model = job
-                                .usage
-                                .model
-                                .clone()
-                                .unwrap_or_else(|| job.request_model.clone());
-                            let id = job.request_id;
-                            if let Some(error_message) = job.error_message {
-                                if logger
-                                    .log_error_with_request_model(
-                                        id,
-                                        job.provider_id,
-                                        job.app_type.into(),
-                                        model,
-                                        job.request_model,
-                                        job.status,
-                                        error_message,
-                                        job.latency_ms,
-                                        job.streaming,
-                                        job.session_id,
-                                        Some(job.app_type.into()),
-                                    )
-                                    .is_err()
-                                {
-                                    log::warn!("[Pi] stage=usage_write category=failed");
-                                }
-                                continue;
-                            }
-                            let (multiplier, source) = futures::executor::block_on(
-                                logger.resolve_pricing_config(&job.provider_id, job.app_type),
-                            );
-                            let pricing_model = if source == crate::database::PRICING_SOURCE_REQUEST
-                            {
-                                job.request_model.clone()
-                            } else {
-                                model.clone()
-                            };
-                            if logger
-                                .log_with_calculation(
-                                    id,
-                                    job.provider_id,
-                                    job.app_type.into(),
-                                    model.clone(),
-                                    job.request_model,
-                                    pricing_model,
-                                    job.usage,
-                                    multiplier,
-                                    job.latency_ms,
-                                    None,
-                                    job.status,
-                                    job.session_id,
-                                    Some(job.app_type.into()),
-                                    job.streaming,
-                                )
-                                .is_err()
-                            {
-                                log::warn!("[Pi] stage=usage_write category=failed");
-                            }
-                        }
-                    })
-                    .await;
-                    if result.is_err() {
-                        log::warn!("[Pi] stage=usage_worker category=failed");
-                    }
-                }
-            });
-            tx
-        });
+        *slot = start_worker();
     }
     if slot
         .as_ref()
@@ -201,10 +120,142 @@ pub(crate) fn emit(job: Job) {
     }
 }
 
+fn start_worker() -> Option<tokio::sync::mpsc::Sender<Job>> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Job>(1000);
+    std::thread::Builder::new()
+        .name("pi-usage".into())
+        .spawn(move || {
+            while let Some(job) = rx.blocking_recv() {
+                let logger = UsageLogger::new(&job.db);
+                let model = job
+                    .usage
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| job.request_model.clone());
+                let id = job.request_id;
+                if let Some(error_message) = job.error_message {
+                    if logger
+                        .log_error_with_request_model(
+                            id,
+                            job.provider_id,
+                            job.app_type.into(),
+                            model,
+                            job.request_model,
+                            job.status,
+                            error_message,
+                            job.latency_ms,
+                            job.streaming,
+                            job.session_id,
+                            Some(job.app_type.into()),
+                        )
+                        .is_err()
+                    {
+                        log::warn!("[Pi] stage=usage_write category=failed");
+                    }
+                    continue;
+                }
+                let (multiplier, source) = futures::executor::block_on(
+                    logger.resolve_pricing_config(&job.provider_id, job.app_type),
+                );
+                let pricing_model = if source == crate::database::PRICING_SOURCE_REQUEST {
+                    job.request_model.clone()
+                } else {
+                    model.clone()
+                };
+                if logger
+                    .log_with_calculation(
+                        id,
+                        job.provider_id,
+                        job.app_type.into(),
+                        model.clone(),
+                        job.request_model,
+                        pricing_model,
+                        job.usage,
+                        multiplier,
+                        job.latency_ms,
+                        None,
+                        job.status,
+                        job.session_id,
+                        Some(job.app_type.into()),
+                        job.streaming,
+                    )
+                    .is_err()
+                {
+                    log::warn!("[Pi] stage=usage_write category=failed");
+                }
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::pi_routing::catalog::Protocol;
+    #[test]
+    fn pi_usage_worker_survives_the_runtime_that_created_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = Arc::new(Database::memory()?);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let sender = runtime
+            .block_on(async { start_worker() })
+            .ok_or("pi usage worker did not start")?;
+        drop(runtime);
+        sender
+            .try_send(Job {
+                app_type: "intent_classifier",
+                db: db.clone(),
+                request_id: "pi-usage-survival-1".into(),
+                provider_id: "synthetic-provider".into(),
+                request_model: "synthetic-model".into(),
+                session_id: None,
+                usage: TokenUsage {
+                    input_tokens: 11,
+                    output_tokens: 4,
+                    ..Default::default()
+                },
+                latency_ms: 1,
+                status: 200,
+                streaming: false,
+                error_message: None,
+            })
+            .map_err(|_| "pi usage worker stopped with its creator runtime")?;
+        emit(Job {
+            app_type: "intent_classifier",
+            db: db.clone(),
+            request_id: "pi-usage-survival-2".into(),
+            provider_id: "synthetic-provider".into(),
+            request_model: "synthetic-model".into(),
+            session_id: None,
+            usage: TokenUsage {
+                input_tokens: 5,
+                output_tokens: 2,
+                ..Default::default()
+            },
+            latency_ms: 1,
+            status: 200,
+            streaming: false,
+            error_message: None,
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let summary =
+                db.get_usage_summary(None, None, Some("intent_classifier"), None, None)?;
+            if summary.total_requests == 2 {
+                assert_eq!(summary.total_input_tokens, 16);
+                assert_eq!(summary.total_output_tokens, 6);
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("pi usage was not persisted after creator runtime shutdown".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
+    }
     #[test]
     fn pi_usage_keeps_cache_and_fresh_input_separate_across_protocols() {
         for (protocol, frame) in [

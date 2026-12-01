@@ -10,6 +10,7 @@ const AGENTS: &[&str] = &[
     "trae",
     "trae-intl",
     "kimi",
+    "qwen",
     "zcode",
     "deepseek-harness",
     "t3code",

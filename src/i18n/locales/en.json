@@ -5280,6 +5280,7 @@
     "verifyHint": "Send a message in the tool, then check Statistics to verify that requests reach Vary. A configured connection alone does not verify an upstream model.",
     "states": {
       "modelControlPending": "Model configuration not confirmed · restart through Vary AI to retry",
+      "modelControlLaunchRequired": "Model configuration pending · launch through Vary AI once to apply",
       "codexProxyBlocked": "Local gateway blocked via proxy · diagnostic",
       "checking": "Checking…",
       "provider_missing": "Provider definition missing · waiting for repair",
@@ -5309,6 +5310,7 @@
       "waitingForIdle": "Automatic refresh is waiting for idle · manual restart is available",
       "reloading": "Automatically refreshing Codex configuration…",
       "reloadFailed": "Codex automatic refresh failed · restart or fully quit and reopen",
+      "launching": "Launching…",
       "restarting": "Restarting…"
     },
     "more": "More",
@@ -5332,6 +5334,11 @@
     "traeHooksPurpose": "Tool-risk notifications require TRAE’s Configured Hooks switch. It lets the client run configured hooks before tool execution. VaryAI’s hook observes tool calls and reports matching risk rules; it does not approve or block commands.",
     "traeHooksSetup": "In the client, open Settings → Hooks and enable Configured Hooks. Enable it separately in TRAE CN and TRAE International; Import Hooks configuration in Claude is not required. Run the test command again after enabling it, with VaryAI tool-risk detection and the matching rule enabled. Earlier calls do not generate retroactive notifications.",
     "bridgeDisconnectHint": "Remove only models created by this shared connection. If TRAE is closed, cleanup remains pending until its local bridge reconnects. Your other models and account are unchanged.",
+    "launch": "Launch",
+    "launchTitle": "Launch {{app}}?",
+    "launchConfirmHint": "Vary will open {{app}} to load the updated settings.",
+    "launchModelControlHint": "Vary will launch {{app}} once to apply and confirm your default model. Opening it directly from your desktop will not apply this change; once confirmed, later manual launches will keep the selection.",
+    "launchFailed": "Vary could not launch {{app}} automatically. Confirm it is installed and try again, or open it yourself.",
     "restart": "Restart",
     "restartTitle": "Restart {{app}}?",
     "restartConfirmHint": "Save your work first. Vary will ask the application to close, then reopen it to load the changed settings.",

@@ -31,13 +31,15 @@ trait Runtime {
 fn process_names(app: &str) -> &'static [&'static str] {
     match app {
         "claude-desktop" => &["claude.exe"],
-        "workbuddy" | "workbuddy-ai" => &["WorkBuddy.exe"],
+        "workbuddy" => &["WorkBuddy.exe"],
+        "workbuddy-ai" => &["WorkBuddyAI.exe", "WorkBuddy.exe"],
         "codex" => &["ChatGPT.exe", "Codex.exe"],
-        "qoder" => &["Qoder CN.exe"],
+        "qoder" => &["Qoder CN.exe", "QoderCN.exe"],
         "trae" => &["Trae CN.exe"],
         "trae-intl" => &["Trae.exe"],
+        "kimi" => &["Kimi Code.exe", "KimiCode.exe"],
         "t3code" => &["T3 Code.exe", "T3 Code (Alpha).exe", "T3 Code (Beta).exe"],
-        "zcode" => &["ZCode.exe"],
+        "zcode" => &["ZCode.exe", "Z-Code.exe"],
         "deepseek-harness" => &["DeepSeek Harness.exe"],
         _ => &[],
     }
@@ -53,8 +55,60 @@ fn normalize(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
 }
 
+fn app_layouts(app: &str) -> &'static [(&'static str, &'static str)] {
+    match app {
+        "claude-desktop" => &[("Claude", "Claude.exe")],
+        "codex" => &[("Codex", "Codex.exe")],
+        "workbuddy" => &[("WorkBuddy", "WorkBuddy.exe")],
+        "workbuddy-ai" => &[
+            ("WorkBuddyAI", "WorkBuddyAI.exe"),
+            ("WorkBuddy AI", "WorkBuddyAI.exe"),
+            ("WorkBuddy-AI", "WorkBuddyAI.exe"),
+            ("WorkBuddy AI", "WorkBuddy.exe"),
+            ("WorkBuddy-AI", "WorkBuddy.exe"),
+            ("WorkBuddyAI", "WorkBuddy.exe"),
+        ],
+        "qoder" => &[
+            ("Qoder CN", "Qoder CN.exe"),
+            ("QoderCN", "QoderCN.exe"),
+            ("Qoder-CN", "Qoder CN.exe"),
+            ("Qoder-CN", "QoderCN.exe"),
+            ("Qoder CN", "QoderCN.exe"),
+            ("QoderCN", "Qoder CN.exe"),
+        ],
+        "trae" => &[("Trae CN", "Trae CN.exe")],
+        "trae-intl" => &[("Trae", "Trae.exe")],
+        "kimi" => &[
+            ("Kimi Code", "Kimi Code.exe"),
+            ("KimiCode", "KimiCode.exe"),
+            ("Kimi-Code", "Kimi Code.exe"),
+            ("Kimi-Code", "KimiCode.exe"),
+            ("Kimi Code", "KimiCode.exe"),
+            ("KimiCode", "Kimi Code.exe"),
+        ],
+        "zcode" => &[
+            ("ZCode", "ZCode.exe"),
+            ("Z-Code", "ZCode.exe"),
+            ("Z-Code", "Z-Code.exe"),
+            ("ZCode", "Z-Code.exe"),
+        ],
+        "deepseek-harness" => &[("DeepSeek Harness", "DeepSeek Harness.exe")],
+        "t3code" => &[
+            ("T3 Code", "T3 Code.exe"),
+            ("T3 Code (Alpha)", "T3 Code (Alpha).exe"),
+            ("T3 Code (Beta)", "T3 Code (Beta).exe"),
+            ("t3code", "T3 Code.exe"),
+        ],
+        _ => &[],
+    }
+}
+
 fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
     let mut images = Vec::new();
+    let layouts = app_layouts(app);
+    if layouts.is_empty() {
+        return images;
+    }
     if app == "t3code" {
         for root in [
             (!local.is_empty()).then(|| format!(r"{local}\Programs")),
@@ -63,44 +117,30 @@ fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         {
-            for (folder, executable) in [
-                ("T3 Code", "T3 Code.exe"),
-                ("T3 Code (Alpha)", "T3 Code (Alpha).exe"),
-                ("T3 Code (Beta)", "T3 Code (Beta).exe"),
-                ("t3code", "T3 Code.exe"),
-            ] {
+            for (folder, executable) in layouts {
                 images.push(format!(r"{root}\{folder}\{executable}"));
             }
         }
         return images;
     }
     if !programs.is_empty() {
-        let relative: &[&str] = match app {
-            "codex" => &[r"Codex\Codex.exe"],
-            "workbuddy" => &[r"WorkBuddy\WorkBuddy.exe"],
-            "workbuddy-ai" => &[r"WorkBuddy AI\WorkBuddy.exe", r"WorkBuddy-AI\WorkBuddy.exe"],
-            "qoder" => &[r"Qoder CN\Qoder CN.exe"],
-            "trae" => &[r"Trae CN\Trae CN.exe"],
-            "trae-intl" => &[r"Trae\Trae.exe"],
-            "zcode" => &[r"ZCode\ZCode.exe"],
-            "deepseek-harness" => &[r"DeepSeek Harness\DeepSeek Harness.exe"],
-            _ => &[],
-        };
-        images.extend(relative.iter().map(|path| format!(r"{programs}\{path}")));
+        for (folder, executable) in layouts {
+            images.push(format!(r"{programs}\{folder}\{executable}"));
+        }
     }
     if !local.is_empty() {
-        let relative = match app {
-            "codex" => Some(r"Programs\Codex\Codex.exe"),
-            "qoder" => Some(r"Programs\Qoder CN\Qoder CN.exe"),
-            "trae" => Some(r"Programs\Trae CN\Trae CN.exe"),
-            "trae-intl" => Some(r"Programs\Trae\Trae.exe"),
-            "claude-desktop" => Some(r"AnthropicClaude\claude.exe"),
-            "zcode" => Some(r"Programs\ZCode\ZCode.exe"),
-            "deepseek-harness" => Some(r"Programs\DeepSeek Harness\DeepSeek Harness.exe"),
-            _ => None,
-        };
-        if let Some(path) = relative {
-            images.push(format!(r"{local}\{path}"));
+        for (folder, executable) in layouts {
+            images.push(format!(r"{local}\Programs\{folder}\{executable}"));
+        }
+        if matches!(
+            app,
+            "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder"
+        ) {
+            for (folder, executable) in layouts {
+                images.push(format!(r"{local}\{folder}\{executable}"));
+            }
+        } else if app == "claude-desktop" {
+            images.push(format!(r"{local}\AnthropicClaude\claude.exe"));
         }
     }
     images
@@ -108,41 +148,15 @@ fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
 
 fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
     let image = normalize(image);
-    if matches!(app, "t3code" | "zcode" | "deepseek-harness") {
-        return installed_images(app, local, programs)
-            .iter()
-            .any(|path| normalize(path) == image);
+    if installed_images(app, local, programs)
+        .iter()
+        .any(|path| normalize(path) == image)
+    {
+        return true;
     }
     let programs = normalize(programs);
-    if app == "workbuddy" {
-        return !programs.is_empty() && image == format!("{programs}\\workbuddy\\workbuddy.exe");
-    }
-    if app == "workbuddy-ai" {
-        return !programs.is_empty()
-            && (image == format!("{programs}\\workbuddy ai\\workbuddy.exe")
-                || image == format!("{programs}\\workbuddy-ai\\workbuddy.exe"));
-    }
-    if matches!(app, "trae" | "trae-intl") {
-        let local = normalize(local);
-        let (folder, exe) = if app == "trae" {
-            ("trae cn", "trae cn.exe")
-        } else {
-            ("trae", "trae.exe")
-        };
-        return (!programs.is_empty() && image == format!("{programs}\\{folder}\\{exe}"))
-            || (!local.is_empty() && image == format!("{local}\\programs\\{folder}\\{exe}"));
-    }
-    if app == "qoder" {
-        let local = normalize(local);
-        return (!programs.is_empty() && image == format!("{programs}\\qoder cn\\qoder cn.exe"))
-            || (!local.is_empty()
-                && image == format!("{local}\\programs\\qoder cn\\qoder cn.exe"));
-    }
     if app == "codex" {
-        return codex_store_image(&image, &programs)
-            || installed_images(app, local, &programs)
-                .iter()
-                .any(|path| normalize(path) == image);
+        return codex_store_image(&image, &programs);
     }
     if app != "claude-desktop" {
         return false;
@@ -170,6 +184,60 @@ fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
     (pieces.len() == 2 || (pieces.len() == 3 && pieces[1] == "app"))
         && (pieces[0].starts_with("claude_") || pieces[0].starts_with("anthropicpbc.claude_"))
         && pieces.last() == Some(&"claude.exe")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn matches_registered_image(image: &str, registered: &[String]) -> bool {
+    let image = normalize(image);
+    registered.iter().any(|path| normalize(path) == image)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn matches_image_with_registered(
+    app: &str,
+    image: &str,
+    local: &str,
+    programs: &str,
+    programs_x86: &str,
+    registered: &[String],
+) -> bool {
+    matches_image(app, image, local, programs)
+        || (!programs_x86.is_empty() && matches_image(app, image, "", programs_x86))
+        || matches_registered_image(image, registered)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn select_installed_image(
+    app: &str,
+    local: &str,
+    programs: &str,
+    programs_x86: &str,
+    registered: &[String],
+    extra_candidates: &[String],
+    is_valid_file: impl Fn(&str) -> bool,
+) -> Option<String> {
+    registered
+        .iter()
+        .cloned()
+        .chain(installed_images(app, local, programs))
+        .chain(
+            (!programs_x86.is_empty())
+                .then(|| installed_images(app, "", programs_x86))
+                .into_iter()
+                .flatten(),
+        )
+        .chain(extra_candidates.iter().cloned())
+        .find(|candidate| {
+            is_valid_file(candidate)
+                && matches_image_with_registered(
+                    app,
+                    candidate,
+                    local,
+                    programs,
+                    programs_x86,
+                    registered,
+                )
+        })
 }
 
 const CODEX_PACKAGE_FAMILY: &str = "OpenAI.Codex_2p2nqsd0c76g0";
@@ -716,12 +784,15 @@ mod tests {
         for app in [
             "workbuddy",
             "workbuddy-ai",
+            "codex",
             "qoder",
             "trae",
             "trae-intl",
             "claude-desktop",
+            "kimi",
             "t3code",
             "zcode",
+            "deepseek-harness",
         ] {
             let images = installed_images(app, local, programs);
             assert!(!images.is_empty(), "{app}");
@@ -742,7 +813,9 @@ mod tests {
         let programs = r"C:\Program Files";
         for image in [
             r"C:\Program Files\ZCode\ZCode.exe",
+            r"C:\Program Files\Z-Code\Z-Code.exe",
             r"C:\Users\synthetic\AppData\Local\Programs\ZCode\ZCode.exe",
+            r"C:\Users\synthetic\AppData\Local\ZCode\ZCode.exe",
         ] {
             assert!(matches_image("zcode", image, local, programs));
         }
@@ -761,11 +834,12 @@ mod tests {
             ("claude-desktop", &["claude.exe"][..]),
             ("codex", &["ChatGPT.exe", "Codex.exe"]),
             ("workbuddy", &["WorkBuddy.exe"]),
-            ("workbuddy-ai", &["WorkBuddy.exe"]),
-            ("qoder", &["Qoder CN.exe"]),
+            ("workbuddy-ai", &["WorkBuddyAI.exe", "WorkBuddy.exe"]),
+            ("qoder", &["Qoder CN.exe", "QoderCN.exe"]),
             ("trae", &["Trae CN.exe"]),
             ("trae-intl", &["Trae.exe"]),
-            ("zcode", &["ZCode.exe"]),
+            ("kimi", &["Kimi Code.exe", "KimiCode.exe"]),
+            ("zcode", &["ZCode.exe", "Z-Code.exe"]),
             ("deepseek-harness", &["DeepSeek Harness.exe"]),
             (
                 "t3code",
@@ -795,7 +869,6 @@ mod tests {
             "hermes",
             "pi",
             "doubaowork",
-            "kimi",
             "qwen",
             "glm",
             "unknown",
@@ -1492,5 +1565,149 @@ mod tests {
 
         store.aumid = Some("OpenAI.Codex_2p2nqsd0c76g0!Bad/Entry".into());
         assert_eq!(launch_aumid("codex", &store, programs), Some(CODEX_AUMID));
+    }
+
+    #[test]
+    fn workbuddy_ai_and_custom_registered_installs_preserve_identity_when_stopped() {
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        let programs_x86 = r"C:\Program Files (x86)";
+
+        for image in [
+            format!(r"{local}\WorkBuddyAI\WorkBuddyAI.exe"),
+            format!(r"{local}\Programs\WorkBuddyAI\WorkBuddyAI.exe"),
+            format!(r"{programs}\WorkBuddyAI\WorkBuddyAI.exe"),
+            format!(r"{programs_x86}\WorkBuddyAI\WorkBuddyAI.exe"),
+            format!(r"{programs}\WorkBuddy AI\WorkBuddyAI.exe"),
+            format!(r"{programs}\WorkBuddy-AI\WorkBuddy.exe"),
+        ] {
+            assert!(
+                matches_image_with_registered(
+                    "workbuddy-ai",
+                    &image,
+                    local,
+                    programs,
+                    programs_x86,
+                    &[],
+                ),
+                "workbuddy-ai must accept {image}"
+            );
+            assert!(
+                !matches_image_with_registered(
+                    "workbuddy",
+                    &image,
+                    local,
+                    programs,
+                    programs_x86,
+                    &[],
+                ),
+                "workbuddy CN must reject {image}"
+            );
+        }
+
+        assert!(
+            !matches_image_with_registered(
+                "workbuddy-ai",
+                r"C:\Program Files\WorkBuddy\WorkBuddy.exe",
+                local,
+                programs,
+                programs_x86,
+                &[],
+            ),
+            "workbuddy-ai must reject CN install"
+        );
+
+        let custom_wb_ai = r"D:\Apps\WorkBuddyAI\WorkBuddyAI.exe".to_owned();
+        let registered = vec![custom_wb_ai.clone()];
+        assert!(matches_image_with_registered(
+            "workbuddy-ai",
+            &custom_wb_ai,
+            local,
+            programs,
+            programs_x86,
+            &registered,
+        ));
+        assert!(!matches_image_with_registered(
+            "workbuddy",
+            &custom_wb_ai,
+            local,
+            programs,
+            programs_x86,
+            &[],
+        ));
+
+        for (app, custom_path) in [
+            ("workbuddy", r"D:\Custom\WorkBuddy\WorkBuddy.exe"),
+            ("workbuddy-ai", r"D:\Apps\WorkBuddyAI\WorkBuddyAI.exe"),
+            ("qoder", r"D:\Custom\QoderCN\QoderCN.exe"),
+            ("kimi", r"D:\Custom\KimiCode\KimiCode.exe"),
+            ("zcode", r"D:\Custom\Z-Code\Z-Code.exe"),
+            ("trae", r"D:\Custom\Trae CN\Trae CN.exe"),
+            ("trae-intl", r"D:\Custom\Trae\Trae.exe"),
+            (
+                "deepseek-harness",
+                r"D:\Custom\DeepSeek Harness\DeepSeek Harness.exe",
+            ),
+            ("t3code", r"D:\Custom\T3 Code\T3 Code.exe"),
+            ("claude-desktop", r"D:\Custom\Claude\Claude.exe"),
+            ("codex", r"D:\Custom\Codex\Codex.exe"),
+        ] {
+            let fallback = installed_images(app, local, programs)
+                .into_iter()
+                .next()
+                .unwrap();
+            let reg = vec![custom_path.to_owned()];
+            let selected =
+                select_installed_image(app, local, programs, programs_x86, &reg, &[], |path| {
+                    path == custom_path || path == fallback
+                });
+            assert_eq!(
+                selected.as_deref(),
+                Some(custom_path),
+                "{app} prefers verified registered install"
+            );
+
+            let selected_fallback =
+                select_installed_image(app, local, programs, programs_x86, &reg, &[], |path| {
+                    path == fallback
+                });
+            assert_eq!(
+                selected_fallback.as_deref(),
+                Some(fallback.as_str()),
+                "{app} falls back to standard location when registered path absent"
+            );
+
+            assert_eq!(
+                select_installed_image(app, local, programs, programs_x86, &reg, &[], |_| false),
+                None,
+                "{app} returns None when no candidate exists"
+            );
+        }
+
+        // Unregistered arbitrary path in extra_candidates must be rejected.
+        assert_eq!(
+            select_installed_image(
+                "workbuddy-ai",
+                local,
+                programs,
+                programs_x86,
+                &[],
+                &[r"C:\Downloads\WorkBuddyAI.exe".into()],
+                |_| true,
+            ),
+            Some(installed_images("workbuddy-ai", local, programs)[0].clone())
+        );
+        assert_eq!(
+            select_installed_image(
+                "workbuddy-ai",
+                "",
+                "",
+                "",
+                &[],
+                &[r"C:\Downloads\WorkBuddyAI.exe".into()],
+                |_| true,
+            ),
+            None
+        );
     }
 }

@@ -5205,6 +5205,7 @@
     "verifyHint": "在工具裡傳送一則訊息，再到「資料統計」確認請求是否經過 Vary。設定完成不代表上游模型已驗證可用。",
     "states": {
       "modelControlPending": "模型設定尚未確認 · 可透過 Vary AI 重新啟動重試",
+      "modelControlLaunchRequired": "模型設定待套用 · 請透過 Vary AI 啟動一次以生效",
       "codexProxyBlocked": "本機閘道經代理存取失敗 · 診斷結果",
       "checking": "偵測中…",
       "provider_missing": "缺少供應商定義 · 等待修復",
@@ -5234,6 +5235,7 @@
       "waitingForIdle": "自動重新整理等待閒置 · 可手動重新啟動",
       "reloading": "正在自動重新整理 Codex 設定…",
       "reloadFailed": "Codex 自動重新整理失敗 · 請重新啟動或完全結束後重新開啟",
+      "launching": "正在啟動…",
       "restarting": "正在重新啟動…"
     },
     "more": "更多",
@@ -5255,6 +5257,11 @@
     "traeHooksPurpose": "工具風險提醒需要開啟 TRAE 的 Configured Hooks（已設定的 Hooks）。此開關允許用戶端在工具執行前執行已設定的 Hook；VaryAI 的 Hook 用於接收工具呼叫，比對風險規則並提醒，不替你核准或阻擋命令。",
     "traeHooksSetup": "在用戶端「設定 → Hooks」中開啟「Configured Hooks」。TRAE CN 和國際版需要分別開啟，無需開啟「Import Hooks configuration in Claude」。開啟後重新執行測試命令，並確認 VaryAI 的工具風險偵測和對應規則已啟用；開啟前的呼叫不會補發提醒。",
     "bridgeDisconnectHint": "只移除此共用連線建立的模型。TRAE 關閉時保留待清理紀錄，橋接重新連線後完成；其他模型和帳號不受影響。",
+    "launch": "啟動",
+    "launchTitle": "啟動 {{app}}？",
+    "launchConfirmHint": "Vary 將開啟 {{app}} 以載入更新後的設定。",
+    "launchModelControlHint": "Vary 將啟動一次 {{app}} 以寫入並確認預設模型。直接從桌面開啟用戶端不會套用此預設模型；確認一次後，之後正常開啟都會保留該選擇。",
+    "launchFailed": "暫時無法自動啟動 {{app}}。請確認已安裝後重試，或手動開啟。",
     "restart": "重新啟動",
     "restartTitle": "重新啟動 {{app}}？",
     "restartConfirmHint": "請先儲存工作。Vary 會要求應用程式結束，再重新開啟以載入變更後的設定。",
