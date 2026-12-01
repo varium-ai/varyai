@@ -4460,3 +4460,24 @@ Scope: `services::agent_connections::desktop` (macOS `installed_bundle_in`, 30s 
 | `deepseek-harness` | Desktop (`com.deepseek.dsh`, `DeepSeek Harness.exe`) | Windows adds `%ProgramFiles(x86)%` and verified Uninstall / Electron-builder `InstallLocation` paths; macOS scans top-level and 1-level subfolders | `desktop_apps::windows::tests`, `desktop::windows::tests`, `desktop::tests` on macOS; native Windows/macOS client verification pending |
 | `glm` | Historical identity | No desktop restart support | Inventory check |
 | `t3code` | Desktop (`com.t3tools.t3code`, `T3 Code*.exe`) | Windows adds `%ProgramFiles(x86)%` and verified Uninstall paths alongside `%ProgramFiles%` and `%LOCALAPPDATA%\Programs`; macOS scans top-level and 1-level subfolders | `desktop_apps::windows::tests`, `desktop::windows::tests`, `desktop::tests` on macOS; native Windows/macOS client verification pending |
+
+### Model-control desktop launch environment
+
+This follows the per-Agent restart inventory above. On Windows and macOS, only
+the following consented desktop launches with a model plan enter the Node helper:
+
+| Agent | Verified launch target | Required behavior and verification |
+| --- | --- | --- |
+| `workbuddy` | China desktop executable or bundle | Preserve desktop mode; keep the selected edition and private pipe. Native restart pending. |
+| `workbuddy-ai` | International desktop executable or bundle | Same environment handling; do not fall back to China. Windows startup timeout observed; native retest pending. |
+| `qoder` | Qoder CN desktop executable or bundle | Same environment handling; native restart pending. |
+
+Without consent or a plan the existing normal launch path is unchanged. Other
+Agents and CLI entry points in the inventory do not use this helper. Process
+identity, UI readiness, model readback and protocol traffic are unchanged.
+
+Windows verification for the launcher changes over `33ba431a` (Node 24.22.1,
+pnpm 10.12.3): `pnpm test:model-default` passed all 20 tests. A separate
+synthetic Windows child using UCRT `getenv_s` detected the previous empty
+`ELECTRON_RUN_AS_NODE` value as present, and the omitted value as absent.
+No installed client was launched for this verification.

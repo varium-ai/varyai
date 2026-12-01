@@ -141,6 +141,22 @@ async function apply(pipe, sessionId, plan, verifiedKey) {
   return key;
 }
 
+function spawnDesktop(executable, inherited = process.env, launch = spawn) {
+  // Windows Electron checks the presence of ELECTRON_RUN_AS_NODE, even if empty.
+  const env = Object.fromEntries(
+    Object.entries(inherited).filter(([name]) => {
+      const key = name.toUpperCase();
+      return key !== "ELECTRON_RUN_AS_NODE" && key !== "NODE_OPTIONS";
+    }),
+  );
+  // No TCP inspector. These private pipes live independently of Vary's lifetime.
+  return launch(executable, ["--remote-debugging-pipe"], {
+    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+    env,
+    windowsHide: false,
+  });
+}
+
 async function run(executable, directory) {
   const initial = readPlan(directory),
     resources = resourcesFor(executable);
@@ -149,12 +165,7 @@ async function run(executable, directory) {
     !fs.statSync(path.join(resources, "app.asar")).isFile()
   )
     throw Error("model_default_unavailable");
-  // No TCP inspector. Keep these inherited private pipes alive independently of Vary's lifetime.
-  const child = spawn(executable, ["--remote-debugging-pipe"], {
-    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "", NODE_OPTIONS: "" },
-    windowsHide: false,
-  });
+  const child = spawnDesktop(executable);
   let alive = true;
   child.on("exit", () => {
     alive = false;
@@ -261,4 +272,11 @@ if (require.main === module)
   run(process.argv[2], process.argv[3]).catch(() => {
     process.exitCode = 1;
   });
-module.exports = { isTarget, Pipe, readPlan, apply, resourcesFor };
+module.exports = {
+  isTarget,
+  Pipe,
+  readPlan,
+  apply,
+  resourcesFor,
+  spawnDesktop,
+};

@@ -5,7 +5,34 @@ const { PassThrough } = require("node:stream");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
-const { isTarget, Pipe, apply } = require("./agent.cjs");
+const { isTarget, Pipe, apply, spawnDesktop } = require("./agent.cjs");
+
+for (const name of ["WorkBuddy.exe", "WorkBuddyAI.exe", "Qoder CN.exe"]) {
+  test(`${name} launches in desktop mode using the verified image and private pipes`, () => {
+    const image = path.resolve("synthetic", name);
+    for (const overrides of [
+      {},
+      { ELECTRON_RUN_AS_NODE: "", NODE_OPTIONS: "" },
+      { Electron_Run_As_Node: "1", Node_Options: "synthetic" },
+    ]) {
+      const env = Object.freeze({ PATH: "synthetic-path", ...overrides });
+      const result = spawnDesktop(image, env, (target, args, options) => {
+        assert.equal(target, image);
+        assert.deepEqual(args, ["--remote-debugging-pipe"]);
+        assert.deepEqual(options.stdio, [
+          "ignore",
+          "ignore",
+          "ignore",
+          "pipe",
+          "pipe",
+        ]);
+        assert.deepEqual(options.env, { PATH: "synthetic-path" });
+        return "synthetic-child";
+      });
+      assert.equal(result, "synthetic-child");
+    }
+  });
+}
 
 test("WorkBuddy readiness waits for the native existing-session model write and readback", async () => {
   const values = new Map();
