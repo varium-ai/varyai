@@ -147,3 +147,70 @@ test("rejects unsafe model IDs, unknown clients and malformed baselines without 
   assert.throws(() => applyDefault(f.scope, f.plan));
   assert.equal(f.values.get("cb-newtask:model"), "synthetic-malformed");
 });
+
+test("accepts model/provider names with @ and # and valid Qoder byok keys up to 517 chars", () => {
+  const modelWithAtHash = "claude-sonnet-4@20250514 · Team #1";
+  const encodedKey =
+    "byok:varyai/claude-sonnet-4%4020250514%20%C2%B7%20Team%20%231";
+  const qoderFixture = fixture("qoder", {
+    "qoder:chat-composer:selected-model:account:acct": '"auto"',
+  });
+  assert.equal(
+    applyDefault(qoderFixture.scope, {
+      ...qoderFixture.plan,
+      model: modelWithAtHash,
+      nativeKey: encodedKey,
+    }).applied,
+    true,
+  );
+  assert.equal(
+    qoderFixture.values.get("qoder:chat-composer:selected-model:account:acct"),
+    JSON.stringify(encodedKey),
+  );
+
+  for (const app of ["workbuddy", "workbuddy-ai"]) {
+    const wbFixture = fixture(app, {
+      "cb-newtask:model:acct": '{"id":"native","isThinking":false}',
+    });
+    assert.equal(
+      applyDefault(wbFixture.scope, {
+        ...wbFixture.plan,
+        model: modelWithAtHash,
+      }).applied,
+      true,
+    );
+    assert.equal(
+      JSON.parse(wbFixture.values.get("cb-newtask:model:acct")).id,
+      `custom-local:${modelWithAtHash}`,
+    );
+  }
+
+  const maxValidKey = `byok:${"a".repeat(512)}`;
+  const maxFixture = fixture("qoder");
+  assert.equal(
+    applyDefault(maxFixture.scope, {
+      ...maxFixture.plan,
+      nativeKey: maxValidKey,
+    }).applied,
+    true,
+  );
+
+  for (const badKey of [
+    `byok:${"a".repeat(513)}`,
+    "byok:varyai/has space",
+    "byok:varyai/has?query",
+    "byok:varyai/has\\slash",
+    "byok:https://synthetic.invalid",
+    "byok:varyai/\u0001ctrl",
+    "byok:",
+  ]) {
+    const badFixture = fixture("qoder");
+    assert.throws(() =>
+      applyDefault(badFixture.scope, {
+        ...badFixture.plan,
+        nativeKey: badKey,
+      }),
+    );
+    assert.equal(badFixture.values.size, 0);
+  }
+});

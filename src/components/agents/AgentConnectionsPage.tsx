@@ -30,6 +30,7 @@ import {
   Gift,
   ChevronRight,
   ExternalLink,
+  Play,
   RefreshCw,
   ChevronDown,
   PackageCheck,
@@ -140,8 +141,10 @@ type ConnectionOperation =
   | "connecting"
   | "disconnecting"
   | "reapplying"
+  | "launching"
   | "restarting"
   | "visibility";
+type DesktopActionMode = "launch" | "restart";
 const nativePicker = (app: AppId | null) => app === "doubaowork";
 const defaultModelUnsupported = (app: AppId | null) => app === "zcode";
 const modelControlApps = ["workbuddy", "workbuddy-ai", "qoder"] as const;
@@ -373,7 +376,16 @@ export function AgentConnectionsPage({
   const [managingDesktopModels, setManagingDesktopModels] = useState(false);
   const [browsing, setBrowsing] = useState<AppId | null>(null);
   const [disconnecting, setDisconnecting] = useState<AppId | null>(null);
-  const [restarting, setRestarting] = useState<AppId | null>(null);
+  const [restarting, setRestarting] = useState<{
+    app: AppId;
+    mode: DesktopActionMode;
+  } | null>(null);
+  const [desktopActionModes, setDesktopActionModes] = useState<
+    Partial<Record<AppId, DesktopActionMode>>
+  >({});
+  const desktopActionModesRef = useRef<
+    Partial<Record<AppId, DesktopActionMode>>
+  >({});
   const [modelControlRequest, setModelControlRequest] = useState<{
     app: AppId;
     model: string;
@@ -399,7 +411,9 @@ export function AgentConnectionsPage({
     pendingDisconnects.includes(app)
       ? "disconnecting"
       : pendingRestarts.includes(app)
-        ? "restarting"
+        ? desktopActionModes[app] === "launch"
+          ? "launching"
+          : "restarting"
         : operations[app];
   const rowBusy = (app: AppId | null) =>
     app !== null && (!!rowOperation(app) || updates.isBusy(app));
@@ -462,20 +476,41 @@ export function AgentConnectionsPage({
       ].map((key) => client.invalidateQueries({ queryKey: [key] })),
     );
     if (applied && applied !== "doubaowork") {
-      void connections[MANAGED_APP_IDS.indexOf(applied)]
-        .refetch({ cancelRefetch: false })
-        .then(({ data, isSuccess }) => {
+      const connectionRefetch = connections[
+        MANAGED_APP_IDS.indexOf(applied)
+      ].refetch({ cancelRefetch: false });
+      const modelControlIndex = needsModelControl(applied)
+        ? modelControlApps.findIndex((known) => known === applied)
+        : -1;
+      const modelControlRefetch =
+        modelControlIndex >= 0
+          ? modelControls[modelControlIndex].refetch({ cancelRefetch: false })
+          : Promise.resolve(undefined);
+      void Promise.all([connectionRefetch, modelControlRefetch]).then(
+        ([{ data, isSuccess }, mcResult]) => {
           if (
-            isSuccess &&
-            data?.app === applied &&
-            data.enabled &&
-            data.configured &&
-            !data.recoveryPending &&
-            data.desktopState === "restart_required"
+            !isSuccess ||
+            data?.app !== applied ||
+            !data.enabled ||
+            !data.configured ||
+            data.recoveryPending
           ) {
-            setRestarting((current) => current ?? applied);
+            return;
           }
-        });
+          const needsModelAction =
+            needsModelControl(applied) &&
+            (data.desktopState === "stopped" ||
+              data.desktopState === "current") &&
+            !!mcResult?.isSuccess &&
+            !!mcResult.data?.authorized &&
+            !!mcResult.data?.pending;
+          if (data.desktopState === "restart_required" || needsModelAction) {
+            const mode: DesktopActionMode =
+              data.desktopState === "stopped" ? "launch" : "restart";
+            setRestarting((current) => current ?? { app: applied, mode });
+          }
+        },
+      );
     }
   }
   function recordConfigurationChange(app: AppId) {
@@ -615,6 +650,7 @@ export function AgentConnectionsPage({
       );
     },
     onError: (cause: unknown, app) => {
+      const mode = desktopActionModesRef.current[app] ?? "restart";
       const allowed = [
         "agentConnections.restartBlocked",
         "agentConnections.restartUnsupported",
@@ -624,17 +660,28 @@ export function AgentConnectionsPage({
       const message =
         typeof cause === "string" && allowed.includes(cause)
           ? cause
-          : "agentConnections.restartFailed";
+          : mode === "launch"
+            ? "agentConnections.launchFailed"
+            : "agentConnections.restartFailed";
       restartFeedback.show(app, t(message, { app: name(app) }));
     },
     onSettled: (_data, _error, app) => {
+      delete desktopActionModesRef.current[app];
+      setDesktopActionModes((current) => {
+        if (!(app in current)) return current;
+        const next = { ...current };
+        delete next[app];
+        return next;
+      });
       refreshConnectionViews();
       operationLocks.current.delete(app);
     },
   });
-  function restart(app: AppId) {
+  function restart(app: AppId, mode: DesktopActionMode = "restart") {
     if (rowBusy(app) || operationLocks.current.has(app)) return;
     operationLocks.current.add(app);
+    desktopActionModesRef.current[app] = mode;
+    setDesktopActionModes((current) => ({ ...current, [app]: mode }));
     setError(app, null);
     setRestarting(null);
     restartMutation.mutate(app);
@@ -929,7 +976,9 @@ export function AgentConnectionsPage({
               : reloadStatus
                 ? reloadStatus
                 : enabled && modelControl?.pending && !desktopRestart
-                  ? "modelControlPending"
+                  ? state?.desktopState === "stopped"
+                    ? "modelControlLaunchRequired"
+                    : "modelControlPending"
                   : enabled && canRestart
                     ? "restartRequired"
                     : enabled
@@ -1147,35 +1196,64 @@ export function AgentConnectionsPage({
         ((state.desktopState == null || state.desktopState === "unknown") &&
           !!installations.data?.[app] &&
           (isMac() || isWindows())));
+    const desktopActionBusy =
+      operation === "restarting" || operation === "launching";
+    const desktopActionMode: DesktopActionMode =
+      operation === "launching" ||
+      (operation !== "restarting" && state?.desktopState === "stopped")
+        ? "launch"
+        : "restart";
     const restartButton = app !== "doubaowork" &&
-      (operation === "restarting" ||
+      (desktopActionBusy ||
         ((canRestart || canRestartHarnessManually) && !connection.isError)) && (
         <button
           type="button"
           className="mp-agent-fix"
-          aria-label={t("agentConnections.restart")}
+          aria-label={t(
+            desktopActionMode === "launch"
+              ? "agentConnections.launch"
+              : "agentConnections.restart",
+          )}
           title={
             enabled || canRestartHarnessManually
               ? undefined
               : t("agentConnections.states.restoredRestartRequired")
           }
-          aria-busy={operation === "restarting"}
+          aria-busy={desktopActionBusy}
           disabled={rowBusy(app)}
           onClick={() => {
             setError(app, null);
-            setRestarting(app);
+            setRestarting({ app, mode: desktopActionMode });
           }}
         >
-          <RefreshCw
-            size={11}
-            aria-hidden="true"
-            className={
-              operation === "restarting"
-                ? "animate-spin motion-reduce:animate-none"
-                : ""
-            }
-          />
-          <span>{t("agentConnections.restart")}</span>
+          {desktopActionMode === "launch" ? (
+            desktopActionBusy ? (
+              <Loader2
+                size={11}
+                aria-hidden="true"
+                className="animate-spin motion-reduce:animate-none"
+              />
+            ) : (
+              <Play size={11} aria-hidden="true" />
+            )
+          ) : (
+            <RefreshCw
+              size={11}
+              aria-hidden="true"
+              className={
+                desktopActionBusy
+                  ? "animate-spin motion-reduce:animate-none"
+                  : ""
+              }
+            />
+          )}
+          <span>
+            {t(
+              desktopActionMode === "launch"
+                ? "agentConnections.launch"
+                : "agentConnections.restart",
+            )}
+          </span>
         </button>
       );
     const actions = (
@@ -2001,39 +2079,57 @@ export function AgentConnectionsPage({
       </AppDialog>
       <AppDialog
         open={!!restarting}
-        pending={rowBusy(restarting)}
+        pending={rowBusy(restarting?.app ?? null)}
         onOpenChange={(open) => {
-          if (!open && !rowBusy(restarting)) setRestarting(null);
+          if (!open && !rowBusy(restarting?.app ?? null)) setRestarting(null);
         }}
-        title={t("agentConnections.restartTitle", {
-          app: restarting ? name(restarting) : "",
-        })}
+        title={t(
+          restarting?.mode === "launch"
+            ? "agentConnections.launchTitle"
+            : "agentConnections.restartTitle",
+          {
+            app: restarting ? name(restarting.app) : "",
+          },
+        )}
         description={t(
-          restarting === "codex"
-            ? isWindows()
-              ? "agentConnections.codexRestartConfirmHintWindows"
-              : "agentConnections.codexRestartConfirmHint"
-            : isMac()
-              ? "agentConnections.restartConfirmHintMac"
-              : isWindows()
-                ? "agentConnections.restartConfirmHintWindows"
-                : "agentConnections.restartConfirmHint",
+          restarting?.mode === "launch"
+            ? needsModelControl(restarting.app)
+              ? "agentConnections.launchModelControlHint"
+              : "agentConnections.launchConfirmHint"
+            : restarting?.app === "codex"
+              ? isWindows()
+                ? "agentConnections.codexRestartConfirmHintWindows"
+                : "agentConnections.codexRestartConfirmHint"
+              : isMac()
+                ? "agentConnections.restartConfirmHintMac"
+                : isWindows()
+                  ? "agentConnections.restartConfirmHintWindows"
+                  : "agentConnections.restartConfirmHint",
+          {
+            app: restarting ? name(restarting.app) : "",
+          },
         )}
         footer={
           <>
             <Button
               variant="outline"
-              disabled={rowBusy(restarting)}
+              disabled={rowBusy(restarting?.app ?? null)}
               onClick={() => setRestarting(null)}
             >
               {t("common.cancel")}
             </Button>
             <Button
               className="mp-primary"
-              disabled={rowBusy(restarting)}
-              onClick={() => restarting && void restart(restarting)}
+              disabled={rowBusy(restarting?.app ?? null)}
+              onClick={() =>
+                restarting && void restart(restarting.app, restarting.mode)
+              }
             >
-              {t("agentConnections.restart")}
+              {t(
+                restarting?.mode === "launch"
+                  ? "agentConnections.launch"
+                  : "agentConnections.restart",
+              )}
             </Button>
           </>
         }

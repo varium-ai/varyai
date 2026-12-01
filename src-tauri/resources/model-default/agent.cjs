@@ -62,13 +62,13 @@ class Pipe {
       stream.on("error", () => this.close());
     output.on("end", () => this.close());
   }
-  call(method, params = {}, sessionId) {
+  call(method, params = {}, sessionId, timeoutMs = 5000) {
     const id = ++this.next;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(Error("model_default_unavailable"));
-      }, 5000);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.input.write(
         JSON.stringify({
@@ -112,11 +112,12 @@ async function nativeKey(pipe, sessionId, model) {
   const result = await pipe.call(
     "Runtime.evaluate",
     {
-      expression: `(async()=>{const api=globalThis.qoderDesktop;if(!api?.listChatComposerModels)return null;const rows=await api.listChatComposerModels({fetchStrategy:"live",workspaceDirectories:[]});const own=rows.filter(m=>m.enabled&&m.byok?.providerKey==="varyai"&&m.byok.modelKey===${JSON.stringify(model)}&&typeof m.key==="string"&&m.key.startsWith("byok:"));return own.length===1?own[0].key:null})()`,
+      expression: `(async()=>{const api=globalThis.qoderDesktop;if(!api?.listChatComposerModels)return null;const find=(rows)=>Array.isArray(rows)?rows.filter(m=>m.enabled&&m.byok?.providerKey==="varyai"&&m.byok.modelKey===${JSON.stringify(model)}&&typeof m.key==="string"&&m.key.startsWith("byok:")):[];for(const fetchStrategy of["cache","live"]){let rows;try{rows=await api.listChatComposerModels({fetchStrategy,workspaceDirectories:[]})}catch{continue}const own=find(rows);if(own.length===1)return own[0].key;if(own.length>1)return null}return null})()`,
       awaitPromise: true,
       returnByValue: true,
     },
     sessionId,
+    15000,
   );
   return result.result?.value;
 }
