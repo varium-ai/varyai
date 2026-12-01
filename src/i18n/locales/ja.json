@@ -5249,6 +5249,7 @@
     "verifyHint": "ツールからメッセージを送信し、統計で Vary を経由したリクエストを確認してください。設定の完了だけでは上流モデルの動作確認にはなりません。",
     "states": {
       "modelControlPending": "モデル設定は未確認です · Vary AI から再起動して再試行できます",
+      "modelControlLaunchRequired": "モデル設定は未適用です · Vary AI から一度起動して反映してください",
       "codexProxyBlocked": "プロキシ経由のローカル確認に失敗 · 診断結果",
       "checking": "確認中…",
       "provider_missing": "プロバイダー定義がありません · 修復待ち",
@@ -5278,6 +5279,7 @@
       "waitingForIdle": "自動更新はアイドル待ちです · 手動で再起動できます",
       "reloading": "Codex の設定を自動更新中…",
       "reloadFailed": "Codex の自動更新に失敗 · 再起動するか完全に終了して開き直してください",
+      "launching": "起動中…",
       "restarting": "再起動中…"
     },
     "more": "その他",
@@ -5299,6 +5301,11 @@
     "traeHooksPurpose": "ツールリスク通知には、TRAE の「Configured Hooks」を有効にする必要があります。このスイッチは、ツール実行前に設定済みの Hook を実行するためのものです。VaryAI の Hook はツール呼び出しを取得し、リスクルールに一致すると通知します。コマンドの承認やブロックは行いません。",
     "traeHooksSetup": "クライアントの「設定 → Hooks」で「Configured Hooks」を有効にしてください。TRAE CN と国際版はそれぞれ有効にする必要があります。「Import Hooks configuration in Claude」は不要です。有効化後、VaryAI のツールリスク検出と該当ルールも有効にしてテストコマンドを再実行してください。有効化前の呼び出しは後から通知されません。",
     "bridgeDisconnectHint": "この共有接続が作成したモデルだけを削除します。TRAE が閉じている場合、ブリッジの再接続までクリーンアップを保留します。他のモデルやアカウントは変更しません。",
+    "launch": "起動",
+    "launchTitle": "{{app}} を起動しますか？",
+    "launchConfirmHint": "Vary が {{app}} を起動して更新後の設定を読み込みます。",
+    "launchModelControlHint": "既定モデルを反映・確認するため、Vary から {{app}} を一度起動します。デスクトップから直接起動しても反映されません。確認後は通常の起動でも選択が維持されます。",
+    "launchFailed": "{{app}} を自動で起動できませんでした。インストール状況を確認して再試行するか、手動で開いてください。",
     "restart": "再起動",
     "restartTitle": "{{app}} を再起動しますか？",
     "restartConfirmHint": "先に作業を保存してください。アプリに終了を要求し、開き直して変更した設定を読み込みます。",

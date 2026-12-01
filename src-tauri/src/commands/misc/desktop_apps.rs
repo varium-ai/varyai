@@ -14,6 +14,7 @@ fn ids(app: &str) -> &'static [&'static str] {
         "trae-intl" => &["com.trae.app"],
         "qoder" => &["com.qodercn.app"],
         "doubaowork" => &["com.work.pc.doubao"],
+        "qwen" => &["com.alibaba.qwen-code"],
         "deepseek-harness" => &["com.deepseek.dsh"],
         "t3code" => &["com.t3tools.t3code"],
         _ => &[],
@@ -282,6 +283,7 @@ mod tests {
             ("doubaowork", "DoubaoWork.app"),
             ("trae", "Trae CN.app"),
             ("kimi", "Kimi Code.app"),
+            ("qwen", "Qwen Code Desktop.app"),
             ("zcode", "ZCode.app"),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -429,5 +431,20 @@ mod tests {
         let missing = dir.path().join("missing");
         assert!(find_in("workbuddy", std::slice::from_ref(&missing)).is_none());
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn qwen_code_desktop_matches_bundle_and_rejects_consumer_qwen_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let consumer = bundle(dir.path(), "Qwen.app", "com.alibaba.qwen");
+        assert!(find_in("qwen", &[dir.path().into()]).is_none());
+        assert!(!matches("qwen", &consumer, false));
+
+        let desktop = bundle(dir.path(), "Qwen Code Desktop.app", "com.alibaba.qwen-code");
+        assert_eq!(find_in("qwen", &[dir.path().into()]), Some(desktop));
+
+        let renamed_dir = tempfile::tempdir().unwrap();
+        let renamed = bundle(renamed_dir.path(), "Renamed.app", "com.alibaba.qwen-code");
+        assert_eq!(find_in("qwen", &[renamed_dir.path().into()]), Some(renamed));
     }
 }

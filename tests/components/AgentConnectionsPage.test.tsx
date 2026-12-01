@@ -1549,6 +1549,313 @@ describe("Agent connections", () => {
       "agentConnections.states.modelControlPending",
     );
   });
+
+  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+    "auto-opens launch confirmation when stopped %s authorizes or saves a default model and launches cleanly",
+    async (app) => {
+      let authorized = false;
+      let pending = false;
+      let currentModel = "vary-auto/previous";
+      let finishLaunch!: () => void;
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockImplementation(async () => [
+        {
+          app,
+          enabled: true,
+          configured: true,
+          recoveryPending: false,
+          restartRequired: false,
+          desktopState: "stopped",
+          model: currentModel,
+        },
+      ]);
+      vi.mocked(agentConnectionsApi.modelControl).mockImplementation(
+        async () => ({
+          authorized,
+          ready: false,
+          pending,
+        }),
+      );
+      vi.mocked(agentConnectionsApi.authorizeModelControl).mockImplementation(
+        async () => {
+          authorized = true;
+        },
+      );
+      vi.mocked(agentConnectionsApi.set).mockImplementation(
+        async (_app, _enabled, nextModel) => {
+          currentModel = nextModel ?? currentModel;
+          pending = true;
+        },
+      );
+      vi.mocked(agentConnectionsApi.models).mockResolvedValue([
+        {
+          id: "vary-auto/previous",
+          name: "Previous group",
+          contextWindow: 1000000,
+        },
+        {
+          id: "vary-auto/shared",
+          name: "Shared group",
+          contextWindow: 1000000,
+        },
+      ]);
+      vi.mocked(agentConnectionsApi.restart).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishLaunch = resolve;
+        }),
+      );
+
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      const trigger = within(row).getByRole("button", {
+        name: `agentConnections.model apps.${app}`,
+      });
+      await waitFor(() => expect(trigger).toBeEnabled());
+
+      // Initial authorization flow on a stopped client.
+      fireEvent.click(trigger);
+      fireEvent.click(
+        await screen.findByRole("radio", { name: /Shared group/ }),
+      );
+      const consentDialog = await screen.findByRole("dialog", {
+        name: "agentConnections.modelControlTitle",
+      });
+      fireEvent.click(
+        within(consentDialog).getByRole("button", {
+          name: "agentConnections.modelControlAllow",
+        }),
+      );
+
+      const launchDialog = await screen.findByRole("dialog", {
+        name: "agentConnections.launchTitle",
+      });
+      expect(launchDialog).toHaveAccessibleDescription(
+        "agentConnections.launchModelControlHint",
+      );
+      expect(
+        within(row).getByRole("button", {
+          name: "agentConnections.launch",
+          hidden: true,
+        }),
+      ).toBeEnabled();
+      expect(
+        within(row).queryByRole("button", {
+          name: "agentConnections.restart",
+          hidden: true,
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(row).getByRole("status", { hidden: true }),
+      ).toHaveTextContent("agentConnections.states.modelControlLaunchRequired");
+      expect(agentConnectionsApi.restart).not.toHaveBeenCalled();
+
+      // Confirm launch and verify launching status and spinning icon.
+      fireEvent.click(
+        within(launchDialog).getByRole("button", {
+          name: "agentConnections.launch",
+        }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+      expect(agentConnectionsApi.restart).toHaveBeenCalledWith(app, true);
+      expect(within(row).getByRole("status")).toHaveTextContent(
+        "agentConnections.states.launching",
+      );
+      const busyLaunchButton = within(row).getByRole("button", {
+        name: "agentConnections.launch",
+      });
+      expect(busyLaunchButton).toBeDisabled();
+      expect(busyLaunchButton).toHaveAttribute("aria-busy", "true");
+      expect(busyLaunchButton.querySelector("svg")).toHaveClass(
+        "animate-spin",
+        "motion-reduce:animate-none",
+      );
+      await act(async () => finishLaunch());
+      await waitFor(() =>
+        expect(
+          within(row).getByRole("button", { name: "agentConnections.launch" }),
+        ).toBeEnabled(),
+      );
+
+      // Already-authorized model change while still stopped also opens launch confirmation.
+      fireEvent.click(trigger);
+      fireEvent.click(
+        await screen.findByRole("radio", { name: /Previous group/ }),
+      );
+      expect(
+        await screen.findByRole("dialog", {
+          name: "agentConnections.launchTitle",
+        }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+    "shows launchFailed feedback when launching stopped %s fails",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: true,
+          recoveryPending: false,
+          restartRequired: false,
+          desktopState: "stopped",
+          model: "vary-auto/shared",
+        },
+      ]);
+      vi.mocked(agentConnectionsApi.modelControl).mockResolvedValue({
+        authorized: true,
+        ready: false,
+        pending: true,
+      });
+      vi.mocked(agentConnectionsApi.restart).mockRejectedValueOnce(
+        "agentConnections.restartFailed",
+      );
+
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      fireEvent.click(
+        await within(row).findByRole("button", {
+          name: "agentConnections.launch",
+        }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "agentConnections.launchTitle",
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "agentConnections.launch" }),
+      );
+      await waitFor(() =>
+        expect(within(row).getByRole("status")).toHaveTextContent(
+          "agentConnections.launchFailed",
+        ),
+      );
+    },
+  );
+
+  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+    "auto-opens restart confirmation for running %s when modelControl is pending",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: true,
+          recoveryPending: false,
+          restartRequired: false,
+          desktopState: "current",
+          model: "vary-auto/previous",
+        },
+      ]);
+      vi.mocked(agentConnectionsApi.modelControl).mockResolvedValue({
+        authorized: true,
+        ready: false,
+        pending: true,
+      });
+      vi.mocked(agentConnectionsApi.models).mockResolvedValue([
+        {
+          id: "vary-auto/previous",
+          name: "Previous group",
+          contextWindow: 1000000,
+        },
+        {
+          id: "vary-auto/shared",
+          name: "Shared group",
+          contextWindow: 1000000,
+        },
+      ]);
+
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      expect(within(row).getByRole("status")).toHaveTextContent(
+        "agentConnections.states.modelControlPending",
+      );
+      expect(
+        within(row).getByRole("button", { name: "agentConnections.restart" }),
+      ).toBeEnabled();
+
+      const trigger = within(row).getByRole("button", {
+        name: `agentConnections.model apps.${app}`,
+      });
+      await waitFor(() => expect(trigger).toBeEnabled());
+      fireEvent.click(trigger);
+      fireEvent.click(
+        await screen.findByRole("radio", { name: /Shared group/ }),
+      );
+
+      expect(
+        await screen.findByRole("dialog", {
+          name: "agentConnections.restartTitle",
+        }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it("does not auto-open launch or restart confirmation when desktopState is unsupported", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      qoder: true,
+    });
+    vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+      {
+        app: "qoder",
+        enabled: true,
+        configured: true,
+        recoveryPending: false,
+        restartRequired: false,
+        desktopState: "unsupported",
+        model: "vary-auto/previous",
+      },
+    ]);
+    vi.mocked(agentConnectionsApi.modelControl).mockResolvedValue({
+      authorized: true,
+      ready: false,
+      pending: true,
+    });
+    vi.mocked(agentConnectionsApi.models).mockResolvedValue([
+      {
+        id: "vary-auto/previous",
+        name: "Previous group",
+        contextWindow: 1000000,
+      },
+      {
+        id: "vary-auto/shared",
+        name: "Shared group",
+        contextWindow: 1000000,
+      },
+    ]);
+
+    mount();
+    const row = await screen.findByRole("article", { name: "apps.qoder" });
+    const trigger = within(row).getByRole("button", {
+      name: "agentConnections.model apps.qoder",
+    });
+    await waitFor(() => expect(trigger).toBeEnabled());
+    fireEvent.click(trigger);
+    fireEvent.click(
+      await screen.findByRole("radio", { name: /Shared group/ }),
+    );
+    await waitFor(() =>
+      expect(agentConnectionsApi.set).toHaveBeenCalledWith(
+        "qoder",
+        true,
+        "vary-auto/shared",
+      ),
+    );
+    await waitFor(() =>
+      expect(trigger).toHaveAttribute("aria-expanded", "false"),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
   it.each([false, true])(
     "does not label Pi as requiring individual configuration (compact: %s)",
     async (compact) => {
@@ -3409,6 +3716,9 @@ describe("Agent connections", () => {
       vi.mocked(agentConnectionsApi.list).mockResolvedValue([connection]);
       mount(compact, client);
       const row = await screen.findByRole("article", { name: "apps.trae" });
+      await within(row).findByRole("button", {
+        name: "agentConnections.launch",
+      });
       for (const desktopState of [
         "stopped",
         "current",
@@ -3430,8 +3740,11 @@ describe("Agent connections", () => {
           }),
         ).not.toBeInTheDocument();
         expect(
-          within(row).getByRole("button", {
-            name: "agentConnections.restart",
+          await within(row).findByRole("button", {
+            name:
+              desktopState === "stopped"
+                ? "agentConnections.launch"
+                : "agentConnections.restart",
           }),
         ).toBeEnabled();
       }
@@ -5476,18 +5789,26 @@ describe("Agent connections", () => {
       const row = await screen.findByRole("article", {
         name: "apps.deepseek-harness",
       });
+      const actionKey =
+        desktopState === "stopped"
+          ? "agentConnections.launch"
+          : "agentConnections.restart";
+      const titleKey =
+        desktopState === "stopped"
+          ? "agentConnections.launchTitle"
+          : "agentConnections.restartTitle";
       fireEvent.click(
         await within(row).findByRole("button", {
-          name: "agentConnections.restart",
+          name: actionKey,
         }),
       );
       const dialog = screen.getByRole("dialog", {
-        name: "agentConnections.restartTitle",
+        name: titleKey,
       });
       expect(agentConnectionsApi.restart).not.toHaveBeenCalled();
       fireEvent.click(
         within(dialog).getByRole("button", {
-          name: "agentConnections.restart",
+          name: actionKey,
         }),
       );
       await waitFor(() =>
@@ -5499,7 +5820,7 @@ describe("Agent connections", () => {
       await waitFor(() =>
         expect(
           within(row).queryByRole("button", {
-            name: "agentConnections.restart",
+            name: actionKey,
           }),
         ).not.toBeInTheDocument(),
       );

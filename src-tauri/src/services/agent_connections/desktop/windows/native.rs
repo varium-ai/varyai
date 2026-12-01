@@ -392,7 +392,8 @@ impl Runtime for Native<'_> {
         }
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let programs = std::env::var("ProgramFiles").unwrap_or_default();
-        let programs_x86 = codex_program_files_x86(self.app);
+        let programs_x86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+        let mut registered: Option<Vec<String>> = None;
         let mut processes = Vec::new();
         for (pid, parent, name) in snapshot()? {
             if !matches_process_name(self.app, &name) {
@@ -431,9 +432,19 @@ impl Runtime for Native<'_> {
                 codex_store_image(&process.image, &programs)
                     || codex_store_image(&process.image, &programs_x86)
             } else {
-                matches_image(self.app, &process.image, &local, &programs)
-                    || (!programs_x86.is_empty()
-                        && matches_image(self.app, &process.image, "", &programs_x86))
+                matches_image_with_registered(
+                    self.app,
+                    &process.image,
+                    &local,
+                    &programs,
+                    &programs_x86,
+                    &[],
+                ) || {
+                    let entries = registered.get_or_insert_with(|| {
+                        crate::commands::registered_windows_desktop_executables(self.app)
+                    });
+                    matches_registered_image(&process.image, entries)
+                }
             };
             if !matches {
                 continue;
@@ -574,7 +585,7 @@ impl Runtime for Native<'_> {
     }
     fn launch(&self, main: &Process) -> Result<(), String> {
         let programs = std::env::var("ProgramFiles").unwrap_or_default();
-        let programs_x86 = codex_program_files_x86(self.app);
+        let programs_x86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
         if let Some(id) = launch_aumid(self.app, main, &programs)
             .or_else(|| launch_aumid(self.app, main, &programs_x86))
         {
@@ -613,7 +624,11 @@ impl Runtime for Native<'_> {
             if !self.processes()?.is_empty() {
                 return Ok(());
             }
-            if start.elapsed() >= Duration::from_secs(20) {
+            if start.elapsed() >= Duration::from_secs(30) {
+                log::warn!(
+                    "[DesktopRestart] Windows wait_back timed out for app={}",
+                    self.app
+                );
                 return Err(FAILED.into());
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -669,25 +684,25 @@ pub(super) fn open_model_control(app: &str, valid: impl Fn() -> bool) -> Result<
     Native::new(app).wait_back()
 }
 
-fn codex_program_files_x86(app: &str) -> String {
-    if app == "codex" {
-        std::env::var("ProgramFiles(x86)").unwrap_or_default()
-    } else {
-        String::new()
-    }
-}
-
 fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
+    if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
+        return Err(FAILED.into());
+    }
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let programs = std::env::var("ProgramFiles").unwrap_or_default();
-    let mut candidates = installed_images(app, &local, &programs);
-    let programs_x86 = codex_program_files_x86(app);
-    candidates.extend(installed_images(app, "", &programs_x86));
+    let programs_x86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+    let registered = crate::commands::registered_windows_desktop_executables(app);
+    let mut extra_candidates = Vec::new();
     if app == "claude-desktop" {
         for root in [
-            std::path::PathBuf::from(&local).join("AnthropicClaude"),
-            std::path::PathBuf::from(&programs).join("WindowsApps"),
-        ] {
+            (!local.is_empty()).then(|| std::path::PathBuf::from(&local).join("AnthropicClaude")),
+            (!programs.is_empty()).then(|| std::path::PathBuf::from(&programs).join("WindowsApps")),
+            (!programs_x86.is_empty())
+                .then(|| std::path::PathBuf::from(&programs_x86).join("WindowsApps")),
+        ]
+        .into_iter()
+        .flatten()
+        {
             if !root.is_absolute() {
                 continue;
             }
@@ -696,27 +711,41 @@ fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
                 for entry in entries.flatten() {
                     for relative in ["claude.exe", r"app\claude.exe"] {
                         let path = entry.path().join(relative);
-                        if matches_image(app, &path.to_string_lossy(), &local, &programs) {
-                            versioned.push(path.to_string_lossy().into_owned());
+                        let raw = path.to_string_lossy().into_owned();
+                        if matches_image_with_registered(
+                            app,
+                            &raw,
+                            &local,
+                            &programs,
+                            &programs_x86,
+                            &[],
+                        ) {
+                            versioned.push(raw);
                         }
                     }
                 }
                 versioned.sort();
-                candidates.extend(versioned.into_iter().rev());
+                extra_candidates.extend(versioned.into_iter().rev());
             }
         }
     }
-    candidates
-        .into_iter()
-        .map(std::path::PathBuf::from)
-        .find(|path| {
-            path.is_file()
-                && !path.is_symlink()
-                && (matches_image(app, &path.to_string_lossy(), &local, &programs)
-                    || (!programs_x86.is_empty()
-                        && matches_image(app, &path.to_string_lossy(), "", &programs_x86)))
-        })
-        .ok_or_else(|| FAILED.into())
+    let selected = select_installed_image(
+        app,
+        &local,
+        &programs,
+        &programs_x86,
+        &registered,
+        &extra_candidates,
+        |path| {
+            let candidate = std::path::Path::new(path);
+            candidate.is_absolute() && candidate.is_file() && !candidate.is_symlink()
+        },
+    )
+    .map(std::path::PathBuf::from);
+    if selected.is_none() {
+        log::warn!("[DesktopRestart] no verified Windows executable found for app={app}");
+    }
+    selected.ok_or_else(|| FAILED.into())
 }
 
 #[cfg(test)]

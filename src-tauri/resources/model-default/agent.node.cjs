@@ -5,7 +5,34 @@ const { PassThrough } = require("node:stream");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
-const { isTarget, Pipe, apply } = require("./agent.cjs");
+const { isTarget, Pipe, apply, spawnDesktop } = require("./agent.cjs");
+
+for (const name of ["WorkBuddy.exe", "WorkBuddyAI.exe", "Qoder CN.exe"]) {
+  test(`${name} launches in desktop mode using the verified image and private pipes`, () => {
+    const image = path.resolve("synthetic", name);
+    for (const overrides of [
+      {},
+      { ELECTRON_RUN_AS_NODE: "", NODE_OPTIONS: "" },
+      { Electron_Run_As_Node: "1", Node_Options: "synthetic" },
+    ]) {
+      const env = Object.freeze({ PATH: "synthetic-path", ...overrides });
+      const result = spawnDesktop(image, env, (target, args, options) => {
+        assert.equal(target, image);
+        assert.deepEqual(args, ["--remote-debugging-pipe"]);
+        assert.deepEqual(options.stdio, [
+          "ignore",
+          "ignore",
+          "ignore",
+          "pipe",
+          "pipe",
+        ]);
+        assert.deepEqual(options.env, { PATH: "synthetic-path" });
+        return "synthetic-child";
+      });
+      assert.equal(result, "synthetic-child");
+    }
+  });
+}
 
 test("WorkBuddy readiness waits for the native existing-session model write and readback", async () => {
   const values = new Map();
@@ -150,4 +177,108 @@ test("Qoder fails closed unless exactly one enabled Vary provider is verified an
     apply(broken, "session", plan, "byok:varyai"),
     /^Error: model_default_unavailable$/,
   );
+});
+
+test("Qoder queries cache first with a 15s timeout and falls back to live only when cache has no match", async () => {
+  const plan = {
+    app: "qoder",
+    revision: "synthetic",
+    model: "gpt-6.2 · provider",
+    restore: false,
+  };
+  const liveCalls = [];
+  const cachedValues = new Map();
+  const makeScope = (rowsByStrategy) =>
+    vm.createContext({
+      localStorage: {
+        get length() {
+          return cachedValues.size;
+        },
+        key: (i) => [...cachedValues.keys()][i] ?? null,
+        getItem: (k) => cachedValues.get(k) ?? null,
+        setItem: (k, v) => cachedValues.set(k, v),
+        removeItem: (k) => cachedValues.delete(k),
+      },
+      qoderDesktop: {
+        async listChatComposerModels({ fetchStrategy }) {
+          liveCalls.push(fetchStrategy);
+          const next = rowsByStrategy[fetchStrategy];
+          if (next instanceof Error) throw next;
+          return next;
+        },
+      },
+    });
+
+  const pipeTimeouts = [];
+  const makePipe = (scope) => ({
+    async call(method, params, _sessionId, timeoutMs) {
+      pipeTimeouts.push({ method, timeoutMs });
+      return {
+        result: { value: await vm.runInContext(params.expression, scope) },
+      };
+    },
+  });
+
+  // Cache hit: must not call live, and uses 15000ms timeout.
+  const cacheScope = makeScope({
+    cache: [
+      {
+        enabled: true,
+        key: "byok:varyai/gpt-6.2",
+        byok: { providerKey: "varyai", modelKey: plan.model },
+      },
+    ],
+    live: [],
+  });
+  const key = await apply(makePipe(cacheScope), "session", plan);
+  assert.equal(key, "byok:varyai/gpt-6.2");
+  assert.deepEqual(liveCalls, ["cache"]);
+  assert.equal(pipeTimeouts[0].timeoutMs, 15000);
+
+  // Cache throws or misses: falls back to live.
+  liveCalls.length = 0;
+  cachedValues.clear();
+  const fallbackScope = makeScope({
+    cache: new Error("cache_unavailable"),
+    live: [
+      {
+        enabled: true,
+        key: "byok:varyai/gpt-6.2-live",
+        byok: { providerKey: "varyai", modelKey: plan.model },
+      },
+    ],
+  });
+  const fallbackKey = await apply(makePipe(fallbackScope), "session", plan);
+  assert.equal(fallbackKey, "byok:varyai/gpt-6.2-live");
+  assert.deepEqual(liveCalls, ["cache", "live"]);
+
+  // Multiple enabled matches in cache: fails closed without falling back.
+  liveCalls.length = 0;
+  cachedValues.clear();
+  const ambiguousScope = makeScope({
+    cache: [
+      {
+        enabled: true,
+        key: "byok:varyai/one",
+        byok: { providerKey: "varyai", modelKey: plan.model },
+      },
+      {
+        enabled: true,
+        key: "byok:varyai/two",
+        byok: { providerKey: "varyai", modelKey: plan.model },
+      },
+    ],
+    live: [
+      {
+        enabled: true,
+        key: "byok:varyai/only",
+        byok: { providerKey: "varyai", modelKey: plan.model },
+      },
+    ],
+  });
+  await assert.rejects(
+    apply(makePipe(ambiguousScope), "session", plan),
+    /^Error: model_default_unavailable$/,
+  );
+  assert.deepEqual(liveCalls, ["cache"]);
 });
