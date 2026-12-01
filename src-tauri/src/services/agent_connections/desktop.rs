@@ -420,25 +420,50 @@ fn open_installed(app: &str, valid: impl Fn() -> bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn installed_bundle(app: &str) -> Result<PathBuf, String> {
-    let ids = selected_bundle_ids(app)?;
-    let roots = [
-        PathBuf::from("/Applications"),
-        crate::config::get_home_dir().join("Applications"),
-    ];
+fn installed_bundle_in(ids: &[&str], roots: &[PathBuf]) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
-    for root in &roots {
-        if let Ok(entries) = std::fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if macos::bundle_matches(&path, ids, &roots) {
-                    candidates.push(path);
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.components().any(|component| {
+                component.as_os_str() == ".Trash" || component.as_os_str() == ".Trashes"
+            }) {
+                continue;
+            }
+            if macos::bundle_matches(&path, ids, roots) {
+                candidates.push(path);
+            } else if path.is_dir()
+                && !path.is_symlink()
+                && path.extension().is_none_or(|ext| ext != "app")
+            {
+                if let Ok(nested_entries) = std::fs::read_dir(&path) {
+                    for nested in nested_entries.flatten() {
+                        let nested_path = nested.path();
+                        if macos::bundle_matches(&nested_path, ids, roots) {
+                            candidates.push(nested_path);
+                        }
+                    }
                 }
             }
         }
     }
     candidates.sort();
     candidates.into_iter().next().ok_or_else(|| FAILED.into())
+}
+
+#[cfg(target_os = "macos")]
+fn installed_bundle(app: &str) -> Result<PathBuf, String> {
+    let ids = selected_bundle_ids(app)?;
+    let roots = [
+        PathBuf::from("/Applications"),
+        crate::config::get_home_dir().join("Applications"),
+    ];
+    installed_bundle_in(ids, &roots).inspect_err(|_| {
+        log::warn!("[DesktopRestart] no verified macOS bundle found for app={app}");
+    })
 }
 
 // Internal app-server fallback; public desktop selection remains unchanged.
@@ -689,7 +714,11 @@ mod macos {
                 if relaunched(&live, bundle, previous)? {
                     return Ok(());
                 }
-                if start.elapsed() >= std::time::Duration::from_secs(20) {
+                if start.elapsed() >= std::time::Duration::from_secs(30) {
+                    log::warn!(
+                        "[DesktopRestart] macOS wait_back timed out for app={}",
+                        self.app
+                    );
                     return Err(FAILED.into());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1064,6 +1093,72 @@ mod tests {
             &["com.workbuddy.workbuddy-ai"],
             &roots
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installed_bundle_discovers_top_level_and_nested_bundles_while_rejecting_trash_and_symlinks()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let apps = root.path().join("Applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let canonical_apps = apps.canonicalize().unwrap();
+        let roots = [canonical_apps.clone()];
+
+        let write_bundle = |parent: &std::path::Path, name: &str, id: &str| {
+            let bundle = parent.join(name);
+            std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+            std::fs::write(
+                bundle.join("Contents/Info.plist"),
+                format!(
+                    r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"#
+                ),
+            )
+            .unwrap();
+            bundle
+        };
+
+        // Trashed and mismatched bundles must be ignored.
+        let trash = canonical_apps.join(".Trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        write_bundle(&trash, "WorkBuddy AI.app", "com.workbuddy.workbuddy-ai");
+        write_bundle(
+            &canonical_apps,
+            "WorkBuddy.app",
+            "com.tencent.workbuddy.mac",
+        );
+
+        // Symlinked bundle outside roots must be ignored.
+        let outside = root.path().join("Outside");
+        let outside_bundle =
+            write_bundle(&outside, "WorkBuddy AI.app", "com.workbuddy.workbuddy-ai");
+        std::os::unix::fs::symlink(&outside_bundle, canonical_apps.join("Alias.app")).unwrap();
+
+        assert!(installed_bundle_in(&["com.workbuddy.workbuddy-ai"], &roots).is_err());
+
+        // 1-level nested subfolder discovery.
+        let nested_dir = canonical_apps.join("AI Tools");
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        let nested_bundle = write_bundle(
+            &nested_dir,
+            "WorkBuddy AI.app",
+            "com.workbuddy.workbuddy-ai",
+        );
+        assert_eq!(
+            installed_bundle_in(&["com.workbuddy.workbuddy-ai"], &roots),
+            Ok(nested_bundle)
+        );
+
+        // Top-level bundle is also found and sorted deterministically.
+        let top_bundle = write_bundle(
+            &canonical_apps,
+            "AAA WorkBuddy AI.app",
+            "com.workbuddy.workbuddy-ai",
+        );
+        assert_eq!(
+            installed_bundle_in(&["com.workbuddy.workbuddy-ai"], &roots),
+            Ok(top_bundle)
+        );
     }
 
     #[cfg(target_os = "macos")]

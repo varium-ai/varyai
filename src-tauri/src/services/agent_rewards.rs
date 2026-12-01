@@ -16,6 +16,7 @@ const APPS: [&str; 3] = ["trae", "qoder", "zcode"];
 const ERROR: &str = "agentRewards.operationFailed";
 const STORAGE: &str = "agentRewards.storageError";
 const SCRIPT: &str = include_str!("../../resources/agent-rewards.cjs");
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -216,6 +217,47 @@ fn remember_qoder_date(app: &str, store: &mut Store, native: &Observation, now: 
     dates.retain(|date| date >= &first && date <= day);
     changed
 }
+
+#[cfg(target_os = "windows")]
+fn apply_windows_no_window(command: &mut tokio::process::Command, flags: u32) {
+    command.creation_flags(flags);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_windows_no_window(_command: &mut tokio::process::Command, _flags: u32) {}
+
+fn build_helper_command(
+    runtime: &std::path::Path,
+    apply_windows_flags: impl FnOnce(&mut tokio::process::Command, u32),
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(runtime);
+    apply_windows_flags(&mut command, CREATE_NO_WINDOW);
+    command
+        .args(["-e", SCRIPT])
+        .env_clear()
+        .env("VARYAI_AGENT_REWARD_HELPER", "1");
+    // An explicit native credential secret remains in the child process only.
+    if let Some(secret) = std::env::var_os("ZCODE_CREDENTIAL_SECRET") {
+        command.env("ZCODE_CREDENTIAL_SECRET", secret);
+    }
+    #[cfg(target_os = "windows")]
+    for name in ["SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+fn helper_command(runtime: &std::path::Path) -> tokio::process::Command {
+    build_helper_command(runtime, apply_windows_no_window)
+}
+
 impl Manager {
     pub(crate) fn new(path: PathBuf, db: Arc<crate::database::Database>) -> Self {
         Self {
@@ -300,26 +342,7 @@ impl Manager {
         let Some(runtime) = runtime else {
             return Ok(json!({"outcome":"unsupported"}));
         };
-        let mut command = tokio::process::Command::new(runtime);
-        command
-            .args(["-e", SCRIPT])
-            .env_clear()
-            .env("VARYAI_AGENT_REWARD_HELPER", "1");
-        // An explicit native credential secret remains in the child process only.
-        if let Some(secret) = std::env::var_os("ZCODE_CREDENTIAL_SECRET") {
-            command.env("ZCODE_CREDENTIAL_SECRET", secret);
-        }
-        #[cfg(target_os = "windows")]
-        for name in ["SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
+        let mut child = helper_command(&runtime)
             .spawn()
             .map_err(|_| ERROR.to_owned())?;
         let bytes = serde_json::to_vec(&input).map_err(|_| ERROR.to_owned())?;
@@ -1010,5 +1033,39 @@ mod tests {
         assert!(manager.read().await.is_err());
         assert!(manager.status("unrecognized").await.is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"synthetic-corrupt");
+    }
+
+    #[test]
+    fn helper_command_hides_windows_console_and_isolates_environment() {
+        let mut captured = None;
+        let command = build_helper_command(std::path::Path::new("node"), |_, flags| {
+            captured = Some(flags);
+        });
+        assert_eq!(captured, Some(CREATE_NO_WINDOW));
+
+        let std_cmd = command.as_std();
+        assert_eq!(std_cmd.get_program(), std::ffi::OsStr::new("node"));
+        let args: Vec<_> = std_cmd.get_args().collect();
+        assert_eq!(
+            args,
+            vec![std::ffi::OsStr::new("-e"), std::ffi::OsStr::new(SCRIPT)]
+        );
+        let envs: Vec<_> = std_cmd.get_envs().collect();
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("VARYAI_AGENT_REWARD_HELPER"),
+            Some(std::ffi::OsStr::new("1"))
+        )));
+        assert!(!envs
+            .iter()
+            .any(|(key, _)| *key == std::ffi::OsStr::new("PATH")));
+
+        let concrete = helper_command(std::path::Path::new("node"));
+        let concrete_std = concrete.as_std();
+        assert_eq!(concrete_std.get_program(), std::ffi::OsStr::new("node"));
+        let concrete_envs: Vec<_> = concrete_std.get_envs().collect();
+        assert!(concrete_envs.contains(&(
+            std::ffi::OsStr::new("VARYAI_AGENT_REWARD_HELPER"),
+            Some(std::ffi::OsStr::new("1"))
+        )));
     }
 }

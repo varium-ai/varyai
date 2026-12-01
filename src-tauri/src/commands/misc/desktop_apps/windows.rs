@@ -38,6 +38,32 @@ impl Snapshot {
             }
         }
     }
+
+    fn collect_nsis_registrations(&mut self, mut read: impl FnMut(&str, &str) -> Option<String>) {
+        // Electron-builder / NSIS installers also record their chosen directory outside Uninstall.
+        for (subkey, name) in [
+            (
+                r"Software\1bf39983-50d0-5fe0-9ef4-cece76f67c5e",
+                "DeepSeek Harness",
+            ),
+            (r"Software\f160a86b-5726-553b-9fff-d78743c4373f", "Qoder CN"),
+            (
+                r"Software\821b18a9-7c63-5bb4-9e20-51ba63d5ecc3",
+                "Qwen Code Desktop",
+            ),
+        ] {
+            if let Some(location) = read(subkey, "InstallLocation") {
+                let trimmed = location.trim().trim_matches('"');
+                if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
+                    self.registrations.push(Registration {
+                        name: name.into(),
+                        location: trimmed.to_owned(),
+                        ..Registration::default()
+                    });
+                }
+            }
+        }
+    }
 }
 
 pub(crate) struct Installation {
@@ -77,6 +103,12 @@ fn layouts(app: &str) -> &'static [(&'static str, &'static str)] {
             ("Kimi-Code", "KimiCode.exe"),
             ("Kimi Code", "KimiCode.exe"),
             ("KimiCode", "Kimi Code.exe"),
+        ],
+        "qwen" => &[
+            ("Qwen Code Desktop", "qwen-code-desktop.exe"),
+            ("Qwen Code Desktop", "Qwen Code Desktop.exe"),
+            ("Qwen Code", "qwen-code-desktop.exe"),
+            ("Qwen Code", "Qwen Code Desktop.exe"),
         ],
         "zcode" => &[
             ("ZCode", "ZCode.exe"),
@@ -146,6 +178,15 @@ fn registration_matches(app: &str, name: &str) -> bool {
         }
         "zcode" => matches_prefix_family(name, &["zcode", "z-code"]),
         "kimi" => matches_prefix_family(name, &["kimi code", "kimicode", "kimi-code"]),
+        "qwen" => matches_prefix_family(
+            name,
+            &[
+                "qwen code desktop",
+                "qwen code",
+                "qwen-code-desktop",
+                "qwen-code",
+            ],
+        ),
         "qoder" => matches_prefix_family(name, &["qoder cn", "qodercn", "qoder-cn"]),
         _ => layouts(app)
             .iter()
@@ -185,19 +226,29 @@ fn installed_file(path: &Path) -> bool {
     path.is_absolute() && path.is_file()
 }
 
+fn installed_regular_file(path: &Path) -> bool {
+    path.is_absolute() && path.is_file() && !path.is_symlink()
+}
+
+fn registration_directories(record: &Registration) -> Vec<PathBuf> {
+    let location = PathBuf::from(record.location.trim().trim_matches('"'));
+    let icon = registered_executable(&record.icon);
+    let uninstall = registered_executable(&record.uninstall);
+    std::iter::once(location)
+        .chain(
+            icon.iter()
+                .chain(uninstall.iter())
+                .filter_map(|path| path.parent().map(Path::to_path_buf)),
+        )
+        .filter(|path| path.is_absolute())
+        .collect()
+}
+
 fn registered_file(app: &str, record: &Registration) -> Option<PathBuf> {
     if !registration_matches(app, &record.name) {
         return None;
     }
-    let location = PathBuf::from(record.location.trim().trim_matches('"'));
-    let icon = registered_executable(&record.icon);
-    let uninstall = registered_executable(&record.uninstall);
-    let directories = std::iter::once(location).chain(
-        icon.iter()
-            .chain(uninstall.iter())
-            .filter_map(|path| path.parent().map(Path::to_path_buf)),
-    );
-    for directory in directories.filter(|path| path.is_absolute()) {
+    for directory in registration_directories(record) {
         for (_, executable) in layouts(app) {
             let path = directory.join(executable);
             if installed_file(&path) {
@@ -206,6 +257,53 @@ fn registered_file(app: &str, record: &Registration) -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub(crate) fn registered_executables(app: &str, snapshot: &Snapshot) -> Vec<PathBuf> {
+    if !supported(app) {
+        return Vec::new();
+    }
+    let mut executables = Vec::new();
+    for (_, executable) in layouts(app) {
+        if !executables
+            .iter()
+            .any(|seen: &&str| seen.eq_ignore_ascii_case(executable))
+        {
+            executables.push(*executable);
+        }
+    }
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_if_valid = |path: PathBuf| {
+        if !installed_regular_file(&path) {
+            return;
+        }
+        let key = path
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        if seen.insert(key) {
+            found.push(path);
+        }
+    };
+    for record in &snapshot.registrations {
+        if !registration_matches(app, &record.name) {
+            continue;
+        }
+        for directory in registration_directories(record) {
+            for executable in &executables {
+                push_if_valid(directory.join(executable));
+            }
+        }
+    }
+    if app == "workbuddy-ai" {
+        for directory in &snapshot.workbuddy_ai_locations {
+            if directory.is_absolute() {
+                push_if_valid(directory.join(WORKBUDDY_AI_EXE));
+            }
+        }
+    }
+    found
 }
 
 fn store_version(app: &str, package: &str) -> Option<Vec<u32>> {
@@ -273,7 +371,7 @@ pub(crate) fn detect(app: &str, snapshot: &Snapshot) -> Option<Installation> {
     }
     if matches!(
         app,
-        "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder"
+        "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder" | "qwen"
     ) {
         if let Some(local) = &snapshot.local {
             for (folder, executable) in layouts(app) {
@@ -347,27 +445,22 @@ pub(crate) fn snapshot() -> Snapshot {
                     });
                 }
             }
-            snapshot.collect_workbuddy_ai_location(|path, field| {
+        }
+    }
+    // Collect fallback NSIS / Electron-builder GUID locations after all Uninstall
+    // entries so real DisplayVersion registrations keep priority.
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let root = RegKey::predef(hive);
+            let read_location = |path: &str, field: &str| {
                 root.open_subkey_with_flags(path, KEY_READ | view)
                     .ok()?
                     .get_value::<String, _>(field)
                     .ok()
                     .map(|raw| super::super::expand_env_chars(&raw))
-            });
-            // Electron-builder also registers the chosen folder outside Uninstall.
-            if let Ok(key) = root.open_subkey_with_flags(
-                r"Software\1bf39983-50d0-5fe0-9ef4-cece76f67c5e",
-                KEY_READ | view,
-            ) {
-                snapshot.registrations.push(Registration {
-                    name: "DeepSeek Harness".into(),
-                    location: key
-                        .get_value::<String, _>("InstallLocation")
-                        .map(|raw| super::super::expand_env_chars(&raw))
-                        .unwrap_or_default(),
-                    ..Registration::default()
-                });
-            }
+            };
+            snapshot.collect_workbuddy_ai_location(read_location);
+            snapshot.collect_nsis_registrations(read_location);
         }
     }
     if let Ok(packages) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(

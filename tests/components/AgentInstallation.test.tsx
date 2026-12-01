@@ -134,6 +134,7 @@ describe("Agent installation shortcuts", () => {
   it.each([
     ["workbuddy", "https://www.workbuddy.cn/"],
     ["workbuddy-ai", "https://www.workbuddy.ai/"],
+    ["qoder", "https://qoder.cn/"],
   ])("opens %s’s own website from Not installed", async (app, website) => {
     mount();
     const desktop = await row(app);
@@ -346,6 +347,7 @@ describe("Agent installation shortcuts", () => {
     ["codex", "https://openai.com/chatgpt/download"],
     ["workbuddy", "https://www.workbuddy.cn/"],
     ["workbuddy-ai", "https://www.workbuddy.ai/"],
+    ["qoder", "https://qoder.cn/"],
   ])(
     "cancels without side effects and opens %s’s own installation page",
     async (app, website) => {

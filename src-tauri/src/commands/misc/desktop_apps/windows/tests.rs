@@ -17,6 +17,7 @@ fn every_desktop_has_presence_without_running_it_or_requiring_metadata() {
         "trae",
         "trae-intl",
         "kimi",
+        "qwen",
         "zcode",
         "deepseek-harness",
         "t3code",
@@ -46,6 +47,7 @@ fn every_desktop_can_be_found_at_a_registered_custom_installation() {
         "trae",
         "trae-intl",
         "kimi",
+        "qwen",
         "zcode",
         "deepseek-harness",
         "t3code",
@@ -224,7 +226,6 @@ fn squirrel_claude_is_found_without_its_launcher_and_never_confused_with_cli() {
         "openclaw",
         "hermes",
         "pi",
-        "qwen",
         "unknown",
     ] {
         assert!(!supported(app));
@@ -515,4 +516,256 @@ fn zcode_kimi_and_qoder_are_found_in_local_appdata_roots() {
         file(&root.path().join(folder).join(executable));
         assert!(detect(app, &snapshot).is_some(), "{app} local root");
     }
+}
+
+#[test]
+fn registered_executables_cover_all_desktops_and_reject_symlinks_and_wrong_editions() {
+    for app in [
+        "claude-desktop",
+        "codex",
+        "workbuddy",
+        "workbuddy-ai",
+        "qoder",
+        "doubaowork",
+        "trae",
+        "trae-intl",
+        "kimi",
+        "qwen",
+        "zcode",
+        "deepseek-harness",
+        "t3code",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (name, executable) = layouts(app)[0];
+        let install_dir = root.path().join("Custom").join(app);
+        let exe_path = install_dir.join(executable);
+        file(&exe_path);
+
+        let snapshot = Snapshot {
+            registrations: vec![
+                Registration {
+                    name: format!("{name} (User)"),
+                    location: install_dir.to_string_lossy().into_owned(),
+                    ..Registration::default()
+                },
+                Registration {
+                    name: format!("{name} (User)"),
+                    icon: format!("\"{}\",0", exe_path.display()),
+                    uninstall: format!("\"{}\" /S", install_dir.join("Uninstall.exe").display()),
+                    ..Registration::default()
+                },
+            ],
+            ..Snapshot::default()
+        };
+        let found = registered_executables(app, &snapshot);
+        assert_eq!(found, vec![exe_path], "{app} deduplicates registered paths");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let nsis_dir = root.path().join("CustomWorkBuddyAI");
+    let nsis_exe = nsis_dir.join(WORKBUDDY_AI_EXE);
+    file(&nsis_exe);
+    file(&nsis_dir.join("WorkBuddy.exe"));
+    let mut nsis_snapshot = Snapshot {
+        workbuddy_ai_locations: vec![PathBuf::from("relative/path"), nsis_dir.clone()],
+        ..Snapshot::default()
+    };
+    assert_eq!(
+        registered_executables("workbuddy-ai", &nsis_snapshot),
+        vec![nsis_exe.clone()]
+    );
+    assert!(registered_executables("workbuddy", &nsis_snapshot).is_empty());
+
+    let missing_dir = root.path().join("MissingDir");
+    let as_dir = root.path().join("DirNamedExe");
+    std::fs::create_dir_all(as_dir.join(WORKBUDDY_AI_EXE)).unwrap();
+    nsis_snapshot.workbuddy_ai_locations.push(missing_dir);
+    nsis_snapshot.workbuddy_ai_locations.push(as_dir);
+    assert_eq!(
+        registered_executables("workbuddy-ai", &nsis_snapshot),
+        vec![nsis_exe]
+    );
+    assert!(registered_executables("unknown", &nsis_snapshot).is_empty());
+
+    #[cfg(unix)]
+    {
+        let sym_root = tempfile::tempdir().unwrap();
+        let target = sym_root.path().join("real.exe");
+        file(&target);
+        let sym_dir = sym_root.path().join("Symlinked");
+        std::fs::create_dir_all(&sym_dir).unwrap();
+        let alias = sym_dir.join("WorkBuddyAI.exe");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let snapshot = Snapshot {
+            workbuddy_ai_locations: vec![sym_dir],
+            ..Snapshot::default()
+        };
+        assert!(registered_executables("workbuddy-ai", &snapshot).is_empty());
+    }
+}
+
+#[test]
+fn qwen_code_desktop_is_detected_without_matching_consumer_qwen_app() {
+    for (folder, executable) in [
+        ("Qwen Code Desktop", "qwen-code-desktop.exe"),
+        ("Qwen Code Desktop", "Qwen Code Desktop.exe"),
+        ("Qwen Code", "qwen-code-desktop.exe"),
+    ] {
+        let local = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot {
+            local: Some(local.path().into()),
+            ..Snapshot::default()
+        };
+        assert!(detect("qwen", &snapshot).is_none());
+        file(&local.path().join(folder).join(executable));
+        assert!(
+            detect("qwen", &snapshot).is_some(),
+            "{folder}/{executable} should detect qwen"
+        );
+    }
+
+    for display_name in [
+        "Qwen Code Desktop",
+        "Qwen Code Desktop 0.28.4",
+        "Qwen Code Desktop (User)",
+        "Qwen Code (x64)",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let install_dir = root.path().join("Custom").join("QwenCodeDesktop");
+        let exe = install_dir.join("qwen-code-desktop.exe");
+        file(&exe);
+        let snapshot = Snapshot {
+            registrations: vec![Registration {
+                name: display_name.into(),
+                location: install_dir.to_string_lossy().into_owned(),
+                version: "0.28.4".into(),
+                ..Registration::default()
+            }],
+            ..Snapshot::default()
+        };
+        assert_eq!(
+            detect("qwen", &snapshot)
+                .and_then(|install| install.version)
+                .as_deref(),
+            Some("0.28.4"),
+            "{display_name} should detect qwen"
+        );
+    }
+
+    for invalid_name in ["Qwen", "Qwen 1.0.3", "Qwen Studio", "Qwen Chat"] {
+        assert!(
+            !registration_matches("qwen", invalid_name),
+            "consumer name {invalid_name} must not match qwen"
+        );
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let consumer_dir = root.path().join("D_install").join("qwen");
+    file(&consumer_dir.join("Qwen.exe"));
+    let consumer_snapshot = Snapshot {
+        registrations: vec![Registration {
+            name: "Qwen".into(),
+            icon: format!("\"{}\",0", consumer_dir.join("Qwen.exe").display()),
+            uninstall: format!(
+                "\"{}\" /allusers",
+                consumer_dir.join("Uninstall Qwen.exe").display()
+            ),
+            version: "1.0.3".into(),
+            ..Registration::default()
+        }],
+        ..Snapshot::default()
+    };
+    assert!(detect("qwen", &consumer_snapshot).is_none());
+    assert!(registered_executables("qwen", &consumer_snapshot).is_empty());
+}
+
+#[test]
+fn nsis_fallback_registrations_detect_qoder_cn_qwen_code_and_deepseek_without_cross_matching() {
+    let root = tempfile::tempdir().unwrap();
+    let qoder_dir = root.path().join("Custom").join("Qoder CN");
+    let qoder_exe = qoder_dir.join("Qoder CN.exe");
+    file(&qoder_exe);
+
+    let qwen_dir = root.path().join("Custom").join("Qwen Code Desktop");
+    let qwen_exe = qwen_dir.join("qwen-code-desktop.exe");
+    file(&qwen_exe);
+
+    let deepseek_dir = root.path().join("Custom").join("DeepSeek Harness");
+    let deepseek_exe = deepseek_dir.join("DeepSeek Harness.exe");
+    file(&deepseek_exe);
+
+    let mut invalid = Snapshot::default();
+    invalid.collect_nsis_registrations(|_, _| Some("relative/path".into()));
+    invalid.collect_nsis_registrations(|_, _| Some("   ".into()));
+    assert!(invalid.registrations.is_empty());
+
+    let mut snapshot = Snapshot::default();
+    snapshot.collect_nsis_registrations(|key, field| {
+        assert_eq!(field, "InstallLocation");
+        match key {
+            r"Software\f160a86b-5726-553b-9fff-d78743c4373f" => {
+                Some(format!("  \"{}\"  ", qoder_dir.display()))
+            }
+            r"Software\821b18a9-7c63-5bb4-9e20-51ba63d5ecc3" => {
+                Some(format!("\"{}\"", qwen_dir.display()))
+            }
+            r"Software\1bf39983-50d0-5fe0-9ef4-cece76f67c5e" => {
+                Some(deepseek_dir.to_string_lossy().into_owned())
+            }
+            _ => None,
+        }
+    });
+
+    assert!(detect("qoder", &snapshot).is_some());
+    assert!(detect("qwen", &snapshot).is_some());
+    assert!(detect("deepseek-harness", &snapshot).is_some());
+    assert_eq!(
+        registered_executables("qoder", &snapshot),
+        vec![qoder_exe.clone()]
+    );
+    assert_eq!(registered_executables("qwen", &snapshot), vec![qwen_exe]);
+    assert_eq!(
+        registered_executables("deepseek-harness", &snapshot),
+        vec![deepseek_exe]
+    );
+
+    // Uninstall entry placed ahead of NSIS fallback retains DisplayVersion.
+    let mut versioned = Snapshot {
+        registrations: vec![Registration {
+            name: "Qoder CN".into(),
+            location: qoder_dir.to_string_lossy().into_owned(),
+            version: "0.5.21".into(),
+            ..Registration::default()
+        }],
+        ..Snapshot::default()
+    };
+    versioned.collect_nsis_registrations(|key, _| {
+        (key == r"Software\f160a86b-5726-553b-9fff-d78743c4373f")
+            .then(|| qoder_dir.to_string_lossy().into_owned())
+    });
+    assert_eq!(
+        detect("qoder", &versioned)
+            .and_then(|install| install.version)
+            .as_deref(),
+        Some("0.5.21")
+    );
+
+    // International Qoder.exe or consumer Qwen.exe in those directories must not match.
+    let wrong_root = tempfile::tempdir().unwrap();
+    let intl_qoder_dir = wrong_root.path().join("Qoder");
+    file(&intl_qoder_dir.join("Qoder.exe"));
+    let consumer_qwen_dir = wrong_root.path().join("Qwen");
+    file(&consumer_qwen_dir.join("Qwen.exe"));
+    let mut wrong_snapshot = Snapshot::default();
+    wrong_snapshot.collect_nsis_registrations(|key, _| match key {
+        r"Software\f160a86b-5726-553b-9fff-d78743c4373f" => {
+            Some(intl_qoder_dir.to_string_lossy().into_owned())
+        }
+        r"Software\821b18a9-7c63-5bb4-9e20-51ba63d5ecc3" => {
+            Some(consumer_qwen_dir.to_string_lossy().into_owned())
+        }
+        _ => None,
+    });
+    assert!(detect("qoder", &wrong_snapshot).is_none());
+    assert!(detect("qwen", &wrong_snapshot).is_none());
 }

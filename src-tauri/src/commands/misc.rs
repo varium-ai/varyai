@@ -1807,6 +1807,25 @@ fn grok_extra_search_paths(
     paths
 }
 
+fn qwen_extra_search_paths(
+    home: &Path,
+    local_data: Option<&Path>,
+    bin_dir: Option<std::ffi::OsString>,
+    install_root: Option<std::ffi::OsString>,
+) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    push_env_single_dir(&mut paths, bin_dir.filter(|v| !v.is_empty()));
+    push_env_child_dir(&mut paths, install_root.filter(|v| !v.is_empty()), "bin");
+    if let Some(local) = local_data {
+        push_unique_path(&mut paths, local.join("qwen-code").join("bin"));
+    }
+    if !home.as_os_str().is_empty() {
+        push_unique_path(&mut paths, home.join(".qwen/bin/qwen"));
+        push_unique_path(&mut paths, home.join(".qwen/bin"));
+    }
+    paths
+}
+
 fn tool_executable_candidates(tool: &str, dir: &Path) -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -2095,13 +2114,26 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
             push_unique_path(&mut search_paths, path);
         }
     }
+    if tool == "qwen" {
+        #[cfg(target_os = "windows")]
+        let qwen_local_data = dirs::data_local_dir();
+        #[cfg(not(target_os = "windows"))]
+        let qwen_local_data: Option<std::path::PathBuf> = None;
+        for path in qwen_extra_search_paths(
+            &home,
+            qwen_local_data.as_deref(),
+            std::env::var_os("QWEN_INSTALL_BIN_DIR"),
+            std::env::var_os("QWEN_INSTALL_ROOT"),
+        ) {
+            push_unique_path(&mut search_paths, path);
+        }
+    }
     if !home.as_os_str().is_empty() {
         if tool == "kimi" {
             push_unique_path(&mut search_paths, home.join(".kimi-code/bin"));
         }
-        if tool == "qwen" {
-            push_unique_path(&mut search_paths, home.join(".qwen/bin/qwen"));
-            push_unique_path(&mut search_paths, home.join(".qwen/bin"));
+        if tool == "qoderclicn" {
+            push_unique_path(&mut search_paths, home.join(".qoder-cn/.bin"));
         }
         push_unique_path(&mut search_paths, home.join(".local/bin"));
         push_unique_path(&mut search_paths, home.join(".npm-global/bin"));
@@ -2201,6 +2233,9 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
                     &mut search_paths,
                     local_data.join("Programs").join("claude"),
                 );
+            }
+            if tool == "qoderclicn" {
+                push_unique_path(&mut search_paths, local_data.join("qoderclicn"));
             }
         }
         if let Some(appdata) = dirs::data_dir() {
@@ -4098,6 +4133,7 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
         "doubaowork" => &["DoubaoWork.app"],
         "zcode" => &["ZCode.app"],
         "kimi" => &["Kimi Code.app"],
+        "qwen" => &["Qwen Code Desktop.app"],
         "deepseek-harness" => &["DeepSeek Harness.app"],
         "t3code" => &["T3 Code.app", "T3 Code (Alpha).app"],
         _ => &[],
@@ -4131,6 +4167,14 @@ fn agent_installed_in(app: &str, desktop_roots: &[PathBuf], cli_dirs: &[PathBuf]
 #[cfg(target_os = "macos")]
 pub(crate) fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
     desktop_apps::find(app)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn registered_windows_desktop_executables(app: &str) -> Vec<String> {
+    desktop_apps::windows::registered_executables(app, &desktop_apps::windows::snapshot())
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn qoder_config_dir_installed(dir: &Path) -> bool {
@@ -4426,6 +4470,60 @@ mod agent_installation_tests {
         let path = dirs::home_dir().expect("home").join(".kimi-code/bin");
         assert!(build_tool_search_paths("kimi").contains(&path));
         assert!(!build_tool_search_paths("qwen").contains(&path));
+    }
+
+    #[test]
+    fn qwen_extra_search_paths_cover_windows_standalone_and_env_overrides() {
+        let home = tempfile::tempdir().expect("home");
+        let local_data = tempfile::tempdir().expect("local_data");
+        let custom_bin = tempfile::tempdir().expect("custom_bin");
+        let custom_root = tempfile::tempdir().expect("custom_root");
+
+        let paths = qwen_extra_search_paths(
+            home.path(),
+            Some(local_data.path()),
+            Some(custom_bin.path().as_os_str().to_owned()),
+            Some(custom_root.path().as_os_str().to_owned()),
+        );
+        assert_eq!(
+            paths,
+            vec![
+                custom_bin.path().to_path_buf(),
+                custom_root.path().join("bin"),
+                local_data.path().join("qwen-code").join("bin"),
+                home.path().join(".qwen/bin/qwen"),
+                home.path().join(".qwen/bin"),
+            ]
+        );
+
+        let empty_env_paths = qwen_extra_search_paths(
+            home.path(),
+            None,
+            Some(std::ffi::OsString::new()),
+            Some(std::ffi::OsString::new()),
+        );
+        assert_eq!(
+            empty_env_paths,
+            vec![
+                home.path().join(".qwen/bin/qwen"),
+                home.path().join(".qwen/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn qoderclicn_search_paths_and_qwen_desktop_bundle_detection_stay_isolated() {
+        let home = dirs::home_dir().expect("home");
+        let qoder_bin = home.join(".qoder-cn/.bin");
+        assert!(build_tool_search_paths("qoderclicn").contains(&qoder_bin));
+        assert!(!build_tool_search_paths("codex").contains(&qoder_bin));
+        assert!(!build_tool_search_paths("qwen").contains(&qoder_bin));
+
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir(dir.path().join("Qwen.app")).expect("consumer bundle");
+        assert!(!agent_installed_in("qwen", &[dir.path().to_owned()], &[]));
+        std::fs::create_dir(dir.path().join("Qwen Code Desktop.app")).expect("qwen code bundle");
+        assert!(agent_installed_in("qwen", &[dir.path().to_owned()], &[]));
     }
 
     #[test]

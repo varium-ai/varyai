@@ -161,7 +161,7 @@ const websites: Record<AppId, string | null> = {
   grokbuild: "https://grok.com/",
   openclaw: "https://openclaw.ai/",
   hermes: "https://github.com/NousResearch/hermes-agent",
-  qoder: "https://qoder.com/",
+  qoder: "https://qoder.cn/",
   doubaowork: "https://www.doubao.com/work",
   trae: "https://www.trae.cn/",
   "trae-intl": "https://www.trae.ai/",
