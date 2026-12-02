@@ -2,6 +2,8 @@
 
 ## Native sessions and cross-Agent continuation (in progress, 2026-12-01)
 
+The [workspace design](https://www.figma.com/design/DgaQbqyYAsgUi5n40HloXF/Vary-AI?node-id=1207-506) is implemented as a toolbar above project, conversation and transcript panes, with read permissions in a dialog. The layout applies to the existing Codex, Claude Code and metadata-only gateway entries; it introduces no additional Agent reader, writer or permission. The existing global navigation is unchanged. Dates, counts and model badges use available records, not design placeholders.
+
 The [per-Agent source and capability matrix](../research/magpie-session-sources.md#per-agent-coverage-and-work-queue) distinguishes native history, gateway evidence and title/usage-only adapters for every registered ID. The [final implementation plan](../design/sessions-execution-plan.md) prioritizes Codex and Claude Code. See the [self-test candidate](session-history-self-test.md) for the native CLI evidence and boundaries. The legacy global scan, raw-path read, hard-delete and free-form launch commands are not registered in the production workspace. Independent usage/accounting readers are unchanged.
 
 | Agent ID | Entry point | Conversation History workspace and verification |

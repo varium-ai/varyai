@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { it, expect, vi } from "vitest";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
@@ -33,12 +39,17 @@ it("shows recent gateway metadata with no native scan, transcript or continuatio
         />
       </QueryClientProvider>,
     );
-    expect(await screen.findByText(/fixture model/)).toBeVisible();
-    expect(screen.getByText(/sessionHistory.metadataOnly/)).toBeVisible();
+    const detail = within(
+      screen.getByRole("region", { name: "sessionHistory.details" }),
+    );
+    expect(
+      await detail.findByRole("heading", { name: "fixture model" }),
+    ).toBeVisible();
+    expect(detail.getByText(/sessionHistory.metadataOnly/)).toBeVisible();
     expect(list).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("button", { name: /sessionHistory.switchAgent/ }),
+      screen.queryByRole("button", { name: "sessionHistory.continue" }),
     ).not.toBeInTheDocument();
   } finally {
     observations.mockRestore();
@@ -67,7 +78,11 @@ it("reads only the granted Agent and never publishes on selection or cancellatio
     next: null,
   });
   const read = vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
-    messages: [{ role: "user", text: "early fixture", images: 0 }],
+    messages: [
+      { role: "user", text: "early fixture", images: 0 },
+      { role: "assistant", text: "Earlier reply", images: 0 },
+      { role: "user", text: "latest fixture", images: 0 },
+    ],
     next: null,
     complete: true,
     revision: "r1",
@@ -101,21 +116,38 @@ it("reads only the granted Agent and never publishes on selection or cancellatio
         />
       </QueryClientProvider>,
     );
-    fireEvent.click(
+    expect(
       await screen.findByRole("button", { name: /A fixture conversation/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("latest fixture")).toBeVisible();
+    expect(screen.queryByText("early fixture")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.earlier" }),
     );
     expect(await screen.findByText("early fixture")).toBeVisible();
     expect(list.mock.calls).toEqual([["codex", 0]]);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "sessionHistory.continue" }),
+      { key: "ArrowDown" },
+    );
     fireEvent.click(
-      screen.getByRole("button", { name: /sessionHistory.switchAgent/ }),
+      await screen.findByRole("menuitem", {
+        name: /sessionHistory.switchAgent/,
+      }),
     );
     expect(act).not.toHaveBeenCalled();
     fireEvent.click(
       await screen.findByRole("button", { name: "common.cancel" }),
     );
     expect(act).not.toHaveBeenCalled();
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "sessionHistory.continue" }),
+      { key: "ArrowDown" },
+    );
     fireEvent.click(
-      screen.getByRole("button", { name: /sessionHistory.switchAgent/ }),
+      await screen.findByRole("menuitem", {
+        name: /sessionHistory.switchAgent/,
+      }),
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "sessionHistory.createCopy" }),

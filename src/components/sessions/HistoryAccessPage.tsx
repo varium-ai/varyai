@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { NativeHistoryBrowser } from "./NativeHistoryBrowser";
 import { useState } from "react";
+import { AppDialog } from "@/components/ui/app-dialog";
+import "./native-history.css";
 import { historyAccessApi, type HistoryAgent } from "@/lib/api/sessions";
 
 const accessKey = ["session-history-access"] as const;
@@ -10,7 +12,7 @@ const accessKey = ["session-history-access"] as const;
 export function HistoryAccessPage() {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const [permissionsOpen, setPermissionsOpen] = useState<boolean | null>(null);
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const access = useQuery({
     queryKey: accessKey,
     queryFn: historyAccessApi.list,
@@ -35,38 +37,28 @@ export function HistoryAccessPage() {
   });
 
   return (
-    <section className="space-y-5 p-6">
-      <header className="flex items-center justify-between gap-2">
-        <h1 className="vary-page-title">{t("workspaceNav.sessions")}</h1>
-        <Button
-          variant="outline"
-          size="sm"
-          aria-expanded={
-            permissionsOpen ?? !access.data?.some((s) => s.granted)
-          }
-          onClick={() =>
-            setPermissionsOpen(
-              !(permissionsOpen ?? !access.data?.some((s) => s.granted)),
-            )
-          }
-        >
-          {t("sessionHistory.permissions")}
-        </Button>
-      </header>
-      {!change.isPending && !access.isError && access.data && (
-        <NativeHistoryBrowser
-          key={access.data.map((s) => `${s.scope}:${s.granted}`).join(";")}
-          stores={access.data}
-        />
-      )}
-      {(permissionsOpen ?? !access.data?.some((s) => s.granted)) && (
-        <div className="max-w-3xl space-y-3">
-          <h2 className="text-sm font-semibold">
-            {t("sessionHistory.permissions")}
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            {t("sessionHistory.explanation")}
-          </p>
+    <section className="history-workspace">
+      <NativeHistoryBrowser
+        key={`${change.isPending}:${access.isError}:${access.data?.map((s) => `${s.scope}:${s.granted}`).join(";")}`}
+        stores={change.isPending || access.isError ? [] : (access.data ?? [])}
+        onPermissions={() => setPermissionsOpen(true)}
+        accessStatus={
+          access.isError
+            ? "error"
+            : access.isPending || change.isPending
+              ? "loading"
+              : "ready"
+        }
+      />
+      <AppDialog
+        open={permissionsOpen}
+        onOpenChange={setPermissionsOpen}
+        title={t("sessionHistory.permissions")}
+        description={t("sessionHistory.explanation")}
+        size="md"
+        pending={change.isPending}
+      >
+        <div className="space-y-3">
           {access.isPending && <p role="status">{t("common.loading")}</p>}
           {(access.isError || change.isError) && (
             <div role="alert" className="flex items-center gap-3 text-sm">
@@ -127,7 +119,7 @@ export function HistoryAccessPage() {
               );
             })}
         </div>
-      )}
+      </AppDialog>
     </section>
   );
 }

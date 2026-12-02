@@ -40,6 +40,14 @@ describe("Conversation history read access", () => {
   });
   it("only saves the chosen home on explicit grant and revokes after readback", async () => {
     mount();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "sessionHistory.projects" }),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.permissions" }),
+    );
+    expect(await screen.findByRole("dialog")).toBeVisible();
     const row = within(await screen.findByRole("group", { name: "Codex" }));
     expect(row.getByText(codex.home)).toBeVisible();
     expect(
@@ -67,6 +75,9 @@ describe("Conversation history read access", () => {
       { ...claude, hasSavedGrant: true },
     ]);
     mount();
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.permissions" }),
+    );
     const row = within(
       await screen.findByRole("group", { name: "Claude Code" }),
     );
@@ -81,6 +92,9 @@ describe("Conversation history read access", () => {
       new Error("SENSITIVE_FIXTURE"),
     );
     mount();
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.permissions" }),
+    );
     const row = within(await screen.findByRole("group", { name: "Codex" }));
     fireEvent.click(row.getByRole("button", { name: "sessionHistory.allow" }));
     expect(await screen.findByRole("alert")).not.toHaveTextContent(
