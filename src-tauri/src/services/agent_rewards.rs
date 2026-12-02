@@ -336,6 +336,14 @@ impl Manager {
         }
         input["app"] = json!(app);
         input["directory"] = json!(directory);
+        #[cfg(target_os = "windows")]
+        if app == "zcode" && matches!(input["mode"].as_str(), Some("status" | "claim")) {
+            let version = tokio::task::spawn_blocking(crate::commands::windows_zcode_version)
+                .await
+                .ok()
+                .flatten();
+            input["installedVersion"] = json!(version);
+        }
         let runtime = tokio::task::spawn_blocking(crate::commands::reward_node_runtime)
             .await
             .map_err(|_| ERROR.to_owned())?;

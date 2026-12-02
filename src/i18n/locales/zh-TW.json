@@ -5205,6 +5205,7 @@
     "verifyHint": "在工具裡傳送一則訊息，再到「資料統計」確認請求是否經過 Vary。設定完成不代表上游模型已驗證可用。",
     "states": {
       "modelControlPending": "模型設定尚未確認 · 可透過 Vary AI 重新啟動重試",
+      "modelControlApplying": "正在套用預設模型…",
       "modelControlLaunchRequired": "模型設定待套用 · 請透過 Vary AI 啟動一次以生效",
       "codexProxyBlocked": "本機閘道經代理存取失敗 · 診斷結果",
       "checking": "偵測中…",
@@ -6193,6 +6194,8 @@
     "verificationRequired": "需客戶端驗證",
     "zcodeVerificationHint": "ZCode 要求在官方客戶端完成安全驗證。請點選 ZCode 左下角的 Claim 並在其中完成驗證或領取，再回到這裡重新整理。自動簽到無法代替此驗證。",
     "savedResult": "目前顯示先前已確認帳號的本機簽到記錄。",
+    "zcodeProtectedAccount": "無法讀取 ZCode 帳號",
+    "zcodeProtectedHint": "ZCode 已保護本機登入資訊，VaryAI 無法讀取目前帳號。請在 ZCode 中查看或領取活動獎勵。",
     "savedAccount": "先前已確認的帳號",
     "authorize": "新增帳號",
     "forget": "移除備用授權",

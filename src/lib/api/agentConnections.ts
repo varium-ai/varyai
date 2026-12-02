@@ -64,6 +64,7 @@ export interface AgentModelControl {
   authorized: boolean;
   ready: boolean;
   pending: boolean;
+  applying?: boolean;
 }
 export const agentConnectionsApi = {
   get: (app: string) =>

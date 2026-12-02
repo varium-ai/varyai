@@ -4,11 +4,48 @@ const assert = require("node:assert/strict");
 const {
   qoderCampaigns,
   zcodePlans,
+  zcodeVersion,
+  zcodeRefresh,
   decryptZcode,
   run,
   qoderNativeAccount,
 } = require("./agent-rewards.cjs");
 const now = Date.UTC(2026, 10, 5, 4);
+test("packaged Windows ZCode uses its registration without requiring a loose package.json", async () => {
+  const unavailable = async () => {
+    throw new Error("no loose manifest");
+  };
+  assert.equal(await zcodeVersion("win32", "4.0.0", unavailable), "4.0.0");
+  assert.equal(
+    await zcodeVersion("darwin", "4.0.0", async () => "3.0.1"),
+    "3.0.1",
+  );
+  assert.equal(
+    await zcodeVersion("win32", "bad", async () => "3.0.2"),
+    "3.0.2",
+  );
+});
+test("ZCode refresh preserves only rechecked identity and never turns failure into claim eligibility", async () => {
+  const same = async () => ({ id: "synthetic-id" });
+  for (const outcome of ["unsupported", "sign_in_required", "failed"]) {
+    const fail = async () => {
+      throw Object.assign(new Error("private fixture"), { outcome });
+    };
+    assert.deepEqual(await zcodeRefresh("synthetic-id", fail, same), {
+      outcome,
+    });
+    await assert.rejects(
+      zcodeRefresh("synthetic-id", fail, async () => ({ id: "different" })),
+      { outcome: "switch_required" },
+    );
+    await assert.rejects(
+      zcodeRefresh("synthetic-id", fail, async () => {
+        throw Object.assign(new Error(), { outcome: "sign_in_required" });
+      }),
+      { outcome: "sign_in_required" },
+    );
+  }
+});
 const campaign = {
   campaignId: "synthetic-daily",
   actionType: "CLAIM_BENEFIT",
@@ -332,6 +369,11 @@ test("ZCode refresh is read-only and malformed activity data is not reported as 
   );
 });
 test("ZCode native credential decryption authenticates its envelope", () => {
+  for (const value of ["enc:v2:synthetic", "enc:v3:synthetic"]) {
+    assert.throws(() => decryptZcode(value, "synthetic"), {
+      outcome: "credentials_protected",
+    });
+  }
   const crypto = require("node:crypto");
   const secret = "synthetic-only";
   const iv = Buffer.alloc(12, 1);
@@ -590,6 +632,24 @@ test("ZCode reads native profile names across providers without exposing token c
       assert.ok(!JSON.stringify(identity).includes(token));
     }
     assert.equal(request.mock.callCount(), 0);
+    // Reuse the isolated profile. A failed reward lookup must not erase it.
+    const identity = await run({ app: "zcode", mode: "identity" });
+    const originalLookup = request.mock.callCount();
+    const refreshed = await run({
+      app: "zcode",
+      mode: "status",
+      installedVersion: "4.0.0",
+    });
+    assert.equal(refreshed.accountId, identity.accountId);
+    assert.equal(refreshed.label, identity.label);
+    assert.ok(["failed", "unsupported"].includes(refreshed.outcome));
+    if (process.platform === "win32") {
+      assert.equal(request.mock.callCount(), originalLookup + 1);
+      const [, options] = request.mock.calls.at(-1).arguments;
+      assert.equal(options.method, "GET");
+      assert.equal(options.headers["X-ZCode-App-Version"], "4.0.0");
+    }
+    assert.ok(!JSON.stringify(refreshed).includes(token));
   } finally {
     os.homedir = originalHome;
     await fs.rm(root, { recursive: true, force: true });

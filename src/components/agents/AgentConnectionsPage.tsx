@@ -41,6 +41,7 @@ import {
 import {
   agentConnectionsApi,
   type AgentConnection,
+  type AgentModelControl,
   type CodexProxyIssue,
 } from "@/lib/api/agentConnections";
 import { CodexProxyWarning } from "./CodexProxyWarning";
@@ -147,6 +148,8 @@ type ConnectionOperation =
 type DesktopActionMode = "launch" | "restart";
 const nativePicker = (app: AppId | null) => app === "doubaowork";
 const defaultModelUnsupported = (app: AppId | null) => app === "zcode";
+const hasDirectoryRewards = (app: AppId) =>
+  app !== "zcode" && hasAgentRewards(app);
 const modelControlApps = ["workbuddy", "workbuddy-ai", "qoder"] as const;
 const needsModelControl = (app: AppId | null) =>
   modelControlApps.some((known) => known === app);
@@ -243,7 +246,7 @@ export function AgentConnectionsPage({
     (!doubaoCheckin.data?.connected
       ? doubaoCheckin.data?.accounts[0]
       : undefined);
-  const rewardApps = MANAGED_APP_IDS.filter(hasAgentRewards);
+  const rewardApps = MANAGED_APP_IDS.filter(hasDirectoryRewards);
   const rewards = useQueries({
     queries: rewardApps.map((app) => ({
       queryKey: ["agentRewards", app],
@@ -264,7 +267,7 @@ export function AgentConnectionsPage({
           ? (doubaoAccount?.autoEnabled ??
             doubaoCheckin.data?.autoConfigured ??
             (doubaoCheckin.data ? false : undefined))
-          : hasAgentRewards(app)
+          : hasDirectoryRewards(app)
             ? (rewards[rewardApps.indexOf(app)]?.data?.autoConfigured ??
               rewards[rewardApps.indexOf(app)]?.data?.autoEnabled)
             : undefined;
@@ -312,7 +315,8 @@ export function AgentConnectionsPage({
     queries: modelControlApps.map((app) => ({
       queryKey: ["agent-model-control", app],
       queryFn: () => agentConnectionsApi.modelControl(app),
-      refetchInterval: 3000,
+      refetchInterval: (query: { state: { data?: AgentModelControl } }) =>
+        query.state.data?.applying ? 1000 : 3000,
     })),
   });
   const nativeModels = useQuery({
@@ -503,7 +507,8 @@ export function AgentConnectionsPage({
               data.desktopState === "current") &&
             !!mcResult?.isSuccess &&
             !!mcResult.data?.authorized &&
-            !!mcResult.data?.pending;
+            !!mcResult.data?.pending &&
+            !mcResult.data?.applying;
           if (data.desktopState === "restart_required" || needsModelAction) {
             const mode: DesktopActionMode =
               data.desktopState === "stopped" ? "launch" : "restart";
@@ -639,6 +644,20 @@ export function AgentConnectionsPage({
     mutationFn: (app: AppId) => agentConnectionsApi.restart(app, true),
     retry: false,
     onSuccess: async (_data, app) => {
+      if (needsModelControl(app)) {
+        client.setQueryData<AgentConnection>(
+          ["agent-connections", app],
+          (state) =>
+            state && state.desktopState === "stopped"
+              ? { ...state, desktopState: "current" }
+              : state,
+        );
+        client.setQueryData<AgentModelControl>(
+          ["agent-model-control", app],
+          (mc) => (mc?.pending ? { ...mc, applying: true } : mc),
+        );
+        return;
+      }
       if (app !== "deepseek-harness") return;
       const queryKey = ["agent-connections", app];
       await client.cancelQueries({ queryKey, exact: true });
@@ -874,6 +893,11 @@ export function AgentConnectionsPage({
       ? modelControls[modelControlApps.findIndex((known) => known === app)]
           ?.data
       : undefined;
+    const modelControlApplying =
+      !!modelControl?.pending &&
+      !!modelControl?.applying &&
+      !desktopRestart &&
+      state?.desktopState !== "stopped";
     const codexReloadRestart =
       app === "codex" &&
       !state?.recoveryPending &&
@@ -888,7 +912,7 @@ export function AgentConnectionsPage({
         ? state.restartRequired ||
           desktopRestart ||
           codexReloadRestart ||
-          !!modelControl?.pending
+          (!!modelControl?.pending && !modelControlApplying)
         : app !== "codex" && desktopRestart);
     const native = nativeModels.data?.find((model) => model.app === app);
     const nativeAvailable = native?.available && !nativeModels.isError;
@@ -978,7 +1002,9 @@ export function AgentConnectionsPage({
                 : enabled && modelControl?.pending && !desktopRestart
                   ? state?.desktopState === "stopped"
                     ? "modelControlLaunchRequired"
-                    : "modelControlPending"
+                    : modelControlApplying
+                      ? "modelControlApplying"
+                      : "modelControlPending"
                   : enabled && canRestart
                     ? "restartRequired"
                     : enabled
@@ -1007,6 +1033,8 @@ export function AgentConnectionsPage({
           (status === "bridgePending" ||
             status === "bridgeSelectionPending" ||
             status === "bridgeCleanupPending")));
+    const statusLoading =
+      traeLoading || (!operation && status === "modelControlApplying");
     const bypassed = status === "recovery";
     const ready =
       !compact &&
@@ -1091,7 +1119,7 @@ export function AgentConnectionsPage({
         </ModelPickerPopoverContent>
       </Popover>
     ) : null;
-    const rewardQuery = hasAgentRewards(app)
+    const rewardQuery = hasDirectoryRewards(app)
       ? rewards[rewardApps.indexOf(app)]
       : undefined;
     const rewardStatus = rewardQuery?.data;
@@ -1143,7 +1171,7 @@ export function AgentConnectionsPage({
       : checkinLabel(app);
     const checkinTrigger = (app === "workbuddy" ||
       app === "doubaowork" ||
-      hasAgentRewards(app)) && (
+      hasDirectoryRewards(app)) && (
       <button
         type="button"
         className="mp-agent-start mp-agent-checkin-trigger"
@@ -1169,13 +1197,9 @@ export function AgentConnectionsPage({
           {t("dailyCheckin.title")} ·{" "}
           {checkinComplete
             ? t(
-                app === "zcode"
-                  ? checkinCredit != null
-                    ? "dailyCheckin.claimedReward"
-                    : "dailyCheckin.claimed"
-                  : checkinCredit != null
-                    ? "dailyCheckin.todayReward"
-                    : "dailyCheckin.todayChecked",
+                checkinCredit != null
+                  ? "dailyCheckin.todayReward"
+                  : "dailyCheckin.todayChecked",
                 { credit: checkinCredit },
               )
             : checkinTriggerLabel}
@@ -1191,11 +1215,17 @@ export function AgentConnectionsPage({
       !harnessRestartConfirmed &&
       !!state &&
       !state.recoveryPending &&
-      (state.desktopState === "current" ||
-        state.desktopState === "stopped" ||
-        ((state.desktopState == null || state.desktopState === "unknown") &&
-          !!installations.data?.[app] &&
-          (isMac() || isWindows())));
+      (enabled
+        ? state.desktopState === "current" ||
+          state.desktopState === "stopped" ||
+          ((state.desktopState == null || state.desktopState === "unknown") &&
+            !!installations.data?.[app] &&
+            (isMac() || isWindows()))
+        : harnessRestartConfirmed === false &&
+          (state.desktopState === "current" ||
+            ((state.desktopState == null || state.desktopState === "unknown") &&
+              !!installations.data?.[app] &&
+              (isMac() || isWindows()))));
     const desktopActionBusy =
       operation === "restarting" || operation === "launching";
     const desktopActionMode: DesktopActionMode =
@@ -1344,7 +1374,7 @@ export function AgentConnectionsPage({
               <span className="agent-feedback">{restartNotice}</span>
             ) : (
               <>
-                {traeLoading ? (
+                {statusLoading ? (
                   <Loader2
                     size={11}
                     className="shrink-0 motion-safe:animate-spin"
@@ -1696,7 +1726,7 @@ export function AgentConnectionsPage({
                 selectedAccountId={doubaoAccountId}
                 onSelectedAccountChange={setDoubaoAccountId}
               />
-            ) : hasAgentRewards(app) ? (
+            ) : hasDirectoryRewards(app) ? (
               <AgentRewardsPanel app={app} embedded />
             ) : null}
           </div>

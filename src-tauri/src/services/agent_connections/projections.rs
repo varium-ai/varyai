@@ -560,6 +560,15 @@ fn edit(
                 for model in catalog {
                     if app == "kimi" {
                         super::reasoning::kimi(&mut value["models"][model.id.clone()], model);
+                    } else if app == "qwen" {
+                        if let Some(rows) = value
+                            .pointer_mut("/providers/varyai/models")
+                            .and_then(Value::as_array_mut)
+                        {
+                            for row in rows.iter_mut().filter(|row| row["model"] == model.id) {
+                                super::reasoning::qoder(row, model);
+                            }
+                        }
                     } else if app == "zcode" {
                         for row in value
                             .pointer_mut("/config/modelConfigRules/providerModelRules")
@@ -798,6 +807,78 @@ mod tests {
                 ["generationConfig"]["contextWindowSize"],
             128000
         );
+        Ok(())
+    }
+
+    #[test]
+    fn qwen_v1_projects_providers_varyai_with_capabilities_and_restores_cleanly(
+    ) -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|_| FAILED)?;
+        let path = root.path().join("settings.json");
+        let source = "{\n // Native preference\n \"theme\":\"synthetic\",\n}\n";
+        std::fs::write(&path, source).map_err(|_| FAILED)?;
+        let catalog = vec![Model {
+            api: "openai-completions",
+            native_model: None,
+            output_tokens: Some(32768),
+            cost: None,
+            icon: None,
+            id: "Zai-org/GLM-5.3 · lyra111".into(),
+            name: "Zai-org/GLM-5.3 · lyra111".into(),
+            context_window: Some(200000),
+            compact_at: None,
+            group: "lyra111".into(),
+            reasoning_levels: vec!["none".into(), "low".into(), "high".into()],
+            reasoning: true,
+            default_reasoning_level: Some("high".into()),
+            images: true,
+        }];
+        let file = crate::services::agent_clients::with_test_qwen_version(
+            Some("1.0.0-preview.2"),
+            || {
+                edit(
+                    "qwen",
+                    path.clone(),
+                    &catalog,
+                    "http://127.0.0.1:15722/connections/qwen",
+                    "synthetic-token",
+                    &catalog[0].id,
+                )
+            },
+        )?;
+        file.write()?;
+        let written = std::fs::read_to_string(&path).map_err(|_| FAILED)?;
+        assert!(written.contains("// Native preference"));
+        let parsed = super::super::jsonc::parse(&written)?;
+        assert!(parsed.get("modelProviders").is_none());
+        assert!(parsed.get("env").is_none());
+        assert!(parsed["model"].get("baseUrl").is_none());
+        assert_eq!(parsed["model"]["name"], "varyai/Zai-org/GLM-5.3 · lyra111");
+        assert_eq!(parsed["security"]["auth"]["selectedType"], "openai");
+        let varyai = &parsed["providers"]["varyai"];
+        crate::qoder_config::validate_provider(varyai).map_err(|_| FAILED)?;
+        assert_eq!(varyai["type"], "openai-compatible");
+        assert_eq!(varyai["protocol"], "openai");
+        assert_eq!(varyai["authType"], "bearer");
+        assert_eq!(varyai["displayName"], "Vary AI");
+        assert_eq!(varyai["apiKey"], "synthetic-token");
+        assert_eq!(
+            varyai["baseUrl"],
+            "http://127.0.0.1:15722/connections/qwen/v1"
+        );
+        assert_eq!(varyai["model"], "Zai-org/GLM-5.3 · lyra111");
+        assert_eq!(varyai["models"][0]["contextWindow"], 200000);
+        assert_eq!(varyai["models"][0]["maxOutputTokens"], 32768);
+        assert_eq!(varyai["models"][0]["capabilities"]["tools"], true);
+        assert_eq!(varyai["models"][0]["capabilities"]["vision"], true);
+        assert_eq!(
+            varyai["models"][0]["capabilities"]["thinking"]["supportedEffortLevels"],
+            json!(["low", "high"])
+        );
+        file.restore()?;
+        let restored =
+            super::super::jsonc::parse(&std::fs::read_to_string(&path).map_err(|_| FAILED)?)?;
+        assert_eq!(restored, json!({"theme": "synthetic"}));
         Ok(())
     }
 
