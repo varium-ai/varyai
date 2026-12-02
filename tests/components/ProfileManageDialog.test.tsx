@@ -299,3 +299,44 @@ it.each([zh.profiles.rename, zh.profiles.delete])(
     expect(profilesApi.captureBundle).not.toHaveBeenCalled();
   },
 );
+
+it("limits renamed profile names to 20 characters", async () => {
+  const mutate = vi.fn();
+  vi.mocked(useUpdateProfileMutation).mockReturnValue({
+    mutate,
+    isPending: false,
+  } as unknown as ReturnType<typeof useUpdateProfileMutation>);
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProfileManageDialog
+        isOpen
+        onClose={vi.fn()}
+        selectedApps={["claude", "codex", "kimi"]}
+      />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: zh.profiles.rename }));
+  const input = screen.getByRole("textbox");
+  const confirm = screen.getByTitle("确定");
+
+  fireEvent.change(input, { target: { value: "a".repeat(21) } });
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    zh.profiles.nameTooLong.replace("{{max}}", "20"),
+  );
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(confirm).toBeDisabled();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(mutate).not.toHaveBeenCalled();
+
+  const exact = "配置方案".repeat(5);
+  fireEvent.change(input, { target: { value: exact } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(confirm).toBeEnabled();
+  fireEvent.click(confirm);
+  expect(mutate).toHaveBeenCalledWith(
+    { id: "work", name: exact },
+    expect.anything(),
+  );
+});

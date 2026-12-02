@@ -285,7 +285,7 @@ export function RoutingStage({
     group.items.push(entry);
   }
   const hasGroupHeaders = (group: (typeof routeGroups)[number]) =>
-    stageLayout !== "compact" && (group.isGroup || routeGroups.length > 1);
+    stageLayout !== "compact" && group.isGroup;
   const [collapsedSubs, setCollapsedSubs] = useState<Record<string, boolean>>(
     {},
   );
@@ -638,14 +638,29 @@ export function RoutingStage({
               : (sourceRows.find(
                   (source) => routeKeyOf(source) === group.key,
                 ) ?? group.items[0]?.trace);
-          const groupBadge = resolveRoutingClassification(groupTrace);
+          const activeClassifications = group.items
+            .filter(
+              ({ trace, index }) =>
+                chosenCandidate(trace) === index && isAnswering(trace),
+            )
+            .map(({ trace }) => resolveRoutingClassification(trace))
+            .filter((item): item is NonNullable<typeof item> => item != null);
+          const activeTones = new Set(
+            activeClassifications.map(
+              (item) => `${item.tone}:${item.detailKey}`,
+            ),
+          );
+          const groupBadge =
+            resolveRoutingClassification(groupTrace) ??
+            (activeTones.size === 1 ? activeClassifications[0] : undefined);
           const groupTones = new Set(
             group.items
               .map(({ trace }) => resolveRoutingClassification(trace))
               .filter(Boolean)
               .map((item) => `${item!.tone}:${item!.detailKey}`),
           );
-          const showSeatClassification = !showSub || groupTones.size > 1;
+          const showSeatClassification =
+            !showSub || activeTones.size > 1 || groupTones.size > 1;
           return (
             <Fragment key={group.key}>
               {showSub && (
@@ -870,7 +885,9 @@ export function RoutingStage({
                     showSeatClassification &&
                     (answering ||
                       answered ||
-                      (chosen === index && trace.state === "failed"))
+                      (chosen === index &&
+                        (trace.state === "failed" ||
+                          trace.state === "cancelled")))
                       ? resolveRoutingClassification(trace)
                       : undefined;
                   return (

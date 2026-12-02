@@ -18,7 +18,7 @@ export interface AppConfig {
 }
 
 export const APP_ICON_NAME: Record<AppId, string> = {
-  claude: "claude",
+  claude: "claude-code",
   "claude-desktop": "claude",
   codex: "openai",
   gemini: "gemini",
@@ -241,7 +241,9 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
 
   claude: {
     label: "Claude",
-    icon: <ClaudeIcon size={14} />,
+    icon: (
+      <ProviderIcon icon={APP_ICON_NAME.claude} name="Claude Code" size={14} />
+    ),
     activeClass:
       "bg-orange-500/10 ring-1 ring-orange-500/20 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400",
     badgeClass:

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import postcss from "postcss";
 import { expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
@@ -1074,6 +1074,39 @@ it("preserves configured account and key labels when their providers have duplic
   }
 });
 
+it.each(APP_IDS)(
+  "keeps a direct %s model beside a collapsible route group",
+  (agent) => {
+    const direct: RoutingTrace = {
+      ...row,
+      id: "direct-request",
+      agent,
+      groupName: "Direct model",
+      strategy: "direct",
+      model: "direct-model",
+      candidates: [
+        {
+          providerId: "direct",
+          providerName: "Synthetic direct",
+          model: "direct-model",
+        },
+      ],
+      steps: [attempt(0)],
+    };
+    const { container } = show({ sources: [row, direct] });
+    const seats = container.querySelector<HTMLElement>(".rt-accts")!;
+    const headers = seats.querySelectorAll(".rt-sub");
+    expect(headers).toHaveLength(1);
+    expect(headers[0]).toHaveTextContent("Research");
+    const directSeat = within(seats).getByText("direct-model").closest("li");
+    expect(directSeat).not.toHaveAttribute("data-parent-sub");
+    expect(directSeat).toHaveStyle("--depth: 0");
+    fireEvent.click(headers[0]);
+    expect(seats.querySelectorAll("li:not(.rt-sub)")).toHaveLength(1);
+    expect(directSeat).toBeVisible();
+  },
+);
+
 it("groups candidates under route headers and assigns distinct agent hues when multiple routes are active", () => {
   const other: RoutingTrace = {
     ...row,
@@ -1169,8 +1202,10 @@ it("renders classification difficulty and failure badges in responsive, compact,
   const failBadge = failedIdle.container.querySelector(
     ".rt-accts li.idle .rt-cls-badge",
   );
-  expect(failBadge).toHaveAttribute("data-classification-tone", "failed");
-  expect(failBadge).toHaveTextContent("routingPage.classificationBadge.failed");
+  expect(failBadge).toHaveAttribute("data-classification-tone", "timeout");
+  expect(failBadge).toHaveTextContent(
+    "routingPage.classificationBadge.timeout",
+  );
   expect(failBadge).toHaveAttribute(
     "title",
     "routingPage.classificationOutcome.timeout",
@@ -1246,4 +1281,93 @@ it("does not borrow a classifier failure for an unclassified continuation", () =
     />,
   );
   expect(view.container.querySelector(".rt-sub .rt-cls-badge")).toBeNull();
+});
+
+it("shows a concurrent single classification badge on the group header, per seat when tones differ, and on cancelled compact seats", () => {
+  const pinnedForeground: RoutingTrace = {
+    ...row,
+    id: "pinned-fg",
+    startedAt: now,
+    state: "streaming",
+    steps: [
+      { kind: "pinned", candidate: 0, atMs: 0 },
+      attempt(0),
+      { kind: "connected", candidate: 0, atMs: 10, status: 200 },
+    ],
+  };
+  const easyConcurrent: RoutingTrace = {
+    ...row,
+    id: "easy-bg",
+    startedAt: now - 500,
+    state: "streaming",
+    steps: [
+      attempt(1),
+      { kind: "connected", candidate: 1, atMs: 10, status: 200 },
+    ],
+    classificationOutcome: "matched",
+    classificationResult: "easy",
+  };
+  const view = show({
+    row: pinnedForeground,
+    sources: [pinnedForeground, easyConcurrent],
+    concurrent: [pinnedForeground, easyConcurrent],
+    animate: true,
+  });
+  const headerBadge = view.container.querySelector(".rt-sub .rt-cls-badge");
+  expect(headerBadge).toHaveAttribute("data-classification-tone", "easy");
+  expect(headerBadge).toHaveTextContent("routingPage.classificationBadge.easy");
+  expect(
+    view.container.querySelectorAll("li[data-parent-sub] .rt-cls-badge"),
+  ).toHaveLength(0);
+
+  const hardForeground: RoutingTrace = {
+    ...pinnedForeground,
+    id: "hard-fg",
+    classificationOutcome: "matched",
+    classificationResult: "hard",
+  };
+  view.rerender(
+    <RoutingStage
+      row={hardForeground}
+      sources={[hardForeground, easyConcurrent]}
+      concurrent={[hardForeground, easyConcurrent]}
+      accountName={(candidate) => candidate.providerName}
+      animate
+      replay={false}
+      speed={1}
+    />,
+  );
+  const seatBadges = view.container.querySelectorAll(
+    "li[data-parent-sub] .rt-cls-badge",
+  );
+  expect(seatBadges).toHaveLength(2);
+  expect(seatBadges[0]).toHaveAttribute("data-classification-tone", "hard");
+  expect(seatBadges[1]).toHaveAttribute("data-classification-tone", "easy");
+
+  const easyCancelled: RoutingTrace = {
+    ...easyConcurrent,
+    id: "easy-cancelled",
+    state: "cancelled",
+    steps: [attempt(1), { kind: "cancelled", candidate: 1, atMs: 50 }],
+  };
+  view.rerender(
+    <RoutingStage
+      row={easyCancelled}
+      accountName={(candidate) => candidate.providerName}
+      layout="compact"
+      animate
+      replay={false}
+      speed={1}
+    />,
+  );
+  const cancelledBadges = view.container.querySelectorAll(".rt-cls-badge");
+  expect(cancelledBadges).toHaveLength(1);
+  expect(cancelledBadges[0]).toHaveAttribute(
+    "data-classification-tone",
+    "easy",
+  );
+  expect(cancelledBadges[0]).toHaveTextContent(
+    "routingPage.classificationBadge.easy",
+  );
+  view.unmount();
 });

@@ -3385,8 +3385,9 @@
 }
 
 .vary-routing .rt-group-table-frame {
+  --rt-group-inner-radius: calc(var(--panel-radius) - 1px);
   overflow: hidden;
-  border-radius: 0 0 var(--control-radius) var(--control-radius);
+  border-radius: 0 0 var(--rt-group-inner-radius) var(--rt-group-inner-radius);
 }
 
 /* Management actions belong to the section; selection stays attached to the table. */

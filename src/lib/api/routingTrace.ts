@@ -81,6 +81,7 @@ export interface RoutingTraceSnapshot {
   running: boolean;
   days: string[];
   historyError?: boolean;
+  groupRequestCounts?: Record<string, number>;
 }
 export interface RoutingTraceHistory {
   requests: RoutingTrace[];

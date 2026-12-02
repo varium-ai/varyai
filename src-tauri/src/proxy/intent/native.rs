@@ -620,6 +620,9 @@ pub(super) async fn execute_responses(
                 streaming,
             );
         }
+        if super::should_count_group_request(&session.group, false, false) {
+            super::record_group_request_async(state.db.clone(), session.group.id.clone());
+        }
         trace.finish(status.as_u16(), super::trace::State::Failed);
         super::error(status, code)
     };

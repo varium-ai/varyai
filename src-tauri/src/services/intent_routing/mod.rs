@@ -41,6 +41,8 @@ pub(crate) enum RoutingStrategy {
     Fastest,
 }
 
+pub(crate) const DEFAULT_CLASSIFICATION_BUDGET_MS: u32 = 15_000;
+
 fn global_scope() -> String {
     "global".into()
 }
@@ -171,6 +173,7 @@ pub(crate) struct RoutingCatalog {
     pub stand_ins: Vec<RoutingGroup>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub matched_members: std::collections::BTreeMap<String, Vec<Member>>,
+    pub request_counts: std::collections::BTreeMap<String, u64>,
     pub auto_create: bool,
     pub omitted_groups: usize,
     pub context_settings: context::Settings,
@@ -236,6 +239,14 @@ impl RoutingGroup {
         self.model_alias
             .clone()
             .unwrap_or_else(|| format!("vary-auto/{}", self.id))
+    }
+
+    pub(crate) fn is_direct_model(&self) -> bool {
+        self.revision == 0
+            && !self.auto_generated
+            && self.default_member_id == "direct"
+            && self.id.starts_with("model-")
+            && self.id.len() == 70
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {

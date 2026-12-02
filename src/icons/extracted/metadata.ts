@@ -234,6 +234,13 @@ export const iconMetadata: Record<string, IconMetadata> = {
     keywords: ["anthropic"],
     defaultColor: "#D4915D",
   },
+  "claude-code": {
+    name: "claude-code",
+    displayName: "Claude Code",
+    category: "ai-provider",
+    keywords: ["claude-code", "claude", "anthropic"],
+    defaultColor: "#D97757",
+  },
   cherryin: {
     name: "cherryin",
     displayName: "CherryIN",

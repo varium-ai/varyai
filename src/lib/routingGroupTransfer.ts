@@ -542,7 +542,7 @@ export function blankRoutingGroup(): RoutingGroup {
     fallbackMemberIds: [],
     intentRecognitionEnabled: false,
     classifierTarget: null,
-    classificationBudgetMs: 2000,
+    classificationBudgetMs: 15_000,
     rules: [],
     routing: "ordered",
     patience: 0,
@@ -1118,7 +1118,6 @@ export function routingTemplates(
       affinity: "turn",
       contextWindow: -1,
       firstToken: key === "templateSpeed" ? 30 : 0,
-      ...(key === "templateSmart" ? { classificationBudgetMs: 10000 } : {}),
       ...(key === "templateSpeed" ? { routing: "fastest" } : {}),
       ...(key === "templateExpiry" ? { quotaOrder: "earliest_expiry" } : {}),
     };

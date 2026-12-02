@@ -2873,6 +2873,7 @@
     "applyWarnings": "配置方案已应用，{{warningCount}} 条警告：\n{{details}}",
     "clearSuccess": "已切换为不使用配置方案",
     "nameExists": "配置方案名称已存在，请使用其他名称。",
+    "nameTooLong": "配置方案名称不能超过 {{max}} 个字符。",
     "legacyDescription": "查看此客户端已保存的供应商、MCP、Skills 和提示词引用。单客户端方案会在切换时自动保存，模型使用该供应商当前的配置。",
     "legacyProvider": "供应商",
     "noneSelected": "未选择",
@@ -4699,6 +4700,7 @@
     "reveal": "查看密钥",
     "legacySecret": "本机未保存此密钥原文。旧版仅存摘要的密钥无法恢复；外部客户端需要时请新建密钥，已有本机 Agent 绑定仍可使用。",
     "dismiss": "隐藏密钥",
+    "showSecret": "显示密钥",
     "revoked": "已撤销",
     "usage": "{{used}} / {{limit}} token",
     "reset": "重置时间：{{time}}",
@@ -4833,8 +4835,7 @@
       "invalid_output": "分类器输出不符合约定，使用默认候选顺序。",
       "request_failed": "分类器请求失败，使用默认候选顺序。",
       "unavailable": "分类器不可用，使用默认候选顺序。",
-      "timeout": "分类在 {{budgetMs}} 毫秒内未完成，已使用默认候选顺序。请提高分类时限或选择更快的意图判断模型。",
-      "timeoutAtLimit": "分类在 {{budgetMs}} 毫秒内未完成，已使用默认候选顺序。分类时限已达上限，请换用响应更快的意图判断模型。"
+      "timeout": "分类在 {{budgetMs}} 毫秒内未返回。有可用的难题规则时，优先使用该规则配置的模型。"
     },
     "filter": "筛选路由组、模型或上游",
     "noMatches": "没有匹配的路由组",
@@ -5637,6 +5638,7 @@
       "no_user_text": "没有可用于分类的用户文本"
     },
     "classificationBadge": {
+      "timeout": "分类超时",
       "skipped": "已跳过分类",
       "easy": "简单任务",
       "hard": "复杂任务",
@@ -5648,6 +5650,8 @@
       "easy": "已分类为简单任务",
       "hard": "已分类为复杂任务"
     },
+    "compactionActive": "正在压缩上下文",
+    "compactionRuleMatched": "上下文压缩已匹配压缩规则，已将压缩目标模型优先排列。",
     "templateSmart": "难题给强模型，简单任务给便宜模型",
     "templateSmartHint": "压缩和难题优先用强模型，简单任务优先用低价模型。价格未知或相同时也会随机预选模型，保存前可以更换。",
     "templateCapability": "能力强的优先使用",

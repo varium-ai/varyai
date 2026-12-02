@@ -62,7 +62,11 @@ import { MANAGED_APP_IDS } from "@/config/appConfig";
 import { profilesApi, type ProfileUndo } from "@/lib/api/profiles";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { toast } from "sonner";
-import { profileErrorMessage } from "@/utils/profileErrors";
+import {
+  isProfileNameTooLong,
+  MAX_PROFILE_NAME_LENGTH,
+  profileErrorMessage,
+} from "@/utils/profileErrors";
 
 const CURRENT_ID_KEY: Record<ProfileScope, keyof CurrentProfileIds> = {
   claude: "claude",
@@ -161,6 +165,12 @@ export function ProfileSwitcher({
     (data?.profiles ?? []).some(
       (profile) => profile.name.trim() === newName.trim(),
     );
+  const nameTooLong = isProfileNameTooLong(newName);
+  const nameError = nameTooLong
+    ? t("profiles.nameTooLong", { max: MAX_PROFILE_NAME_LENGTH })
+    : duplicateName
+      ? t("profiles.nameExists")
+      : null;
 
   const undoLast = async () => {
     if (!pendingUndo || undoing) return;
@@ -201,6 +211,7 @@ export function ProfileSwitcher({
     const name = newName.trim();
     if (
       !name ||
+      nameTooLong ||
       duplicateName ||
       createMutation.isPending ||
       captureApps.length === 0
@@ -398,16 +409,16 @@ export function ProfileSwitcher({
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder={t("profiles.namePlaceholder")}
                 aria-label={t("profiles.name")}
-                aria-invalid={duplicateName || undefined}
-                aria-describedby={duplicateName ? nameErrorId : undefined}
+                aria-invalid={Boolean(nameError) || undefined}
+                aria-describedby={nameError ? nameErrorId : undefined}
               />
-              {duplicateName && (
+              {nameError && (
                 <p
                   id={nameErrorId}
                   role="alert"
                   className="text-xs text-destructive"
                 >
-                  {t("profiles.nameExists")}
+                  {nameError}
                 </p>
               )}
             </div>
@@ -555,6 +566,7 @@ export function ProfileSwitcher({
               onClick={handleCreate}
               disabled={
                 !newName.trim() ||
+                nameTooLong ||
                 duplicateName ||
                 createMutation.isPending ||
                 captureApps.length === 0

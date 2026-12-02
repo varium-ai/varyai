@@ -1316,8 +1316,13 @@ pub fn run() {
             }
 
             // 异常退出恢复 + 代理状态自动恢复
+            let startup_restore_guard = app
+                .state::<AppState>()
+                .proxy_service
+                .begin_startup_restore();
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let _startup_restore_guard = startup_restore_guard;
                 let state = app_handle.state::<AppState>();
 
                 // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
@@ -1379,6 +1384,12 @@ pub fn run() {
                 // Observe the restored configuration as the initial baseline;
                 // startup cleanup is not a live client route change.
                 state.proxy_service.start_codex_app_server_worker();
+                state
+                    .proxy_service
+                    .wait_codex_app_server_first_sample(std::time::Duration::from_secs(2))
+                    .await;
+                drop(_startup_restore_guard);
+                let _ = app_handle.emit("agent-connections-updated", ());
 
                 // Keep each edition's catalog and cleanup progressing while the other is busy.
                 for edition in crate::services::trae_bridge::shared::Edition::ALL {

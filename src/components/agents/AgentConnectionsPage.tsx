@@ -153,6 +153,7 @@ const hasDirectoryRewards = (app: AppId) =>
 const modelControlApps = ["workbuddy", "workbuddy-ai", "qoder"] as const;
 const needsModelControl = (app: AppId | null) =>
   modelControlApps.some((known) => known === app);
+const hybridDesktopApps = new Set<AppId>(["codex", "kimi"]);
 const isTrae = (app: AppId | null) => app === "trae" || app === "trae-intl";
 const websites: Record<AppId, string | null> = {
   t3code: "https://t3.codes/",
@@ -644,29 +645,30 @@ export function AgentConnectionsPage({
     mutationFn: (app: AppId) => agentConnectionsApi.restart(app, true),
     retry: false,
     onSuccess: async (_data, app) => {
-      if (needsModelControl(app)) {
-        client.setQueryData<AgentConnection>(
-          ["agent-connections", app],
-          (state) =>
-            state && state.desktopState === "stopped"
-              ? { ...state, desktopState: "current" }
-              : state,
+      if (app === "deepseek-harness") {
+        const queryKey = ["agent-connections", app];
+        await client.cancelQueries({ queryKey, exact: true });
+        client.setQueryData(harnessRestartConfirmationKey, true);
+        client.setQueryData<AgentConnection>(queryKey, (state) =>
+          state
+            ? { ...state, restartRequired: false, desktopState: "current" }
+            : state,
         );
+        return;
+      }
+      client.setQueryData<AgentConnection>(
+        ["agent-connections", app],
+        (state) =>
+          state && state.desktopState === "stopped"
+            ? { ...state, desktopState: "current" }
+            : state,
+      );
+      if (needsModelControl(app)) {
         client.setQueryData<AgentModelControl>(
           ["agent-model-control", app],
           (mc) => (mc?.pending ? { ...mc, applying: true } : mc),
         );
-        return;
       }
-      if (app !== "deepseek-harness") return;
-      const queryKey = ["agent-connections", app];
-      await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData(harnessRestartConfirmationKey, true);
-      client.setQueryData<AgentConnection>(queryKey, (state) =>
-        state
-          ? { ...state, restartRequired: false, desktopState: "current" }
-          : state,
-      );
     },
     onError: (cause: unknown, app) => {
       const mode = desktopActionModesRef.current[app] ?? "restart";
@@ -946,17 +948,19 @@ export function AgentConnectionsPage({
       )?.name;
     const currentModel = defaultModelUnsupported(app)
       ? t("agentConnections.defaultModelUnsupported")
-      : needsModelControl(app) && (!enabled || !modelControl?.authorized)
-        ? t("agentConnections.nativeDefault")
-        : enabled
-          ? (matchedCatalogName ??
-            (isOpaqueInternalModel
-              ? catalog.isPending || savedRoutingGroups.isFetching
-                ? t("common.loading")
-                : t("agentConnections.pickModel")
-              : state?.model) ??
-            t("agentConnections.pickModel"))
-          : nativeLabel;
+      : connection.isPending
+        ? t("common.loading")
+        : needsModelControl(app) && (!enabled || !modelControl?.authorized)
+          ? t("agentConnections.nativeDefault")
+          : enabled
+            ? (matchedCatalogName ??
+              (isOpaqueInternalModel
+                ? catalog.isPending || savedRoutingGroups.isFetching
+                  ? t("common.loading")
+                  : t("agentConnections.pickModel")
+                : state?.model) ??
+              t("agentConnections.pickModel"))
+            : nativeLabel;
     const detailsId = `${pageId}-${app}-details`;
     const doubaoLauncher = app === "doubaowork" && !state?.configured && (
       <Button
@@ -1226,6 +1230,23 @@ export function AgentConnectionsPage({
             ((state.desktopState == null || state.desktopState === "unknown") &&
               !!installations.data?.[app] &&
               (isMac() || isWindows()))));
+    const desktopVersionInfo = updates.desktop?.[app];
+    const desktopInstalledForLaunch = hybridDesktopApps.has(app)
+      ? desktopVersionInfo?.installed === true &&
+        desktopVersionInfo.source === "desktop"
+      : !(
+          desktopVersionInfo?.supported === true &&
+          desktopVersionInfo.installed === false
+        );
+    const canLaunchStoppedDesktop =
+      supportsConnection &&
+      app !== "doubaowork" &&
+      app !== "deepseek-harness" &&
+      !!state &&
+      enabled &&
+      !state.recoveryPending &&
+      state.desktopState === "stopped" &&
+      desktopInstalledForLaunch;
     const desktopActionBusy =
       operation === "restarting" || operation === "launching";
     const desktopActionMode: DesktopActionMode =
@@ -1235,7 +1256,8 @@ export function AgentConnectionsPage({
         : "restart";
     const restartButton = app !== "doubaowork" &&
       (desktopActionBusy ||
-        ((canRestart || canRestartHarnessManually) && !connection.isError)) && (
+        ((canRestart || canRestartHarnessManually || canLaunchStoppedDesktop) &&
+          !connection.isError)) && (
         <button
           type="button"
           className="mp-agent-fix"
@@ -1510,7 +1532,7 @@ export function AgentConnectionsPage({
                           : currentModel
                     }
                   >
-                    {!enabled && nativeAvailable && (
+                    {!connection.isPending && !enabled && nativeAvailable && (
                       <span className="mp-agent-model-icon" aria-hidden="true">
                         <ProviderIcon
                           icon={APP_ICON_NAME[app]}
@@ -2123,7 +2145,10 @@ export function AgentConnectionsPage({
         )}
         description={t(
           restarting?.mode === "launch"
-            ? needsModelControl(restarting.app)
+            ? needsModelControl(restarting.app) &&
+              modelControls[
+                modelControlApps.findIndex((known) => known === restarting.app)
+              ]?.data?.pending
               ? "agentConnections.launchModelControlHint"
               : "agentConnections.launchConfirmHint"
             : restarting?.app === "codex"

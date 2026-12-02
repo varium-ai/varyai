@@ -1799,9 +1799,9 @@ describe("Agent connections", () => {
           "agentConnections.states.modelControlApplying",
         ),
       );
-      expect(
-        within(row).getByRole("status").querySelector("svg"),
-      ).toHaveClass("motion-safe:animate-spin");
+      expect(within(row).getByRole("status").querySelector("svg")).toHaveClass(
+        "motion-safe:animate-spin",
+      );
       expect(
         within(row).queryByRole("button", { name: "agentConnections.launch" }),
       ).not.toBeInTheDocument();
@@ -1955,9 +1955,7 @@ describe("Agent connections", () => {
     });
     await waitFor(() => expect(trigger).toBeEnabled());
     fireEvent.click(trigger);
-    fireEvent.click(
-      await screen.findByRole("radio", { name: /Shared group/ }),
-    );
+    fireEvent.click(await screen.findByRole("radio", { name: /Shared group/ }));
     await waitFor(() =>
       expect(agentConnectionsApi.set).toHaveBeenCalledWith(
         "qoder",
@@ -7507,4 +7505,198 @@ it("does not show a connect button for uninstalled agents", async () => {
       name: "agentConnections.connect",
     }),
   ).not.toBeInTheDocument();
+});
+
+describe("stopped desktop launch action", () => {
+  it.each([
+    "claude-desktop",
+    "workbuddy",
+    "workbuddy-ai",
+    "qoder",
+    "trae",
+    "trae-intl",
+    "zcode",
+    "deepseek-harness",
+    "t3code",
+  ] as const)(
+    "shows launch button when %s is enabled, configured, and stopped, and calls restart API on confirm",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: true,
+          recoveryPending: false,
+          restartRequired: false,
+          desktopState: "stopped",
+          model: app === "zcode" ? null : "vary-auto/shared",
+        },
+      ]);
+      vi.mocked(agentConnectionsApi.modelControl).mockResolvedValue({
+        authorized: true,
+        ready: true,
+        pending: false,
+      });
+      vi.mocked(agentConnectionsApi.restart).mockResolvedValue();
+
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      expect(within(row).getByRole("status")).toHaveTextContent(
+        app === "deepseek-harness"
+          ? "agentConnections.states.configured"
+          : "agentConnections.states.configured",
+      );
+      const launchButton = await within(row).findByRole("button", {
+        name: "agentConnections.launch",
+      });
+      expect(launchButton).toBeEnabled();
+
+      fireEvent.click(launchButton);
+      const dialog = await screen.findByRole("dialog", {
+        name: "agentConnections.launchTitle",
+      });
+      expect(
+        within(dialog).getByText("agentConnections.launchConfirmHint"),
+      ).toBeVisible();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "agentConnections.launch" }),
+      );
+
+      await waitFor(() => {
+        expect(agentConnectionsApi.restart).toHaveBeenCalledWith(app, true);
+      });
+    },
+  );
+
+  it.each(["codex", "kimi"] as const)(
+    "shows launch button for hybrid %s only when desktop app is installed",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: true,
+          recoveryPending: false,
+          restartRequired: false,
+          desktopState: "stopped",
+          model: "vary-auto/shared",
+        },
+      ]);
+      vi.mocked(settingsApi.getAgentVersions).mockResolvedValueOnce({
+        [app]: {
+          supported: true,
+          installed: true,
+          version: "1.0.0",
+          latest_version: null,
+          source: "desktop",
+        },
+      });
+      vi.mocked(agentConnectionsApi.restart).mockResolvedValue();
+
+      const desktopView = mount();
+      const desktopRow = await screen.findByRole("article", {
+        name: `apps.${app}`,
+      });
+      const launchButton = await within(desktopRow).findByRole("button", {
+        name: "agentConnections.launch",
+      });
+      fireEvent.click(launchButton);
+      const dialog = await screen.findByRole("dialog", {
+        name: "agentConnections.launchTitle",
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "agentConnections.launch" }),
+      );
+      await waitFor(() => {
+        expect(agentConnectionsApi.restart).toHaveBeenCalledWith(app, true);
+      });
+      desktopView.unmount();
+
+      vi.mocked(agentConnectionsApi.restart).mockClear();
+      vi.mocked(settingsApi.getAgentVersions).mockResolvedValueOnce({
+        [app]: {
+          supported: true,
+          installed: true,
+          version: "1.0.0",
+          latest_version: null,
+          source: "cli",
+        },
+      });
+
+      mount();
+      const cliRow = await screen.findByRole("article", {
+        name: `apps.${app}`,
+      });
+      expect(
+        within(cliRow).queryByRole("button", {
+          name: "agentConnections.launch",
+        }),
+      ).not.toBeInTheDocument();
+      expect(agentConnectionsApi.restart).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "claude",
+    "gemini",
+    "grokbuild",
+    "opencode",
+    "openclaw",
+    "hermes",
+    "pi",
+    "qwen",
+  ] as const)("never shows a launch button for CLI-only %s", async (app) => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      [app]: true,
+    } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
+    vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+      {
+        app,
+        enabled: true,
+        configured: true,
+        recoveryPending: false,
+        restartRequired: false,
+        desktopState: null,
+        model: "vary-auto/shared",
+      },
+    ]);
+    mount();
+    const row = await screen.findByRole("article", { name: `apps.${app}` });
+    expect(
+      within(row).queryByRole("button", { name: "agentConnections.launch" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps doubaowork on its dedicated audit launcher instead of adding a generic launch button", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      doubaowork: true,
+    });
+    vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+      {
+        app: "doubaowork",
+        enabled: true,
+        configured: false,
+        recoveryPending: false,
+        restartRequired: false,
+        desktopState: "stopped",
+        model: null,
+      },
+    ]);
+    mount();
+    const row = await screen.findByRole("article", {
+      name: "apps.doubaowork",
+    });
+    expect(
+      within(row).queryByRole("button", { name: "agentConnections.launch" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(row).getByRole("button", { name: "homeAudit.doubaoLaunch" }),
+    ).toBeEnabled();
+  });
 });

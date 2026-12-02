@@ -12,6 +12,24 @@ pub(super) struct InlineReplay {
 /// Classifies the read-only planner view. All items, including historical tool
 /// pairs, still go through the usual request conversion and inspection.
 pub(super) fn inline_tool_history(body: &Value, per_turn_intent: bool) -> Option<InlineReplay> {
+    inline_tool_history_inner(body, per_turn_intent, false)
+}
+
+/// Same per-turn closed-history check for `turn`/`off` intent groups, allowing
+/// sealed reasoning items, inline tool-output media, and custom tool calls that
+/// are stripped or replayed safely across models.
+pub(super) fn inline_tool_history_stripping_reasoning(
+    body: &Value,
+    per_turn_intent: bool,
+) -> Option<InlineReplay> {
+    inline_tool_history_inner(body, per_turn_intent, true)
+}
+
+fn inline_tool_history_inner(
+    body: &Value,
+    per_turn_intent: bool,
+    strip_opaque_reasoning: bool,
+) -> Option<InlineReplay> {
     if body["_group_projection_incomplete"] == true
         || !body["previous_response_id"].is_null()
         || !body["conversation"].is_null()
@@ -75,7 +93,11 @@ pub(super) fn inline_tool_history(body: &Value, per_turn_intent: bool) -> Option
                 interrupted_turn = None;
                 closed_reply = true;
             }
-        } else if super::length::visible_reasoning(item) || reasoning_preference(item) {
+        } else if super::length::visible_reasoning(item)
+            || reasoning_preference(item)
+            || (strip_opaque_reasoning
+                && (super::length::empty_reasoning(item) || item["type"] == "reasoning"))
+        {
             continue;
         } else if is_page_context(item) {
             page_context = true;
@@ -83,17 +105,39 @@ pub(super) fn inline_tool_history(body: &Value, per_turn_intent: bool) -> Option
             match item["type"].as_str() {
                 Some("function_call") if full_call(item) => {
                     let id = call_id(item)?;
-                    if calls.len() >= 4096 || calls.insert(id, true).is_some() {
+                    if calls.len() >= 4096 || calls.insert(id, (false, true)).is_some() {
                         return None;
                     }
                     open_calls += 1;
                     awaiting_reply = true;
                 }
-                Some("function_call_output") if full_output(item) => {
-                    let open = calls.get_mut(call_id(item)?)?;
-                    if !*open {
+                Some("function_call_output")
+                    if if strip_opaque_reasoning {
+                        full_compaction_output(item)
+                    } else {
+                        full_output(item)
+                    } =>
+                {
+                    let Some((false, open @ true)) = calls.get_mut(call_id(item)?) else {
+                        return None;
+                    };
+                    *open = false;
+                    open_calls -= 1;
+                }
+                Some("custom_tool_call") if strip_opaque_reasoning && full_custom_call(item) => {
+                    let id = call_id(item)?;
+                    if calls.len() >= 4096 || calls.insert(id, (true, true)).is_some() {
                         return None;
                     }
+                    open_calls += 1;
+                    awaiting_reply = true;
+                }
+                Some("custom_tool_call_output")
+                    if strip_opaque_reasoning && full_compaction_output(item) =>
+                {
+                    let Some((true, open @ true)) = calls.get_mut(call_id(item)?) else {
+                        return None;
+                    };
                     *open = false;
                     open_calls -= 1;
                 }
@@ -108,7 +152,11 @@ pub(super) fn inline_tool_history(body: &Value, per_turn_intent: bool) -> Option
             matches!(
                 item["type"].as_str(),
                 Some("function_call" | "function_call_output")
-            )
+            ) || (strip_opaque_reasoning
+                && matches!(
+                    item["type"].as_str(),
+                    Some("custom_tool_call" | "custom_tool_call_output")
+                ))
         });
     // Message IDs from a plain completed conversation can also belong to
     // several models. They are not references when the text is present.
@@ -143,7 +191,18 @@ pub(super) fn inline_tool_history(body: &Value, per_turn_intent: bool) -> Option
 
 /// A tools-disabled summary can consume inline calls as history once every
 /// call has its result. It does not need the next assistant reply.
+#[cfg(test)]
 pub(super) fn portable_compaction_tools(body: &Value) -> bool {
+    portable_compaction_tools_inner(body, false)
+}
+
+/// Same closed-tool check for routed compaction, allowing opaque reasoning items
+/// that are stripped before dispatching to a different compaction target.
+pub(super) fn portable_compaction_tools_stripping_reasoning(body: &Value) -> bool {
+    portable_compaction_tools_inner(body, true)
+}
+
+fn portable_compaction_tools_inner(body: &Value, strip_opaque_reasoning: bool) -> bool {
     if body["_group_projection_incomplete"] == true
         || !body["previous_response_id"].is_null()
         || !body["conversation"].is_null()
@@ -158,6 +217,7 @@ pub(super) fn portable_compaction_tools(body: &Value) -> bool {
         if visible_message(item)
             || super::length::visible_reasoning(item)
             || super::length::empty_reasoning(item)
+            || (strip_opaque_reasoning && item["type"] == "reasoning")
             || is_page_context(item)
             || reasoning_preference(item)
         {
@@ -177,13 +237,13 @@ pub(super) fn portable_compaction_tools(body: &Value) -> bool {
                     return false;
                 }
             }
-            Some("function_call_output") if full_output(item) => {
+            Some("function_call_output") if full_compaction_output(item) => {
                 let Some((false, open @ true)) = calls.get_mut(id) else {
                     return false;
                 };
                 *open = false;
             }
-            Some("custom_tool_call_output") if full_custom_output(item) => {
+            Some("custom_tool_call_output") if full_compaction_output(item) => {
                 let Some((true, open @ true)) = calls.get_mut(id) else {
                     return false;
                 };
@@ -342,6 +402,24 @@ fn full_output(item: &Value) -> bool {
         && text_parts(&item["output"], &["input_text", "text"])
 }
 
+fn full_compaction_output(item: &Value) -> bool {
+    item_fields(item, &["call_id", "output", "status"])
+        && completed(item)
+        && (text_parts(&item["output"], &["input_text", "text"])
+            || item["output"].as_array().is_some_and(|parts| {
+                parts.iter().all(|part| {
+                    super::length::inline_media_part(part)
+                        || (matches!(part["type"].as_str(), Some("input_text" | "text"))
+                            && part["text"].is_string()
+                            && part.as_object().is_some_and(|fields| {
+                                fields
+                                    .keys()
+                                    .all(|key| matches!(key.as_str(), "type" | "text"))
+                            }))
+                })
+            }))
+}
+
 fn full_custom_call(item: &Value) -> bool {
     item_fields(item, &["call_id", "name", "namespace", "input", "status"])
         && completed(item)
@@ -350,10 +428,6 @@ fn full_custom_call(item: &Value) -> bool {
         && item["input"]
             .as_str()
             .is_some_and(|input| input.len() <= 1024 * 1024)
-}
-
-fn full_custom_output(item: &Value) -> bool {
-    full_output(item)
 }
 
 pub(crate) fn is_page_context(item: &Value) -> bool {
@@ -504,10 +578,27 @@ mod tests {
         let mut opaque = body.clone();
         opaque["input"][3]["encrypted_content"] = json!("synthetic-seal");
         assert!(!portable_compaction_tools(&opaque));
+        assert!(portable_compaction_tools_stripping_reasoning(&opaque));
+
+        // Inline tool-output images/files carry their own payload without server file IDs.
+        let mut inline_media = opaque.clone();
+        inline_media["input"][2]["output"] = json!([
+            {"type": "input_image", "image_url": "data:image/png;base64,c3ludGhldGlj", "detail": "original"},
+            {"type": "input_text", "text": "Synthetic screenshot caption"}
+        ]);
+        assert!(portable_compaction_tools_stripping_reasoning(&inline_media));
+        let mut server_file_media = opaque.clone();
+        server_file_media["input"][2]["output"] = json!([
+            {"type": "input_image", "file_id": "file-server-owned"}
+        ]);
+        assert!(!portable_compaction_tools_stripping_reasoning(
+            &server_file_media
+        ));
 
         let mut referenced = body.clone();
         referenced["previous_response_id"] = json!("synthetic-response");
         assert!(!portable_compaction_tools(&referenced));
+        assert!(!portable_compaction_tools_stripping_reasoning(&referenced));
 
         body["input"]
             .as_array_mut()
@@ -618,5 +709,84 @@ mod tests {
                 .insert(5, invalid);
             assert!(inline_tool_history(&body, false).is_none());
         }
+    }
+
+    #[test]
+    fn stripping_replay_allows_sealed_reasoning_media_tool_outputs_and_custom_tools_on_new_turns() {
+        // 1. Plain completed turn with sealed reasoning followed by a new user message.
+        let plain_sealed = json!({"input":[
+            {"role":"user","content":"Synthetic first"},
+            {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"synthetic-seal"},
+            {"role":"assistant","content":[{"type":"output_text","text":"Synthetic answer"}],"phase":"final_answer"},
+            {"role":"user","content":"1+1=?"}
+        ]});
+        assert!(inline_tool_history(&plain_sealed, false).is_none());
+        let plain_replay = inline_tool_history_stripping_reasoning(&plain_sealed, false)
+            .expect("plain sealed turn should allow new user turn");
+        assert!(plain_replay.new_user_turn);
+        assert!(!plain_replay.closed_tool_calls);
+        assert_eq!(plain_replay.current_turn_start, 3);
+
+        // 2. Closed tool turn with sealed reasoning, inline input_image tool output, and custom tool calls.
+        let mut tool_history = closed();
+        tool_history["input"][2]["output"] = json!([
+            {"type":"input_image","image_url":"data:image/png;base64,c3ludGhldGlj","detail":"original"},
+            {"type":"input_text","text":"Synthetic screenshot"}
+        ]);
+        tool_history["input"][3]["encrypted_content"] = json!("synthetic-seal");
+        tool_history["input"].as_array_mut().unwrap().splice(
+            4..4,
+            [
+                json!({"type":"custom_tool_call","call_id":"patch-1","name":"apply_patch","input":"*** Begin Patch\n*** End Patch"}),
+                json!({"type":"custom_tool_call_output","call_id":"patch-1","output":"Done"}),
+            ],
+        );
+        assert!(inline_tool_history(&tool_history, true).is_none());
+        let tool_replay = inline_tool_history_stripping_reasoning(&tool_history, true)
+            .expect("closed sealed tool history should allow new turn");
+        assert!(tool_replay.new_user_turn);
+        assert!(tool_replay.closed_tool_calls);
+        assert_eq!(tool_replay.current_turn_start, 7);
+
+        // 3. Active mid-turn tool output after user message marks new_user_turn == false.
+        let mut active_turn = tool_history.clone();
+        active_turn["input"].as_array_mut().unwrap().extend([
+            json!({"type":"function_call","call_id":"call-active","name":"lookup","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":"call-active","output":"Active output"}),
+        ]);
+        let active_replay = inline_tool_history_stripping_reasoning(&active_turn, true)
+            .expect("active mid-turn tool replay should still classify history");
+        assert!(!active_replay.new_user_turn);
+
+        // 4. Rejects server cursors, checkpoints, item_reference, server file_id media, and open/mismatched calls.
+        for bad_cursor in ["previous_response_id", "conversation"] {
+            let mut with_cursor = plain_sealed.clone();
+            with_cursor[bad_cursor] = json!("synthetic-cursor");
+            assert!(
+                inline_tool_history_stripping_reasoning(&with_cursor, true).is_none(),
+                "{bad_cursor}"
+            );
+        }
+        for bad_item in [
+            json!({"type":"compaction","encrypted_content":"synthetic-checkpoint"}),
+            json!({"type":"item_reference","id":"rs_ref"}),
+        ] {
+            let mut body = plain_sealed.clone();
+            body["input"].as_array_mut().unwrap().insert(1, bad_item);
+            assert!(inline_tool_history_stripping_reasoning(&body, true).is_none());
+        }
+        let mut server_file = tool_history.clone();
+        server_file["input"][2]["output"] = json!([
+            {"type":"input_image","file_id":"file-server-owned"}
+        ]);
+        assert!(inline_tool_history_stripping_reasoning(&server_file, true).is_none());
+
+        let mut open_custom = tool_history.clone();
+        open_custom["input"].as_array_mut().unwrap().remove(5);
+        assert!(inline_tool_history_stripping_reasoning(&open_custom, true).is_none());
+
+        let mut mismatched_custom = tool_history;
+        mismatched_custom["input"][5]["type"] = json!("function_call_output");
+        assert!(inline_tool_history_stripping_reasoning(&mismatched_custom, true).is_none());
     }
 }

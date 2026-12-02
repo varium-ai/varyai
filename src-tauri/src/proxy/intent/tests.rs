@@ -2323,3 +2323,116 @@ async fn stream_observation_normalizes_cache_inclusive_storage_and_logs_stream_f
 
     Ok(())
 }
+
+#[test]
+fn compaction_opaque_reasoning_stripper_covers_all_four_protocols_and_keeps_non_reasoning_opaque() {
+    // 1. Anthropic: strips signed thinking & redacted_thinking, keeps text/tool_use
+    let anthropic = json!({
+        "model": "compact-model",
+        "messages": [
+            {"role": "user", "content": "Work on task"},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "secret", "signature": "sig-123"},
+                {"type": "redacted_thinking", "data": "opaque"},
+                {"type": "text", "text": "Done"}
+            ]},
+            {"role": "assistant", "content": [
+                {"type": "redacted_thinking", "data": "only-redacted"}
+            ]}
+        ]
+    });
+    assert!(opaque_continuation(Protocol::Anthropic, &anthropic));
+    assert!(opaque_is_strippable_reasoning(
+        Protocol::Anthropic,
+        &anthropic
+    ));
+    let stripped: Value = serde_json::from_slice(
+        &strip_foreign_opaque_reasoning(
+            Protocol::Anthropic,
+            &serde_json::to_vec(&anthropic).unwrap(),
+        )
+        .expect("anthropic stripped"),
+    )
+    .unwrap();
+    assert!(!opaque_continuation(Protocol::Anthropic, &stripped));
+    assert_eq!(
+        stripped["messages"][1]["content"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(stripped["messages"][1]["content"][0]["text"], "Done");
+    assert_eq!(
+        stripped["messages"][2]["content"].as_array().unwrap().len(),
+        1
+    );
+
+    // 2. Chat: strips sealed reasoning_details, thoughtSignature, and google.thought_signature
+    let chat = json!({
+        "model": "compact-model",
+        "messages": [
+            {"role": "user", "content": "Work on task"},
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Answer", "thoughtSignature": "sig-part"}],
+                "reasoning_details": [{"type": "reasoning.encrypted", "data": "enc"}],
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "read", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "sig-tool"}}
+                }]
+            }
+        ]
+    });
+    assert!(opaque_continuation(Protocol::Chat, &chat));
+    assert!(opaque_is_strippable_reasoning(Protocol::Chat, &chat));
+    let stripped: Value = serde_json::from_slice(
+        &strip_foreign_opaque_reasoning(Protocol::Chat, &serde_json::to_vec(&chat).unwrap())
+            .expect("chat stripped"),
+    )
+    .unwrap();
+    assert!(!opaque_continuation(Protocol::Chat, &stripped));
+    assert!(stripped["messages"][1].get("reasoning_details").is_none());
+    assert!(stripped["messages"][1]["content"][0]
+        .get("thoughtSignature")
+        .is_none());
+    assert!(
+        stripped["messages"][1]["tool_calls"][0]["extra_content"]["google"]
+            .get("thought_signature")
+            .is_none()
+    );
+
+    // 3. Gemini: strips thought parts & thoughtSignature, rejects cachedContent / id-less functionResponse
+    let gemini = json!({
+        "contents": [
+            {"role": "user", "parts": [{"text": "Work on task"}]},
+            {"role": "model", "parts": [
+                {"thought": true, "text": "internal", "thoughtSignature": "sig-1"},
+                {"text": "Final answer", "thoughtSignature": "sig-2"}
+            ]}
+        ]
+    });
+    assert!(opaque_continuation(Protocol::Gemini, &gemini));
+    assert!(opaque_is_strippable_reasoning(Protocol::Gemini, &gemini));
+    let stripped: Value = serde_json::from_slice(
+        &strip_foreign_opaque_reasoning(Protocol::Gemini, &serde_json::to_vec(&gemini).unwrap())
+            .expect("gemini stripped"),
+    )
+    .unwrap();
+    assert!(!opaque_continuation(Protocol::Gemini, &stripped));
+    assert_eq!(
+        stripped["contents"][1]["parts"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(stripped["contents"][1]["parts"][0]["text"], "Final answer");
+
+    let cached_gemini = json!({"cachedContent": "cachedContents/123", "contents": []});
+    assert!(!opaque_is_strippable_reasoning(
+        Protocol::Gemini,
+        &cached_gemini
+    ));
+    let idless_gemini = json!({"contents": [{"role": "user", "parts": [{"functionResponse": {"name": "f", "response": {}}}]}]});
+    assert!(!opaque_is_strippable_reasoning(
+        Protocol::Gemini,
+        &idless_gemini
+    ));
+}

@@ -29,6 +29,10 @@ import {
   useProfilesQuery,
   useUpdateProfileMutation,
 } from "@/lib/query/profiles";
+import {
+  isProfileNameTooLong,
+  MAX_PROFILE_NAME_LENGTH,
+} from "@/utils/profileErrors";
 
 interface ProfileManageDialogProps {
   isOpen: boolean;
@@ -91,6 +95,12 @@ export function ProfileManageDialog({
     (profile) =>
       profile.id !== editingId && profile.name.trim() === editingName.trim(),
   );
+  const nameTooLong = isProfileNameTooLong(editingName);
+  const renameError = nameTooLong
+    ? t("profiles.nameTooLong", { max: MAX_PROFILE_NAME_LENGTH })
+    : duplicateName
+      ? t("profiles.nameExists")
+      : null;
 
   const startRename = (id: string, name: string) => {
     setEditingId(id);
@@ -104,7 +114,13 @@ export function ProfileManageDialog({
 
   const saveRename = () => {
     const name = editingName.trim();
-    if (!name || !editingId || duplicateName || updateMutation.isPending)
+    if (
+      !name ||
+      !editingId ||
+      nameTooLong ||
+      duplicateName ||
+      updateMutation.isPending
+    )
       return;
     updateMutation.mutate({ id: editingId, name }, { onSuccess: cancelRename });
   };
@@ -159,6 +175,7 @@ export function ProfileManageDialog({
                       value={editingName}
                       onChange={(e) => setEditingName(e.target.value)}
                       className="h-[var(--control-height)] min-w-0 flex-1"
+                      aria-invalid={Boolean(renameError) || undefined}
                       autoFocus
                       onKeyDown={(e) => {
                         if (e.key === "Enter") saveRename();
@@ -173,6 +190,7 @@ export function ProfileManageDialog({
                       onClick={saveRename}
                       disabled={
                         !editingName.trim() ||
+                        nameTooLong ||
                         duplicateName ||
                         updateMutation.isPending
                       }
@@ -262,9 +280,9 @@ export function ProfileManageDialog({
                 )}
               </div>
             ))}
-            {editingId && duplicateName && (
+            {editingId && renameError && (
               <p role="alert" className="text-sm text-destructive">
-                {t("profiles.nameExists")}
+                {renameError}
               </p>
             )}
           </div>

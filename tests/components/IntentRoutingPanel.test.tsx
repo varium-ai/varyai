@@ -331,6 +331,70 @@ describe("IntentRoutingPanel", () => {
     ).toHaveLength(1);
   });
 
+  it("renders persistent per-group request counts from catalog and prefers live counts", async () => {
+    const secondGroup = {
+      ...group,
+      id: "second",
+      name: "Second group",
+    };
+    const thirdGroup = {
+      ...group,
+      id: "third",
+      name: "Third group",
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    vi.mocked(intentRoutingApi.list).mockResolvedValue({
+      groups: [group, secondGroup, thirdGroup],
+      autoCreate: false,
+      omittedGroups: 0,
+      requestCounts: {
+        fixture: 29,
+        second: 1234,
+      },
+    });
+    vi.mocked(intentRoutingApi.providers).mockResolvedValue([]);
+    vi.mocked(intentRoutingApi.autoGroupSkip).mockResolvedValue([]);
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <IntentRoutingPanel />
+      </QueryClientProvider>,
+    );
+
+    const fixtureRow = (
+      await screen.findByRole("heading", { name: "Fixture group" })
+    ).closest("tr")!;
+    expect(within(fixtureRow).getAllByRole("cell")[2]).toHaveTextContent("29");
+    const secondRow = screen
+      .getByRole("heading", { name: "Second group" })
+      .closest("tr")!;
+    expect(within(secondRow).getAllByRole("cell")[2]).toHaveTextContent(
+      (1234).toLocaleString(),
+    );
+    const thirdRow = screen
+      .getByRole("heading", { name: "Third group" })
+      .closest("tr")!;
+    expect(within(thirdRow).getAllByRole("cell")[2]).toHaveTextContent("0");
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <IntentRoutingPanel requestCounts={{ fixture: 42 }} />
+      </QueryClientProvider>,
+    );
+    expect(
+      within(
+        screen.getByRole("heading", { name: "Fixture group" }).closest("tr")!,
+      ).getAllByRole("cell")[2],
+    ).toHaveTextContent("42");
+    expect(
+      within(
+        screen.getByRole("heading", { name: "Second group" }).closest("tr")!,
+      ).getAllByRole("cell")[2],
+    ).toHaveTextContent("0");
+  });
+
   it("separates publication from row actions and keeps ordering at the trailing edge", async () => {
     mount();
     const heading = await screen.findByRole("heading", {
@@ -1736,7 +1800,7 @@ describe("IntentRoutingPanel", () => {
     await user.click(screen.getByRole("radio", { name: /Classify/ }));
     expect(
       screen.getByRole("spinbutton", { name: "intentRouting.budget" }),
-    ).toHaveValue(10000);
+    ).toHaveValue(15000);
     expect(screen.getByText("intentRouting.trialTitle")).toBeVisible();
     expect(
       screen.getByText("routingPage.templateSmartHardDescription"),
@@ -1747,7 +1811,7 @@ describe("IntentRoutingPanel", () => {
     await user.click(screen.getByRole("button", { name: "common.save" }));
     await waitFor(() => expect(intentRoutingApi.save).toHaveBeenCalledOnce());
     const saved = vi.mocked(intentRoutingApi.save).mock.calls[0][0];
-    expect(saved.classificationBudgetMs).toBe(10000);
+    expect(saved.classificationBudgetMs).toBe(15000);
     expect(saved.classifierTarget).toEqual({
       providerId: "classifier",
       modelId: "classify",
@@ -4909,9 +4973,7 @@ describe("IntentRoutingPanel", () => {
       true,
     );
     expect(
-      await screen.findByText(
-        "intentRouting.trialOutcome.timeoutAtLimit 15000",
-      ),
+      await screen.findByText("intentRouting.trialOutcome.timeout 15000"),
     ).toBeInTheDocument();
   });
 

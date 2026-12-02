@@ -76,6 +76,7 @@ export interface RoutingCatalog {
   groups: RoutingGroup[];
   removedGroups?: Array<{ id: string; name: string }>;
   matchedMembers?: Record<string, RoutingMember[]>;
+  requestCounts?: Record<string, number>;
   autoCreate: boolean;
   omittedGroups: number;
   contextSettings?: RoutingContextSettings;

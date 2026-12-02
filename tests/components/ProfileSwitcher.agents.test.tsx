@@ -356,14 +356,13 @@ it.each(availableApps)(
     expect(multiAgent).toBeEnabled();
     expect(multiAgent).not.toBeChecked();
     fireEvent.change(screen.getByPlaceholderText(zh.profiles.namePlaceholder), {
-      target: { value: "Current agent fixture" },
+      target: { value: "Current agent" },
     });
     fireEvent.click(screen.getByRole("button", { name: zh.common.confirm }));
     await waitFor(() =>
-      expect(profilesApi.captureBundle).toHaveBeenCalledWith(
-        "Current agent fixture",
-        [app],
-      ),
+      expect(profilesApi.captureBundle).toHaveBeenCalledWith("Current agent", [
+        app,
+      ]),
     );
     expect(profilesApi.create).not.toHaveBeenCalled();
   },
@@ -388,14 +387,14 @@ it("includes only selected, available agents when multi-agent capture is enabled
   expect(screen.getByRole("checkbox", { name: /Gemini/ })).not.toBeChecked();
   expect(screen.getByRole("checkbox", { name: /Qoder CN/ })).not.toBeChecked();
   fireEvent.change(screen.getByPlaceholderText(zh.profiles.namePlaceholder), {
-    target: { value: "Selected agents fixture" },
+    target: { value: "Selected agents" },
   });
   fireEvent.click(screen.getByRole("button", { name: zh.common.confirm }));
   await waitFor(() =>
-    expect(profilesApi.captureBundle).toHaveBeenCalledWith(
-      "Selected agents fixture",
-      ["codex", "kimi"],
-    ),
+    expect(profilesApi.captureBundle).toHaveBeenCalledWith("Selected agents", [
+      "codex",
+      "kimi",
+    ]),
   );
 });
 
@@ -642,5 +641,37 @@ it("does not flash duplicate-name error after saving a new profile while post-cr
     expect(
       screen.queryByPlaceholderText(zh.profiles.namePlaceholder),
     ).toBeNull(),
+  );
+});
+
+it("limits newly created profile names to 20 characters", async () => {
+  vi.mocked(profilesApi.captureBundle).mockResolvedValue({
+    id: "created-20",
+    name: "配置方案".repeat(5),
+    payload: { bundle: { selections: [] } },
+  } as never);
+  mount("claude");
+  fireEvent.click(await screen.findByRole("combobox"));
+  fireEvent.click(await screen.findByText(zh.profiles.createFromCurrent));
+
+  const input = screen.getByPlaceholderText(zh.profiles.namePlaceholder);
+  const confirm = screen.getByRole("button", { name: zh.common.confirm });
+
+  const tooLong = `${"配置方案".repeat(5)}案`;
+  fireEvent.change(input, { target: { value: tooLong } });
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    zh.profiles.nameTooLong.replace("{{max}}", "20"),
+  );
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(confirm).toBeDisabled();
+
+  const exact = "配置方案".repeat(5);
+  fireEvent.change(input, { target: { value: `  ${exact}  ` } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(confirm).toBeEnabled();
+
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(profilesApi.captureBundle).toHaveBeenCalledWith(exact, ["claude"]),
   );
 });

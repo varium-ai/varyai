@@ -223,7 +223,8 @@ impl Manager {
         app: &str,
         executable: &Path,
     ) -> Result<bool, String> {
-        if !supports(app) || !self.model_control_status(app)?.authorized {
+        let status = self.model_control_status(app)?;
+        if !supports(app) || !status.authorized || !status.pending {
             return Ok(false);
         }
         let dir = self.control_dir(app)?;
@@ -521,6 +522,16 @@ mod tests {
             let ready = manager.model_control_status(app)?;
             assert!(ready.ready && !ready.pending && !ready.applying, "{app}");
             clear_active_launch(&control, fifth_launch);
+
+            // Launching when model control is already synced must not re-run the helper or clear status.json.
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                assert!(
+                    !manager.launch_model_control(app, Path::new("/synthetic/client"))?,
+                    "{app} must skip helper launch when pending == false"
+                );
+                assert!(control.join("status.json").is_file(), "{app}");
+            }
         }
         Ok(())
     }

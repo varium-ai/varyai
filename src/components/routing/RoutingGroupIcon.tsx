@@ -43,11 +43,15 @@ export function RoutingGroupIcon({
 
   return (
     <span
+      role={app ? "img" : undefined}
+      aria-label={app?.label}
       title={app?.label}
       className="hidden h-5 w-5 shrink-0 items-center justify-center text-muted-foreground sm:inline-flex"
     >
       {app && isValidElement<{ size?: number }>(app.icon) ? (
-        cloneElement(app.icon, { size: 20 })
+        <span className="inline-flex" aria-hidden="true">
+          {cloneElement(app.icon, { size: 20 })}
+        </span>
       ) : (
         <Box aria-hidden="true" className="h-5 w-5" />
       )}

@@ -76,7 +76,7 @@ pub use dao::{
     SecurityEventRiskLevel, SecurityEventSummary, SecurityEventToolVerdict, SecurityEventType,
     SecurityEventView, SecurityEventsClearResult, ToolRiskActor, ToolRiskAuditStatus,
     ToolRiskChangeKind, ToolRiskEventInput, ToolRiskEventRecord, ToolRiskPolicyChange,
-    ToolRiskSettings, ToolRiskStoredAuditStatus, ToolRiskWriteReceipt,
+    ToolRiskSettings, ToolRiskStoredAuditStatus, ToolRiskWriteReceipt, MAX_PROFILE_NAME_LEN,
 };
 
 use crate::config::get_app_config_dir;
@@ -95,9 +95,9 @@ use std::sync::{
 pub(crate) const SCHEMA_VERSION: i32 = 24;
 /// Released CC Switch v4.0.21 schema; never follow unreleased main migrations.
 pub(crate) const SHARED_SCHEMA_VERSION: i32 = 23;
-pub(crate) const EXTENSION_SCHEMA_VERSION: i32 = 8;
+pub(crate) const EXTENSION_SCHEMA_VERSION: i32 = 9;
 pub(crate) const NATIVE_MAIN_SCHEMA_VERSION: i32 = 24;
-pub(crate) const NATIVE_EXTENSION_SCHEMA_VERSION: i32 = 8;
+pub(crate) const NATIVE_EXTENSION_SCHEMA_VERSION: i32 = 9;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {

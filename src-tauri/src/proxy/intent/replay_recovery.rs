@@ -20,9 +20,7 @@
 // SOFTWARE.
 
 use regex::bytes::Regex;
-use serde_json::value::RawValue;
-#[cfg(test)]
-use serde_json::Value;
+use serde_json::{value::RawValue, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 // Magpie c7ebb6f8d91693b80f863f9667879060d18820f4, affinity.go:
@@ -143,6 +141,45 @@ fn rewrite_wire(payload: &[u8], compaction: bool) -> Option<Vec<u8>> {
         } else {
             kept.push(item);
         }
+    }
+    if !changed {
+        return None;
+    }
+    root.insert("input".into(), serde_json::value::to_raw_value(&kept).ok()?);
+    serde_json::to_vec(&root).ok()
+}
+
+/// Strip only opaque encrypted `reasoning` items for a routed compaction summary,
+/// preserving untouched JSON fields, numeric lexemes, and plain visible summaries.
+pub(super) fn strip_encrypted_reasoning_wire(payload: &[u8]) -> Option<Vec<u8>> {
+    strip_encrypted_reasoning_wire_if(payload, |_| true)
+}
+
+/// Selectively strip opaque encrypted `reasoning` items for cross-upstream turns
+/// and compaction, preserving untouched JSON fields, numeric lexemes, and plain summaries.
+pub(super) fn strip_encrypted_reasoning_wire_if(
+    payload: &[u8],
+    mut should_strip: impl FnMut(&Value) -> bool,
+) -> Option<Vec<u8>> {
+    let mut root: RawObject = serde_json::from_slice(payload).ok()?;
+    let items: Vec<Box<RawValue>> = serde_json::from_str(root.get("input")?.get()).ok()?;
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(items.len());
+    for item in items {
+        let Ok(object) = serde_json::from_str::<RawObject>(item.get()) else {
+            kept.push(item);
+            continue;
+        };
+        if raw_string(&object, "type").as_deref() == Some("reasoning")
+            && raw_string(&object, "encrypted_content").is_some_and(|seal| !seal.is_empty())
+            && serde_json::from_str::<Value>(item.get())
+                .ok()
+                .is_some_and(|parsed| should_strip(&parsed))
+        {
+            changed = true;
+            continue;
+        }
+        kept.push(item);
     }
     if !changed {
         return None;
@@ -343,5 +380,43 @@ mod tests {
                 "synthetic refusal was not recognized"
             );
         }
+    }
+
+    #[test]
+    fn strip_encrypted_reasoning_wire_removes_only_sealed_reasoning_and_keeps_lexemes() {
+        let payload = br#"{"huge":9007199254740993,"decimal":1.234567890123456789,"input":[{"type":"reasoning","id":"rs_plain","summary":[{"type":"summary_text","text":"Visible"}],"encrypted_content":null},{"type":"reasoning","id":"rs_sealed","summary":[],"encrypted_content":"gAAAAABsynthetic"},{"type":"message","role":"user","content":"Compact this"}]}"#;
+        let stripped = super::strip_encrypted_reasoning_wire(payload).expect("stripped payload");
+        let text = std::str::from_utf8(&stripped).expect("valid utf8");
+        assert!(text.contains("9007199254740993"));
+        assert!(text.contains("1.234567890123456789"));
+        let parsed: serde_json::Value = serde_json::from_slice(&stripped).expect("valid json");
+        let items = parsed["input"].as_array().expect("input array");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], "rs_plain");
+        assert_eq!(items[1]["role"], "user");
+
+        // Plain-only reasoning returns None (no unnecessary rewrite).
+        assert!(super::strip_encrypted_reasoning_wire(&stripped).is_none());
+    }
+
+    #[test]
+    fn selective_wire_stripping_keeps_target_seals_and_exact_lexemes() {
+        let payload = br#"{"huge":9007199254740993,"decimal":1.234567890123456789,"input":[{"type":"reasoning","id":"rs_plain","summary":[{"type":"summary_text","text":"Visible"}],"encrypted_content":null},{"type":"reasoning","id":"rs_owned","summary":[],"encrypted_content":"seal-owned"},{"type":"reasoning","id":"rs_foreign","summary":[],"encrypted_content":"seal-foreign"},{"type":"message","role":"user","content":"Next turn"}]}"#;
+        let stripped = super::strip_encrypted_reasoning_wire_if(payload, |item| {
+            item["encrypted_content"] == "seal-foreign"
+        })
+        .expect("selective strip");
+        let text = std::str::from_utf8(&stripped).expect("valid utf8");
+        assert!(text.contains("9007199254740993"));
+        assert!(text.contains("1.234567890123456789"));
+        let parsed: serde_json::Value = serde_json::from_slice(&stripped).expect("valid json");
+        let items = parsed["input"].as_array().expect("input array");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["id"], "rs_plain");
+        assert_eq!(items[1]["id"], "rs_owned");
+        assert_eq!(items[2]["role"], "user");
+
+        // When no reasoning item matches the predicate, return None.
+        assert!(super::strip_encrypted_reasoning_wire_if(&stripped, |_| false).is_none());
     }
 }

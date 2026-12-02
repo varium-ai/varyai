@@ -54,7 +54,12 @@ async fn codex_group_rechecks_priority_after_provider_reenable_and_manual_order(
             let summary = body["instructions"]
                 .as_str()
                 .is_some_and(|text| text.contains("continuation summary"));
-            if summary {
+            let prompt_summary = body["input"]
+                .as_array()
+                .and_then(|items| items.last())
+                .and_then(|item| item["content"].as_str())
+                .is_some_and(|text| text.contains("CONTEXT CHECKPOINT COMPACTION"));
+            if summary || prompt_summary {
                 captured_summaries
                     .lock()
                     .expect("fixture summaries")
@@ -331,6 +336,105 @@ async fn codex_group_rechecks_priority_after_provider_reenable_and_manual_order(
         seen.lock().map_err(|_| "fixture requests")?.last(),
         Some(&second.model),
         "a complete tool batch can use the compaction rule before the final reply"
+    );
+
+    // Real Codex sessions carry encrypted_content on prior reasoning items; routed
+    // compaction must still select the Compaction rule target and strip foreign seals.
+    let mut sealed_prompt_compact = portable_tools.clone();
+    {
+        let items = sealed_prompt_compact
+            .as_array_mut()
+            .ok_or("fixture history")?;
+        items.pop(); // remove compaction_trigger to test prompt-based compaction
+        items[4]["encrypted_content"] = json!("gAAAAABsynthetic-foreign-seal");
+        items.push(json!({
+            "role": "user",
+            "content": "You are performing a CONTEXT CHECKPOINT COMPACTION."
+        }));
+    }
+    trigger(&sealed_prompt_compact)
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    assert_eq!(
+        seen.lock().map_err(|_| "fixture requests")?.last(),
+        Some(&second.model),
+        "prompt compaction with encrypted reasoning must route to the Compaction rule target"
+    );
+    {
+        let summaries = summaries.lock().map_err(|_| "fixture summaries")?;
+        let sent = summaries
+            .last()
+            .ok_or("missing routed compaction request")?;
+        let items = sent["input"].as_array().ok_or("input array")?;
+        assert!(
+            items
+                .iter()
+                .all(|item| item.get("encrypted_content").is_none_or(Value::is_null)),
+            "foreign encrypted_content reasoning must be stripped before sending to another compaction model: {sent}"
+        );
+    }
+
+    // Real Codex sessions also include inline input_image parts inside tool outputs
+    // (for example view_image results); routed compaction must still unpin to the
+    // Compaction rule target and strip foreign encrypted reasoning.
+    let mut media_tool_compact = sealed_prompt_compact.clone();
+    media_tool_compact[5]["output"] = json!([
+        {
+            "type": "input_image",
+            "image_url": "data:image/png;base64,c3ludGhldGlj",
+            "detail": "original"
+        }
+    ]);
+    trigger(&media_tool_compact)
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    assert_eq!(
+        seen.lock().map_err(|_| "fixture requests")?.last(),
+        Some(&second.model),
+        "prompt compaction with inline tool-output images must route to the Compaction rule target"
+    );
+    {
+        let summaries = summaries.lock().map_err(|_| "fixture summaries")?;
+        let sent = summaries
+            .last()
+            .ok_or("missing routed media compaction request")?;
+        let items = sent["input"].as_array().ok_or("input array")?;
+        assert!(
+            items
+                .iter()
+                .all(|item| item.get("encrypted_content").is_none_or(Value::is_null)),
+            "foreign encrypted_content reasoning must be stripped on media tool compaction: {sent}"
+        );
+        assert!(
+            items.iter().any(|item| {
+                item["type"] == "function_call_output"
+                    && item["output"]
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "input_image"))
+            }),
+            "inline input_image in function_call_output must be preserved: {sent}"
+        );
+    }
+    let snapshot = runtime.traces.snapshot();
+    let compact_trace = snapshot.first().ok_or("missing compaction trace entry")?;
+    assert_eq!(compact_trace.kind.as_deref(), Some("compact"));
+    assert!(
+        compact_trace
+            .steps
+            .iter()
+            .any(|step| step.kind == super::trace::Kind::Rule),
+        "routed compaction trace should record Rule step"
+    );
+    assert!(
+        compact_trace
+            .steps
+            .iter()
+            .all(|step| step.kind != super::trace::Kind::Pinned),
+        "routed compaction trace must not record Pinned step"
     );
 
     let checkpoint = response

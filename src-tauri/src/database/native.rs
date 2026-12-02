@@ -223,7 +223,7 @@ impl Database {
             || Self::get_user_version(&conn)? != NATIVE_MAIN_SCHEMA_VERSION
             || !matches!(
                 Self::get_user_version(&extension)?,
-                6 | 7 | NATIVE_EXTENSION_SCHEMA_VERSION
+                6 | 7 | 8 | NATIVE_EXTENSION_SCHEMA_VERSION
             )
         {
             return Err(invalid());

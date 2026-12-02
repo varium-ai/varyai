@@ -26,14 +26,16 @@ pub(crate) async fn routing_trace_snapshot(
         store.attach_trae_sessions(&mut requests);
         store.attach_dsh_sessions(&mut requests);
         let requests = store.live_requests(requests, crate::session_manager::named_session_titles);
-        (requests, store.history_days())
+        let group_request_counts = db.routing_group_request_counts().ok();
+        (requests, store.history_days(), group_request_counts)
     })
     .await;
-    let (requests, inventory) = match inventory {
-        Ok((requests, days)) => (requests, days),
+    let (requests, inventory, group_request_counts) = match inventory {
+        Ok((requests, days, counts)) => (requests, days, counts),
         Err(_) => (
             Vec::new(),
             Err(std::io::Error::other("Routing history unavailable")),
+            None,
         ),
     };
     let history_error = inventory.is_err();
@@ -45,6 +47,7 @@ pub(crate) async fn routing_trace_snapshot(
         running,
         days,
         history_error,
+        group_request_counts,
     })
 }
 

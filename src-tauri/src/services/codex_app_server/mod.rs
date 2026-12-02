@@ -426,8 +426,10 @@ fn fingerprint(config: &Path) -> Result<[u8; 32], ()> {
 
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) struct Worker {
-    task: tokio::task::AbortHandle,
+    stop: tokio::sync::watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<()>>,
     state: std::sync::Arc<std::sync::Mutex<ReloadState>>,
+    first_sample: tokio::sync::watch::Receiver<bool>,
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -438,12 +440,31 @@ impl Worker {
             .map(|state| *state)
             .unwrap_or(ReloadState::Failed)
     }
+
+    pub(crate) fn first_sample_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.first_sample.clone()
+    }
+
+    pub(crate) async fn stop(mut self) {
+        let _ = self.stop.send(true);
+        if let Some(mut task) = self.task.take() {
+            if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.task.abort();
+        let _ = self.stop.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
     }
 }
 
@@ -456,21 +477,34 @@ pub(crate) fn start(
 ) -> Worker {
     let state = std::sync::Arc::new(std::sync::Mutex::new(ReloadState::Stopped));
     let worker_state = state.clone();
-    let task = tauri::async_runtime::spawn(async move {
+    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
         let mut monitor = Monitor::default();
         let clock = std::time::Instant::now();
         loop {
+            if *stop_rx.borrow() {
+                break;
+            }
             let Some(manager) = manager.upgrade() else {
                 break;
             };
             let guard = locks.lock_for_app("codex").await;
+            if *stop_rx.borrow() {
+                drop(guard);
+                break;
+            }
             let config = manager.config_path().to_owned();
             let needs_activity = monitor.pending.is_some();
             let previous_route = monitor.route;
             let sample_config = config.clone();
             let sample_requests = requests.clone();
             let sample_desktop = desktop.clone();
+            let sample_stop = stop_rx.clone();
             let sample = tokio::task::spawn_blocking(move || {
+                if *sample_stop.borrow() {
+                    return Err(());
+                }
                 let home = sample_config.parent().ok_or(())?;
                 let route = fingerprint(&sample_config)?;
                 let freshness = sample_desktop
@@ -506,7 +540,11 @@ pub(crate) fn start(
                     Action::Restart(targets) => {
                         let client = manager.clone();
                         let final_requests = requests.clone();
+                        let restart_stop = stop_rx.clone();
                         let result = tokio::task::spawn_blocking(move || {
+                            if *restart_stop.borrow() {
+                                return Ok(None);
+                            }
                             let home = config.parent().ok_or(())?;
                             let since = targets.iter().map(|p| p.started_us).min().ok_or(())?;
                             // An external writer or a newly started turn always wins.
@@ -519,7 +557,8 @@ pub(crate) fn start(
                             if client.sync_threads().is_err() {
                                 log::warn!("Codex conversation provider recovery remains pending");
                             }
-                            if !files_unchanged(&config, route, catalog.map(|sample| sample.0))
+                            if *restart_stop.borrow()
+                                || !files_unchanged(&config, route, catalog.map(|sample| sample.0))
                                 || final_requests.busy()
                                 || activity::busy(home, since).unwrap_or(true)
                             {
@@ -585,12 +624,21 @@ pub(crate) fn start(
             if let Ok(mut state) = worker_state.lock() {
                 *state = monitor.snapshot();
             }
+            let _ = ready_tx.send(true);
             drop(guard);
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if *stop_rx.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                _ = stop_rx.changed() => break,
+            }
         }
     });
     Worker {
-        task: task.inner().abort_handle(),
+        stop: stop_tx,
+        task: Some(task),
         state,
+        first_sample: ready_rx,
     }
 }

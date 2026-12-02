@@ -10,7 +10,11 @@ pub use shared::Connection as SharedConnection;
 // Undo is bounded to the last operation in this application session.
 use super::{profile::ProfilePayload, ProviderService};
 use crate::{
-    app_config::AppType, database::Profile, error::AppError, provider::Provider, store::AppState,
+    app_config::AppType,
+    database::{Profile, MAX_PROFILE_NAME_LEN},
+    error::AppError,
+    provider::Provider,
+    store::AppState,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -966,6 +970,9 @@ impl ProfileBundleService {
         let name = name.trim();
         if name.is_empty() {
             return Err(error("nameRequired"));
+        }
+        if id.is_none() && name.chars().count() > MAX_PROFILE_NAME_LEN {
+            return Err(AppError::Message("profiles.nameTooLong".into()));
         }
         let scopes = scopes(apps)?;
         let skeleton = ProfileBundle {

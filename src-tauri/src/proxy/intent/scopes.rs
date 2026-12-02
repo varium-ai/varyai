@@ -77,6 +77,9 @@ impl Durable {
                 completed_sessions: bindings.completed_sessions.clone(),
                 opaque: map(&bindings.opaque),
                 items: map(&bindings.items),
+                held_classification: bindings
+                    .held_classification
+                    .and_then(continuation::HeldClassification::from_pair),
             },
         );
     }
@@ -386,6 +389,9 @@ impl Conversations {
                 completed_sessions,
                 opaque: remap(snapshot.opaque)?,
                 items: remap(snapshot.items)?,
+                held_classification: snapshot
+                    .held_classification
+                    .map(continuation::HeldClassification::into_pair),
                 durable: Some(Durable {
                     store: store.clone(),
                     scope: scope.clone(),

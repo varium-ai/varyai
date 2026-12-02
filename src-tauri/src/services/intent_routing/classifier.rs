@@ -42,6 +42,8 @@ pub(crate) struct TrialResult {
     pub intent_id: Option<String>,
     pub outcome: &'static str,
     #[serde(skip)]
+    pub timeout_rule_id: Option<String>,
+    #[serde(skip)]
     pub(crate) telemetry: Option<ClassificationTelemetry>,
 }
 
@@ -50,7 +52,10 @@ pub(crate) fn classification_difficulty(
     intent_id: Option<&str>,
 ) -> Option<&'static str> {
     let id = intent_id?;
-    let rule = group.rules.iter().find(|r| r.id == id)?;
+    rule_difficulty(group.rules.iter().find(|r| r.id == id)?)
+}
+
+fn rule_difficulty(rule: &super::Rule) -> Option<&'static str> {
     if rule.name.trim().eq_ignore_ascii_case("Easy task") || rule.id.eq_ignore_ascii_case("easy") {
         Some("easy")
     } else if rule.name.trim().eq_ignore_ascii_case("Hard task")
@@ -736,10 +741,25 @@ async fn trial_with_runtime(
                 .take()
                 .unwrap_or_else(|| default_detail_for_outcome(outcome)),
         });
-    let plan = group.plan_prepared(intent_id.as_deref())?;
+    let timeout_rule_id = (outcome == "timeout")
+        .then(|| {
+            group
+                .rules
+                .iter()
+                .find(|rule| {
+                    rule.enabled
+                        && !rule.pause
+                        && !rule.description.is_empty()
+                        && rule_difficulty(rule) == Some("hard")
+                })
+                .map(|rule| rule.id.clone())
+        })
+        .flatten();
+    let plan = group.plan_prepared(intent_id.as_deref().or(timeout_rule_id.as_deref()))?;
     Ok(TrialResult {
         plan,
         intent_id,
+        timeout_rule_id,
         outcome,
         telemetry,
     })
@@ -1466,9 +1486,12 @@ mod tests {
 
         let mut fast_timeout = group();
         fast_timeout.classification_budget_ms = 500;
+        fast_timeout.rules[0].name = "Hard task".into();
         let timed_out =
             test_trial(fast_timeout, chat_provider.clone(), "slow-timeout".into()).await?;
         assert_eq!(timed_out.outcome, "timeout");
+        assert_eq!(timed_out.intent_id, None);
+        assert_eq!(timed_out.plan.candidates[0].model_id, "strong-model");
         let timeout_tel = timed_out.telemetry.expect("timeout telemetry");
         assert!(timeout_tel.dispatched);
         assert_eq!(timeout_tel.status, 504);

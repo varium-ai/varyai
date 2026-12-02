@@ -372,6 +372,10 @@ async fn ensure_codex_menu_consent(app: &tauri::AppHandle) -> Result<(), String>
 /// 获取代理服务器状态
 #[tauri::command]
 pub async fn get_proxy_status(state: tauri::State<'_, AppState>) -> Result<ProxyStatus, String> {
+    state
+        .proxy_service
+        .wait_for_startup_restore(std::time::Duration::from_secs(10))
+        .await;
     state.proxy_service.get_status().await
 }
 

@@ -25,7 +25,7 @@ pub mod usage_rollup;
 // 导出 FailoverQueueItem / Profile 供外部使用
 pub use connection_presets::ConnectionPreset;
 pub use failover::FailoverQueueItem;
-pub use profiles::Profile;
+pub use profiles::{Profile, MAX_PROFILE_NAME_LEN};
 pub use security::{
     AuditBatchOutcome, AuditLogEvent, AuditLogFilter, AuditLogPageResult, AuditLogRecord,
     AuditRowTarget, AuditWrite, AuditWriteReceipt, CustomSecurityRule, SecurityAuditSettings,
