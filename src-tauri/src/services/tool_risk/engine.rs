@@ -116,20 +116,7 @@ pub fn evaluate(input: &EngineInput<'_>) -> RiskDecision {
             op.command_classes = classification.classes.clone();
         }
         // Additional unknown options cannot be certified by command text alone.
-        let known_input = obs
-            .input
-            .value
-            .as_ref()
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|obj| {
-                obj.iter().all(|(k, v)| match k.as_str() {
-                    "command" | "cmd" | "description" | "workdir" => v.is_string(),
-                    "timeout" | "timeout_ms" | "yield_time_ms" | "max_output_tokens" => {
-                        v.as_u64().is_some()
-                    }
-                    _ => false,
-                }) && !(obj.contains_key("command") && obj.contains_key("cmd"))
-            });
+        let known_input = obs.input.value.as_ref().is_some_and(is_known_shell_input);
         if classification.complete && known_input {
             adaptation.coverage = SemanticCoverage::Complete;
         }
@@ -214,6 +201,64 @@ pub fn evaluate(input: &EngineInput<'_>) -> RiskDecision {
         gray_reason: classification.as_ref().and_then(|c| c.reason),
         evaluated_rule_ids: applicable.iter().map(|r| r.id.clone()).collect(),
     }
+}
+
+fn is_known_shell_selector(shell: &str) -> bool {
+    matches!(
+        shell.trim().to_ascii_lowercase().as_str(),
+        "bash"
+            | "sh"
+            | "zsh"
+            | "fish"
+            | "pwsh"
+            | "pwsh.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "cmd"
+            | "cmd.exe"
+            | "/bin/bash"
+            | "/bin/sh"
+            | "/bin/zsh"
+            | "/usr/bin/bash"
+            | "/usr/bin/zsh"
+    )
+}
+
+fn is_known_shell_input(value: &serde_json::Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if obj.contains_key("command") && obj.contains_key("cmd") {
+        return false;
+    }
+    obj.iter().all(|(k, v)| match k.as_str() {
+        "command" | "cmd" => v.is_string(),
+        "description" | "justification" | "workdir" | "cwd" | "directory" | "dir_path" => {
+            v.is_string() || v.is_null()
+        }
+        "shell" => v.is_null() || v.as_str().is_some_and(is_known_shell_selector),
+        "timeout"
+        | "timeout_ms"
+        | "timeoutMs"
+        | "yield_time_ms"
+        | "yieldMs"
+        | "max_output_tokens"
+        | "wait_ms_before_async" => {
+            v.is_null()
+                || v.as_u64().is_some()
+                || v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
+        }
+        "run_in_background"
+        | "is_background"
+        | "background"
+        | "tty"
+        | "pty"
+        | "dangerouslyDisableSandbox" => v.is_null() || v.as_bool() == Some(false),
+        "blocking" => v.is_null() || v.as_bool() == Some(true),
+        "login" => v.is_null() || v.is_boolean(),
+        "sandbox_permissions" => v.is_null() || v.as_str() == Some("use_default"),
+        _ => false,
+    })
 }
 
 /// Select rules by observation source, client and exact tool identity or operation.
@@ -3316,6 +3361,255 @@ mod phase3_p0_3_engine_tests {
             let result = evaluate_unchanged(&observation, &rules, &[]);
             assert_eq!(result.verdict, Some(Verdict::Unchecked), "{result:?}");
             assert!(result.hits.is_empty(), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn custom_whitelist_reaches_low_risk_across_windows_and_cross_agent_shell_metadata() {
+        use super::super::classifier::{CommandListEntry, CommandListType, CommandMatchKind};
+        use crate::proxy::tool_observation::types::{ObservationSource, ObservationStage};
+        let rules = builtin_rules();
+        let whitelist = vec![CommandListEntry {
+            id: "shell-list-hostinfo".into(),
+            revision: 1,
+            list_type: CommandListType::Whitelist,
+            match_kind: CommandMatchKind::Program,
+            pattern: "hostinfo".into(),
+            enabled: true,
+            severity: Severity::None,
+            risk_category: RiskCategory::DestructiveChange,
+        }];
+        let cases: Vec<(
+            &str,
+            &str,
+            &str,
+            serde_json::Value,
+            ObservationSource,
+            ObservationStage,
+        )> = vec![
+            (
+                "pi",
+                "bash",
+                "builtin:pi:tools:v1",
+                json!({"command": "hostinfo --short", "timeout": 30}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "deepseek-harness",
+                "pwsh",
+                "builtin:deepseek-harness:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "timeoutMs": 30000, "workdir": "C:/workspace", "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "kimi",
+                "Shell",
+                "builtin:kimi:tools:v1",
+                json!({"command": "hostinfo --short", "timeout": 60, "run_in_background": false, "description": ""}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "kimi",
+                "Bash",
+                "builtin:kimi:tools:v1",
+                json!({"command": "hostinfo --short", "cwd": "C:/workspace", "timeout": 60, "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "qwen",
+                "PowerShell",
+                "builtin:qwen:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "timeout": 30000.0, "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "qwen",
+                "Bash",
+                "builtin:qwen:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "qwen",
+                "run_shell_command",
+                "builtin:qwen:tools:v1",
+                json!({"command": "hostinfo --short", "directory": "workspace", "is_background": false, "description": "Inspect host"}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "qoder",
+                "PowerShell",
+                "builtin:qoder:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "claude",
+                "PowerShell",
+                "builtin:claude:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "run_in_background": false, "dangerouslyDisableSandbox": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "claude-desktop",
+                "PowerShell",
+                "builtin:claude-desktop:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "codex",
+                "exec_command",
+                "builtin:codex:tools:v1",
+                json!({"cmd": "hostinfo --short", "workdir": "C:/workspace", "shell": "powershell", "login": true, "tty": false, "sandbox_permissions": "use_default", "justification": null}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "t3code",
+                "shell_command",
+                "builtin:t3code:tools:v1",
+                json!({"command": "hostinfo --short", "workdir": "C:/workspace", "login": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "gemini",
+                "run_shell_command",
+                "builtin:gemini:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "dir_path": "workspace"}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "zcode",
+                "Bash",
+                "builtin:zcode:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "workbuddy",
+                "Bash",
+                "builtin:workbuddy:tools:v1",
+                json!({"command": "hostinfo --short", "cwd": "C:/workspace", "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "workbuddy-ai",
+                "Bash",
+                "builtin:workbuddy-ai:tools:v1",
+                json!({"command": "hostinfo --short", "cwd": "C:/workspace", "run_in_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "opencode",
+                "bash",
+                "builtin:opencode:tools:v1",
+                json!({"command": "hostinfo --short", "description": "Inspect host", "workdir": "C:/workspace"}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "openclaw",
+                "exec",
+                "builtin:openclaw:tools:v1",
+                json!({"command": "hostinfo --short", "workdir": "C:/workspace", "yieldMs": 500, "background": false, "pty": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "hermes",
+                "terminal",
+                "builtin:hermes:tools:v1",
+                json!({"command": "hostinfo --short", "workdir": "C:/workspace", "background": false, "pty": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "grokbuild",
+                "run_terminal_command",
+                "builtin:grokbuild:tools:v1",
+                json!({"command": "hostinfo --short", "is_background": false}),
+                ObservationSource::ModelResponse,
+                ObservationStage::Proposed,
+            ),
+            (
+                "trae",
+                "RunCommand",
+                "builtin:trae:tools:v1",
+                json!({"command": "hostinfo --short", "cwd": "C:/workspace", "blocking": true, "wait_ms_before_async": 5000}),
+                ObservationSource::ClientHook,
+                ObservationStage::PreExecution,
+            ),
+            (
+                "trae-intl",
+                "RunCommand",
+                "builtin:trae-intl:tools:v1",
+                json!({"command": "hostinfo --short", "cwd": "C:/workspace", "blocking": true, "wait_ms_before_async": 5000}),
+                ObservationSource::ClientHook,
+                ObservationStage::PreExecution,
+            ),
+            (
+                "doubaowork",
+                "Bash",
+                "builtin:doubaowork:tools:v1",
+                json!({"command": "hostinfo --short", "run_in_background": false}),
+                ObservationSource::ClientHook,
+                ObservationStage::PreExecution,
+            ),
+        ];
+
+        for (client, tool, schema, input, source, stage) in cases {
+            let mut observation = super::tests::obs(tool, input);
+            observation.source = source;
+            observation.stage = stage;
+            observation.tool.client = Some(client.into());
+            observation.tool.definition_ref = Some(schema.into());
+            let decision = evaluate_unchanged(&observation, &rules, &whitelist);
+            assert_eq!(
+                decision.verdict,
+                Some(Verdict::LowRisk),
+                "{client}/{tool} should reach low_risk: {decision:?}"
+            );
+            assert!(decision.hits.is_empty(), "{client}/{tool}: {decision:?}");
+        }
+
+        // Escalating or non-default options must stay Uncertain even for whitelisted commands.
+        for unsafe_input in [
+            json!({"command": "hostinfo --short", "run_in_background": true}),
+            json!({"command": "hostinfo --short", "is_background": true}),
+            json!({"command": "hostinfo --short", "background": true}),
+            json!({"command": "hostinfo --short", "blocking": false}),
+            json!({"command": "hostinfo --short", "tty": true}),
+            json!({"command": "hostinfo --short", "pty": true}),
+            json!({"command": "hostinfo --short", "dangerouslyDisableSandbox": true}),
+            json!({"command": "hostinfo --short", "sandbox_permissions": "require_escalated"}),
+            json!({"command": "hostinfo --short", "shell": "python3"}),
+            json!({"command": "hostinfo --short", "env": {"PATH": "/tmp"}}),
+            json!({"command": "hostinfo --short", "timeout": -1}),
+            json!({"command": "hostinfo --short", "unexpected": "value"}),
+        ] {
+            let observation = super::tests::obs("Bash", unsafe_input.clone());
+            let decision = evaluate_unchanged(&observation, &rules, &whitelist);
+            assert_eq!(
+                decision.verdict,
+                Some(Verdict::Uncertain),
+                "unsafe option must not become low_risk: {unsafe_input} -> {decision:?}"
+            );
         }
     }
 }

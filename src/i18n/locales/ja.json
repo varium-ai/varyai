@@ -5204,6 +5204,7 @@
     "verifyHint": "ツールからメッセージを送信し、統計で Vary を経由したリクエストを確認してください。設定の完了だけでは上流モデルの動作確認にはなりません。",
     "states": {
       "modelControlPending": "モデル設定は未確認です · Vary AI から再起動して再試行できます",
+      "modelControlApplying": "デフォルトモデルを適用中…",
       "modelControlLaunchRequired": "モデル設定は未適用です · Vary AI から一度起動して反映してください",
       "codexProxyBlocked": "プロキシ経由のローカル確認に失敗 · 診断結果",
       "checking": "確認中…",

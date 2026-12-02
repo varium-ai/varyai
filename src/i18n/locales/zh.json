@@ -5278,6 +5278,7 @@
     "verifyHint": "在工具里发一条消息，再到“数据统计”检查请求是否经过 Vary。配置完成本身不代表上游模型已验证可用。",
     "states": {
       "modelControlPending": "模型配置尚未确认 · 可通过 Vary AI 重启重试",
+      "modelControlApplying": "正在应用默认模型…",
       "modelControlLaunchRequired": "模型配置待应用 · 请通过 Vary AI 启动一次以生效",
       "codexProxyBlocked": "本地网关经代理访问失败 · 诊断结果",
       "checking": "检测中…",

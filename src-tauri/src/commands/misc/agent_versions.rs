@@ -1,4 +1,77 @@
 use super::*;
+#[cfg(not(test))]
+use std::sync::{Mutex, OnceLock};
+
+#[cfg(not(test))]
+const QWEN_VERSION_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[cfg(not(test))]
+struct CachedQwenVersion {
+    captured_at: std::time::Instant,
+    version: Option<String>,
+}
+
+#[cfg(not(test))]
+static QWEN_VERSION_CACHE: OnceLock<Mutex<Option<CachedQwenVersion>>> = OnceLock::new();
+
+#[cfg(not(test))]
+fn cache_qwen_version(version: Option<String>) {
+    if let Ok(mut guard) = QWEN_VERSION_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = Some(CachedQwenVersion {
+            captured_at: std::time::Instant::now(),
+            version,
+        });
+    }
+}
+
+#[cfg(not(test))]
+fn probe_qwen_version() -> Option<String> {
+    let bundle = desktop_apps::find("qwen");
+    let roots = bundle
+        .as_ref()
+        .and_then(|bundle| bundle.parent().map(Path::to_path_buf))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let cli_info = detect_in(
+        "qwen",
+        &roots,
+        &build_tool_search_paths("qwen"),
+        cfg!(target_os = "macos"),
+    );
+    #[cfg(target_os = "windows")]
+    {
+        let mut desktop_info = AgentVersion {
+            supported: cli_info.supported,
+            installed: false,
+            version: None,
+            latest_version: None,
+            source: None,
+        };
+        let snapshot = desktop_apps::windows::snapshot();
+        apply_windows_desktop("qwen", &mut desktop_info, &snapshot);
+        desktop_info.version.or(cli_info.version)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        cli_info.version
+    }
+}
+
+/// Detect the installed Qwen Code version (macOS and Windows) with a short TTL cache.
+/// Returns `None` under unit tests so tests never depend on host-installed binaries.
+#[cfg(not(test))]
+pub(crate) fn detect_qwen_version() -> Option<String> {
+    if let Ok(guard) = QWEN_VERSION_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.captured_at.elapsed() < QWEN_VERSION_CACHE_TTL {
+                return cached.version.clone();
+            }
+        }
+    }
+    let version = probe_qwen_version();
+    cache_qwen_version(version.clone());
+    version
+}
 
 const AGENTS: &[&str] = &[
     "claude-desktop",
@@ -169,6 +242,10 @@ pub(super) async fn get_versions() -> Result<HashMap<String, AgentVersion>, Stri
                 };
                 let channel_matches =
                     bundle.is_none_or(|bundle| desktop_apps::update_channel_matches(app, &bundle));
+                #[cfg(not(test))]
+                if app == "qwen" {
+                    cache_qwen_version(info.version.clone());
+                }
                 (info, channel_matches)
             })
             .await

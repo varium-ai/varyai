@@ -5280,6 +5280,7 @@
     "verifyHint": "Send a message in the tool, then check Statistics to verify that requests reach Vary. A configured connection alone does not verify an upstream model.",
     "states": {
       "modelControlPending": "Model configuration not confirmed · restart through Vary AI to retry",
+      "modelControlApplying": "Applying default model…",
       "modelControlLaunchRequired": "Model configuration pending · launch through Vary AI once to apply",
       "codexProxyBlocked": "Local gateway blocked via proxy · diagnostic",
       "checking": "Checking…",

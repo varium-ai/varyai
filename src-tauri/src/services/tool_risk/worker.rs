@@ -1135,4 +1135,109 @@ mod mixed_hit_regressions {
         assert!(event.rule_ids.contains(&"shell-list-medium".into()));
         assert!(event.rule_ids.contains(&"builtin.sensitive_read".into()));
     }
+
+    #[test]
+    #[serial_test::serial]
+    fn windows_and_v1_whitelisted_shell_calls_persist_as_low_risk_events() {
+        let db = Database::memory().unwrap();
+        db.save_tool_risk_settings(&crate::database::ToolRiskSettings {
+            enabled: true,
+            policy_version: 0,
+        })
+        .unwrap();
+        let policy = db.get_tool_risk_settings().unwrap().policy_version;
+        let mut runtime = ToolRiskRuntime::build(true, policy, vec![], &HashMap::new());
+        runtime.command_lists = vec![CommandListEntry {
+            id: "shell-list-hostinfo".into(),
+            revision: 1,
+            list_type: CommandListType::Whitelist,
+            match_kind: CommandMatchKind::Program,
+            pattern: "hostinfo".into(),
+            enabled: true,
+            severity: Severity::None,
+            risk_category: RiskCategory::DestructiveChange,
+        }];
+        set_tool_risk_runtime_for_test(runtime);
+
+        let fixtures = [
+            (
+                "pi",
+                "bash",
+                "builtin:pi:tools:v1",
+                serde_json::json!({"command": "hostinfo"}),
+            ),
+            (
+                "deepseek-harness",
+                "pwsh",
+                "builtin:deepseek-harness:tools:v1",
+                serde_json::json!({"command": "hostinfo", "description": "Check host", "timeoutMs": 5000, "run_in_background": false}),
+            ),
+            (
+                "kimi",
+                "Bash",
+                "builtin:kimi:tools:v1",
+                serde_json::json!({"command": "hostinfo", "cwd": "C:/workspace", "run_in_background": false}),
+            ),
+            (
+                "qwen",
+                "PowerShell",
+                "builtin:qwen:tools:v1",
+                serde_json::json!({"command": "hostinfo", "description": "Check host", "run_in_background": false}),
+            ),
+            (
+                "qoder",
+                "PowerShell",
+                "builtin:qoder:tools:v1",
+                serde_json::json!({"command": "hostinfo", "run_in_background": false}),
+            ),
+            (
+                "claude",
+                "PowerShell",
+                "builtin:claude:tools:v1",
+                serde_json::json!({"command": "hostinfo", "description": "Check host", "run_in_background": false}),
+            ),
+            (
+                "codex",
+                "exec_command",
+                "builtin:codex:tools:v1",
+                serde_json::json!({"cmd": "hostinfo", "shell": "powershell", "login": true, "tty": false}),
+            ),
+        ];
+
+        let mut events = Vec::new();
+        for (client, tool, schema, input) in &fixtures {
+            let mut observation = obs(tool, input.clone());
+            observation.tool.client = Some((*client).into());
+            observation.tool.definition_ref = Some((*schema).into());
+            let event = project_event(&observation)
+                .unwrap_or_else(|| panic!("{client}/{tool} should project a low_risk event"));
+            assert_eq!(event.client_category.as_deref(), Some(*client));
+            assert_eq!(
+                event.verdict.as_deref(),
+                Some("low_risk"),
+                "{client}/{tool}"
+            );
+            assert_eq!(event.command_summary.as_deref(), Some("hostinfo"));
+            events.push(event);
+        }
+        assert_eq!(
+            db.insert_current_tool_risk_events_batch(&events).unwrap(),
+            fixtures.len()
+        );
+        let stored = db
+            .get_tool_risk_events_filtered(50, 0, Some(Verdict::LowRisk))
+            .unwrap();
+        assert_eq!(stored.len(), fixtures.len());
+        let recorded_clients: std::collections::HashSet<&str> = stored
+            .iter()
+            .filter_map(|row| row.client_category.as_deref())
+            .collect();
+        for (client, _, _, _) in &fixtures {
+            assert!(
+                recorded_clients.contains(*client),
+                "expected low_risk event for {client}"
+            );
+        }
+        set_tool_risk_runtime_for_test(ToolRiskRuntime::default());
+    }
 }

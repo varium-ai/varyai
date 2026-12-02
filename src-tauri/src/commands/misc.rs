@@ -23,6 +23,8 @@ mod tool_lifecycle;
 pub async fn update_desktop_agent(app: String) -> Result<(), String> {
     agent_updates::update_desktop_agent(app).await
 }
+#[cfg(not(test))]
+pub(crate) use agent_versions::detect_qwen_version;
 pub use agent_versions::AgentVersion;
 
 #[cfg(target_os = "windows")]

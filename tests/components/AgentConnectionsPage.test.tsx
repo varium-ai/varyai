@@ -1741,6 +1741,120 @@ describe("Agent connections", () => {
   );
 
   it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+    "shows modelControlApplying without flashing restart while %s applies the default model after launch",
+    async (app) => {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      let desktopState: "stopped" | "current" = "stopped";
+      let control = {
+        authorized: true,
+        ready: false,
+        pending: true,
+        applying: false,
+      };
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockImplementation(async () => [
+        {
+          app,
+          enabled: true,
+          configured: true,
+          recoveryPending: false,
+          restartRequired: false,
+          desktopState,
+          model: "vary-auto/shared",
+        },
+      ]);
+      vi.mocked(agentConnectionsApi.modelControl).mockImplementation(
+        async () => control,
+      );
+      vi.mocked(agentConnectionsApi.restart).mockImplementation(async () => {
+        desktopState = "current";
+        control = {
+          authorized: true,
+          ready: false,
+          pending: true,
+          applying: true,
+        };
+      });
+
+      mount(false, client);
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      fireEvent.click(
+        await within(row).findByRole("button", {
+          name: "agentConnections.launch",
+        }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "agentConnections.launchTitle",
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "agentConnections.launch" }),
+      );
+
+      await waitFor(() =>
+        expect(within(row).getByRole("status")).toHaveTextContent(
+          "agentConnections.states.modelControlApplying",
+        ),
+      );
+      expect(
+        within(row).getByRole("status").querySelector("svg"),
+      ).toHaveClass("motion-safe:animate-spin");
+      expect(
+        within(row).queryByRole("button", { name: "agentConnections.launch" }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(row).queryByRole("button", { name: "agentConnections.restart" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      // If helper exits or times out before ready=true, fall back to pending + restart retry.
+      control = {
+        authorized: true,
+        ready: false,
+        pending: true,
+        applying: false,
+      };
+      await act(async () => {
+        await client.invalidateQueries({
+          queryKey: ["agent-model-control", app],
+        });
+      });
+      await waitFor(() =>
+        expect(within(row).getByRole("status")).toHaveTextContent(
+          "agentConnections.states.modelControlPending",
+        ),
+      );
+      expect(
+        within(row).getByRole("button", { name: "agentConnections.restart" }),
+      ).toBeEnabled();
+
+      // Once readback succeeds, both pending and applying clear into configured state.
+      control = {
+        authorized: true,
+        ready: true,
+        pending: false,
+        applying: false,
+      };
+      await act(async () => {
+        await client.invalidateQueries({
+          queryKey: ["agent-model-control", app],
+        });
+      });
+      await waitFor(() =>
+        expect(within(row).getByRole("status")).toHaveTextContent(
+          "agentConnections.states.configured",
+        ),
+      );
+      expect(
+        within(row).queryByRole("button", { name: "agentConnections.restart" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
     "auto-opens restart confirmation for running %s when modelControl is pending",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -5767,7 +5881,6 @@ describe("Agent connections", () => {
   it.each([
     [true, "current"],
     [true, "stopped"],
-    [false, "stopped"],
   ] as const)(
     "offers a confirmed Harness restart when enabled is %s and the desktop is %s",
     async (enabled, desktopState) => {
@@ -5835,7 +5948,7 @@ describe("Agent connections", () => {
     },
     {
       userAgent: "Windows NT 10.0",
-      enabled: false,
+      enabled: true,
       compact: true,
       desktopState: undefined,
     },
@@ -5985,6 +6098,58 @@ describe("Agent connections", () => {
       ).toBeEnabled();
     },
   );
+  it.each(
+    (["Macintosh", "Windows NT 10.0"] as const).flatMap((userAgent) =>
+      ([undefined, "stopped", "current", "unknown"] as const).map(
+        (desktopState) => ({ userAgent, desktopState }),
+      ),
+    ),
+  )(
+    "hides Harness launch and restart buttons when never connected on $userAgent ($desktopState)",
+    async ({ userAgent, desktopState }) => {
+      const os = vi
+        .spyOn(navigator, "userAgent", "get")
+        .mockReturnValue(userAgent);
+      try {
+        vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+          "deepseek-harness": true,
+        });
+        vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+          {
+            app: "deepseek-harness",
+            enabled: false,
+            configured: false,
+            model: null,
+            desktopState,
+            restartRequired: false,
+            recoveryPending: false,
+          },
+        ]);
+        mount();
+        const row = await screen.findByRole("article", {
+          name: "apps.deepseek-harness",
+        });
+        await waitFor(() =>
+          expect(within(row).getByRole("status")).toHaveTextContent(
+            "agentConnections.states.off",
+          ),
+        );
+        expect(
+          within(row).queryByRole("button", {
+            name: "agentConnections.restart",
+          }),
+        ).not.toBeInTheDocument();
+        expect(
+          within(row).queryByRole("button", {
+            name: "agentConnections.launch",
+          }),
+        ).not.toBeInTheDocument();
+      } finally {
+        os.mockRestore();
+      }
+    },
+  );
+
   it("keeps the Harness restart hidden on an unsupported desktop platform", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
       "deepseek-harness": true,

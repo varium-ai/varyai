@@ -29,6 +29,8 @@ fn invalid() -> AppError {
 #[cfg(test)]
 thread_local! {static TEST_CONFIG_PATH: std::cell::RefCell<Option<PathBuf>> = const {std::cell::RefCell::new(None)};}
 #[cfg(test)]
+thread_local! {static TEST_QWEN_VERSION: std::cell::RefCell<Option<Option<String>>> = const {std::cell::RefCell::new(None)};}
+#[cfg(test)]
 pub(crate) fn with_test_config<T>(path: &Path, run: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {
@@ -39,6 +41,62 @@ pub(crate) fn with_test_config<T>(path: &Path, run: impl FnOnce() -> T) -> T {
     TEST_CONFIG_PATH.with(|p| *p.borrow_mut() = Some(path.to_owned()));
     let _reset = Reset;
     run()
+}
+#[cfg(test)]
+pub(crate) fn with_test_qwen_version<T>(version: Option<&str>, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Option<String>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_QWEN_VERSION.with(|v| *v.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = TEST_QWEN_VERSION.with(|v| v.replace(Some(version.map(ToOwned::to_owned))));
+    let _reset = Reset(previous);
+    run()
+}
+
+pub(crate) fn version_uses_qwen_v1(version: &str) -> bool {
+    version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u64>().ok())
+        .is_some_and(|major| major >= 1)
+}
+
+fn detected_qwen_version() -> Option<String> {
+    #[cfg(test)]
+    if let Some(override_version) = TEST_QWEN_VERSION.with(|v| v.borrow().clone()) {
+        return override_version;
+    }
+    #[cfg(not(test))]
+    {
+        crate::commands::detect_qwen_version()
+    }
+    #[cfg(test)]
+    {
+        None
+    }
+}
+
+pub(crate) fn qwen_uses_v1(value: &Value) -> bool {
+    if let Some(version) = detected_qwen_version() {
+        return version_uses_qwen_v1(&version);
+    }
+    value
+        .get("providers")
+        .and_then(Value::as_object)
+        .is_some_and(|providers| !providers.is_empty())
+        && value.get("modelProviders").is_none()
+}
+
+fn qwen_v1_provider_key(id: &str) -> String {
+    if id == "shared-catalog" {
+        "varyai".into()
+    } else {
+        format!("varyai-{id}")
+    }
 }
 pub(crate) fn config_path(app: &str) -> Result<PathBuf, AppError> {
     #[cfg(test)]
@@ -342,26 +400,50 @@ impl Document {
                         s.starts_with(&prefix)
                     }
                 }),
-            "qwen" => self.value["modelProviders"]
-                .as_object()
-                .is_some_and(|groups| {
-                    groups.iter().any(|(protocol, models)| {
-                        models.as_array().is_some_and(|models| {
-                            models.iter().any(|model| {
-                                self.qwen_selection_matches(
-                                    protocol,
-                                    model,
-                                    &self.selection("qwen"),
-                                ) && model["envKey"].as_str().is_some_and(|env| {
-                                    id.map(|id| {
-                                        env == format!("VARYAI_{}_API_KEY", id.replace('-', "_"))
+            "qwen" => {
+                let v1_owned = self.value["model"]["name"]
+                    .as_str()
+                    .and_then(|name| name.split_once('/'))
+                    .is_some_and(|(provider, model_id)| {
+                        let provider_matches = match id {
+                            Some(id) => provider == qwen_v1_provider_key(id),
+                            None => provider == "varyai" || provider.starts_with("varyai-"),
+                        };
+                        provider_matches
+                            && self.value["providers"].get(provider).is_some_and(|entry| {
+                                entry["model"].as_str() == Some(model_id)
+                                    || entry["models"].as_array().is_some_and(|models| {
+                                        models
+                                            .iter()
+                                            .any(|row| row["model"].as_str() == Some(model_id))
                                     })
-                                    .unwrap_or_else(|| env.starts_with("VARYAI_"))
+                            })
+                    });
+                v1_owned
+                    || self.value["modelProviders"]
+                        .as_object()
+                        .is_some_and(|groups| {
+                            groups.iter().any(|(protocol, models)| {
+                                models.as_array().is_some_and(|models| {
+                                    models.iter().any(|model| {
+                                        self.qwen_selection_matches(
+                                            protocol,
+                                            model,
+                                            &self.selection("qwen"),
+                                        ) && model["envKey"].as_str().is_some_and(|env| {
+                                            id.map(|id| {
+                                                env == format!(
+                                                    "VARYAI_{}_API_KEY",
+                                                    id.replace('-', "_")
+                                                )
+                                            })
+                                            .unwrap_or_else(|| env.starts_with("VARYAI_"))
+                                        })
+                                    })
                                 })
                             })
                         })
-                    })
-                }),
+            }
             _ => false,
         }
     }
@@ -422,17 +504,33 @@ impl Document {
             "kimi" => selection
                 .as_str()
                 .is_some_and(|id| self.value["models"].get(id).is_some()),
-            "qwen" => self.value["modelProviders"]
-                .as_object()
-                .is_some_and(|groups| {
-                    groups.iter().any(|(protocol, models)| {
-                        models.as_array().is_some_and(|models| {
-                            models.iter().any(|model| {
-                                self.qwen_selection_matches(protocol, model, selection)
+            "qwen" => {
+                let v1_available = selection["model"]
+                    .as_str()
+                    .and_then(|name| name.split_once('/'))
+                    .is_some_and(|(provider, model_id)| {
+                        self.value["providers"].get(provider).is_some_and(|entry| {
+                            entry["model"].as_str() == Some(model_id)
+                                || entry["models"].as_array().is_some_and(|models| {
+                                    models
+                                        .iter()
+                                        .any(|row| row["model"].as_str() == Some(model_id))
+                                })
+                        })
+                    });
+                v1_available
+                    || self.value["modelProviders"]
+                        .as_object()
+                        .is_some_and(|groups| {
+                            groups.iter().any(|(protocol, models)| {
+                                models.as_array().is_some_and(|models| {
+                                    models.iter().any(|model| {
+                                        self.qwen_selection_matches(protocol, model, selection)
+                                    })
+                                })
                             })
                         })
-                    })
-                }),
+            }
             "zcode" => self
                 .value
                 .pointer("/config/providerConfigRules/providerRules")
@@ -522,6 +620,13 @@ impl Document {
                     .retain(|name, _| !providers.contains(name));
             }
             "qwen" => {
+                if let Some(providers) = self
+                    .value
+                    .get_mut("providers")
+                    .and_then(Value::as_object_mut)
+                {
+                    providers.retain(|key, _| key != "varyai" && !key.starts_with("varyai-"));
+                }
                 let managed = |key: &str| key.starts_with("VARYAI_") && key.ends_with("_API_KEY");
                 if let Some(groups) = self
                     .value
@@ -674,61 +779,173 @@ impl Document {
                 });
             }
             "qwen" => {
-                for section in ["modelProviders", "env", "model", "security"] {
-                    object(&mut self.value, section)?;
-                }
-                object(&mut self.value["security"], "auth")?;
                 let env = format!("VARYAI_{}_API_KEY", id.replace('-', "_"));
-                self.value["env"][&env] = config["apiKey"].clone();
-                for entries in self.value["modelProviders"]
-                    .as_object_mut()
-                    .ok_or_else(invalid)?
-                    .values_mut()
-                {
-                    if let Some(entries) = entries.as_array_mut() {
-                        entries.retain(|model| model["envKey"] != env);
+                let v1_key = qwen_v1_provider_key(id);
+                if qwen_uses_v1(&self.value) {
+                    for section in ["providers", "model", "security"] {
+                        object(&mut self.value, section)?;
                     }
-                }
-                let protocol = if config["protocol"] == "anthropic" {
-                    "anthropic"
-                } else {
-                    "openai"
-                };
-                let mut entries = self.value["modelProviders"]
-                    .get(protocol)
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                entries.retain(|model| model["envKey"] != env);
-                if entries.iter().any(|existing| {
-                    let responses = config["protocol"] == "openai-responses";
-                    models.iter().any(|model| model["model"] == existing["id"])
-                        && existing["baseUrl"] == config["baseUrl"]
-                        && (existing["wireApi"] == "responses") == responses
-                }) {
-                    return Err(AppError::localized(
-                        "agents.duplicate_model",
-                        "该 API 协议和接口地址已有相同模型 ID，请编辑已有配置",
-                        "This API protocol and endpoint already have that model ID; edit the existing configuration",
-                    ));
-                }
-                entries.extend(models.iter().map(|m| {
-                    let mut model = json!({"id":m["model"],"name":m.get("displayName").unwrap_or(&m["model"]),"baseUrl":config["baseUrl"],"envKey":env});
-                    if config["protocol"] == "openai-responses" { model["wireApi"] = json!("responses"); }
-                    if let Some(window) = m["contextWindow"].as_u64().filter(|window|*window>0) {
-                        model["generationConfig"] = json!({"contextWindowSize":window});
-                    }
-                    model
-                }));
-                self.value["modelProviders"][protocol] = Value::Array(entries);
-                self.value["model"]["name"] = json!(first);
-                self.value["model"]["baseUrl"] = config["baseUrl"].clone();
-                self.value["security"]["auth"]["selectedType"] =
-                    if config["protocol"] == "openai-responses" {
-                        json!("openai-responses")
-                    } else {
-                        json!(protocol)
+                    object(&mut self.value["security"], "auth")?;
+                    let protocol = match config["protocol"].as_str() {
+                        Some("anthropic") => "anthropic",
+                        Some("openai-responses") => "openai-responses",
+                        _ => "openai",
                     };
+                    let v1_models = models
+                        .iter()
+                        .map(|m| {
+                            let mut row = json!({
+                                "model": m["model"],
+                                "displayName": m.get("displayName").unwrap_or(&m["model"]),
+                            });
+                            if let Some(window) =
+                                m["contextWindow"].as_u64().filter(|window| *window > 0)
+                            {
+                                row["contextWindow"] = json!(window);
+                            }
+                            if let Some(output) =
+                                m["maxOutputTokens"].as_u64().filter(|tokens| *tokens > 0)
+                            {
+                                row["maxOutputTokens"] = json!(output);
+                            }
+                            row
+                        })
+                        .collect::<Vec<_>>();
+                    let provider_entry = json!({
+                        "type": "openai-compatible",
+                        "protocol": protocol,
+                        "authType": "bearer",
+                        "displayName": name,
+                        "baseUrl": config["baseUrl"],
+                        "apiKey": config["apiKey"],
+                        "model": first,
+                        "models": v1_models,
+                    });
+                    crate::qoder_config::validate_provider(&provider_entry)
+                        .map_err(|_| invalid())?;
+                    self.value["providers"][&v1_key] = provider_entry;
+                    self.value["model"]["name"] = json!(format!("{v1_key}/{first}"));
+                    self.value["security"]["auth"]["selectedType"] = json!(protocol);
+                    // Clean up legacy v0 Vary AI projection entries when upgrading to v1.
+                    if let Some(groups) = self
+                        .value
+                        .get_mut("modelProviders")
+                        .and_then(Value::as_object_mut)
+                    {
+                        for entries in groups.values_mut() {
+                            if let Some(entries) = entries.as_array_mut() {
+                                entries.retain(|model| model["envKey"] != env);
+                            }
+                        }
+                        groups.retain(|_, entries| {
+                            entries.as_array().is_none_or(|items| !items.is_empty())
+                        });
+                    }
+                    if self
+                        .value
+                        .get("modelProviders")
+                        .and_then(Value::as_object)
+                        .is_some_and(serde_json::Map::is_empty)
+                    {
+                        if let Some(root) = self.value.as_object_mut() {
+                            root.remove("modelProviders");
+                        }
+                    }
+                    if let Some(env_map) = self.value.get_mut("env").and_then(Value::as_object_mut)
+                    {
+                        env_map.remove(&env);
+                    }
+                    if self
+                        .value
+                        .get("env")
+                        .and_then(Value::as_object)
+                        .is_some_and(serde_json::Map::is_empty)
+                    {
+                        if let Some(root) = self.value.as_object_mut() {
+                            root.remove("env");
+                        }
+                    }
+                    if self.value["model"]["baseUrl"].as_str().is_some_and(|url| {
+                        url.contains("/connections/qwen")
+                            || url == config["baseUrl"].as_str().unwrap_or_default()
+                    }) {
+                        if let Some(model) = self.value["model"].as_object_mut() {
+                            model.remove("baseUrl");
+                        }
+                    }
+                } else {
+                    for section in ["modelProviders", "env", "model", "security"] {
+                        object(&mut self.value, section)?;
+                    }
+                    object(&mut self.value["security"], "auth")?;
+                    if let Some(providers) = self
+                        .value
+                        .get_mut("providers")
+                        .and_then(Value::as_object_mut)
+                    {
+                        providers.remove(&v1_key);
+                    }
+                    if self
+                        .value
+                        .get("providers")
+                        .and_then(Value::as_object)
+                        .is_some_and(serde_json::Map::is_empty)
+                    {
+                        if let Some(root) = self.value.as_object_mut() {
+                            root.remove("providers");
+                        }
+                    }
+                    self.value["env"][&env] = config["apiKey"].clone();
+                    for entries in self.value["modelProviders"]
+                        .as_object_mut()
+                        .ok_or_else(invalid)?
+                        .values_mut()
+                    {
+                        if let Some(entries) = entries.as_array_mut() {
+                            entries.retain(|model| model["envKey"] != env);
+                        }
+                    }
+                    let protocol = if config["protocol"] == "anthropic" {
+                        "anthropic"
+                    } else {
+                        "openai"
+                    };
+                    let mut entries = self.value["modelProviders"]
+                        .get(protocol)
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    entries.retain(|model| model["envKey"] != env);
+                    if entries.iter().any(|existing| {
+                        let responses = config["protocol"] == "openai-responses";
+                        models.iter().any(|model| model["model"] == existing["id"])
+                            && existing["baseUrl"] == config["baseUrl"]
+                            && (existing["wireApi"] == "responses") == responses
+                    }) {
+                        return Err(AppError::localized(
+                            "agents.duplicate_model",
+                            "该 API 协议和接口地址已有相同模型 ID，请编辑已有配置",
+                            "This API protocol and endpoint already have that model ID; edit the existing configuration",
+                        ));
+                    }
+                    entries.extend(models.iter().map(|m| {
+                        let mut model = json!({"id":m["model"],"name":m.get("displayName").unwrap_or(&m["model"]),"baseUrl":config["baseUrl"],"envKey":env});
+                        if config["protocol"] == "openai-responses" { model["wireApi"] = json!("responses"); }
+                        if let Some(window) = m["contextWindow"].as_u64().filter(|window|*window>0) {
+                            model["generationConfig"] = json!({"contextWindowSize":window});
+                        }
+                        model
+                    }));
+                    self.value["modelProviders"][protocol] = Value::Array(entries);
+                    self.value["model"]["name"] = json!(first);
+                    self.value["model"]["baseUrl"] = config["baseUrl"].clone();
+                    self.value["security"]["auth"]["selectedType"] =
+                        if config["protocol"] == "openai-responses" {
+                            json!("openai-responses")
+                        } else {
+                            json!(protocol)
+                        };
+                }
             }
             "zcode" => {
                 self.ensure_zcode_config()?;
@@ -900,6 +1117,35 @@ impl Document {
                 }
             }
         } else if app == "qwen" {
+            if let Some(providers) = self.value["providers"].as_object() {
+                for (provider_key, entry) in providers {
+                    let Some(base) = entry["baseUrl"].as_str() else {
+                        continue;
+                    };
+                    let protocol = entry["protocol"].as_str().unwrap_or("openai");
+                    if !matches!(protocol, "openai" | "openai-responses" | "anthropic") {
+                        return Err(invalid());
+                    }
+                    let mut models = entry["models"]
+                        .as_array()
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(|row| row["model"].as_str().map(String::from))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    if let Some(default_model) = entry["model"].as_str() {
+                        if !models.iter().any(|model| model == default_model) {
+                            models.push(default_model.to_owned());
+                        }
+                    }
+                    candidates.push((
+                        pointer(&["providers", provider_key, "baseUrl"]),
+                        base.into(),
+                        models,
+                    ));
+                }
+            }
             if let Some(providers) = self.value["modelProviders"].as_object() {
                 for (protocol, models) in providers {
                     let kind = self.value["providerProtocol"][protocol]
@@ -982,7 +1228,12 @@ impl Document {
             {
                 return Err(invalid());
             }
-            let qwen_model = if app == "qwen" {
+            let qwen_v1_provider = if app == "qwen" && path.starts_with("/providers/") {
+                path.split('/').nth(2)
+            } else {
+                None
+            };
+            let qwen_model = if app == "qwen" && qwen_v1_provider.is_none() {
                 path.rsplit_once('/')
                     .and_then(|(parent, _)| self.value.pointer(parent))
             } else {
@@ -993,7 +1244,9 @@ impl Document {
                 && qwen_model.is_some_and(|model| {
                     self.qwen_selection_matches(qwen_protocol, model, &self.selection("qwen"))
                 });
-            let identity = if let Some(model) = qwen_model {
+            let identity = if let Some(provider_key) = qwen_v1_provider {
+                format!("qwen-v1:{provider_key}:{upstream}")
+            } else if let Some(model) = qwen_model {
                 format!(
                     "qwen:{qwen_protocol}:{}:{}:{}:{upstream}",
                     model["envKey"].as_str().unwrap_or_default(),
@@ -1012,7 +1265,13 @@ impl Document {
             };
             let id = format!("{:x}", sha2::Sha256::digest(identity.as_bytes()));
             let local = local_url(origin, app, &id, &url)?;
-            let provider_id = if app == "qwen" {
+            let provider_id = if let Some(provider_key) = qwen_v1_provider {
+                if provider_key == "varyai" {
+                    Some("shared-catalog".to_owned())
+                } else {
+                    provider_key.strip_prefix("varyai-").map(String::from)
+                }
+            } else if app == "qwen" {
                 path.rsplit_once('/')
                     .and_then(|(model_path, _)| self.value.pointer(model_path))
                     .and_then(|model| model["envKey"].as_str())
@@ -1141,6 +1400,21 @@ impl Document {
             format!("varyai-{id}")
         };
         if app == "qwen" {
+            let v1_key = qwen_v1_provider_key(id);
+            if let Some(entry) = self.value.get("providers").and_then(|p| p.get(&v1_key)) {
+                if entry.get("baseUrl") != expected.get("baseUrl")
+                    || entry.get("apiKey") != expected.get("apiKey")
+                {
+                    return Err(invalid());
+                }
+                if let Some(providers) = self
+                    .value
+                    .get_mut("providers")
+                    .and_then(Value::as_object_mut)
+                {
+                    providers.remove(&v1_key);
+                }
+            }
             let env_key = format!("VARYAI_{}_API_KEY", id.replace('-', "_"));
             if self.value["env"]
                 .get(&env_key)
@@ -2101,5 +2375,115 @@ model = "alpha"
     fn reject_unsupported_protocols_and_never_invent_trae_storage() {
         assert!(validate(&json!({"baseUrl":"file:///tmp/secret","apiKey":"test","protocol":"openai","models":[{"model":"a"}]})).is_err());
         assert!(Document::parse("trae", "{}").is_err());
+    }
+
+    #[test]
+    fn version_uses_qwen_v1_parses_preview_and_release_versions() {
+        for v1 in ["1.0.0-preview.2", "v1.0.0-preview.1", "1.0.0", "V2.3.4"] {
+            assert!(version_uses_qwen_v1(v1), "{v1} should use Qwen v1 schema");
+        }
+        for v0 in ["0.28.4", "v0.25.2", "0.0.1", "", "unknown"] {
+            assert!(!version_uses_qwen_v1(v0), "{v0} should use Qwen v0 schema");
+        }
+    }
+
+    #[test]
+    fn qwen_v1_applies_providers_schema_routes_upgrades_and_removes_cleanly() {
+        with_test_qwen_version(Some("1.0.0-preview.2"), || {
+            let initial = json!({
+                "providers": {
+                    "custom": {
+                        "type": "openai-compatible",
+                        "protocol": "openai",
+                        "authType": "bearer",
+                        "baseUrl": "https://user.example/v1",
+                        "apiKey": "synthetic-user-key",
+                        "model": "user-model",
+                        "models": [{"model": "user-model"}]
+                    },
+                    "qoder": {}
+                },
+                "modelProviders": {
+                    "openai": [
+                        {
+                            "id": "legacy-model",
+                            "baseUrl": "http://127.0.0.1:15722/connections/qwen/v1",
+                            "envKey": "VARYAI_saved_API_KEY"
+                        }
+                    ]
+                },
+                "env": {
+                    "VARYAI_saved_API_KEY": "legacy-token"
+                },
+                "model": {
+                    "name": "legacy-model",
+                    "baseUrl": "http://127.0.0.1:15722/connections/qwen/v1"
+                }
+            });
+            let mut doc = Document::parse("qwen", &initial.to_string()).expect("parse");
+            let cfg = provider();
+            doc.apply("qwen", "saved", "Gateway", &cfg)
+                .expect("apply v1");
+
+            assert!(doc.value.get("modelProviders").is_none());
+            assert!(doc.value.get("env").is_none());
+            assert!(doc.value["model"].get("baseUrl").is_none());
+            assert_eq!(
+                doc.value["providers"]["varyai-saved"]["type"],
+                "openai-compatible"
+            );
+            assert_eq!(doc.value["providers"]["varyai-saved"]["protocol"], "openai");
+            assert_eq!(doc.value["providers"]["varyai-saved"]["authType"], "bearer");
+            assert_eq!(
+                doc.value["providers"]["varyai-saved"]["displayName"],
+                "Gateway"
+            );
+            assert_eq!(
+                doc.value["providers"]["varyai-saved"]["apiKey"],
+                cfg["apiKey"]
+            );
+            assert_eq!(
+                doc.value["providers"]["varyai-saved"]["baseUrl"],
+                cfg["baseUrl"]
+            );
+            assert_eq!(doc.value["providers"]["varyai-saved"]["model"], "alpha");
+            assert_eq!(
+                doc.value["providers"]["varyai-saved"]["models"][0]["model"],
+                "alpha"
+            );
+            assert_eq!(doc.value["model"]["name"], "varyai-saved/alpha");
+            assert_eq!(doc.value["security"]["auth"]["selectedType"], "openai");
+            assert!(doc.value["providers"].get("custom").is_some());
+            assert!(doc.value["providers"].get("qoder").is_some());
+            assert!(doc.selection_owned("qwen", Some("saved")));
+            assert!(doc.selection_owned("qwen", None));
+            assert!(!doc.selection_owned("qwen", Some("other")));
+            let selection = doc.selection("qwen");
+            assert!(doc.selection_available("qwen", &selection));
+
+            let routes = doc.route("qwen", "http://127.0.0.1:1234").expect("route");
+            assert_eq!(routes.len(), 2);
+            assert!(routes.iter().any(|r| r.provider_id == "saved"));
+            assert!(routes
+                .iter()
+                .any(|r| r.upstream == "https://user.example/v1"));
+            assert!(doc.value["providers"]["varyai-saved"]["baseUrl"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("http://127.0.0.1:1234/agents/qwen/")));
+
+            doc.restore(&routes).expect("restore");
+            assert_eq!(
+                doc.value["providers"]["varyai-saved"]["baseUrl"],
+                cfg["baseUrl"]
+            );
+            assert_eq!(
+                doc.value["providers"]["custom"]["baseUrl"],
+                "https://user.example/v1"
+            );
+
+            doc.remove("qwen", "saved", &cfg).expect("remove");
+            assert!(doc.value["providers"].get("varyai-saved").is_none());
+            assert!(doc.value["providers"].get("custom").is_some());
+        });
     }
 }

@@ -5205,6 +5205,7 @@
     "verifyHint": "在工具裡傳送一則訊息，再到「資料統計」確認請求是否經過 Vary。設定完成不代表上游模型已驗證可用。",
     "states": {
       "modelControlPending": "模型設定尚未確認 · 可透過 Vary AI 重新啟動重試",
+      "modelControlApplying": "正在套用預設模型…",
       "modelControlLaunchRequired": "模型設定待套用 · 請透過 Vary AI 啟動一次以生效",
       "codexProxyBlocked": "本機閘道經代理存取失敗 · 診斷結果",
       "checking": "偵測中…",

@@ -41,6 +41,7 @@ import {
 import {
   agentConnectionsApi,
   type AgentConnection,
+  type AgentModelControl,
   type CodexProxyIssue,
 } from "@/lib/api/agentConnections";
 import { CodexProxyWarning } from "./CodexProxyWarning";
@@ -312,7 +313,8 @@ export function AgentConnectionsPage({
     queries: modelControlApps.map((app) => ({
       queryKey: ["agent-model-control", app],
       queryFn: () => agentConnectionsApi.modelControl(app),
-      refetchInterval: 3000,
+      refetchInterval: (query: { state: { data?: AgentModelControl } }) =>
+        query.state.data?.applying ? 1000 : 3000,
     })),
   });
   const nativeModels = useQuery({
@@ -503,7 +505,8 @@ export function AgentConnectionsPage({
               data.desktopState === "current") &&
             !!mcResult?.isSuccess &&
             !!mcResult.data?.authorized &&
-            !!mcResult.data?.pending;
+            !!mcResult.data?.pending &&
+            !mcResult.data?.applying;
           if (data.desktopState === "restart_required" || needsModelAction) {
             const mode: DesktopActionMode =
               data.desktopState === "stopped" ? "launch" : "restart";
@@ -639,6 +642,20 @@ export function AgentConnectionsPage({
     mutationFn: (app: AppId) => agentConnectionsApi.restart(app, true),
     retry: false,
     onSuccess: async (_data, app) => {
+      if (needsModelControl(app)) {
+        client.setQueryData<AgentConnection>(
+          ["agent-connections", app],
+          (state) =>
+            state && state.desktopState === "stopped"
+              ? { ...state, desktopState: "current" }
+              : state,
+        );
+        client.setQueryData<AgentModelControl>(
+          ["agent-model-control", app],
+          (mc) => (mc?.pending ? { ...mc, applying: true } : mc),
+        );
+        return;
+      }
       if (app !== "deepseek-harness") return;
       const queryKey = ["agent-connections", app];
       await client.cancelQueries({ queryKey, exact: true });
@@ -874,6 +891,11 @@ export function AgentConnectionsPage({
       ? modelControls[modelControlApps.findIndex((known) => known === app)]
           ?.data
       : undefined;
+    const modelControlApplying =
+      !!modelControl?.pending &&
+      !!modelControl?.applying &&
+      !desktopRestart &&
+      state?.desktopState !== "stopped";
     const codexReloadRestart =
       app === "codex" &&
       !state?.recoveryPending &&
@@ -888,7 +910,7 @@ export function AgentConnectionsPage({
         ? state.restartRequired ||
           desktopRestart ||
           codexReloadRestart ||
-          !!modelControl?.pending
+          (!!modelControl?.pending && !modelControlApplying)
         : app !== "codex" && desktopRestart);
     const native = nativeModels.data?.find((model) => model.app === app);
     const nativeAvailable = native?.available && !nativeModels.isError;
@@ -978,7 +1000,9 @@ export function AgentConnectionsPage({
                 : enabled && modelControl?.pending && !desktopRestart
                   ? state?.desktopState === "stopped"
                     ? "modelControlLaunchRequired"
-                    : "modelControlPending"
+                    : modelControlApplying
+                      ? "modelControlApplying"
+                      : "modelControlPending"
                   : enabled && canRestart
                     ? "restartRequired"
                     : enabled
@@ -1007,6 +1031,8 @@ export function AgentConnectionsPage({
           (status === "bridgePending" ||
             status === "bridgeSelectionPending" ||
             status === "bridgeCleanupPending")));
+    const statusLoading =
+      traeLoading || (!operation && status === "modelControlApplying");
     const bypassed = status === "recovery";
     const ready =
       !compact &&
@@ -1191,11 +1217,17 @@ export function AgentConnectionsPage({
       !harnessRestartConfirmed &&
       !!state &&
       !state.recoveryPending &&
-      (state.desktopState === "current" ||
-        state.desktopState === "stopped" ||
-        ((state.desktopState == null || state.desktopState === "unknown") &&
-          !!installations.data?.[app] &&
-          (isMac() || isWindows())));
+      (enabled
+        ? state.desktopState === "current" ||
+          state.desktopState === "stopped" ||
+          ((state.desktopState == null || state.desktopState === "unknown") &&
+            !!installations.data?.[app] &&
+            (isMac() || isWindows()))
+        : harnessRestartConfirmed === false &&
+          (state.desktopState === "current" ||
+            ((state.desktopState == null || state.desktopState === "unknown") &&
+              !!installations.data?.[app] &&
+              (isMac() || isWindows()))));
     const desktopActionBusy =
       operation === "restarting" || operation === "launching";
     const desktopActionMode: DesktopActionMode =
@@ -1344,7 +1376,7 @@ export function AgentConnectionsPage({
               <span className="agent-feedback">{restartNotice}</span>
             ) : (
               <>
-                {traeLoading ? (
+                {statusLoading ? (
                   <Loader2
                     size={11}
                     className="shrink-0 motion-safe:animate-spin"
