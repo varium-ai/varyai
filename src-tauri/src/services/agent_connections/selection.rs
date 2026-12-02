@@ -218,8 +218,8 @@ fn renamed_choice(
 ) -> Option<Value> {
     match choice {
         Value::String(wire) => {
-            let prefixed =
-                matches!(old.app.as_str(), "opencode" | "openclaw") && wire.starts_with("varyai/");
+            let prefixed = matches!(old.app.as_str(), "opencode" | "openclaw" | "qwen")
+                && wire.starts_with("varyai/");
             let model = if prefixed {
                 &wire["varyai/".len()..]
             } else {
@@ -401,6 +401,28 @@ pub(super) fn preserve(old: &Receipt, next: &mut Receipt) -> Result<(), String> 
                         preferred.as_deref(),
                     )
                     .map_err(|_| FAILED)?;
+                } else if old.app == "qwen" && managed(choice, old) {
+                    if let Some(wire) = choice.as_str() {
+                        let is_v1 = file.installed.pointer("/providers/varyai").is_some();
+                        let bare = wire.strip_prefix("varyai/").unwrap_or(wire);
+                        let normalized = if is_v1 {
+                            format!("varyai/{bare}")
+                        } else {
+                            bare.to_owned()
+                        };
+                        put(&mut file.installed, &path, Some(Value::String(normalized)))?;
+                        if is_v1 {
+                            if let Some(provider) = file
+                                .installed
+                                .pointer_mut("/providers/varyai")
+                                .and_then(Value::as_object_mut)
+                            {
+                                provider.insert("model".into(), Value::String(bare.to_owned()));
+                            }
+                        }
+                    } else {
+                        put(&mut file.installed, &path, Some(choice.clone()))?;
+                    }
                 } else {
                     put(&mut file.installed, &path, Some(choice.clone()))?;
                 }
@@ -711,6 +733,88 @@ mod tests {
                 .map_err(|_| FAILED)?;
             assert_eq!(after["token"], json!("synthetic-external-change"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn qwen_v1_adopts_preserves_and_upgrades_varyai_prefixed_model_selection() -> Result<(), String>
+    {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: dir.path().join("receipts"),
+        };
+        let path = dir.path().join("settings.json");
+        let file = FileEdit::prepare(path.clone(), |v| {
+            v["providers"]["varyai"] = json!({
+                "type": "openai-compatible",
+                "protocol": "openai",
+                "authType": "bearer",
+                "displayName": "Vary AI",
+                "baseUrl": "http://127.0.0.1:15722/connections/qwen/v1",
+                "apiKey": "synthetic-only",
+                "model": "Model A",
+                "models": [{"model": "Model A"}, {"model": "Model B"}]
+            });
+            v["model"]["name"] = json!("varyai/Model A");
+            v["security"]["auth"]["selectedType"] = json!("openai");
+            Ok(())
+        })?;
+        manager.install(Receipt {
+            app: "qwen".into(),
+            token: "synthetic-only".into(),
+            model: "vary-provider/a".into(),
+            model_map: BTreeMap::from([
+                ("Model A".into(), "vary-provider/a".into()),
+                ("Model B".into(), "vary-provider/b".into()),
+            ]),
+            visible_models: Some(vec!["Model A".into(), "Model B".into()]),
+            files: vec![file],
+            suspended: false,
+            applied_at_ms: None,
+        })?;
+
+        // Simulate switching model inside Qwen Code v1 (/model) to varyai/Model B.
+        let mut live: Value = serde_json::from_str(&fs::read_to_string(&path).map_err(|_| FAILED)?)
+            .map_err(|_| FAILED)?;
+        live["model"]["name"] = json!("varyai/Model B");
+        fs::write(&path, live.to_string()).map_err(|_| FAILED)?;
+
+        assert!(manager.status("qwen")?.configured);
+        assert_eq!(
+            manager.status("qwen")?.model.as_deref(),
+            Some("vary-provider/b")
+        );
+        let old_v1 = manager.load("qwen")?.ok_or(FAILED)?;
+        assert_eq!(old_v1.files[0].installed["model"]["name"], "varyai/Model B");
+
+        // Preserving into a fresh v1 projection keeps the varyai/ prefix and syncs provider default.
+        let mut next_v1 = old_v1.clone();
+        next_v1.files[0].installed["model"]["name"] = json!("varyai/Model A");
+        next_v1.files[0].installed["providers"]["varyai"]["model"] = json!("Model A");
+        preserve(&old_v1, &mut next_v1)?;
+        assert_eq!(
+            next_v1.files[0].installed["model"]["name"],
+            "varyai/Model B"
+        );
+        assert_eq!(
+            next_v1.files[0].installed["providers"]["varyai"]["model"],
+            "Model B"
+        );
+
+        // Upgrading a legacy v0 receipt (unprefixed Model B) into a v1 projection adds varyai/.
+        let mut old_v0 = old_v1.clone();
+        old_v0.files[0].installed["model"]["name"] = json!("Model B");
+        let mut upgraded_v1 = old_v1.clone();
+        upgraded_v1.files[0].installed["model"]["name"] = json!("varyai/Model A");
+        preserve(&old_v0, &mut upgraded_v1)?;
+        assert_eq!(
+            upgraded_v1.files[0].installed["model"]["name"],
+            "varyai/Model B"
+        );
+        assert_eq!(
+            upgraded_v1.files[0].installed["providers"]["varyai"]["model"],
+            "Model B"
+        );
         Ok(())
     }
 }

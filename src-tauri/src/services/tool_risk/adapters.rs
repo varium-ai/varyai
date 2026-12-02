@@ -184,7 +184,7 @@ fn registered_adapter(obs: &ToolObservation) -> Option<Adapter> {
     match (client, obs.tool.name.as_str()) {
         ("pi", "bash") => Some(Adapter::Shell("command")),
         ("zcode", "Bash")
-        | ("deepseek-harness", "bash")
+        | ("deepseek-harness", "bash" | "pwsh")
         | ("opencode", "bash" | "shell")
         | ("openclaw", "exec")
         | ("hermes", "terminal")
@@ -195,11 +195,17 @@ fn registered_adapter(obs: &ToolObservation) -> Option<Adapter> {
         ("t3code", "shell_command") => Some(Adapter::Shell("command")),
         ("trae" | "trae-intl", "RunCommand") => Some(Adapter::Shell("command")),
         ("doubaowork", "Bash") => Some(Adapter::Shell("command")),
-        ("kimi", "Shell") | ("qwen", "run_shell_command") => Some(Adapter::Shell("command")),
-        ("workbuddy" | "workbuddy-ai" | "qoder", "Bash") => Some(Adapter::Shell("command")),
+        ("kimi", "Shell" | "Bash") | ("qwen", "run_shell_command" | "Bash" | "PowerShell") => {
+            Some(Adapter::Shell("command"))
+        }
+        ("workbuddy" | "workbuddy-ai", "Bash") | ("qoder", "Bash" | "PowerShell") => {
+            Some(Adapter::Shell("command"))
+        }
         ("pi", "read") => Some(Adapter::Read("path")),
         ("pi", "write" | "edit") => Some(Adapter::Write("path")),
-        ("claude" | "claude_code" | "claude-desktop", "Bash") => Some(Adapter::Shell("command")),
+        ("claude" | "claude_code" | "claude-desktop", "Bash" | "PowerShell") => {
+            Some(Adapter::Shell("command"))
+        }
         ("claude" | "claude_code" | "claude-desktop", "Read") => Some(Adapter::Read("file_path")),
         ("claude" | "claude_code" | "claude-desktop", "Write" | "Edit") => {
             Some(Adapter::Write("file_path"))

@@ -90,6 +90,7 @@ pub(crate) struct Runtime {
     ephemeral_checkpoints: std::sync::OnceLock<Result<Arc<checkpoint::Store>, &'static str>>,
     continuations: RwLock<Option<Arc<continuation::Store>>>,
     native_protocol_preferred: RwLock<std::collections::HashSet<(String, String, &'static str)>>,
+    protocol_variant_demoted: RwLock<std::collections::HashSet<(String, String, &'static str)>>,
 }
 pub(crate) const TEMPORARY_SESSION_TTL: Duration = Duration::from_secs(3600);
 struct TemporarySession {
@@ -760,13 +761,23 @@ impl Runtime {
             menu.share_scheduling(&local);
         }
         *slot = Some(Arc::new(menu));
-        self.global_generation
-            .store(generation, std::sync::atomic::Ordering::Release);
+        drop(slot);
+        let previous_generation = self
+            .global_generation
+            .swap(generation, std::sync::atomic::Ordering::AcqRel);
+        if previous_generation != generation {
+            if let Ok(mut demoted) = self.protocol_variant_demoted.write() {
+                demoted.clear();
+            }
+        }
         Ok(())
     }
     pub(crate) fn clear_global(&self) {
         if let Ok(mut slot) = self.global.write() {
             *slot = None;
+        }
+        if let Ok(mut demoted) = self.protocol_variant_demoted.write() {
+            demoted.clear();
         }
     }
     pub(crate) fn menu_snapshot(&self) -> Result<Option<Arc<Menu>>, String> {
@@ -896,6 +907,7 @@ pub(crate) struct Bindings {
     durable: Option<scopes::Durable>,
     completed_sessions: std::collections::HashSet<String>,
     held_rules: Vec<String>,
+    held_classification: Option<(&'static str, Option<&'static str>)>,
     last_input_tokens: u64,
 }
 fn remember(map: &mut HashMap<String, usize>, kind: &str, key: &str, target: usize) -> bool {
@@ -2967,14 +2979,14 @@ async fn execute(
     } else {
         None
     };
-    let classified = if let Some(reason) = skip_reason {
+    let (classified, matched_classification) = if let Some(reason) = skip_reason {
         if log_classification {
             log::info!(
                 "[Intent] classification trace_id={} agent={agent} classified=false reason={reason}",
                 trace.id
             );
         }
-        None
+        (None, None)
     } else {
         let text = if closed_tool_turn {
             classifier::extract_user_text_after_closed_tools(inspected_projection, responses_replay)
@@ -2997,6 +3009,8 @@ async fn execute(
                                 )
                             })
                             .flatten();
+                        let matched_classification =
+                            (result.outcome == "matched").then_some((result.outcome, difficulty));
                         trace.classification(result.outcome, difficulty);
                         if let Some(telemetry) = result.telemetry {
                             let in_tok = telemetry
@@ -3066,7 +3080,7 @@ async fn execute(
                                 });
                             }
                         }
-                        result.intent_id
+                        (result.intent_id, matched_classification)
                     }
                     Err(_) => {
                         trace.classification("unavailable", None);
@@ -3074,7 +3088,7 @@ async fn execute(
                             "[Intent] classification trace_id={} agent={agent} classified=false outcome=unavailable reason=classifier_unavailable",
                             trace.id
                         );
-                        None
+                        (None, None)
                     }
                 }
             }
@@ -3084,7 +3098,7 @@ async fn execute(
                     "[Intent] classification trace_id={} agent={agent} classified=false outcome=no_user_text reason=no_user_text",
                     trace.id
                 );
-                None
+                (None, None)
             }
             (_, None) => {
                 trace.classification("unavailable", None);
@@ -3092,13 +3106,21 @@ async fn execute(
                     "[Intent] classification trace_id={} agent={agent} classified=false outcome=unavailable reason=classifier_unavailable",
                     trace.id
                 );
-                None
+                (None, None)
             }
         }
     };
-    let matched_rules = match scoped.update(|bindings| {
+    let (matched_rules, carried_classification) = match scoped.update(|bindings| {
         if pinned.is_some() {
-            bindings.held_rules.clone()
+            let carried = bindings.held_classification.or_else(|| {
+                session.group.uses_classifier().then(|| {
+                    bindings.held_rules.iter().find_map(|id| {
+                        classifier::classification_difficulty(&session.group, Some(id.as_str()))
+                            .map(|difficulty| ("matched", Some(difficulty)))
+                    })
+                })?
+            });
+            (bindings.held_rules.clone(), carried)
         } else {
             let rules = crate::services::intent_routing::rules::matching(
                 &session.group,
@@ -3106,12 +3128,20 @@ async fn execute(
                 classified.as_deref(),
             );
             bindings.held_rules = rules.clone();
-            rules
+            if checkpoint_owner.is_none() {
+                bindings.held_classification = matched_classification;
+            }
+            (rules, None)
         }
     }) {
-        Ok(rules) => rules,
+        Ok(result) => result,
         Err(code) => return fail(StatusCode::SERVICE_UNAVAILABLE, code),
     };
+    if skip_reason == Some("pinned") {
+        if let Some((outcome, difficulty)) = carried_classification {
+            trace.classification(outcome, difficulty);
+        }
+    }
     let approved = match session.group.plan_prepared(None) {
         Ok(p) => p
             .candidates
@@ -3208,14 +3238,23 @@ async fn execute(
     if pinned.is_none() && session.group.sink {
         scheduling::sink_last(&mut candidates, &states, chrono::Utc::now().timestamp());
     }
-    if let Some(index) = pinned {
-        candidates = vec![index];
-    } else if let Some(index) = affinity {
-        if let Some(at) = candidates.iter().position(|candidate| *candidate == index) {
-            candidates.remove(at);
-            candidates.insert(0, index);
+    let pinned_trace_candidates = if let Some(index) = pinned {
+        let mut planned = candidates;
+        if let Some(position) = planned.iter().position(|candidate| *candidate == index) {
+            planned.remove(position);
         }
-    }
+        planned.insert(0, index);
+        candidates = vec![index];
+        Some(planned)
+    } else {
+        if let Some(index) = affinity {
+            if let Some(at) = candidates.iter().position(|candidate| *candidate == index) {
+                candidates.remove(at);
+                candidates.insert(0, index);
+            }
+        }
+        None
+    };
     let mut overflowed = false;
     let mut overflow_tokens = None;
     let mut refused_models = std::collections::HashSet::new();
@@ -3274,7 +3313,15 @@ async fn execute(
         }
     }
     if pinned.is_none() && !count_tokens {
-        // Prefer a matching transport within each member's candidate run.
+        let demoted = state
+            .intent_runtime
+            .protocol_variant_demoted
+            .read()
+            .ok()
+            .map(|set| set.clone())
+            .unwrap_or_default();
+        // Prefer a matching transport within each member's candidate run,
+        // unless that (provider, model, protocol) was previously demoted.
         for variants in candidates.chunk_by_mut(|left, right| {
             let left = &session.targets[*left];
             let right = &session.targets[*right];
@@ -3282,8 +3329,16 @@ async fn execute(
                 && left.model == right.model
                 && left.fixed_effort == right.fixed_effort
         }) {
-            variants
-                .sort_by_key(|index| target_output_protocol(&session.targets[*index]) != protocol);
+            variants.sort_by_key(|index| {
+                let target = &session.targets[*index];
+                let out = target_output_protocol(target);
+                let is_demoted = demoted.contains(&(
+                    target.provider_id.clone(),
+                    target.model.clone(),
+                    out.format(),
+                ));
+                (is_demoted, out != protocol)
+            });
         }
         let now = chrono::Utc::now().timestamp();
         candidates.sort_by_key(|index| {
@@ -3301,7 +3356,9 @@ async fn execute(
         });
     }
     trace.plan(
-        candidates
+        pinned_trace_candidates
+            .as_deref()
+            .unwrap_or(&candidates)
             .iter()
             .filter_map(|index| session.targets.get(*index))
             .map(|target| state.intent_runtime.traces.candidate(target))
@@ -3344,6 +3401,7 @@ async fn execute(
     let mut reset_checked = std::collections::HashSet::<String>::new();
     let mut speculative_bind: Option<usize> = None;
     let mut last_failed: Option<FailedAttempt> = None;
+    let mut rejected_protocol_variants: Vec<(String, String, &'static str)> = Vec::new();
     let fail = |failed: Option<&FailedAttempt>, status: StatusCode, code: &'static str| {
         fail_with(failed, status, code)
     };
@@ -3499,6 +3557,19 @@ async fn execute(
         } else {
             raw_output
         };
+        let has_alternate_protocol = !count_tokens
+            && compact.is_none()
+            && pinned.is_none()
+            && attempts.iter().any(|&(_, next_index)| {
+                session.targets.get(next_index).is_some_and(|next| {
+                    next.provider_id == target.provider_id
+                        && next.model == target.model
+                        && next.fixed_effort == target.fixed_effort
+                        && target_output_protocol(next) != output
+                })
+            });
+        let retry_protocol_variant =
+            |status: u16| has_alternate_protocol && matches!(status, 400 | 404 | 405 | 410 | 422);
         let workbuddy_upstream = target
             .upstream
             .as_ref()
@@ -4038,14 +4109,19 @@ async fn execute(
             let record_retryable_rejection = |transient: &mut Vec<(usize, usize)>, status: u16| {
                 trace.step(trace::Kind::Rejected, Some(candidate), Some(status));
                 if let Some(diag) = &diag {
-                    diag.record_retry("upstream_failover", Some(status), &[]);
+                    let reason = if retry_protocol_variant(status) {
+                        "protocol_variant_fallback"
+                    } else {
+                        "upstream_failover"
+                    };
+                    diag.record_retry(reason, Some(status), &[]);
                 }
                 if status == 429 {
                     target
                         .scheduling
                         .rate_limited(chrono::Utc::now().timestamp());
                 }
-                if status != 400 {
+                if failover_status(status) {
                     target
                         .scheduling
                         .failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp());
@@ -4056,6 +4132,7 @@ async fn execute(
             };
             let retry_converted = |status, body: &[u8]| {
                 (status == 400 && retry_bad_request)
+                    || retry_protocol_variant(status)
                     || retry_converted_rejection(
                         upstream,
                         status,
@@ -4182,6 +4259,13 @@ async fn execute(
                             upstream_status: Some(status),
                         });
                         if retry_converted(status, bytes) {
+                            if retry_protocol_variant(status) {
+                                rejected_protocol_variants.push((
+                                    target.provider_id.clone(),
+                                    target.model.clone(),
+                                    output.format(),
+                                ));
+                            }
                             record_retryable_rejection(&mut transient, status);
                             continue;
                         }
@@ -4219,6 +4303,13 @@ async fn execute(
                 Err(super::ProxyError::UpstreamError { status, ref body })
                     if retry_converted(status, body.as_deref().unwrap_or_default().as_bytes()) =>
                 {
+                    if retry_protocol_variant(status) {
+                        rejected_protocol_variants.push((
+                            target.provider_id.clone(),
+                            target.model.clone(),
+                            output.format(),
+                        ));
+                    }
                     last_failed = Some(FailedAttempt {
                         provider_id: target.provider_id.clone(),
                         model: target.model.clone(),
@@ -4229,16 +4320,32 @@ async fn execute(
                 }
                 Err(super::ProxyError::SafeUpstream(error))
                     if (error.status() == StatusCode::BAD_REQUEST && retry_bad_request)
+                        || retry_protocol_variant(error.status().as_u16())
                         || (pinned.is_none() && failover_status(error.status().as_u16())) =>
                 {
                     let status = error.status().as_u16();
+                    if retry_protocol_variant(status) {
+                        rejected_protocol_variants.push((
+                            target.provider_id.clone(),
+                            target.model.clone(),
+                            output.format(),
+                        ));
+                    }
                     last_failed = Some(FailedAttempt {
                         provider_id: target.provider_id.clone(),
                         model: target.model.clone(),
                         upstream_status: Some(status),
                     });
                     if let Some(diag) = &diag {
-                        diag.record_retry("safe_upstream_failover", Some(status), &[]);
+                        diag.record_retry(
+                            if retry_protocol_variant(status) {
+                                "protocol_variant_fallback"
+                            } else {
+                                "safe_upstream_failover"
+                            },
+                            Some(status),
+                            &[],
+                        );
                     }
                     log::warn!(
                         "[Intent] SafeUpstream rejected converted call (will failover): agent={agent} {error}"
@@ -4248,6 +4355,28 @@ async fn execute(
                 }
                 Err(ref err @ super::ProxyError::InvalidRequest(_)) => {
                     let reason = conversion_failure_reason(err);
+                    if has_alternate_protocol
+                        && matches!(
+                            reason,
+                            "invalid_gemini_model" | "unsupported_protocol_content"
+                        )
+                    {
+                        rejected_protocol_variants.push((
+                            target.provider_id.clone(),
+                            target.model.clone(),
+                            output.format(),
+                        ));
+                        trace.step(trace::Kind::Rejected, Some(candidate), None);
+                        if let Some(diag) = &diag {
+                            diag.record_retry("protocol_variant_fallback", None, &[]);
+                        }
+                        last_failed = Some(FailedAttempt {
+                            provider_id: target.provider_id.clone(),
+                            model: target.model.clone(),
+                            upstream_status: None,
+                        });
+                        continue;
+                    }
                     if let Some(diag) = &diag {
                         diag.record_error(
                             "req_convert",
@@ -4651,16 +4780,38 @@ async fn execute(
                             .await
                         {
                             Ok(result) => result,
-                            Err(_) if probe_status == 400 && retry_bad_request => {
+                            Err(_)
+                                if (probe_status == 400 && retry_bad_request)
+                                    || retry_protocol_variant(probe_status) =>
+                            {
+                                if retry_protocol_variant(probe_status) {
+                                    rejected_protocol_variants.push((
+                                        target.provider_id.clone(),
+                                        target.model.clone(),
+                                        output.format(),
+                                    ));
+                                }
                                 last_failed = Some(FailedAttempt {
                                     provider_id: target.provider_id.clone(),
                                     model: target.model.clone(),
-                                    upstream_status: Some(400),
+                                    upstream_status: Some(probe_status),
                                 });
                                 if let Some(diag) = &diag {
-                                    diag.record_retry("named_recovery_failover", Some(400), &[]);
+                                    diag.record_retry(
+                                        if retry_protocol_variant(probe_status) {
+                                            "protocol_variant_fallback"
+                                        } else {
+                                            "named_recovery_failover"
+                                        },
+                                        Some(probe_status),
+                                        &[],
+                                    );
                                 }
-                                trace.step(trace::Kind::Rejected, Some(candidate), Some(400));
+                                trace.step(
+                                    trace::Kind::Rejected,
+                                    Some(candidate),
+                                    Some(probe_status),
+                                );
                                 continue 'attempts;
                             }
                             Err(_) => {
@@ -4715,6 +4866,7 @@ async fn execute(
                 let error_bytes = match wait_for_attempt(attempt_deadline, read_error).await {
                     Ok(Ok(Ok(bytes))) => bytes,
                     _ if (status == StatusCode::BAD_REQUEST && retry_bad_request)
+                        || retry_protocol_variant(status.as_u16())
                         || (pinned.is_none() && failover_status(status.as_u16())) =>
                     {
                         break super::hyper_client::ProxyResponse::buffered(
@@ -4815,7 +4967,7 @@ async fn execute(
             let mut error_bytes = None;
             if matches!(
                 status.as_u16(),
-                400 | 401 | 403 | 404 | 410 | 413 | 422 | 429 | 500 | 502 | 503 | 504
+                400 | 401 | 403 | 404 | 405 | 410 | 413 | 422 | 429 | 500 | 502 | 503 | 504
             ) {
                 if let Some(diag) = &diag {
                     diag.set_stage("upstream_error_read");
@@ -4858,6 +5010,17 @@ async fn execute(
                 .as_deref()
                 .map(super::protocol_bridge::grok::rejection_hints)
                 .unwrap_or_default();
+            if retry_protocol_variant(status.as_u16()) {
+                rejected_protocol_variants.push((
+                    target.provider_id.clone(),
+                    target.model.clone(),
+                    output.format(),
+                ));
+                if let Some(diag) = &diag {
+                    diag.record_retry("protocol_variant_fallback", Some(status.as_u16()), &hints);
+                }
+                continue;
+            }
             if status == StatusCode::BAD_REQUEST && retry_bad_request {
                 if let Some(diag) = &diag {
                     diag.record_retry("upstream_400", Some(400), &hints);
@@ -5120,6 +5283,21 @@ async fn execute(
                 continue;
             }
             observed_first_content = probe.first_content;
+        }
+        if !rejected_protocol_variants.is_empty() {
+            if let Ok(mut demoted) = state.intent_runtime.protocol_variant_demoted.write() {
+                for (provider_id, model, failed_format) in rejected_protocol_variants {
+                    if provider_id == target.provider_id
+                        && model == target.model
+                        && failed_format != output.format()
+                    {
+                        if demoted.len() >= 1024 {
+                            demoted.clear();
+                        }
+                        demoted.insert((provider_id, model, failed_format));
+                    }
+                }
+            }
         }
         let mut upstream = futures::stream::iter(buffered.into_iter().map(Ok)).chain(upstream);
         trace.observe_account(candidate, &target.scheduling);

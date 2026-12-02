@@ -23,6 +23,8 @@ mod tool_lifecycle;
 pub async fn update_desktop_agent(app: String) -> Result<(), String> {
     agent_updates::update_desktop_agent(app).await
 }
+#[cfg(not(test))]
+pub(crate) use agent_versions::detect_qwen_version;
 pub use agent_versions::AgentVersion;
 
 #[cfg(target_os = "windows")]
@@ -4183,6 +4185,11 @@ fn agent_installed_in(app: &str, desktop_roots: &[PathBuf], cli_dirs: &[PathBuf]
 #[cfg(target_os = "macos")]
 pub(crate) fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
     desktop_apps::find(app)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_zcode_version() -> Option<String> {
+    desktop_apps::windows::detect("zcode", &desktop_apps::windows::snapshot())?.version
 }
 
 #[cfg(target_os = "windows")]

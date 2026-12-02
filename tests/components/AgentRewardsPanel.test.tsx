@@ -91,6 +91,25 @@ it("keeps the saved completion visible alongside a disconnected client warning",
   expect(agentRewardsApi.claim).not.toHaveBeenCalled();
 });
 
+it("does not prompt a ZCode user to sign in when the native account is protected", async () => {
+  vi.mocked(agentRewardsApi.status).mockResolvedValue({
+    ...initial,
+    app: "zcode",
+    accountId: null,
+    label: null,
+    outcome: "credentials_protected",
+  });
+  mount("zcode");
+  await screen.findByText("agentRewards.zcodeProtectedHint");
+  expect(
+    screen.queryByText("agentRewards.outcomes.sign_in_required"),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "agentRewards.claim" }),
+  ).toBeDisabled();
+  expect(agentRewardsApi.claim).not.toHaveBeenCalled();
+});
+
 it("refreshes without claiming and passes the current account identity to an explicit claim", async () => {
   mount();
   await screen.findByText("Synthetic account");

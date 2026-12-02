@@ -172,6 +172,7 @@ fn role(value: &Value, gemini: bool) -> Result<String, ProxyError> {
     match role.as_str() {
         "system" | "developer" | "user" | "assistant" | "tool" => Ok(role),
         "model" if gemini => Ok("assistant".into()),
+        "function" if gemini => Ok("user".into()),
         _ => Err(invalid("Invalid message role")),
     }
 }
@@ -1633,5 +1634,24 @@ mod tests {
                 request(protocol, &body, "/v1beta/models/synthetic:generateContent").unwrap_err();
             assert!(!format!("{err:?}").contains("synthetic-private-value"));
         }
+    }
+
+    #[test]
+    fn gemini_function_role_parses_into_user_turn_tool_result() {
+        let parsed = request(
+            Protocol::Gemini,
+            &json!({"contents":[
+                {"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"n":1}}}]},
+                {"role":"function","parts":[{"functionResponse":{"name":"lookup","response":{"text":"Result"}}}]}
+            ]}),
+            "/v1beta/models/synthetic-model:streamGenerateContent?alt=sse",
+        )
+        .unwrap();
+        assert_eq!(parsed.messages.len(), 2);
+        assert_eq!(parsed.messages[1].role, "user");
+        assert!(matches!(
+            parsed.messages[1].parts.first(),
+            Some(Part::ToolResult { name: Some(name), .. }) if name == "lookup"
+        ));
     }
 }

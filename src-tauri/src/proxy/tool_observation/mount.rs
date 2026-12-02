@@ -168,20 +168,22 @@ pub(crate) fn collect_tool_schemas_from_tools(
         let field = match (client, name) {
             ("pi", "bash") => "command",
             ("zcode", "Bash")
-            | ("deepseek-harness", "bash")
+            | ("deepseek-harness", "bash" | "pwsh")
             | ("opencode", "bash" | "shell")
             | ("openclaw", "exec")
             | ("hermes", "terminal")
             | ("grokbuild", "run_terminal_command" | "run_terminal_cmd" | "Shell") => "command",
             ("t3code", "exec_command") => "cmd",
             ("t3code", "shell_command") => "command",
-            ("kimi", "Shell") | ("qwen", "run_shell_command") => "command",
-            ("workbuddy" | "workbuddy-ai" | "qoder", "Bash") => "command",
+            ("kimi", "Shell" | "Bash") | ("qwen", "run_shell_command" | "Bash" | "PowerShell") => {
+                "command"
+            }
+            ("workbuddy" | "workbuddy-ai", "Bash") | ("qoder", "Bash" | "PowerShell") => "command",
             ("pi", "read" | "write" | "edit") => "path",
-            ("claude" | "claude-desktop", "Bash") => "command",
+            ("claude" | "claude-desktop", "Bash" | "PowerShell") => "command",
             ("claude" | "claude-desktop", "Read" | "Write" | "Edit") => "file_path",
             ("claude" | "claude-desktop", "WebFetch") => "url",
-            ("codex", "exec_command" | "shell_command") => {
+            ("codex", "exec_command" | "shell_command" | "shell") => {
                 if name == "exec_command" {
                     "cmd"
                 } else {
@@ -648,6 +650,67 @@ mod workbuddy_tests {
                 "openai"
             )
             .is_empty());
+        }
+    }
+
+    #[test]
+    fn windows_and_v1_shell_tools_validate_client_schemas_and_keep_isolation() {
+        for (client, name, schema) in [
+            ("deepseek-harness", "pwsh", HARNESS_TOOLS_SCHEMA),
+            ("qwen", "Bash", QWEN_TOOLS_SCHEMA),
+            ("qwen", "PowerShell", QWEN_TOOLS_SCHEMA),
+            ("qoder", "PowerShell", QODER_TOOLS_SCHEMA),
+            ("claude", "PowerShell", CLAUDE_TOOLS_SCHEMA),
+            ("claude-desktop", "PowerShell", CLAUDE_DESKTOP_TOOLS_SCHEMA),
+            ("kimi", "Bash", KIMI_TOOLS_SCHEMA),
+            ("codex", "shell", CODEX_TOOLS_SCHEMA),
+        ] {
+            let input = json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]});
+            let tool = if client == "codex" {
+                json!({"type":"function","name":name,"parameters":input})
+            } else {
+                json!({"type":"function","function":{"name":name,"parameters":input}})
+            };
+            let definitions = collect_tool_schemas(&json!({"tools":[tool.clone()]}), client);
+            assert_eq!(definitions.len(), 1, "{client}/{name}");
+            assert_eq!(definitions[0].name, name);
+            assert_eq!(definitions[0].schema, schema);
+            assert!(
+                collect_tool_schemas(&json!({"tools":[tool.clone(),tool]}), client).is_empty(),
+                "duplicate {client}/{name} must be rejected"
+            );
+            // Non-string command schema (e.g. array argv) and missing required field must fail closed.
+            for invalid in [
+                json!({"type":"function","function":{"name":name,"parameters":{"type":"object","properties":{"command":{"type":"array"}},"required":["command"]}}}),
+                json!({"type":"function","function":{"name":name,"parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}),
+                json!({"type":"function","namespace":"ext","function":{"name":name,"parameters":input}}),
+            ] {
+                assert!(
+                    collect_tool_schemas(&json!({"tools":[invalid]}), client).is_empty(),
+                    "invalid schema for {client}/{name} must be rejected"
+                );
+            }
+            assert!(collect_tool_schemas(
+                &json!({"tools":[{"name":name,"input_schema":input}]}),
+                "openai"
+            )
+            .is_empty());
+        }
+        // Unregistered cross-client spellings remain rejected.
+        let input = json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]});
+        for (client, name) in [
+            ("deepseek-harness", "Bash"),
+            ("pi", "PowerShell"),
+            ("workbuddy", "pwsh"),
+        ] {
+            assert!(
+                collect_tool_schemas(
+                    &json!({"tools":[{"type":"function","function":{"name":name,"parameters":input}}]}),
+                    client
+                )
+                .is_empty(),
+                "{client}/{name} should remain unregistered"
+            );
         }
     }
 }

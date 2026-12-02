@@ -271,7 +271,7 @@ pub(crate) fn canonical_request(
                 for content in contents {
                     let role = match content["role"].as_str() {
                         Some("model" | "assistant") => "assistant",
-                        Some("user") | None => "user",
+                        Some("user" | "function") | None => "user",
                         _ => {
                             projection.incomplete = true;
                             "user"

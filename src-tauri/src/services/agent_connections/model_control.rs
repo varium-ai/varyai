@@ -27,12 +27,96 @@ pub(super) fn authorized(app: &str) -> bool {
         .is_ok_and(|s| s.authorized)
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+const APPLYING_GRACE_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(any(target_os = "macos", windows, test))]
+struct ActiveLaunch {
+    id: u64,
+    revision: String,
+    started_at: std::time::Instant,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+static ACTIVE_LAUNCHES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, ActiveLaunch>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(any(target_os = "macos", windows, test))]
+static NEXT_LAUNCH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn active_launches() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, ActiveLaunch>>
+{
+    ACTIVE_LAUNCHES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn register_active_launch(dir: &Path, revision: String) -> u64 {
+    let id = NEXT_LAUNCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut map = active_launches().lock().unwrap_or_else(|e| e.into_inner());
+    map.insert(
+        dir.to_path_buf(),
+        ActiveLaunch {
+            id,
+            revision,
+            started_at: std::time::Instant::now(),
+        },
+    );
+    id
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn clear_active_launch(dir: &Path, id: u64) {
+    let mut map = active_launches().lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(dir).is_some_and(|entry| entry.id == id) {
+        map.remove(dir);
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn clear_active_launch_any(dir: &Path) {
+    active_launches()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dir);
+}
+
+#[cfg(not(any(target_os = "macos", windows, test)))]
+fn clear_active_launch_any(_dir: &Path) {}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn is_active_launch_applying_at(dir: &Path, revision: &str, now: std::time::Instant) -> bool {
+    let mut map = active_launches().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = map.get(dir) else {
+        return false;
+    };
+    if entry.revision != revision
+        || now.saturating_duration_since(entry.started_at) >= APPLYING_GRACE_WINDOW
+    {
+        map.remove(dir);
+        return false;
+    }
+    true
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn is_active_launch_applying(dir: &Path, revision: &str) -> bool {
+    is_active_launch_applying_at(dir, revision, std::time::Instant::now())
+}
+
+#[cfg(not(any(target_os = "macos", windows, test)))]
+fn is_active_launch_applying(_dir: &Path, _revision: &str) -> bool {
+    false
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Status {
     pub authorized: bool,
     pub ready: bool,
     pub pending: bool,
+    pub applying: bool,
 }
 
 impl Manager {
@@ -61,10 +145,20 @@ impl Manager {
                 // A normal client reopen must not make an already saved choice pending again.
                 health["revision"] == plan["revision"] && health["ready"] == true
             });
+        if ready {
+            clear_active_launch_any(&dir);
+        }
+        let pending = authorized && plan.is_some() && !ready;
+        let applying = pending
+            && plan
+                .as_ref()
+                .and_then(|p| p["revision"].as_str())
+                .is_some_and(|revision| is_active_launch_applying(&dir, revision));
         Ok(Status {
             authorized,
             ready,
-            pending: authorized && plan.is_some() && !ready,
+            pending,
+            applying,
         })
     }
 
@@ -133,9 +227,14 @@ impl Manager {
             return Ok(false);
         }
         let dir = self.control_dir(app)?;
-        if read(&dir.join("plan.json"))?.is_none() {
+        let Some(plan_text) = read(&dir.join("plan.json"))? else {
             return Ok(false);
-        }
+        };
+        let plan: Value = serde_json::from_str(&plan_text).map_err(|_| FAILED)?;
+        let revision = plan["revision"]
+            .as_str()
+            .map(ToOwned::to_owned)
+            .ok_or(FAILED)?;
         let node = crate::commands::reward_node_runtime().ok_or(UNAVAILABLE)?;
         for (name, source) in [
             (
@@ -175,8 +274,11 @@ impl Manager {
             command.creation_flags(0x08000000 | 0x00000200);
         }
         let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
+        let launch_id = register_active_launch(&dir, revision);
+        let active_dir = dir.clone();
         std::thread::spawn(move || {
             let _ = child.wait();
+            clear_active_launch(&active_dir, launch_id);
         });
         // Launch acceptance is distinct from model readback; the UI keeps the pending state.
         Ok(true)
@@ -333,6 +435,93 @@ mod tests {
             manager.profile_paths("qoder")?,
             vec![manager.path("qoder")?]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn active_launch_reports_applying_until_ready_or_expired_or_superseded() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: dir.path().into(),
+        };
+        for app in ["workbuddy", "workbuddy-ai", "qoder"] {
+            let control = manager.control_dir(app)?;
+            atomic_write_private(&control.join("consent.json"), br#"{"version":1}"#)
+                .map_err(|_| FAILED)?;
+            let receipt = Receipt {
+                app: app.into(),
+                token: "synthetic-credential".into(),
+                model: "synthetic-model".into(),
+                model_map: BTreeMap::new(),
+                visible_models: None,
+                files: vec![],
+                suspended: false,
+                applied_at_ms: Some(1000),
+            };
+            manager.sync_model_control(&receipt, false)?;
+            let plan: Value =
+                serde_json::from_str(&read(&control.join("plan.json"))?.ok_or(FAILED)?)
+                    .map_err(|_| FAILED)?;
+            let revision = plan["revision"].as_str().ok_or(FAILED)?.to_owned();
+
+            let before = manager.model_control_status(app)?;
+            assert!(before.pending && !before.applying && !before.ready, "{app}");
+
+            let first_launch = register_active_launch(&control, revision.clone());
+            let active = manager.model_control_status(app)?;
+            assert!(active.pending && active.applying && !active.ready, "{app}");
+
+            // Superseded by a newer launch: clearing the stale launch ID must not clear the new one.
+            let second_launch = register_active_launch(&control, revision.clone());
+            clear_active_launch(&control, first_launch);
+            assert!(manager.model_control_status(app)?.applying, "{app}");
+
+            // Grace window expiration drops applying back to false.
+            assert!(!is_active_launch_applying_at(
+                &control,
+                &revision,
+                std::time::Instant::now() + APPLYING_GRACE_WINDOW,
+            ));
+            assert!(!manager.model_control_status(app)?.applying, "{app}");
+
+            // Re-register and verify matching helper exit clears applying immediately.
+            let third_launch = register_active_launch(&control, revision.clone());
+            assert!(manager.model_control_status(app)?.applying, "{app}");
+            clear_active_launch(&control, third_launch);
+            clear_active_launch(&control, second_launch);
+            let exited = manager.model_control_status(app)?;
+            assert!(exited.pending && !exited.applying && !exited.ready, "{app}");
+
+            // Model change invalidates previous launch revision immediately.
+            let fourth_launch = register_active_launch(&control, revision.clone());
+            let mut next_receipt = receipt.clone();
+            next_receipt.model = "synthetic-next-model".into();
+            next_receipt.applied_at_ms = Some(2000);
+            manager.sync_model_control(&next_receipt, false)?;
+            let changed = manager.model_control_status(app)?;
+            assert!(
+                changed.pending && !changed.applying && !changed.ready,
+                "{app}"
+            );
+            clear_active_launch(&control, fourth_launch);
+
+            // Matching status.json ready=true clears both pending and applying.
+            let next_plan: Value =
+                serde_json::from_str(&read(&control.join("plan.json"))?.ok_or(FAILED)?)
+                    .map_err(|_| FAILED)?;
+            let next_revision = next_plan["revision"].as_str().ok_or(FAILED)?.to_owned();
+            let fifth_launch = register_active_launch(&control, next_revision.clone());
+            assert!(manager.model_control_status(app)?.applying, "{app}");
+            atomic_write_private(
+                &control.join("status.json"),
+                &serde_json::to_vec(&json!({"revision": next_revision, "ready": true}))
+                    .map_err(|_| FAILED)?,
+            )
+            .map_err(|_| FAILED)?;
+            let ready = manager.model_control_status(app)?;
+            assert!(ready.ready && !ready.pending && !ready.applying, "{app}");
+            clear_active_launch(&control, fifth_launch);
+        }
         Ok(())
     }
 }

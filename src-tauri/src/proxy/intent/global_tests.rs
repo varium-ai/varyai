@@ -4885,3 +4885,617 @@ async fn gateway_key_portable_pinned_continuation_reroutes_while_opaque_fails_cl
     upstream.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn direct_multi_protocol_gemini_falls_back_on_400_and_demotes_per_model(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::{
+        agent_connections::Receipt,
+        intent_routing::menu::{direct_id, prepare},
+        routing_upstreams::{resolve_provider, RoutingUpstream},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _security = RoutingOnlySecurity::install();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let gemini_deepseek_hits = Arc::new(AtomicUsize::new(0));
+    let chat_deepseek_hits = Arc::new(AtomicUsize::new(0));
+    let gemini_native_hits = Arc::new(AtomicUsize::new(0));
+    let g_ds = gemini_deepseek_hits.clone();
+    let c_ds = chat_deepseek_hits.clone();
+    let g_native = gemini_native_hits.clone();
+
+    let upstream = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/*path",
+            post(move |uri: http::Uri, Json(body): Json<Value>| {
+                let g_ds = g_ds.clone();
+                let c_ds = c_ds.clone();
+                let g_native = g_native.clone();
+                async move {
+                    let path = uri.path();
+                    if path.contains("/v1beta/models/") {
+                        if path.contains("DeepSeek") {
+                            g_ds.fetch_add(1, Ordering::SeqCst);
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error":{"message":"unsupported role"}})),
+                            )
+                                .into_response();
+                        }
+                        g_native.fetch_add(1, Ordering::SeqCst);
+                        let event = json!({"candidates":[{"content":{"role":"model","parts":[{"text":"NATIVE_GEMINI_OK"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}});
+                        return (
+                            [(header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {event}\n\n"),
+                        )
+                            .into_response();
+                    }
+                    if path == "/v1/chat/completions" {
+                        c_ds.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(body["model"], "vendor/DeepSeek-V4-Flash");
+                        let chunk = json!({"id":"chatcmpl-1","object":"chat.completion.chunk","model":"vendor/DeepSeek-V4-Flash","choices":[{"index":0,"delta":{"role":"assistant","content":"CHAT_FALLBACK_OK"},"finish_reason":null}]});
+                        let end = json!({"id":"chatcmpl-1","object":"chat.completion.chunk","model":"vendor/DeepSeek-V4-Flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+                        return (
+                            [(header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {chunk}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
+                    (StatusCode::NOT_FOUND, Json(json!({"error":"unexpected"}))).into_response()
+                }
+            }),
+        );
+        axum::serve(listener, app).await
+    });
+
+    let record: RoutingUpstream = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "id": "multi-proto-provider",
+        "name": "Multi Proto",
+        "revision": 1,
+        "hasApiKey": false,
+        "source": {
+            "kind": "api",
+            "baseUrl": format!("http://{address}/v1"),
+            "apiFormat": "openai_chat",
+            "apiKey": "synthetic-key",
+            "mode": "picked",
+            "models": [{"model": "vendor/DeepSeek-V4-Flash"}, {"model": "gemini-3.6-flash"}],
+            "catalog": [{"model": "vendor/DeepSeek-V4-Flash"}, {"model": "gemini-3.6-flash"}]
+        },
+        "transport": {
+            "endpoints": {
+                "openai_chat": format!("http://{address}/v1"),
+                "gemini_native": format!("http://{address}/v1beta")
+            },
+            "fullUrl": false
+        }
+    }))?;
+    let resolved = resolve_provider(&record)?;
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(dir.path().to_owned()),
+    );
+    let menu_gen0 = prepare(manager.clone(), vec![resolved.clone()], vec![], None).await?;
+    let deepseek_alias = format!(
+        "vary-provider/{}",
+        direct_id("multi-proto-provider", "vendor/DeepSeek-V4-Flash")
+    );
+    let gemini_alias = format!(
+        "vary-provider/{}",
+        direct_id("multi-proto-provider", "gemini-3.6-flash")
+    );
+    assert!(menu_gen0.groups.contains_key(&deepseek_alias));
+    assert!(menu_gen0.groups.contains_key(&gemini_alias));
+
+    let db = Arc::new(Database::memory()?);
+    let runtime = Arc::new(Runtime::default());
+    runtime.connections.install(&Receipt {
+        app: "gemini".into(),
+        token: "synthetic-gemini-token".into(),
+        model: deepseek_alias.clone(),
+        model_map: std::collections::BTreeMap::from([
+            ("deepseek-wire".into(), deepseek_alias.clone()),
+            ("gemini-wire".into(), gemini_alias.clone()),
+        ]),
+        visible_models: None,
+        files: vec![],
+        suspended: false,
+        applied_at_ms: None,
+    })?;
+    runtime.set_global(menu_gen0, 0)?;
+
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db.clone(),
+        None,
+    )
+    .with_intent_runtime(runtime.clone());
+    let info = server.start().await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let base = format!("http://127.0.0.1:{}", info.port);
+
+    let gemini_body = json!({
+        "contents": [
+            {"role": "user", "parts": [{"text": "call tool"}]},
+            {"role": "model", "parts": [{"functionCall": {"name": "lookup", "args": {"n": 1}}}]},
+            {"role": "function", "parts": [{"functionResponse": {"name": "lookup", "response": {"text": "ok"}}}]}
+        ]
+    });
+
+    // Request 1 for DeepSeek: hits /v1beta (400), falls back to /v1/chat/completions (200).
+    let resp1 = client
+        .post(format!(
+            "{base}/connections/gemini/v1beta/models/deepseek-wire:streamGenerateContent?alt=sse"
+        ))
+        .header("x-goog-api-key", "synthetic-gemini-token")
+        .json(&gemini_body)
+        .send()
+        .await?;
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let text1 = resp1.text().await?;
+    assert!(text1.contains("CHAT_FALLBACK_OK"), "body={text1}");
+    assert_eq!(gemini_deepseek_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(chat_deepseek_hits.load(Ordering::SeqCst), 1);
+
+    // Request 2 for DeepSeek: demoted gemini_native is skipped, hits /v1/chat/completions directly.
+    let resp2 = client
+        .post(format!(
+            "{base}/connections/gemini/v1beta/models/deepseek-wire:streamGenerateContent?alt=sse"
+        ))
+        .header("x-goog-api-key", "synthetic-gemini-token")
+        .json(&gemini_body)
+        .send()
+        .await?;
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let text2 = resp2.text().await?;
+    assert!(text2.contains("CHAT_FALLBACK_OK"), "body={text2}");
+    assert_eq!(gemini_deepseek_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(chat_deepseek_hits.load(Ordering::SeqCst), 2);
+
+    // Same provider, different model (gemini-3.6-flash): still uses native /v1beta.
+    let resp3 = client
+        .post(format!(
+            "{base}/connections/gemini/v1beta/models/gemini-wire:streamGenerateContent?alt=sse"
+        ))
+        .header("x-goog-api-key", "synthetic-gemini-token")
+        .json(&json!({"contents":[{"role":"user","parts":[{"text":"hi"}]}]}))
+        .send()
+        .await?;
+    assert_eq!(resp3.status(), StatusCode::OK);
+    let text3 = resp3.text().await?;
+    assert!(text3.contains("NATIVE_GEMINI_OK"), "body={text3}");
+    assert_eq!(gemini_native_hits.load(Ordering::SeqCst), 1);
+
+    // Updating global catalog generation clears demotion so /v1beta is tried once again.
+    let menu_gen1 = prepare(manager, vec![resolved], vec![], None).await?;
+    db.invalidate_routing_resources();
+    runtime.set_global(menu_gen1, db.routing_generation())?;
+    let resp4 = client
+        .post(format!(
+            "{base}/connections/gemini/v1beta/models/deepseek-wire:streamGenerateContent?alt=sse"
+        ))
+        .header("x-goog-api-key", "synthetic-gemini-token")
+        .json(&gemini_body)
+        .send()
+        .await?;
+    assert_eq!(resp4.status(), StatusCode::OK);
+    assert_eq!(gemini_deepseek_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(chat_deepseek_hits.load(Ordering::SeqCst), 3);
+
+    server.stop().await?;
+    upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn direct_multi_protocol_falls_back_on_404_and_422_for_claude_messages(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::{
+        agent_connections::Receipt,
+        intent_routing::menu::{direct_id, prepare},
+        routing_upstreams::{resolve_provider, RoutingUpstream},
+    };
+    use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+
+    let _security = RoutingOnlySecurity::install();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let anthropic_status = Arc::new(AtomicU16::new(404));
+    let anthropic_hits = Arc::new(AtomicUsize::new(0));
+    let chat_hits = Arc::new(AtomicUsize::new(0));
+    let a_status = anthropic_status.clone();
+    let a_hits = anthropic_hits.clone();
+    let c_hits = chat_hits.clone();
+
+    let upstream = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/*path",
+            post(move |uri: http::Uri| {
+                let a_status = a_status.clone();
+                let a_hits = a_hits.clone();
+                let c_hits = c_hits.clone();
+                async move {
+                    if uri.path() == "/v1/messages" {
+                        a_hits.fetch_add(1, Ordering::SeqCst);
+                        let code =
+                            StatusCode::from_u16(a_status.load(Ordering::SeqCst)).unwrap();
+                        return (
+                            code,
+                            Json(json!({"error":{"message":"endpoint unsupported"}})),
+                        )
+                            .into_response();
+                    }
+                    if uri.path() == "/v1/chat/completions" {
+                        c_hits.fetch_add(1, Ordering::SeqCst);
+                        return Json(json!({
+                            "id": "chatcmpl-claude-fb",
+                            "object": "chat.completion",
+                            "model": "synthetic-model",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "CLAUDE_TO_CHAT_OK"}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                        }))
+                        .into_response();
+                    }
+                    (StatusCode::NOT_FOUND, Json(json!({"error":"unexpected"}))).into_response()
+                }
+            }),
+        );
+        axum::serve(listener, app).await
+    });
+
+    let record: RoutingUpstream = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "id": "claude-multi",
+        "name": "Claude Multi",
+        "revision": 1,
+        "hasApiKey": false,
+        "source": {
+            "kind": "api",
+            "baseUrl": format!("http://{address}/v1"),
+            "apiFormat": "openai_chat",
+            "apiKey": "synthetic-key",
+            "mode": "picked",
+            "models": [{"model": "synthetic-model"}],
+            "catalog": [{"model": "synthetic-model"}]
+        },
+        "transport": {
+            "endpoints": {
+                "openai_chat": format!("http://{address}/v1"),
+                "anthropic": format!("http://{address}")
+            },
+            "fullUrl": false
+        }
+    }))?;
+    let resolved = resolve_provider(&record)?;
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(dir.path().to_owned()),
+    );
+    let alias = format!(
+        "vary-provider/{}",
+        direct_id("claude-multi", "synthetic-model")
+    );
+    let db = Arc::new(Database::memory()?);
+    let runtime = Arc::new(Runtime::default());
+    runtime.connections.install(&Receipt {
+        app: "claude".into(),
+        token: "synthetic-claude-token".into(),
+        model: alias.clone(),
+        model_map: Default::default(),
+        visible_models: None,
+        files: vec![],
+        suspended: false,
+        applied_at_ms: None,
+    })?;
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db.clone(),
+        None,
+    )
+    .with_intent_runtime(runtime.clone());
+    let info = server.start().await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let base = format!("http://127.0.0.1:{}", info.port);
+
+    for (idx, status_code) in [404u16, 422u16].into_iter().enumerate() {
+        anthropic_status.store(status_code, Ordering::SeqCst);
+        let menu = prepare(manager.clone(), vec![resolved.clone()], vec![], None).await?;
+        if idx > 0 {
+            db.invalidate_routing_resources();
+        }
+        runtime.set_global(menu, db.routing_generation())?;
+        let resp = client
+            .post(format!("{base}/connections/claude/v1/messages"))
+            .bearer_auth("synthetic-claude-token")
+            .json(&json!({"model": &alias, "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK, "status_code={status_code}");
+        let body = resp.text().await?;
+        assert!(body.contains("CLAUDE_TO_CHAT_OK"), "body={body}");
+    }
+    assert_eq!(anthropic_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(chat_hits.load(Ordering::SeqCst), 2);
+
+    server.stop().await?;
+    upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn dlp_multi_protocol_gemini_falls_back_when_slash_model_fails_gemini_target_validation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::{
+        agent_connections::Receipt,
+        intent_routing::menu::{direct_id, prepare},
+        routing_upstreams::{resolve_provider, RoutingUpstream},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RestoreSecurity(crate::proxy::security::SecurityRuntimeConfig);
+    impl Drop for RestoreSecurity {
+        fn drop(&mut self) {
+            crate::proxy::security::runtime::set_security_runtime_for_test(self.0.clone());
+        }
+    }
+    let _security = RestoreSecurity((*crate::proxy::security::get_security_runtime()).clone());
+    let mut policy = crate::proxy::security::SecurityRuntimeConfig::default();
+    policy.builtin_action_overrides.insert(
+        "chinese_id_card".into(),
+        crate::proxy::security::AuditAction::RedactRestore,
+    );
+    crate::proxy::security::runtime::set_security_runtime_for_test(policy);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let chat_hits = Arc::new(AtomicUsize::new(0));
+    let c_hits = chat_hits.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+
+    let upstream = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let c_hits = c_hits.clone();
+                let tx = tx.clone();
+                async move {
+                    c_hits.fetch_add(1, Ordering::SeqCst);
+                    let content = body["messages"][0]["content"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let _ = tx.send(content.clone()).await;
+                    Json(json!({
+                        "id": "chatcmpl-dlp",
+                        "object": "chat.completion",
+                        "model": "vendor/DeepSeek-V4-Flash",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                    }))
+                }
+            }),
+        );
+        axum::serve(listener, app).await
+    });
+
+    let record: RoutingUpstream = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "id": "dlp-multi",
+        "name": "DLP Multi",
+        "revision": 1,
+        "hasApiKey": false,
+        "source": {
+            "kind": "api",
+            "baseUrl": format!("http://{address}/v1"),
+            "apiFormat": "openai_chat",
+            "apiKey": "synthetic-key",
+            "mode": "picked",
+            "models": [{"model": "vendor/DeepSeek-V4-Flash"}],
+            "catalog": [{"model": "vendor/DeepSeek-V4-Flash"}]
+        },
+        "transport": {
+            "endpoints": {
+                "openai_chat": format!("http://{address}/v1"),
+                "gemini_native": format!("http://{address}/v1beta")
+            },
+            "fullUrl": false
+        }
+    }))?;
+    let resolved = resolve_provider(&record)?;
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(dir.path().to_owned()),
+    );
+    let menu = prepare(manager, vec![resolved], vec![], None).await?;
+    let alias = format!(
+        "vary-provider/{}",
+        direct_id("dlp-multi", "vendor/DeepSeek-V4-Flash")
+    );
+    let db = Arc::new(Database::memory()?);
+    let runtime = Arc::new(Runtime::default());
+    runtime.connections.install(&Receipt {
+        app: "gemini".into(),
+        token: "synthetic-gemini-dlp-token".into(),
+        model: alias.clone(),
+        model_map: std::collections::BTreeMap::from([("deepseek-wire".into(), alias)]),
+        visible_models: None,
+        files: vec![],
+        suspended: false,
+        applied_at_ms: None,
+    })?;
+    runtime.set_global(menu, 0)?;
+
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    )
+    .with_intent_runtime(runtime);
+    let info = server.start().await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let identity = "110101199001010015";
+
+    let resp = client
+        .post(format!(
+            "http://127.0.0.1:{}/connections/gemini/v1beta/models/deepseek-wire:generateContent",
+            info.port
+        ))
+        .header("x-goog-api-key", "synthetic-gemini-dlp-token")
+        .json(&json!({"contents":[{"role":"user","parts":[{"text":format!("ID is {identity}")}]}]}))
+        .send()
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.text().await?;
+    assert!(body.contains(identity), "expected DLP restoration: {body}");
+    let seen_upstream = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await?
+        .ok_or("missing upstream chat request")?;
+    assert!(
+        !seen_upstream.contains(identity),
+        "raw secret leaked upstream: {seen_upstream}"
+    );
+    assert_eq!(chat_hits.load(Ordering::SeqCst), 1);
+
+    server.stop().await?;
+    upstream.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn direct_multi_protocol_does_not_fallback_on_context_length_overflow_400(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::{
+        agent_connections::Receipt,
+        intent_routing::menu::{direct_id, prepare},
+        routing_upstreams::{resolve_provider, RoutingUpstream},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _security = RoutingOnlySecurity::install();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let gemini_hits = Arc::new(AtomicUsize::new(0));
+    let chat_hits = Arc::new(AtomicUsize::new(0));
+    let g_hits = gemini_hits.clone();
+    let c_hits = chat_hits.clone();
+
+    let upstream = tokio::spawn(async move {
+        let app = Router::new().route(
+            "/*path",
+            post(move |uri: http::Uri| {
+                let g_hits = g_hits.clone();
+                let c_hits = c_hits.clone();
+                async move {
+                    if uri.path().contains("/v1beta/") {
+                        g_hits.fetch_add(1, Ordering::SeqCst);
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error":{"code":"context_length_exceeded","message":"Maximum context length exceeded"}})),
+                        )
+                            .into_response();
+                    }
+                    c_hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"unexpected": true})).into_response()
+                }
+            }),
+        );
+        axum::serve(listener, app).await
+    });
+
+    let record: RoutingUpstream = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "id": "overflow-multi",
+        "name": "Overflow Multi",
+        "revision": 1,
+        "hasApiKey": false,
+        "source": {
+            "kind": "api",
+            "baseUrl": format!("http://{address}/v1"),
+            "apiFormat": "openai_chat",
+            "apiKey": "synthetic-key",
+            "mode": "picked",
+            "models": [{"model": "synthetic-model"}],
+            "catalog": [{"model": "synthetic-model"}]
+        },
+        "transport": {
+            "endpoints": {
+                "openai_chat": format!("http://{address}/v1"),
+                "gemini_native": format!("http://{address}/v1beta")
+            },
+            "fullUrl": false
+        }
+    }))?;
+    let resolved = resolve_provider(&record)?;
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(dir.path().to_owned()),
+    );
+    let menu = prepare(manager, vec![resolved], vec![], None).await?;
+    let alias = format!(
+        "vary-provider/{}",
+        direct_id("overflow-multi", "synthetic-model")
+    );
+    let db = Arc::new(Database::memory()?);
+    let runtime = Arc::new(Runtime::default());
+    runtime.connections.install(&Receipt {
+        app: "gemini".into(),
+        token: "synthetic-gemini-overflow-token".into(),
+        model: alias.clone(),
+        model_map: std::collections::BTreeMap::from([("overflow-wire".into(), alias)]),
+        visible_models: None,
+        files: vec![],
+        suspended: false,
+        applied_at_ms: None,
+    })?;
+    runtime.set_global(menu, 0)?;
+
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    )
+    .with_intent_runtime(runtime);
+    let info = server.start().await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+
+    let resp = client
+        .post(format!(
+            "http://127.0.0.1:{}/connections/gemini/v1beta/models/overflow-wire:generateContent",
+            info.port
+        ))
+        .header("x-goog-api-key", "synthetic-gemini-overflow-token")
+        .json(&json!({"contents":[{"role":"user","parts":[{"text":"too long"}]}]}))
+        .send()
+        .await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let text = resp.text().await?;
+    assert!(text.contains("context_length_exceeded"), "body={text}");
+    assert_eq!(gemini_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(chat_hits.load(Ordering::SeqCst), 0);
+
+    server.stop().await?;
+    upstream.abort();
+    Ok(())
+}
