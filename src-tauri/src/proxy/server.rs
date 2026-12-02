@@ -29,6 +29,9 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, RwLock};
 use tokio::task::JoinHandle;
 
+#[path = "gateway/listener.rs"]
+mod listener;
+
 /// 代理服务器状态（共享）
 #[derive(Clone)]
 pub struct ProxyState {
@@ -143,7 +146,7 @@ impl ProxyServer {
         let app = self.build_router();
 
         // 绑定监听器
-        let listener = tokio::net::TcpListener::bind(&addr)
+        let listener = listener::bind(addr)
             .await
             .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
         let local_addr = listener

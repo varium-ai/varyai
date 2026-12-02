@@ -6194,6 +6194,8 @@
     "verificationRequired": "需客戶端驗證",
     "zcodeVerificationHint": "ZCode 要求在官方客戶端完成安全驗證。請點選 ZCode 左下角的 Claim 並在其中完成驗證或領取，再回到這裡重新整理。自動簽到無法代替此驗證。",
     "savedResult": "目前顯示先前已確認帳號的本機簽到記錄。",
+    "zcodeProtectedAccount": "無法讀取 ZCode 帳號",
+    "zcodeProtectedHint": "ZCode 已保護本機登入資訊，VaryAI 無法讀取目前帳號。請在 ZCode 中查看或領取活動獎勵。",
     "savedAccount": "先前已確認的帳號",
     "authorize": "新增帳號",
     "forget": "移除備用授權",

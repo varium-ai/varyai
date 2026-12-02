@@ -6193,6 +6193,8 @@
     "verificationRequired": "クライアントで認証が必要",
     "zcodeVerificationHint": "ZCode の公式クライアントで安全確認が必要です。ZCode の左下にある Claim を押し、認証または受け取りを完了してから、ここで更新してください。自動チェックインではこの認証を代行できません。",
     "savedResult": "以前に確認されたアカウントの保存済みチェックイン記録を表示しています。",
+    "zcodeProtectedAccount": "ZCode アカウントを読み取れません",
+    "zcodeProtectedHint": "ZCode のログイン情報は保護されているため、VaryAI は現在のアカウントを読み取れません。特典の確認や受け取りは ZCode で行ってください。",
     "savedAccount": "以前に確認されたアカウント",
     "authorize": "アカウントを追加",
     "forget": "予備の認証を削除",

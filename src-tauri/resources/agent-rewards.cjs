@@ -101,7 +101,13 @@ async function qoderCampaigns(call, claim, now = Date.now()) {
       ...rewardDate(),
     };
   if (!claim)
-    return { outcome: "not_checked", credit, until, windowKey, ...rewardDate() };
+    return {
+      outcome: "not_checked",
+      credit,
+      until,
+      windowKey,
+      ...rewardDate(),
+    };
   credit = 0;
   for (const c of available) {
     const result = await call(
@@ -173,7 +179,8 @@ async function zcodePlans(call, claim, now = Date.now()) {
 }
 function decryptZcode(value, secret) {
   if (typeof value !== "string") throw failure("sign_in_required");
-  if (!value.startsWith("enc:v1:")) return value;
+  if (!value.startsWith("enc:")) return value;
+  if (!value.startsWith("enc:v1:")) throw failure("credentials_protected");
   const parts = value.slice(7).split(".");
   if (parts.length !== 3) throw failure("credentials_protected");
   const [iv, tag, data] = parts.map((p) => Buffer.from(p, "base64url"));
@@ -288,6 +295,39 @@ async function appVersion(name) {
     throw failure("unsupported");
   return version;
 }
+async function zcodeVersion(
+  platform,
+  installed,
+  fallback = () => appVersion("ZCode"),
+) {
+  if (
+    platform === "win32" &&
+    typeof installed === "string" &&
+    /^\d+(?:\.\d+){2,3}$/.test(installed)
+  )
+    return installed;
+  return fallback();
+}
+
+async function zcodeRefresh(id, lookup, currentAccount) {
+  let status;
+  try {
+    status = await lookup();
+  } catch (error) {
+    if (error.outcome === "storage_error") throw error;
+    const outcome = [
+      "sign_in_required",
+      "unsupported",
+      "own_app_required",
+    ].includes(error.outcome)
+      ? error.outcome
+      : "failed";
+    status = { outcome };
+  }
+  if ((await currentAccount()).id !== id) throw failure("switch_required");
+  return status;
+}
+
 async function qoderIdentity(uid) {
   const root = await appPath("Qoder CN");
   const binary = path.join(
@@ -642,18 +682,30 @@ async function run(input) {
       input.mode === "claim",
     );
   } else {
-    const version = await appVersion("ZCode");
-    const headers = {
-      "X-Device-Mid": account.device,
-      "X-ZCode-App-Version": version,
-      "X-Platform": `${os.platform()}-${os.arch()}`,
-      "X-Client-Language": "en-US",
+    const lookup = async () => {
+      const version = await zcodeVersion(
+        process.platform,
+        input.installedVersion,
+      );
+      const headers = {
+        "X-Device-Mid": account.device,
+        "X-ZCode-App-Version": version,
+        "X-Platform": `${os.platform()}-${os.arch()}`,
+        "X-Client-Language": "en-US",
+      };
+      return zcodePlans(
+        (route, method, body) =>
+          http(ZCODE, route, account.token, method, body, headers),
+        input.mode === "claim",
+      );
     };
-    status = await zcodePlans(
-      (route, method, body) =>
-        http(ZCODE, route, account.token, method, body, headers),
-      input.mode === "claim",
-    );
+    if (input.mode === "status") {
+      return {
+        ...result,
+        ...(await zcodeRefresh(account.id, lookup, zcodeAccount)),
+      };
+    }
+    status = await lookup();
   }
   const current =
     input.app === "qoder" ? await qoderAccount(input) : await zcodeAccount();
@@ -679,6 +731,7 @@ async function main() {
       "credentials_unavailable",
       "unsupported",
       "storage_error",
+      "switch_required",
     ];
     process.stdout.write(
       JSON.stringify({
@@ -691,6 +744,8 @@ module.exports = {
   qoderCampaigns,
   qoderNativeAccount,
   zcodePlans,
+  zcodeVersion,
+  zcodeRefresh,
   decryptZcode,
   run,
 };

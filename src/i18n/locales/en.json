@@ -6275,6 +6275,8 @@
     "verificationRequired": "Verification required",
     "zcodeVerificationHint": "ZCode requires verification in its official client. Click Claim in ZCode and complete the verification there, then refresh here. Automatic check-in cannot complete this verification.",
     "savedResult": "Showing a saved check-in record for a previously confirmed account.",
+    "zcodeProtectedAccount": "ZCode account unavailable",
+    "zcodeProtectedHint": "ZCode protects its local sign-in information. VaryAI cannot read the current account. View or claim offers in ZCode.",
     "savedAccount": "Previously confirmed account",
     "authorize": "Add account",
     "forget": "Remove backup authorization",

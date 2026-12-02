@@ -1016,11 +1016,10 @@ impl Document {
         if self.value.as_object().is_some_and(|v| v.is_empty()) {
             self.value = json!({"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[]},"modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[]}}});
         }
-        if self.value["schemaVersion"] != 1
-            || !self
-                .value
-                .pointer("/config/providerConfigRules/providerRules")
-                .is_some_and(Value::is_array)
+        if !self
+            .value
+            .pointer("/config/providerConfigRules/providerRules")
+            .is_some_and(Value::is_array)
             || !self
                 .value
                 .pointer("/config/modelConfigRules/providerModelRules")

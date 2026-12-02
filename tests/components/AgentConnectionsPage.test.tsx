@@ -52,7 +52,7 @@ vi.mock("@/lib/api/intentRouting", () => ({
       omittedGroups: 0,
     })),
     contextSettings: vi.fn(async () => ({ fullWindow: false })),
-    setContextSettings: vi.fn(async () => { }),
+    setContextSettings: vi.fn(async () => {}),
   },
 }));
 vi.mock("@/lib/api/routingUpstreams", () => ({
@@ -89,14 +89,14 @@ vi.mock("@/lib/api/proxy", () => ({
       pi: true,
     })),
     getProxyStatus: vi.fn(async () => ({ running: true })),
-    launchDoubaoWorkForAudit: vi.fn(async () => { }),
+    launchDoubaoWorkForAudit: vi.fn(async () => {}),
   },
 }));
 vi.mock("@/lib/api/settings", () => ({
   settingsApi: {
     getToolVersions: vi.fn(async () => []),
     getAgentVersions: vi.fn(async () => ({})),
-    openExternal: vi.fn(async () => { }),
+    openExternal: vi.fn(async () => {}),
   },
 }));
 function mount(
@@ -1143,7 +1143,7 @@ describe("tool discovery empty state", () => {
 
   it("does not mistake pending detection for an empty installation", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockReturnValue(
-      new Promise(() => { }),
+      new Promise(() => {}),
     );
     mount();
     expect(
@@ -2338,31 +2338,13 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(
-    [false, true].flatMap((compact) =>
-      [false, true].map((autoEnabled) => ({ compact, autoEnabled })),
-    ),
-  )(
-    "keeps inactive ZCode rewards expandable with a muted activity label (compact=$compact, auto=$autoEnabled)",
-    async ({ compact, autoEnabled }) => {
+  it.each([false, true])(
+    "omits ZCode check-in without hiding its connection controls (compact=%s)",
+    async (compact) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
         zcode: true,
       });
-      const snapshot = {
-        app: "zcode" as const,
-        accountId: "synthetic-account",
-        label: "Synthetic account",
-        autoEnabled,
-        outcome: "inactive" as const,
-        credit: null,
-        checkedAt: null,
-        nextCheckAt: null,
-      };
-      vi.mocked(agentRewardsApi.status).mockResolvedValue(snapshot);
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false } },
-      });
-      mount(compact, client);
+      mount(compact);
       const row = await screen.findByRole("article", { name: "apps.zcode" });
       if (compact)
         fireEvent.click(
@@ -2370,81 +2352,23 @@ describe("Agent connections", () => {
             name: "agentConnections.details apps.zcode",
           }),
         );
-      const trigger = await within(row).findByRole("button", {
-        name: "agentRewards.noActivity apps.zcode",
-      });
-      expect(trigger).toBeEnabled();
-      expect(trigger).toHaveTextContent(
-        "dailyCheckin.title · agentRewards.noActivity",
-      );
-      expect(trigger).toHaveAttribute("data-inactive", "true");
-      fireEvent.click(trigger);
-      const panel = await within(row).findByRole("region", {
-        name: "agentRewards.title",
-      });
-      expect(panel).toBeVisible();
+      expect(within(row).getByRole("switch")).toBeInTheDocument();
+      expect(row.querySelector(".mp-agent-checkin-trigger")).toBeNull();
       expect(
-        within(panel).getByText("agentRewards.outcomes.inactive"),
-      ).toBeVisible();
-      expect(
-        within(panel).getByRole("button", { name: "agentRewards.claim" }),
-      ).toBeDisabled();
-      fireEvent.click(trigger);
-      expect(panel).not.toBeVisible();
-      fireEvent.click(trigger);
-      expect(panel).toBeVisible();
-      const mode = autoEnabled
-        ? "agentRewards.autoLabel"
-        : "agentRewards.manualLabel";
-      vi.mocked(agentRewardsApi.status).mockResolvedValue({
-        ...snapshot,
-        outcome: "not_checked",
-      });
-      await act(async () => {
-        await client.invalidateQueries({ queryKey: ["agentRewards", "zcode"] });
-      });
-      await waitFor(() =>
-        expect(trigger).toHaveAttribute("data-inactive", "false"),
-      );
-      expect(trigger).toHaveTextContent(mode);
-      expect(trigger).toHaveAttribute("aria-label", `${mode} apps.zcode`);
-      await act(async () => {
-        client.setQueryData(["agentRewards", "zcode"], {
-          ...snapshot,
-          outcome: "claimed",
-        });
-      });
-      await waitFor(() =>
-        expect(trigger).toHaveTextContent("dailyCheckin.claimed"),
-      );
-      await act(async () => {
-        client.setQueryData(["agentRewards", "zcode"], snapshot);
-      });
-      await waitFor(() =>
-        expect(trigger).toHaveTextContent("agentRewards.noActivity"),
-      );
-      expect(panel).toBeVisible();
-      vi.mocked(agentRewardsApi.status).mockRejectedValue(
-        new Error("synthetic-unavailable"),
-      );
-      await act(async () => {
-        await client.invalidateQueries({ queryKey: ["agentRewards", "zcode"] });
-      });
-      await waitFor(() =>
-        expect(trigger).toHaveAttribute("data-inactive", "false"),
-      );
-      expect(trigger).toHaveTextContent(mode);
-      expect(agentRewardsApi.claim).not.toHaveBeenCalled();
-      expect(agentRewardsApi.setAuto).not.toHaveBeenCalled();
+        within(row).queryByRole("region", {
+          name: "agentRewards.title",
+          hidden: true,
+        }),
+      ).not.toBeInTheDocument();
+      expect(agentRewardsApi.status).not.toHaveBeenCalledWith("zcode");
     },
   );
 
   it.each(
-    (["workbuddy", "doubaowork", "qoder", "trae", "zcode"] as const).flatMap(
-      (app) =>
-        (["claimed", "already_checked"] as const).flatMap((outcome) =>
-          [false, true].map((compact) => ({ app, outcome, compact })),
-        ),
+    (["workbuddy", "doubaowork", "qoder", "trae"] as const).flatMap((app) =>
+      (["claimed", "already_checked"] as const).flatMap((outcome) =>
+        [false, true].map((compact) => ({ app, outcome, compact })),
+      ),
     ),
   )(
     "keeps the $app dropdown available while only the completed detail claim is disabled ($outcome, compact=$compact)",
@@ -2550,8 +2474,8 @@ describe("Agent connections", () => {
   );
 
   it.each(
-    (["workbuddy", "doubaowork", "qoder", "trae", "zcode"] as const).flatMap(
-      (app) => [false, true].map((compact) => ({ app, compact })),
+    (["workbuddy", "doubaowork", "qoder", "trae"] as const).flatMap((app) =>
+      [false, true].map((compact) => ({ app, compact })),
     ),
   )(
     "reflects saved and changed check-in modes for $app (compact=$compact)",
@@ -2701,7 +2625,7 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["workbuddy", "doubaowork", "qoder", "trae", "zcode"] as const)(
+  it.each(["workbuddy", "doubaowork", "qoder", "trae"] as const)(
     "keeps %s automatic mode after a fresh mount without an available account",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -2770,7 +2694,7 @@ describe("Agent connections", () => {
       });
       vi.mocked(agentRewardsApi.status).mockImplementation(() =>
         state === "pending"
-          ? new Promise(() => { })
+          ? new Promise(() => {})
           : Promise.reject(new Error("synthetic-unavailable-status")),
       );
       mount();
@@ -2788,7 +2712,7 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["qoder", "trae", "zcode"] as const)(
+  it.each(["qoder", "trae"] as const)(
     "places %s check-in before its model picker",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -2805,7 +2729,7 @@ describe("Agent connections", () => {
       );
       expect(
         trigger.compareDocumentPosition(picker) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+          Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
       expect(
         screen.queryByRole("region", { name: "agentRewards.title" }),
@@ -3212,17 +3136,17 @@ describe("Agent connections", () => {
         platform === "Linux"
           ? []
           : [
-            "codex",
-            "claude-desktop",
-            "workbuddy",
-            "workbuddy-ai",
-            "qoder",
-            "trae",
-            "trae-intl",
-            "zcode",
-            "t3code",
-            ...(platform === "Macintosh" ? ["kimi", "deepseek-harness"] : []),
-          ];
+              "codex",
+              "claude-desktop",
+              "workbuddy",
+              "workbuddy-ai",
+              "qoder",
+              "trae",
+              "trae-intl",
+              "zcode",
+              "t3code",
+              ...(platform === "Macintosh" ? ["kimi", "deepseek-harness"] : []),
+            ];
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue(
         Object.fromEntries(MANAGED_APP_IDS.map((app) => [app, true])),
       );
@@ -3447,11 +3371,11 @@ describe("Agent connections", () => {
       );
       const key =
         typeof cause === "string" &&
-          [
-            "agentConnections.restartUnsupported",
-            "agentConnections.restartQuitFailed",
-            "agentConnections.restartOpenFailed",
-          ].includes(cause)
+        [
+          "agentConnections.restartUnsupported",
+          "agentConnections.restartQuitFailed",
+          "agentConnections.restartOpenFailed",
+        ].includes(cause)
           ? cause
           : "agentConnections.restartFailed";
       const guidance = await screen.findByText(key);
@@ -4099,7 +4023,7 @@ describe("Agent connections", () => {
       ).toHaveTextContent("agentConnections.nativeDefault"),
     );
     vi.mocked(agentConnectionsApi.nativeModels).mockImplementationOnce(
-      () => new Promise(() => { }),
+      () => new Promise(() => {}),
     );
     fireEvent.click(toggle);
     await waitFor(() => expect(agentConnectionsApi.set).toHaveBeenCalledOnce());
@@ -4699,7 +4623,9 @@ describe("Agent connections", () => {
       }),
     );
     await waitFor(() =>
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["agent-installations"] }),
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: ["agent-installations"],
+      }),
     );
     expect(agentConnectionsApi.set).toHaveBeenCalledWith("codex", false, null);
     invalidate.mockRestore();
@@ -6513,7 +6439,9 @@ describe("Agent connections", () => {
       name: "agentConnections.model apps.zcode",
     });
     expect(selector).toBeDisabled();
-    expect(selector).toHaveTextContent("agentConnections.defaultModelUnsupported");
+    expect(selector).toHaveTextContent(
+      "agentConnections.defaultModelUnsupported",
+    );
     expect(selector).toHaveAttribute(
       "title",
       "agentConnections.defaultModelUnsupportedHint",
@@ -6651,8 +6579,8 @@ describe("per-Agent detection", () => {
       vi.mocked(agentConnectionsApi.get).mockImplementation((app) =>
         app === "codex"
           ? new Promise((resolve) => {
-            finish = resolve;
-          })
+              finish = resolve;
+            })
           : get(app),
       );
       mount(compact);
@@ -6690,7 +6618,7 @@ describe("per-Agent detection", () => {
         const unconfigured = screen.getByText("trayPanel.notConfigured");
         expect(
           codexPlaceholder.compareDocumentPosition(unconfigured) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
+            Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
       }
       await act(async () =>
@@ -6786,10 +6714,10 @@ describe("per-Agent detection", () => {
       ),
     );
     vi.mocked(agentConnectionsApi.get).mockImplementation(
-      () => new Promise(() => { }),
+      () => new Promise(() => {}),
     );
     vi.mocked(agentConnectionsApi.nativeModel).mockImplementation(
-      () => new Promise(() => { }),
+      () => new Promise(() => {}),
     );
     await act(async () => {
       void client.invalidateQueries({ queryKey: ["agent-connections"] });

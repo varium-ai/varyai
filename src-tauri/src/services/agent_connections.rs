@@ -1460,16 +1460,12 @@ impl Manager {
             file.restore_fields(true)?;
         }
         if app == "zcode" {
-            // Restoring unchanged owned fields can leave externally edited
-            // rule arrays without their required native schema envelope.
+            // Restoring owned fields can leave a required sibling array missing.
             for file in &receipt.files {
                 if read(&file.path)?.is_none() {
                     continue;
                 }
                 FileEdit::prepare(file.path.clone(), |value| {
-                    if value.get("schemaVersion").is_none() {
-                        value["schemaVersion"] = json!(1);
-                    }
                     for parts in [
                         vec!["config", "providerConfigRules", "providerRules"],
                         vec!["config", "modelConfigRules", "providerModelRules"],
@@ -2864,6 +2860,60 @@ mod tests {
         assert_eq!(fs::read_to_string(&paths[1])?, original);
         Ok(())
     }
+    #[test]
+    fn zcode_reconnect_preserves_version_metadata_and_native_rules() -> Result<(), String> {
+        for version in [
+            None,
+            Some(json!(4)),
+            Some(json!("future")),
+            Some(Value::Null),
+        ] {
+            let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+            let path = dir.path().join("provider_config.json");
+            let manager = Manager {
+                root: dir.path().join("receipts"),
+            };
+            let menu = fixture_menu();
+            let model = menu.default_model.as_deref().ok_or(FAILED)?;
+            let origin = "http://127.0.0.1:9";
+            let mut native = json!({"config":{
+                "providerConfigRules":{"providerRules":[{"providerId":"native"}]},
+                "modelConfigRules":{"providerModelRules":[{"providerId":"native","modelId":"keep"}]}
+            }});
+            if let Some(v) = &version {
+                native["schemaVersion"] = v.clone();
+            }
+            fs::write(&path, native.to_string()).map_err(|_| FAILED)?;
+            crate::services::agent_clients::with_test_config(&path, || -> Result<(), String> {
+                manager.install(manager.build("zcode", &menu, origin, model)?)?;
+                manager.suspend("zcode")?;
+                assert_eq!(parse(read(&path)?.as_deref())?, native);
+                manager
+                    .update("zcode", &menu, origin, Some(model))?
+                    .ok_or(FAILED)?;
+                let live = parse(read(&path)?.as_deref())?;
+                assert_eq!(live.get("schemaVersion"), version.as_ref());
+                for pointer in [
+                    "/config/providerConfigRules/providerRules",
+                    "/config/modelConfigRules/providerModelRules",
+                ] {
+                    let rules = live
+                        .pointer(pointer)
+                        .and_then(Value::as_array)
+                        .ok_or(FAILED)?;
+                    assert!(rules.contains(&native.pointer(pointer).ok_or(FAILED)?[0]));
+                    assert!(rules
+                        .iter()
+                        .any(|rule| rule["providerId"] == "varyai-shared-catalog"));
+                }
+                manager.disconnect("zcode")?;
+                assert_eq!(parse(read(&path)?.as_deref())?, native);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn suspended_receipts_reconnect_after_a_restored_field_is_edited() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|_| FAILED)?;
