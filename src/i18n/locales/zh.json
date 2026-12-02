@@ -6266,6 +6266,8 @@
     "verificationRequired": "需客户端验证",
     "zcodeVerificationHint": "ZCode 要求在官方客户端完成安全验证。请点击 ZCode 左下角的 Claim 并在其中完成验证或领取，再回到这里刷新。自动签到无法代替此验证。",
     "savedResult": "当前显示此前已确认账号的本地签到记录。",
+    "zcodeProtectedAccount": "无法读取 ZCode 账号",
+    "zcodeProtectedHint": "ZCode 已保护本机登录信息，VaryAI 无法读取当前账号。请在 ZCode 内查看或领取活动奖励。",
     "savedAccount": "此前已确认的账号",
     "authorize": "添加账号",
     "forget": "移除备用授权",

@@ -2,6 +2,20 @@
 
 Use synthetic examples when reporting a problem. Logs, provider configuration, client authentication files and database backups may contain credentials or private prompts. Review and redact them before sharing.
 
+## The gateway is stopped but its Windows port is still listening
+
+Several Agent connections can fail at once if an earlier gateway listener still
+holds the configured port (default `127.0.0.1:15722`). Older Windows builds could
+let a long-lived child inherit the listening socket. In that case the PID shown
+by `netstat` can refer to a process that has already exited. It is not proof that
+a particular surviving child owns the socket.
+
+Save any work and normally quit the affected helper-launched desktop client,
+then check the port again before retrying one Agent connection. Do not kill
+arbitrary Node processes or redirect clients to an unverified listener. The fix
+prevents new gateway listeners from being inherited; it cannot revoke handles
+that an older build already passed to another process.
+
 ## A restored native chat stream ends with `terminated`
 
 Native Chat restoration does not reject a reply based on its cumulative number of SSE frames, choice records or text fragments. The 1 MiB entity cap, shared memory and processing budgets, distinct choice indices and completion checks still apply.

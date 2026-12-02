@@ -4170,6 +4170,11 @@ pub(crate) fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn windows_zcode_version() -> Option<String> {
+    desktop_apps::windows::detect("zcode", &desktop_apps::windows::snapshot())?.version
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn registered_windows_desktop_executables(app: &str) -> Vec<String> {
     desktop_apps::windows::registered_executables(app, &desktop_apps::windows::snapshot())
         .into_iter()

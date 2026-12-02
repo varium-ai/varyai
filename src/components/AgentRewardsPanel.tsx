@@ -105,6 +105,8 @@ export function AgentRewardsPanel({
     onSuccess: () => client.invalidateQueries({ queryKey }),
   });
   const data = query.data;
+  const protectedZcode =
+    app === "zcode" && data?.outcome === "credentials_protected";
   const canReadNative =
     app === "qoder" &&
     data?.nativeAvailable &&
@@ -204,14 +206,16 @@ export function AgentRewardsPanel({
                   t(
                     data?.savedOutcome
                       ? "agentRewards.savedAccount"
-                      : "agentRewards.outcomes.sign_in_required",
+                      : protectedZcode
+                        ? "agentRewards.zcodeProtectedAccount"
+                        : "agentRewards.outcomes.sign_in_required",
                   )}
               </option>
             </OptionSelect>
           </div>
           <CheckinAccountTools>
             <p>{t(`agentRewards.descriptions.${app}`)}</p>
-            {(app === "zcode" || app === "trae") && (
+            {!protectedZcode && (app === "zcode" || app === "trae") && (
               <p>{t("agentRewards.nativeAccountManagement")}</p>
             )}
             <Button
@@ -307,13 +311,19 @@ export function AgentRewardsPanel({
               {t(
                 app === "zcode" && data?.outcome === "own_app_required"
                   ? "agentRewards.zcodeVerificationHint"
-                  : `agentRewards.outcomes.${outcome}`,
+                  : protectedZcode && !data.savedOutcome
+                    ? "agentRewards.zcodeProtectedHint"
+                    : `agentRewards.outcomes.${outcome}`,
               )}
             </p>
             {data.savedOutcome && (
               <p className="mp-checkin-muted">
                 {t("agentRewards.savedResult")}{" "}
-                {t(`agentRewards.outcomes.${data.outcome}`)}
+                {t(
+                  protectedZcode
+                    ? "agentRewards.zcodeProtectedHint"
+                    : `agentRewards.outcomes.${data.outcome}`,
+                )}
               </p>
             )}
             {!complete && data.credit != null && (

@@ -147,6 +147,8 @@ type ConnectionOperation =
 type DesktopActionMode = "launch" | "restart";
 const nativePicker = (app: AppId | null) => app === "doubaowork";
 const defaultModelUnsupported = (app: AppId | null) => app === "zcode";
+const hasDirectoryRewards = (app: AppId) =>
+  app !== "zcode" && hasAgentRewards(app);
 const modelControlApps = ["workbuddy", "workbuddy-ai", "qoder"] as const;
 const needsModelControl = (app: AppId | null) =>
   modelControlApps.some((known) => known === app);
@@ -243,7 +245,7 @@ export function AgentConnectionsPage({
     (!doubaoCheckin.data?.connected
       ? doubaoCheckin.data?.accounts[0]
       : undefined);
-  const rewardApps = MANAGED_APP_IDS.filter(hasAgentRewards);
+  const rewardApps = MANAGED_APP_IDS.filter(hasDirectoryRewards);
   const rewards = useQueries({
     queries: rewardApps.map((app) => ({
       queryKey: ["agentRewards", app],
@@ -264,7 +266,7 @@ export function AgentConnectionsPage({
           ? (doubaoAccount?.autoEnabled ??
             doubaoCheckin.data?.autoConfigured ??
             (doubaoCheckin.data ? false : undefined))
-          : hasAgentRewards(app)
+          : hasDirectoryRewards(app)
             ? (rewards[rewardApps.indexOf(app)]?.data?.autoConfigured ??
               rewards[rewardApps.indexOf(app)]?.data?.autoEnabled)
             : undefined;
@@ -1091,7 +1093,7 @@ export function AgentConnectionsPage({
         </ModelPickerPopoverContent>
       </Popover>
     ) : null;
-    const rewardQuery = hasAgentRewards(app)
+    const rewardQuery = hasDirectoryRewards(app)
       ? rewards[rewardApps.indexOf(app)]
       : undefined;
     const rewardStatus = rewardQuery?.data;
@@ -1143,7 +1145,7 @@ export function AgentConnectionsPage({
       : checkinLabel(app);
     const checkinTrigger = (app === "workbuddy" ||
       app === "doubaowork" ||
-      hasAgentRewards(app)) && (
+      hasDirectoryRewards(app)) && (
       <button
         type="button"
         className="mp-agent-start mp-agent-checkin-trigger"
@@ -1169,13 +1171,9 @@ export function AgentConnectionsPage({
           {t("dailyCheckin.title")} ·{" "}
           {checkinComplete
             ? t(
-                app === "zcode"
-                  ? checkinCredit != null
-                    ? "dailyCheckin.claimedReward"
-                    : "dailyCheckin.claimed"
-                  : checkinCredit != null
-                    ? "dailyCheckin.todayReward"
-                    : "dailyCheckin.todayChecked",
+                checkinCredit != null
+                  ? "dailyCheckin.todayReward"
+                  : "dailyCheckin.todayChecked",
                 { credit: checkinCredit },
               )
             : checkinTriggerLabel}
@@ -1696,7 +1694,7 @@ export function AgentConnectionsPage({
                 selectedAccountId={doubaoAccountId}
                 onSelectedAccountChange={setDoubaoAccountId}
               />
-            ) : hasAgentRewards(app) ? (
+            ) : hasDirectoryRewards(app) ? (
               <AgentRewardsPanel app={app} embedded />
             ) : null}
           </div>

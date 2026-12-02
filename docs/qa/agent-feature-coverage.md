@@ -103,10 +103,25 @@ and native tray acceptance remain pending.
 | `trae-intl`        | TRAE International IDE and Agent, separate shared Chat catalog                              | Same connection lifecycle with separate edition credentials. No check-in card.                         | Bridge and connection lifecycle fixtures passed. Installed macOS and Windows pending.             |
 | `kimi`             | Kimi Code CLI, managed provider                                                             | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
 | `qwen`             | Qwen Code CLI, managed provider                                                             | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
-| `zcode`            | ZCode desktop, agent and tray reward panels                                                 | Shared account-scoped auto preference. Official claim flow uses its vendor adapter.                    | Account and reward helper fixtures passed. Installed macOS and Windows pending.                   |
+| `zcode`            | ZCode desktop; no check-in entry in the Tools/Agent directory | Full and compact rows keep connection controls and do not poll reward status. Other reward surfaces are unchanged. | Directory regression covers both layouts; native UI pending. |
 | `deepseek-harness` | DeepSeek Harness CLI and desktop                                                            | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
 | `glm`              | Historical data and proxy records                                                           | No managed connection or check-in card.                                                                | Source scope review                                                                               |
 | `t3code`           | T3 Code desktop                                                                             | Uses its own connection adapter. No check-in card.                                                     | Source scope review                                                                               |
+
+ZCode connection (Windows and macOS): install, suspend/resume and disconnect
+use the provider and model rule arrays, independently of `schemaVersion`.
+Existing version metadata is not owned by VaryAI. Synthetic configuration
+checks cover this adapter; native connection retests are pending. Other Agent
+adapters, UI controls and forwarding protocols are unchanged.
+
+ZCode reward refresh (desktop and tray): Windows uses the registered desktop
+version for packaged installations. Both Windows and macOS retain the verified
+local account when a reward lookup fails, but discard it if the user switches
+accounts during refresh. Claims still require an eligible status. Native tests
+on both platforms are pending; the other Agent rows above are unchanged.
+The ZCode 4 `enc:v2` credential envelope is not supported for identity or
+claims. The panel reports protected storage rather than asking a signed-in
+user to sign in again. This is an error-reporting fix, not v2 account support.
 
 Rows 5 and 6 show Qoder CN. Saving preferences uses the account already
 identified in the panel. A confirmed daily campaign can mark the current
