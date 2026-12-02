@@ -391,6 +391,41 @@ it.each([
   },
 );
 
+it("keeps all group candidates and matched difficulty on pinned continuations", async () => {
+  snapshot([
+    {
+      ...route,
+      state: "streaming",
+      classificationOutcome: "matched",
+      classificationResult: "hard",
+      candidates: [
+        route.candidates[0],
+        route.candidates[1],
+        { ...route.candidates[1], providerId: "p3", providerName: "Fallback", model: "model-c" },
+      ],
+      steps: [
+        { kind: "pinned", atMs: 1 },
+        { kind: "attempt", candidate: 0, atMs: 2 },
+      ],
+    },
+  ]);
+  show(configuredCatalog());
+  expect(await screen.findByText("routingPage.step.pinned")).toHaveClass(
+    "rt-mode",
+  );
+  expect(
+    document.querySelectorAll(".rt-accts li:not(.rt-sub)"),
+  ).toHaveLength(3);
+  expect(
+    document.querySelector(".rt-sub .rt-cls-badge"),
+  ).toHaveTextContent("routingPage.classificationBadge.hard");
+  expect(
+    await screen.findByText(
+      "routingPage.state.streaming · routingPage.classificationResult.hard",
+    ),
+  ).toBeInTheDocument();
+});
+
 it("shows all candidates in a group including standby ones", async () => {
   snapshot([
     {
