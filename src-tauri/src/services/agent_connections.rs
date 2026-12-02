@@ -230,6 +230,26 @@ fn working_window(model: &Model) -> Option<u64> {
         .map(|window| model.compact_at.map_or(window, |at| at.min(window)))
 }
 
+fn project_claude_window(
+    value: &mut Value,
+    window: Option<u64>,
+    previous: Option<&FileEdit>,
+) -> Result<(), String> {
+    let path = ["env".into(), "CLAUDE_CODE_MAX_CONTEXT_TOKENS".into()];
+    if let Some(window) = window {
+        return put(value, &path, Some(json!(window.to_string())));
+    }
+    // Release a previously managed window when the route has no declared limit.
+    if let Some(file) = previous.filter(|file| {
+        file.fields.iter().any(|owned| path.starts_with(owned))
+            && at(value, &path) == at(&file.installed, &path)
+    }) {
+        let original = file.format.parse(file.original.as_deref())?;
+        put(value, &path, at(&original, &path).cloned())?;
+    }
+    Ok(())
+}
+
 fn output_limit(model: &Model) -> Option<u64> {
     model.output_tokens.map(|tokens| {
         model
@@ -1735,38 +1755,91 @@ fn build_with_token(
                 .find(|model| model.id == selected)
                 .map(|model| model.name.as_str())
                 .ok_or(EMPTY)?;
-            receipt.files.push(FileEdit::prepare(crate::config::get_claude_settings_path(), |value| {
-            for key in ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"] {
-                let next = if key == "ANTHROPIC_BASE_URL" { base.as_str() } else if key == "ANTHROPIC_AUTH_TOKEN" { &token } else { &selected };
-                put(value, &["env".into(), key.into()], Some(json!(next)))?;
-            }
-            for role in ["SONNET", "OPUS", "HAIKU"] {
-                put(value, &["env".into(), format!("ANTHROPIC_DEFAULT_{role}_MODEL_NAME")], Some(json!(selected_label)))?;
-            }
-            for &key in claude_policy::CLOUD_SWITCHES {
-                put(value, &["env".into(), key.into()], Some(json!("0")))?;
-            }
-            put(value, &["env".into(), "ANTHROPIC_MODEL".into()], None)?;
-            put(value, &["model".into()], Some(json!(selected)))?;
-            let mut options = value.pointer("/modelPicker/options").and_then(Value::as_array).cloned().unwrap_or_default();
-            options.retain(|row| !row["model"].as_str().is_some_and(|id| id.starts_with("vary-provider/") || id.starts_with("vary-auto/") || previous.is_some_and(|old| old.model_map.contains_key(id))));
-            options.extend(catalog.iter().map(|model| json!({"model":model.id,"label":model.name,"description":"via VaryAI"})));
-            put(value, &["modelPicker".into(), "options".into()], Some(json!(options)))?;
-            put(value, &["modelPicker".into(), "replaceBuiltInOptions".into()], Some(json!(true)))?;
-            if let Some(available) = value.get_mut("availableModels") {
-                let available = available.as_array_mut().ok_or(FAILED)?;
-                available.retain(|id| !id.as_str().is_some_and(|id| previous.is_some_and(|old| old.model_map.contains_key(id))));
-                for model in &catalog {
-                    let id = json!(model.id);
-                    if !available.contains(&id) { available.push(id); }
+            let path = crate::config::get_claude_settings_path();
+            let previous_settings = previous
+                .filter(|old| !old.suspended)
+                .and_then(|old| old.files.iter().find(|file| file.path == path));
+            receipt.files.push(FileEdit::prepare(path, |value| {
+                for key in [
+                    "ANTHROPIC_BASE_URL",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                ] {
+                    let next = if key == "ANTHROPIC_BASE_URL" {
+                        base.as_str()
+                    } else if key == "ANTHROPIC_AUTH_TOKEN" {
+                        &token
+                    } else {
+                        &selected
+                    };
+                    put(value, &["env".into(), key.into()], Some(json!(next)))?;
                 }
-            }
-            let context = catalog.iter().find(|m| m.id == selected).and_then(working_window);
-            put(value, &["env".into(), "CLAUDE_CODE_MAX_CONTEXT_TOKENS".into()], context.map(|n| json!(n.to_string())))?;
-            let capabilities = reasoning::claude_capabilities(&catalog);
-            put(value, &["env".into(), "CLAUDE_CODE_MODEL_CAPABILITIES".into()], (!capabilities.is_empty()).then(|| json!(capabilities)))?;
-            put(value, &["env".into(), "ANTHROPIC_API_KEY".into()], None)
-        })?);
+                for role in ["SONNET", "OPUS", "HAIKU"] {
+                    put(
+                        value,
+                        &["env".into(), format!("ANTHROPIC_DEFAULT_{role}_MODEL_NAME")],
+                        Some(json!(selected_label)),
+                    )?;
+                }
+                for &key in claude_policy::CLOUD_SWITCHES {
+                    put(value, &["env".into(), key.into()], Some(json!("0")))?;
+                }
+                put(value, &["env".into(), "ANTHROPIC_MODEL".into()], None)?;
+                put(value, &["model".into()], Some(json!(selected)))?;
+                let mut options = value
+                    .pointer("/modelPicker/options")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                options.retain(|row| {
+                    !row["model"].as_str().is_some_and(|id| {
+                        id.starts_with("vary-provider/")
+                            || id.starts_with("vary-auto/")
+                            || previous.is_some_and(|old| old.model_map.contains_key(id))
+                    })
+                });
+                options.extend(catalog.iter().map(
+                    |model| json!({"model":model.id,"label":model.name,"description":"via VaryAI"}),
+                ));
+                put(
+                    value,
+                    &["modelPicker".into(), "options".into()],
+                    Some(json!(options)),
+                )?;
+                put(
+                    value,
+                    &["modelPicker".into(), "replaceBuiltInOptions".into()],
+                    Some(json!(true)),
+                )?;
+                if let Some(available) = value.get_mut("availableModels") {
+                    let available = available.as_array_mut().ok_or(FAILED)?;
+                    available.retain(|id| {
+                        !id.as_str().is_some_and(|id| {
+                            previous.is_some_and(|old| old.model_map.contains_key(id))
+                        })
+                    });
+                    for model in &catalog {
+                        let id = json!(model.id);
+                        if !available.contains(&id) {
+                            available.push(id);
+                        }
+                    }
+                }
+                let context = catalog
+                    .iter()
+                    .find(|m| m.id == selected)
+                    .and_then(working_window);
+                project_claude_window(value, context, previous_settings)?;
+                let capabilities = reasoning::claude_capabilities(&catalog);
+                put(
+                    value,
+                    &["env".into(), "CLAUDE_CODE_MODEL_CAPABILITIES".into()],
+                    (!capabilities.is_empty()).then(|| json!(capabilities)),
+                )?;
+                put(value, &["env".into(), "ANTHROPIC_API_KEY".into()], None)
+            })?);
         }
         "pi" => {
             let (catalog, selected) =

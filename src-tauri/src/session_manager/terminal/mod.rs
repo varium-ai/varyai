@@ -1,3 +1,6 @@
+mod availability;
+pub(crate) use availability::installed;
+
 use std::process::Command;
 
 pub fn launch_terminal(
@@ -116,7 +119,7 @@ fn launch_otty(command: &str, cwd: Option<&str>) -> Result<(), String> {
 fn find_otty_cli() -> Option<std::path::PathBuf> {
     otty_cli_candidates()
         .into_iter()
-        .find(|path| path.is_file() && is_executable_file(path))
+        .find(|path| is_executable_file(path))
 }
 
 #[cfg(target_os = "macos")]
@@ -149,7 +152,7 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
 }
 

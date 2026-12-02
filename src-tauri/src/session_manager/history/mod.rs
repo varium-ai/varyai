@@ -1,7 +1,17 @@
+mod desktop;
+pub(crate) mod export;
+#[cfg(test)]
+mod export_tests;
+mod metadata_db;
 mod native;
 mod publish;
 #[cfg(test)]
 mod tests;
+mod titles;
+pub(crate) mod trash;
+#[cfg(test)]
+mod trash_tests;
+mod warp;
 use super::access::{Agent, Grant};
 use cap_std::fs::Dir;
 use serde::{Deserialize, Serialize};
@@ -39,16 +49,31 @@ impl Turn {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reference {
     pub agent: Agent,
     key: String,
 }
+impl Reference {
+    fn validate(&self, agent: Agent) -> Result<()> {
+        if self.agent != agent
+            || self.key.len() != 64
+            || !self
+                .key
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err(STALE);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     reference: Reference,
-    title: String,
+    title: Option<String>,
     project: Option<String>,
     updated: u64,
     archived: bool,
@@ -70,6 +95,10 @@ pub struct Message {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
+    desktop_available: bool,
+    target_cli_available: bool,
+    command_preview: Option<String>,
+    terminals: Vec<&'static str>,
     messages: Vec<Message>,
     next: Option<usize>,
     complete: bool,
@@ -212,6 +241,7 @@ fn read(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
     Ok((b, whole))
 }
 fn locate(home: &Dir, root: &Path, r: &Reference) -> Result<FileEntry> {
+    r.validate(r.agent)?;
     let (rows, _) = walk(home, r.agent, root)?;
     let pos = rows.iter().position(|v| v.key == r.key).ok_or(STALE)?;
     if rows.iter().filter(|v| v.id == rows[pos].id).count() != 1 {
@@ -222,43 +252,68 @@ fn locate(home: &Dir, root: &Path, r: &Reference) -> Result<FileEntry> {
 pub fn list(agent: Agent, offset: usize) -> Result<Page> {
     let grant = Grant::acquire(agent)?;
     let home = store(&grant.root)?;
-    let (mut files, mut partial) = walk(&home, agent, &grant.root)?;
+    let hidden = trash::load(&grant)?;
+    let page = list_page(agent, offset, &grant.root, &home, &hidden)?;
+    grant.finish(|| Ok(page))
+}
+
+fn duplicate_ids(files: &[FileEntry]) -> HashSet<String> {
     let mut seen = HashSet::new();
-    let mut duplicates = HashSet::new();
-    for f in &files {
-        if !seen.insert(&f.id) {
-            duplicates.insert(f.id.clone());
-        }
-    }
-    drop(seen);
+    files
+        .iter()
+        .filter(|f| !seen.insert(&f.id))
+        .map(|f| f.id.clone())
+        .collect()
+}
+
+fn list_page(
+    agent: Agent,
+    offset: usize,
+    root: &Path,
+    home: &Dir,
+    hidden: &trash::Index,
+) -> Result<Page> {
+    let (mut files, mut partial) = walk(home, agent, root)?;
+    let duplicates = duplicate_ids(&files);
     partial |= !duplicates.is_empty();
-    files.retain(|f| !duplicates.contains(&f.id));
+    files.retain(|f| !duplicates.contains(&f.id) && !hidden.contains_key(&f.id));
     files.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.key.cmp(&b.key)));
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
     let mut rows = Vec::new();
     for f in files.into_iter().skip(offset).take(PAGE) {
-        let parsed =
-            read(&home, &f.path, HEAD).and_then(|(b, w)| native::decode(agent, &f.id, &b, w));
-        match parsed {
-            Ok(parsed) => rows.push(Row {
-                reference: Reference { agent, key: f.key },
-                native_id: f.id.clone(),
-                match_key: None,
-                title: parsed.title.unwrap_or(f.id),
-                project: parsed.cwd,
-                updated: f.modified,
-                archived: f.path.starts_with("archived_sessions"),
-            }),
+        match display_row(agent, home, &f) {
+            Ok(row) => rows.push(row),
             Err(_) => partial = true,
         };
     }
-    grant.finish(|| {
-        Ok(Page {
-            rows,
-            next,
-            partial,
-        })
+    if agent == Agent::Codex && !rows.is_empty() {
+        titles::codex(home, root, &mut rows);
+    }
+    Ok(Page {
+        rows,
+        next,
+        partial,
+    })
+}
+
+fn display_row(agent: Agent, home: &Dir, f: &FileEntry) -> Result<Row> {
+    let (b, whole) = read(home, &f.path, HEAD)?;
+    let mut parsed = native::decode(agent, &f.id, &b, whole)?;
+    if agent == Agent::Claude {
+        parsed.title = titles::claude(home, &f.path, &f.id, &b, whole).or(parsed.title);
+    }
+    Ok(Row {
+        reference: Reference {
+            agent,
+            key: f.key.clone(),
+        },
+        title: parsed.title.and_then(|s| titles::label(&s, &f.id)),
+        native_id: f.id.clone(),
+        match_key: None,
+        project: parsed.cwd,
+        updated: f.modified,
+        archived: f.path.starts_with("archived_sessions"),
     })
 }
 
@@ -267,22 +322,42 @@ struct Snapshot {
     revision: String,
     file: FileEntry,
 }
-fn snapshot(home: &Dir, root: &Path, r: &Reference) -> Result<Snapshot> {
-    let file = locate(home, root, r)?;
+fn snapshot(home: &Dir, grant: &Grant, r: &Reference) -> Result<Snapshot> {
+    let file = locate(home, &grant.root, r)?;
+    trash::ensure_visible(grant, &file.id)?;
     let (b, whole) = read(home, &file.path, MAX_BYTES)?;
-    let mut parsed = native::decode(r.agent, &file.id, &b, whole)?;
-    if r.agent == Agent::Codex && !publish::verified_history(root, &file.id, &parsed, b.len()) {
-        parsed.complete = false;
-    }
+    let parsed = decode_full(
+        grant.agent,
+        &publish::Verification::new(&grant.root),
+        &file,
+        &b,
+        whole,
+    )?;
     Ok(Snapshot {
         parsed,
         file,
         revision: digest(&b),
     })
 }
+fn decode_full(
+    agent: Agent,
+    verifier: &publish::Verification,
+    file: &FileEntry,
+    bytes: &[u8],
+    whole: bool,
+) -> Result<native::Parsed> {
+    let mut parsed = native::decode(agent, &file.id, bytes, whole)?;
+    if agent == Agent::Codex
+        && parsed.complete
+        && !verifier.verified(&file.id, &parsed, bytes.len())
+    {
+        parsed.complete = false;
+    }
+    Ok(parsed)
+}
 pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let grant = Grant::acquire(r.agent)?;
-    let s = snapshot(&store(&grant.root)?, &grant.root, &r)?;
+    let s = snapshot(&store(&grant.root)?, &grant, &r)?;
     let end = offset.saturating_add(40);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let mut complete = s.parsed.complete && !s.parsed.turns.is_empty();
@@ -298,9 +373,30 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
             images: t.images.len(),
         })
         .collect();
-    complete &= s.parsed.cwd.as_deref().is_some_and(|s| safe_cwd(s).is_ok());
+    let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
+    complete &= cwd.is_some();
+    let cli = match r.agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+    };
+    let command_preview = cwd.and_then(|cwd| {
+        publish::command(r.agent, &grant.root, cwd, Path::new(cli), &s.file.id).ok()
+    });
+    let terminals = publish::installed_terminals();
+    let other = match r.agent {
+        Agent::Codex => Agent::Claude,
+        Agent::Claude => Agent::Codex,
+    };
+    let target_cli_available =
+        offset == 0 && complete && crate::commands::session_cli(other).is_ok();
+    let desktop_available = offset == 0 && desktop::available(r.agent, &grant.root, &s.file.id);
     grant.finish(|| {
+        trash::ensure_visible(&grant, &s.file.id)?;
         Ok(Detail {
+            desktop_available,
+            target_cli_available,
+            command_preview,
+            terminals,
             messages,
             next,
             complete,

@@ -1,0 +1,316 @@
+//! Run the public history paths with real grants in a process with disposable homes.
+use super::*;
+use crate::proxy::intent::trace::Store;
+use std::{fs, process::Command};
+
+fn write_session(agent: Agent, root: &Path, id: &str, users: usize) -> PathBuf {
+    let path = match agent {
+        Agent::Codex => root.join(format!("sessions/rollout-{id}.jsonl")),
+        Agent::Claude => root.join(format!("projects/example/{id}.jsonl")),
+    };
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut turns = vec![Turn::text("user", "Synthetic title", ""); users];
+    turns.push(Turn::text("assistant", "Private fixture body", ""));
+    fs::write(
+        &path,
+        native::encode(agent, id, "/example", "test", &turns).unwrap(),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn recycle_bin_with_disposable_grants() {
+    const FIXTURE: &str = "VARY_TRASH_TEST_FIXTURE";
+    let Some(dir) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("trash-test.marker"), []).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash_tests::recycle_bin_with_disposable_grants",
+                "--nocapture",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .env_remove("CODEX_SQLITE_HOME")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(dir);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(fixture.join("trash-test.marker").is_file());
+    assert!(crate::config::get_device_config_dir().starts_with(&fixture));
+    let id = Uuid::new_v4().to_string();
+    let traces = Store::default();
+    for (agent, name) in [(Agent::Claude, "claude"), (Agent::Codex, "codex")] {
+        let root = agent.home();
+        assert_eq!(root, fixture.join(name));
+        let first = write_session(agent, &root, &id, 1);
+        let before = fs::read(&first).unwrap();
+        let zero_id = Uuid::new_v4().to_string();
+        write_session(agent, &root, &zero_id, 0);
+        write_session(agent, &root, &Uuid::new_v4().to_string(), 2);
+        let partial = write_session(agent, &root, &Uuid::new_v4().to_string(), 1);
+        let mut partial_bytes = fs::read(&partial).unwrap();
+        partial_bytes.pop();
+        fs::write(partial, partial_bytes).unwrap();
+        let listing = |store: &Store| trash::list(agent, |id| store.history_match_key(name, id));
+        assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::access::update(agent, Some(&scope)).unwrap();
+        let rows = list(agent, 0).unwrap().rows;
+        let r = rows
+            .iter()
+            .find(|r| r.native_id == id)
+            .unwrap()
+            .reference
+            .clone();
+        let zero = rows
+            .iter()
+            .find(|r| r.native_id == zero_id)
+            .unwrap()
+            .reference
+            .clone();
+        let state_db = root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME);
+        if agent == Agent::Codex {
+            let db = rusqlite::Connection::open(&state_db).unwrap();
+            db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE threads(id TEXT, name TEXT, title TEXT, model_provider TEXT, history_mode TEXT)").unwrap();
+            db.execute(
+                "INSERT INTO threads VALUES (?1, NULL, NULL, 'test', 'legacy')",
+                [&id],
+            )
+            .unwrap();
+        }
+        let all: Vec<_> = rows.into_iter().map(|r| r.reference).collect();
+        let short = trash::short_sessions(agent, all).unwrap();
+        assert!(!state_db.with_extension("sqlite-wal").exists());
+        assert!(!state_db.with_extension("sqlite-shm").exists());
+        assert_eq!(short.len(), 2);
+        if agent == Agent::Codex {
+            let db = rusqlite::Connection::open(&state_db).unwrap();
+            db.execute(
+                "UPDATE threads SET history_mode='paginated' WHERE id=?1",
+                [&id],
+            )
+            .unwrap();
+            let wal = state_db.with_extension("sqlite-wal");
+            let shm = state_db.with_extension("sqlite-shm");
+            let sidecars = (fs::read(&wal).unwrap(), fs::read(&shm).unwrap());
+            assert!(trash::short_sessions(agent, vec![r.clone()])
+                .unwrap()
+                .is_empty());
+            assert_eq!((fs::read(wal).unwrap(), fs::read(shm).unwrap()), sidecars);
+        }
+        assert!(short.iter().any(|s| s.key == r.key));
+        assert!(short.iter().any(|s| s.key == zero.key));
+        let other = if agent == Agent::Codex {
+            Agent::Claude
+        } else {
+            Agent::Codex
+        };
+        for bad in [
+            Reference {
+                agent: other,
+                key: r.key.clone(),
+            },
+            Reference {
+                agent,
+                key: "../some-file".into(),
+            },
+            Reference {
+                agent,
+                key: "f".repeat(64),
+            },
+        ] {
+            assert!(trash::move_sessions(agent, vec![r.clone(), bad]).is_err());
+            assert!(listing(&traces).unwrap().hidden_match_keys.is_empty());
+        }
+        let collision_dir = root.join(if agent == Agent::Codex {
+            "archived_sessions"
+        } else {
+            "projects/collision"
+        });
+        fs::create_dir_all(&collision_dir).unwrap();
+        let collision = collision_dir.join(first.file_name().unwrap());
+        fs::copy(&first, &collision).unwrap();
+        assert!(matches!(
+            trash::move_sessions(agent, vec![zero.clone(), r.clone()]),
+            Err("sessionHistory.duplicate")
+        ));
+        assert!(listing(&traces).unwrap().entries.is_empty());
+        fs::remove_file(collision).unwrap();
+
+        std::thread::scope(|s| {
+            for item in [&r, &zero] {
+                s.spawn(|| trash::move_sessions(agent, vec![item.clone()]).unwrap());
+            }
+        });
+        let active_index = fs::read_to_string(trash::index_path(agent, &root)).unwrap();
+        for private in [
+            "Synthetic title",
+            "Private fixture body",
+            "/example",
+            ".jsonl",
+        ] {
+            assert!(!active_index.contains(private));
+        }
+        let json = serde_json::to_value(listing(&traces).unwrap()).unwrap();
+        assert_eq!(json["entries"].as_array().unwrap().len(), 2);
+        let entry = json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["reference"]["key"] == r.key)
+            .unwrap();
+        assert_eq!(entry["title"], "Synthetic title");
+        assert_eq!(entry["project"], "/example");
+        assert_eq!(entry["reference"]["agent"], name);
+        assert!(entry["deletedAt"].is_u64());
+        assert_eq!(json["expiredCount"], 0);
+        assert!(json["hiddenMatchKeys"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(traces.history_match_key(name, &id))));
+        assert!(!json.to_string().contains(&id));
+        assert!(matches!(detail(r.clone(), 0), Err(STALE)));
+        assert!(matches!(
+            action(Action {
+                reference: r.clone(),
+                revision: digest(&before),
+                target: agent,
+                target_scope: scope.clone(),
+                open: false,
+                desktop: false,
+                terminal: None
+            }),
+            Err(STALE)
+        ));
+        assert!(trash::short_sessions(agent, vec![r.clone()])
+            .unwrap()
+            .is_empty());
+        trash::restore(r.clone()).unwrap();
+        trash::restore(zero.clone()).unwrap();
+        assert!(list(agent, 0)
+            .unwrap()
+            .rows
+            .iter()
+            .any(|v| v.reference.key == r.key));
+
+        let expired = chrono::Utc::now().timestamp() as u64 - 7 * 86400;
+        trash::move_at(agent, vec![r.clone()], expired).unwrap();
+        let listing_before = listing(&traces).unwrap();
+        assert_eq!(listing_before.expired_count, 1);
+        assert!(listing_before.entries.is_empty());
+        assert!(trash::restore(r.clone()).is_err());
+        assert_eq!(fs::read(&first).unwrap(), before);
+        trash::clear_expired(agent).unwrap();
+        trash::clear_expired(agent).unwrap();
+        let restarted = Store::default();
+        let after = listing(&restarted).unwrap();
+        assert_eq!(after.expired_count, 0);
+        assert!(after.entries.is_empty());
+        assert_eq!(
+            after.hidden_match_keys,
+            [restarted.history_match_key(name, &id)]
+        );
+        let index = fs::read_to_string(trash::index_path(agent, &root)).unwrap();
+        assert!(
+            !index.contains(&r.key)
+                && !index.contains("Synthetic title")
+                && !index.contains("/example")
+        );
+        assert!(!index.contains("Private fixture body"));
+        assert_eq!(fs::read(&first).unwrap(), before);
+        let archive = collision_dir.join(first.file_name().unwrap());
+        fs::rename(first, archive).unwrap();
+        assert!(list(agent, 0)
+            .unwrap()
+            .rows
+            .iter()
+            .all(|v| v.native_id != id));
+        verify_pages_and_home_scope(agent, &fixture, &root, &id, &r);
+        super::super::access::update(agent, None).unwrap();
+        assert!(matches!(
+            trash::clear_expired(agent),
+            Err("sessionHistory.denied")
+        ));
+        assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
+    }
+}
+
+fn verify_pages_and_home_scope(
+    agent: Agent,
+    fixture: &Path,
+    root: &Path,
+    hidden_id: &str,
+    old: &Reference,
+) {
+    for _ in 0..PAGE {
+        write_session(agent, root, &Uuid::new_v4().to_string(), 1);
+    }
+    let first = list(agent, 0).unwrap();
+    assert_eq!(first.rows.len(), PAGE);
+    let removals = first
+        .rows
+        .into_iter()
+        .take(3)
+        .map(|row| row.reference)
+        .collect();
+    trash::move_sessions(agent, removals).unwrap();
+    let page = list(agent, 0).unwrap();
+    assert_eq!(page.rows.len(), PAGE);
+    assert_eq!(page.next, None);
+    assert!(page.rows.iter().all(|r| r.native_id != hidden_id));
+
+    let variable = if agent == Agent::Codex {
+        "CODEX_HOME"
+    } else {
+        "CLAUDE_CONFIG_DIR"
+    };
+    let other = fixture.join(format!("{agent:?}-other-home"));
+    write_session(agent, &other, hidden_id, 1);
+    std::env::set_var(variable, &other);
+    assert!(matches!(list(agent, 0), Err("sessionHistory.denied")));
+    let scope = digest(other.canonicalize().unwrap().to_str().unwrap().as_bytes());
+    super::super::access::update(agent, Some(&scope)).unwrap();
+    assert!(trash::list(agent, |id| digest(id.as_bytes()))
+        .unwrap()
+        .hidden_match_keys
+        .is_empty());
+    assert_eq!(list(agent, 0).unwrap().rows[0].native_id, hidden_id);
+    assert!(matches!(
+        trash::move_sessions(agent, vec![old.clone()]),
+        Err(STALE)
+    ));
+    assert!(matches!(trash::restore(old.clone()), Err(STALE)));
+    std::env::set_var(variable, root);
+}
+
+#[test]
+fn compacted_histories_and_unpaired_user_events_do_not_qualify_as_short() {
+    use serde_json::json;
+    let id = Uuid::new_v4().to_string();
+    let records = |agent, values: &[serde_json::Value]| {
+        let bytes = values.iter().map(|v| format!("{v}\n")).collect::<String>();
+        native::decode(agent, &id, bytes.as_bytes(), true).unwrap()
+    };
+    let meta = json!({"type":"session_meta","payload":{"id":id}});
+    let event = json!({"type":"event_msg","payload":{"type":"user_message","message":"Synthetic user turn"}});
+    assert!(!records(Agent::Codex, &[meta.clone(), event.clone(), event]).is_short());
+    let compacted = json!({"type":"compacted","payload":{"replacement_history":[]}});
+    assert!(!records(Agent::Codex, &[meta, compacted]).is_short());
+
+    let user = json!({"type":"user","sessionId":id,"message":{"role":"user","content":"Synthetic user turn"}});
+    assert!(!records(Agent::Claude, &[user]).is_short());
+    let boundary =
+        json!({"uuid":"boundary","sessionId":id,"type":"system","subtype":"compact_boundary"});
+    let summary = json!({"uuid":"summary","parentUuid":"boundary","sessionId":id,"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Summary"}});
+    assert!(!records(Agent::Claude, &[boundary, summary]).is_short());
+}

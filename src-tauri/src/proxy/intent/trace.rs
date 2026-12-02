@@ -474,10 +474,23 @@ impl Store {
                 {
                     return None;
                 }
+                let model = r
+                    .steps
+                    .iter()
+                    .rev()
+                    .find(|step| step.kind == Kind::Connected)
+                    .and_then(|step| r.candidates.get(step.candidate?))
+                    .map(|candidate| candidate.model.as_str())
+                    .unwrap_or(&r.model);
                 Some(HistoryObservation {
                     key: URL_SAFE_NO_PAD.encode(digest),
                     agent: r.agent.clone(),
-                    model: r.model.clone(),
+                    model: if model.starts_with("vary-auto/") || model.starts_with("vary-provider/")
+                    {
+                        String::new()
+                    } else {
+                        model.to_owned()
+                    },
                     updated: r.started_at,
                 })
             })

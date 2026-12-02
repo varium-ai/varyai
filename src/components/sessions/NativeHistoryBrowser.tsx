@@ -1,19 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Folder,
   MessageSquare,
-  RefreshCw,
   Search,
   Zap,
   LockKeyhole,
+  RefreshCw,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   nativeHistoryApi,
+  historyTrashApi,
+  type HistoryRef,
   type HistoryAccess,
   type HistoryAgent,
 } from "@/lib/api/sessions";
+import { isMac } from "@/lib/platform";
+import { byAgent, useHistoryTrash, HistoryTrashView } from "./HistoryTrash";
 import { HistoryTranscript } from "./HistoryTranscript";
 
 import { agentNames, basename, historyError } from "./historyDisplay";
@@ -52,11 +60,26 @@ export function NativeHistoryBrowser({
   accessStatus?: "ready" | "loading" | "error";
 }) {
   const { t, i18n } = useTranslation();
+  const client = useQueryClient();
+  const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
   const [folderSearch, setFolderSearch] = useState("");
   const [project, setProject] = useState<ProjectFilter>({ kind: "all" });
   const [agent, setAgent] = useState<HistoryAgent | null>(null);
   const [key, setKey] = useState("");
+  const trash = useHistoryTrash(stores);
+  const [bin, setBin] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<unknown>();
+  const selectionVersion = useRef(0);
+  function resetSelection() {
+    selectionVersion.current++;
+    setScanning(false);
+    setScanError(null);
+    setChecked(new Set());
+  }
   const input = useRef<HTMLInputElement>(null);
   const codex = useRows("codex", stores),
     claude = useRows("claude", stores);
@@ -79,7 +102,9 @@ export function NativeHistoryBrowser({
   });
   const observed = new Map(observations.data?.map((o) => [o.key, o]));
   const local = new Set(rows.map((r) => r.matchKey));
-  const gateway = (observations.data ?? []).filter((o) => !local.has(o.key));
+  const gateway = (observations.data ?? []).filter(
+    (o) => !local.has(o.key) && !trash.hidden.has(o.key),
+  );
   const projects = new Map<string, number>();
   for (const r of rows) {
     if (r.project) projects.set(r.project, (projects.get(r.project) ?? 0) + 1);
@@ -93,7 +118,7 @@ export function NativeHistoryBrowser({
           ? r.project === project.path
           : project.kind === "unfiled" && !r.project)) &&
       (!agent || agent === r.reference.agent) &&
-      matches(`${r.title} ${r.project ?? ""}`),
+      matches(`${r.title ?? t("sessionHistory.untitled")} ${r.project ?? ""}`),
   );
   const via =
     project.kind === "all" || project.kind === "gateway"
@@ -154,6 +179,8 @@ export function NativeHistoryBrowser({
         aria-pressed={active}
         className="history-folder"
         onClick={() => {
+          resetSelection();
+          setCleaning(false);
           setProject(value);
           setKey("");
         }}
@@ -172,6 +199,86 @@ export function NativeHistoryBrowser({
         : !queries.length && !gateway.length
           ? "sessionHistory.accessNeeded"
           : "sessionHistory.empty";
+  const selected = visible
+    .filter((r) => checked.has(r.reference.key))
+    .map((r) => r.reference);
+  const busy = trash.change.isPending;
+  function endCleanup() {
+    resetSelection();
+    setCleaning(false);
+  }
+  function startCleanup() {
+    if (cleaning) {
+      endCleanup();
+      return;
+    }
+    const anchor = current ?? visible[0];
+    if (project.kind === "all" && anchor) {
+      setProject(
+        anchor.project
+          ? { kind: "project", path: anchor.project }
+          : { kind: "unfiled" },
+      );
+    }
+    resetSelection();
+    setCleaning(true);
+  }
+  async function chooseShort() {
+    const version = ++selectionVersion.current;
+    setScanning(true);
+    setScanError(null);
+    try {
+      const sets = await Promise.all(
+        byAgent(visible.map((r) => r.reference)).map((g) =>
+          historyTrashApi.short(g.agent, g.refs),
+        ),
+      );
+      if (selectionVersion.current === version)
+        setChecked(new Set(sets.flat().map((r) => r.key)));
+    } catch (e) {
+      if (selectionVersion.current === version) setScanError(e);
+    } finally {
+      if (selectionVersion.current === version) setScanning(false);
+    }
+  }
+  function move(refs: HistoryRef[]) {
+    trash.change.mutate({ kind: "move", refs }, { onSuccess: resetSelection });
+  }
+  async function refresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setKey(current?.reference.key ?? currentGateway?.key ?? "");
+    try {
+      await Promise.all([
+        ...queries.map((query) => query.refetch()),
+        observations.refetch(),
+        trash.refresh(),
+        client.refetchQueries({
+          queryKey: ["native-history-detail"],
+          type: "active",
+        }),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  if (bin)
+    return (
+      <HistoryTrashView
+        entries={trash.entries}
+        expired={trash.expired}
+        loading={trash.pending}
+        error={trash.error}
+        busy={busy}
+        onBack={() => setBin(false)}
+        onRestore={(ref) => trash.change.mutate({ kind: "restore", ref })}
+        onClear={() => trash.change.mutate({ kind: "clear" })}
+        onRetry={() => {
+          trash.change.reset();
+          void trash.refresh();
+        }}
+      />
+    );
   return (
     <>
       <header className="history-toolbar">
@@ -189,28 +296,41 @@ export function NativeHistoryBrowser({
             aria-label={t("sessionHistory.search")}
             placeholder={t("sessionHistory.search")}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              resetSelection();
+              setSearch(e.target.value);
+            }}
           />
+          <kbd aria-hidden="true">{isMac() ? "⌘F" : "Ctrl F"}</kbd>
         </label>
         <button
           className="history-control"
-          title={t("sessionHistory.refresh")}
-          aria-label={t("sessionHistory.refresh")}
           onClick={() => {
-            queries.forEach((q) => void q.refetch());
-            void observations.refetch();
+            endCleanup();
+            trash.change.reset();
+            void trash.refresh();
+            setBin(true);
           }}
         >
-          <RefreshCw size={14} />
+          {t("sessionHistory.cleanup.binButton", {
+            countLabel:
+              trash.pending || trash.error ? "…" : trash.entries.length,
+          })}
         </button>
-        {onPermissions && (
-          <button
-            className="history-control"
-            aria-haspopup="dialog"
-            onClick={onPermissions}
-          >
-            {t("sessionHistory.permissions")}
+        {cleaning ? (
+          <button className="history-control" onClick={endCleanup}>
+            {t("sessionHistory.cleanup.exit")}
           </button>
+        ) : (
+          onPermissions && (
+            <button
+              className="history-control"
+              aria-haspopup="dialog"
+              onClick={onPermissions}
+            >
+              {t("sessionHistory.permissions")}
+            </button>
+          )
         )}
       </header>
       <div className="history-columns">
@@ -220,7 +340,11 @@ export function NativeHistoryBrowser({
         >
           <div className="history-kicker">
             <h2>{t("sessionHistory.projects")}</h2>
-            <span>{projects.size}</span>
+            <span>
+              {t("sessionHistory.cleanup.projectCount", {
+                number: projects.size,
+              })}
+            </span>
           </div>
           <label className="history-search">
             <Search />
@@ -257,15 +381,55 @@ export function NativeHistoryBrowser({
           aria-label={t("workspaceNav.sessions")}
         >
           <div className="history-list-header">
-            <h2>
-              {projectLabel} · {visible.length + via.length}
-              {more ? "+" : ""}
-            </h2>
-            {project.kind === "project" && (
-              <p title={project.path}>{project.path}</p>
-            )}
+            <div className="history-project-heading">
+              <div>
+                <h2>
+                  {projectLabel} ·{" "}
+                  {t("sessionHistory.cleanup.rowCount", {
+                    number: `${visible.length + via.length}${more ? "+" : ""}`,
+                  })}
+                </h2>
+                {project.kind === "project" && (
+                  <p title={project.path}>{project.path}</p>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  className="history-control"
+                  aria-label={t("sessionHistory.refresh")}
+                  title={t("sessionHistory.refresh")}
+                  aria-busy={refreshing}
+                  disabled={refreshing}
+                  onClick={() => void refresh()}
+                >
+                  <RefreshCw
+                    size={13}
+                    aria-hidden="true"
+                    className={
+                      refreshing ? "motion-safe:animate-spin" : undefined
+                    }
+                  />
+                  {t("common.refresh")}
+                </button>
+                <button
+                  className="history-control"
+                  disabled={busy || (!cleaning && !visible.length)}
+                  aria-pressed={cleaning}
+                  onClick={startCleanup}
+                >
+                  {t("sessionHistory.cleanup.start")}
+                </button>
+              </div>
+            </div>
             <div className="history-chips">
-              <button aria-pressed={!agent} onClick={() => setAgent(null)}>
+              <button
+                aria-pressed={!agent}
+                onClick={() => {
+                  resetSelection();
+                  setAgent(null);
+                }}
+              >
                 {t("sessionHistory.allAgents")}
               </button>
               {stores
@@ -275,7 +439,10 @@ export function NativeHistoryBrowser({
                 .map((s) => (
                   <button
                     key={s.agent}
-                    onClick={() => setAgent(s.agent)}
+                    onClick={() => {
+                      resetSelection();
+                      setAgent(s.agent);
+                    }}
                     aria-pressed={agent === s.agent}
                   >
                     {agentNames[s.agent]}
@@ -283,6 +450,43 @@ export function NativeHistoryBrowser({
                 ))}
             </div>
           </div>
+          {cleaning && (
+            <div className="history-clean-bar">
+              <p aria-live="polite">
+                {t("sessionHistory.cleanup.selection", {
+                  project: projectLabel,
+                  number: selected.length,
+                })}
+              </p>
+              <div>
+                <button
+                  className="history-control history-trash-danger"
+                  disabled={busy || scanning || !selected.length}
+                  onClick={() => move(selected)}
+                >
+                  {t("sessionHistory.cleanup.moveCount", {
+                    number: selected.length,
+                  })}
+                </button>
+                <button
+                  className="history-control"
+                  disabled={busy || scanning || !visible.length}
+                  onClick={() => void chooseShort()}
+                >
+                  {t(
+                    scanning
+                      ? "common.loading"
+                      : "sessionHistory.cleanup.short",
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+          {scanError || trash.change.error ? (
+            <p className="history-notice" role="alert">
+              {t(historyError(scanError ?? trash.change.error))}
+            </p>
+          ) : null}
           {queries
             .filter((q) => q.isError)
             .map((q, i) => (
@@ -296,35 +500,58 @@ export function NativeHistoryBrowser({
           {visible.map((r) => {
             const route = r.matchKey ? observed.get(r.matchKey) : null;
             return (
-              <button
-                className="history-card"
+              <div
                 key={r.reference.key}
-                aria-pressed={current === r}
-                onClick={() => setKey(r.reference.key)}
+                className={cleaning ? "history-check-row" : undefined}
               >
-                <span className="history-card-top">
-                  <i data-agent={r.reference.agent}>
-                    {r.reference.agent === "codex" ? "X" : "C"}
-                  </i>
-                  <strong>{r.title}</strong>
-                  <time dateTime={new Date(r.updated * 1000).toISOString()}>
-                    {relativeTime(r.updated, i18n.language || "en")}
-                  </time>
-                </span>
-                <span className="history-card-meta">
-                  {agentNames[r.reference.agent]}
-                  {route?.model && ` · ${route.model}`}
-                  <small>
-                    {r.archived
-                      ? t("sessionHistory.archived")
-                      : t(
-                          route
-                            ? "sessionHistory.observed"
-                            : "sessionHistory.local",
-                        )}
-                  </small>
-                </span>
-              </button>
+                {cleaning && (
+                  <input
+                    type="checkbox"
+                    disabled={busy || scanning}
+                    aria-label={r.title ?? t("sessionHistory.untitled")}
+                    checked={checked.has(r.reference.key)}
+                    onChange={(e) => {
+                      const next = new Set(checked);
+                      if (e.target.checked) next.add(r.reference.key);
+                      else next.delete(r.reference.key);
+                      setChecked(next);
+                    }}
+                  />
+                )}
+                <button
+                  className="history-card"
+                  aria-pressed={current === r}
+                  onClick={() => setKey(r.reference.key)}
+                >
+                  <span className="history-card-top">
+                    <i data-agent={r.reference.agent}>
+                      {r.reference.agent === "codex" ? "X" : "C"}
+                    </i>
+                    <strong>{r.title ?? t("sessionHistory.untitled")}</strong>
+                    <time dateTime={new Date(r.updated * 1000).toISOString()}>
+                      {relativeTime(r.updated, i18n.language || "en")}
+                    </time>
+                  </span>
+                  <span className="history-card-meta">
+                    <span
+                      className="history-card-model"
+                      title={route?.model || undefined}
+                    >
+                      {agentNames[r.reference.agent]}
+                      {route?.model && ` · ${route.model}`}
+                    </span>
+                    <small>
+                      {r.archived
+                        ? t("sessionHistory.archived")
+                        : t(
+                            route
+                              ? "sessionHistory.observed"
+                              : "sessionHistory.local",
+                          )}
+                    </small>
+                  </span>
+                </button>
+              </div>
             );
           })}
           {via.map((o) => (
@@ -335,7 +562,8 @@ export function NativeHistoryBrowser({
               aria-pressed={currentGateway === o}
             >
               <strong>
-                {agentNames[o.agent]} · {o.model}
+                {agentNames[o.agent]}
+                {o.model && ` · ${o.model}`}
               </strong>
               <span className="history-card-meta">
                 {t("sessionHistory.metadataOnly")}
@@ -369,6 +597,9 @@ export function NativeHistoryBrowser({
             <HistoryTranscript
               key={current.reference.key}
               row={current}
+              onTrash={() => move([current.reference])}
+              onRefresh={refresh}
+              trashBusy={busy}
               stores={stores}
               route={
                 current.matchKey ? observed.get(current.matchKey) : undefined
@@ -377,7 +608,9 @@ export function NativeHistoryBrowser({
           ) : currentGateway ? (
             <div className="history-empty">
               <Zap />
-              <h2>{currentGateway.model}</h2>
+              <h2>
+                {currentGateway.model || agentNames[currentGateway.agent]}
+              </h2>
               <p>{t("sessionHistory.metadataOnly")}</p>
               <small>
                 {agentNames[currentGateway.agent]} ·{" "}

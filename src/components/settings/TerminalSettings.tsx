@@ -47,7 +47,7 @@ const LINUX_TERMINALS = [
 ] as const;
 
 // Get terminals for the current platform
-function getTerminalOptions() {
+export function getTerminalOptions() {
   if (isMac()) {
     return MACOS_TERMINALS;
   }

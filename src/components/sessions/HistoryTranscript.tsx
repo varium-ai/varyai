@@ -1,21 +1,18 @@
+import { HistoryExport } from "./HistoryExport";
 import { useState } from "react";
-import { useMutation, useInfiniteQuery } from "@tanstack/react-query";
+import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { ChevronDown, Ellipsis, Terminal, Zap } from "lucide-react";
 import {
-  ArrowLeftRight,
-  ChevronDown,
-  Clipboard,
-  Play,
-  Terminal,
-  Zap,
-} from "lucide-react";
+  HistoryResumePopover,
+  type ResumeAction,
+} from "./HistoryResumePopover";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuTrigger,
+  DropdownMenuContent,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   nativeHistoryApi,
   type HistoryAccess,
@@ -110,14 +107,20 @@ export function HistoryTranscript({
   row,
   stores,
   route,
+  onTrash,
+  onRefresh,
+  trashBusy,
 }: {
+  onTrash: () => void;
+  onRefresh: () => void;
+  trashBusy: boolean;
   row: HistoryRow;
   stores: HistoryAccess[];
   route?: { model: string };
 }) {
   const { t } = useTranslation();
-  const [confirm, setConfirm] = useState(false);
-  const [menu, setMenu] = useState(false);
+  const [inspect, setInspect] = useState(false);
+  const [selectedTerminal, setTerminal] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const detail = useInfiniteQuery({
@@ -133,8 +136,41 @@ export function HistoryTranscript({
   const agent = row.reference.agent,
     other = agent === "codex" ? "claude" : "codex",
     target = stores.find((s) => s.agent === other);
+  const sourceScope = stores.find((s) => s.agent === agent)?.scope;
+  const preview = useQuery({
+    queryKey: [
+      "native-history-command",
+      row.reference.key,
+      first?.revision,
+      sourceScope,
+    ],
+    queryFn: () =>
+      nativeHistoryApi.resumeCommand(
+        row.reference,
+        first!.revision,
+        sourceScope!,
+      ),
+    enabled: inspect && !!first && !!sourceScope && !changed,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+  const terminal =
+    selectedTerminal && first?.terminals.includes(selectedTerminal)
+      ? selectedTerminal
+      : first?.terminals[0];
   const action = useMutation({
-    mutationFn: async ({ to, open }: { to: HistoryAgent; open: boolean }) => {
+    mutationFn: async ({
+      to,
+      open,
+      launcher,
+      desktop,
+    }: {
+      to: HistoryAgent;
+      open: boolean;
+      launcher?: string;
+      desktop?: boolean;
+    }) => {
       const scope = stores.find((s) => s.agent === to)?.scope;
       if (!scope || !first) throw "sessionHistory.changed";
       return nativeHistoryApi.act({
@@ -143,11 +179,16 @@ export function HistoryTranscript({
         revision: first.revision,
         targetScope: scope,
         open,
+        ...(launcher ? { terminal: launcher } : {}),
+        ...(desktop ? { desktop: true } : {}),
       });
     },
+    onError: (_error, input) => {
+      if (input.desktop) void detail.refetch();
+    },
     onSuccess: (r, input) => {
-      setConfirm(false);
       setCopyFailed(false);
+      if (input.open && !r.opened) void detail.refetch();
       if (!input.open)
         void Promise.resolve()
           .then(() => navigator.clipboard.writeText(r.command))
@@ -180,14 +221,49 @@ export function HistoryTranscript({
   );
   const offset = expanded ? 0 : Math.max(0, turns.length - 1);
   const receipt = action.data;
-  const originalCommand =
-    action.variables?.to === agent ? receipt?.command : undefined;
-  const resume = (open: boolean) => action.mutate({ to: agent, open });
+  const command =
+    (action.variables?.to === agent && receipt?.command) ||
+    preview.data ||
+    (preview.isError
+      ? t(historyError(preview.error))
+      : (first.commandPreview ?? t("sessionHistory.projectMissing")));
+  const canResume = !!first.commandPreview && !preview.isError;
+  const canSwitch =
+    first.complete && !!target?.scope && first.targetCliAvailable;
+  const popover = {
+    agent: agentNames[agent],
+    other: agentNames[other],
+    targetHome: target?.home,
+    project: first.project,
+    command,
+    terminals: first.terminals,
+    terminal: terminal ?? "",
+    desktopAvailable: first.desktopAvailable,
+    disabled,
+    canResume,
+    canSwitch,
+    onTerminalChange: setTerminal,
+    onAction: (method: ResumeAction) => {
+      const handoff = method === "handoffCopy" || method === "handoffTerminal";
+      const openTerminal =
+        method === "terminal" || method === "handoffTerminal";
+      action.mutate({
+        to: handoff ? other : agent,
+        open: openTerminal || method === "original",
+        launcher: openTerminal ? terminal : undefined,
+        desktop: method === "original" && first.desktopAvailable,
+      });
+    },
+    onInspect: () => {
+      setInspect(true);
+      if (preview.isError) void preview.refetch();
+    },
+  };
   return (
     <article className="history-article">
       <div className="history-detail-title">
         <div>
-          <h2>{row.title}</h2>
+          <h2>{row.title ?? t("sessionHistory.untitled")}</h2>
           <p>
             {agentNames[agent]}
             {first.project && ` · ${basename(first.project)}`} ·{" "}
@@ -197,36 +273,61 @@ export function HistoryTranscript({
             })}
           </p>
         </div>
-        <DropdownMenu open={menu} onOpenChange={setMenu}>
-          <DropdownMenuTrigger asChild>
-            <button className="history-primary" disabled={disabled}>
-              <Play size={13} fill="currentColor" />
-              {t("sessionHistory.continue")}
-              <ChevronDown size={12} />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => resume(true)}>
-              <Terminal size={14} />
-              {t("sessionHistory.open")}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => resume(false)}>
-              <Clipboard size={14} />
-              {t("sessionHistory.copyCommand")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!first.complete || !target?.scope}
-              onSelect={() => {
-                action.reset();
-                setConfirm(true);
-              }}
-            >
-              <ArrowLeftRight size={14} />
-              {t("sessionHistory.switchAgent", { agent: agentNames[other] })}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <div className="history-detail-actions">
+          <HistoryResumePopover {...popover} />
+          <HistoryExport
+            row={row}
+            revision={first.revision}
+            disabled={disabled}
+          />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="history-control"
+                aria-label={t("sessionHistory.cleanup.more")}
+              >
+                <Ellipsis size={15} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onRefresh}>
+                {t("sessionHistory.refresh")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={disabled || trashBusy}
+                onSelect={onTrash}
+              >
+                {t("sessionHistory.cleanup.moveOne")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
+      {receipt && (
+        <div role="status" className="history-notice">
+          {t(
+            action.variables?.open
+              ? receipt.opened
+                ? action.variables.desktop
+                  ? "sessionHistory.desktopOpened"
+                  : "sessionHistory.opened"
+                : "sessionHistory.openFailed"
+              : copyFailed
+                ? "sessionHistory.manual"
+                : "sessionHistory.copied",
+          )}
+          {(action.variables?.to !== agent ||
+            copyFailed ||
+            (action.variables?.open && !receipt.opened)) && (
+            <pre>{receipt.command}</pre>
+          )}
+        </div>
+      )}
+      {action.isError && (
+        <p role="alert" className="history-notice">
+          {t(historyError(action.error))}
+        </p>
+      )}
       <div className="history-source">
         {route ? <Zap size={14} /> : <Terminal size={14} />}
         <span>
@@ -274,68 +375,6 @@ export function HistoryTranscript({
           {t("sessionHistory.more")}
         </button>
       )}
-      <div className="history-command">
-        <Terminal size={14} />
-        <code title={originalCommand}>
-          {originalCommand ??
-            `${agent} ${agent === "codex" ? "resume" : "--resume"} ${row.nativeId}`}
-        </code>
-        <button
-          className="history-control"
-          aria-label={t("sessionHistory.copyCommand")}
-          disabled={disabled}
-          onClick={() => resume(false)}
-        >
-          {t("sessionHistory.copy")}
-        </button>
-        <button
-          className="history-primary"
-          disabled={disabled}
-          onClick={() => resume(true)}
-        >
-          {t("sessionHistory.open")}
-        </button>
-      </div>
-      {receipt && (
-        <div role="status" className="history-notice">
-          {t(
-            action.variables?.open
-              ? receipt.opened
-                ? "sessionHistory.opened"
-                : "sessionHistory.openFailed"
-              : copyFailed
-                ? "sessionHistory.manual"
-                : "sessionHistory.copied",
-          )}
-          {(action.variables?.to !== agent ||
-            copyFailed ||
-            (action.variables?.open && !receipt.opened)) && (
-            <pre>{receipt.command}</pre>
-          )}
-        </div>
-      )}
-      {action.isError && !confirm && (
-        <p role="alert" className="history-notice">
-          {t(historyError(action.error))}
-        </p>
-      )}
-      <ConfirmDialog
-        isOpen={confirm}
-        title={t("sessionHistory.switchAgent", { agent: agentNames[other] })}
-        message={t("sessionHistory.disclosure", {
-          agent: agentNames[other],
-          home: target?.home,
-        })}
-        confirmText={t("sessionHistory.createCopy")}
-        checkboxLabel={t("sessionHistory.openAfter")}
-        pending={action.isPending}
-        variant="info"
-        errorMessage={
-          action.isError ? t(historyError(action.error)) : undefined
-        }
-        onCancel={() => setConfirm(false)}
-        onConfirm={(open) => action.mutate({ to: other, open })}
-      />
     </article>
   );
 }

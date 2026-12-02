@@ -1,3 +1,5 @@
+pub(crate) mod transcript;
+
 use std::{ops::Range, sync::LazyLock};
 
 use regex::Regex;

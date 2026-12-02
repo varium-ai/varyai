@@ -1,0 +1,356 @@
+use super::*;
+use crate::proxy::security::SecurityRuntimeConfig;
+use serde_json::{json, Value};
+use std::fs;
+
+struct Fixture {
+    root: tempfile::TempDir,
+    agent: Agent,
+    file: FileEntry,
+    path: PathBuf,
+    revision: String,
+}
+
+const ID: &str = "00000000-0000-4000-8000-000000000001";
+const PROJECT: &str = "/private/fixture project";
+
+impl Fixture {
+    fn new(agent: Agent, lines: &[Value]) -> Self {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let path = match agent {
+            Agent::Codex => root.path().join(format!("sessions/rollout-{ID}.jsonl")),
+            Agent::Claude => root.path().join(format!("projects/private/{ID}.jsonl")),
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes = lines.iter().map(|v| format!("{v}\n")).collect::<String>();
+        fs::write(&path, &bytes).unwrap();
+        let (files, _) = walk(&store(root.path()).unwrap(), agent, root.path()).unwrap();
+        Self {
+            agent,
+            file: files.into_iter().next().unwrap(),
+            root,
+            path,
+            revision: digest(bytes.as_bytes()),
+        }
+    }
+    fn markdown(&self, tools: bool) -> Result<String> {
+        export::markdown(
+            self.root.path(),
+            self.agent,
+            &self.file,
+            &self.revision,
+            tools,
+            &SecurityRuntimeConfig::default(),
+        )
+    }
+}
+
+fn meta() -> Value {
+    json!({"type":"session_meta","payload":{"id":ID,"cwd":PROJECT,"model_provider":"fixture-private-provider"}})
+}
+fn item(payload: Value) -> Value {
+    json!({"type":"response_item","payload":payload})
+}
+fn claude(key: &str, parent: Option<&str>, role: &str, content: Value) -> Value {
+    json!({"type":role,"uuid":key,"parentUuid":parent,"cwd":PROJECT,"sessionId":ID,"message":{"role":role,"content":content}})
+}
+
+#[test]
+fn exports_complete_native_qa_and_only_opted_in_tool_records() {
+    let token = format!("ghp_{}", "A".repeat(36));
+    let question = format!("Public question {token} API_KEY='hidden assignment'\npassword: \"hidden password\"\n13800138000 in {PROJECT}");
+    let command = "echo public-command --password secret-option";
+    let tool_text = "public-result TOKEN=hidden-result";
+    let img = "iVBORw0KGgo=";
+    let long = format!("{}final-sentinel", "x".repeat(66000));
+    let mut codex = vec![
+        meta(),
+        item(
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":question},{"type":"input_image","image_url":format!("data:image/png;base64,{img}")}]}),
+        ),
+        item(json!({"type":"reasoning","summary":[{"text":"private-thought"}]})),
+        item(
+            json!({"type":"function_call","call_id":"private-call-id","name":"exec_command","arguments":json!({"cmd":command}).to_string()}),
+        ),
+        item(json!({"type":"function_call_output","call_id":"private-call-id","output":tool_text})),
+    ];
+    let mut claude_rows = vec![
+        claude(
+            "q",
+            None,
+            "user",
+            json!([{"type":"text","text":question},{"type":"image","source":{"type":"base64","media_type":"image/png","data":img}}]),
+        ),
+        claude(
+            "side",
+            Some("q"),
+            "assistant",
+            json!("private-other-branch"),
+        ),
+        claude(
+            "a",
+            Some("q"),
+            "assistant",
+            json!([{"type":"thinking","thinking":"private-thought"},{"type":"tool_use","id":"private-call-id","name":"Bash","input":{"command":command}}]),
+        ),
+        claude(
+            "r",
+            Some("a"),
+            "user",
+            json!([{"type":"tool_result","tool_use_id":"private-call-id","content":[{"type":"text","text":tool_text},{"type":"image","source":{"data":img}},{"type":"thinking","thinking":"private-thought"}]}]),
+        ),
+    ];
+    let mut parent = "r".to_string();
+    for i in 0..43 {
+        let next = i.to_string();
+        let text = if i == 42 {
+            long.as_str()
+        } else {
+            "public answer"
+        };
+        codex.push(item(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]})));
+        claude_rows.push(claude(&next, Some(&parent), "assistant", json!(text)));
+        parent = next;
+    }
+    for fixture in [
+        Fixture::new(Agent::Codex, &codex),
+        Fixture::new(Agent::Claude, &claude_rows),
+    ] {
+        for tools in [false, true] {
+            let output = fixture.markdown(tools).unwrap();
+            assert!(output.contains("Public question") && output.contains(&long));
+            assert_eq!(output.contains("public-result"), tools);
+            assert_eq!(output.contains("public-command"), tools);
+            for secret in [
+                &token[..],
+                "hidden assignment",
+                "hidden password",
+                "secret-option",
+                "hidden-result",
+                "13800138000",
+                PROJECT,
+                ID,
+                "private-thought",
+                "private-other-branch",
+                "private-call-id",
+                "fixture-private-provider",
+                img,
+            ] {
+                assert!(!output.contains(secret), "private fixture value survived");
+            }
+        }
+    }
+}
+
+#[test]
+fn refuses_changed_partial_or_unverified_native_history() {
+    let msg = item(json!({"type":"message","role":"user","content":"hello"}));
+    let f = Fixture::new(Agent::Codex, &[meta(), msg.clone()]);
+    fs::write(&f.path, format!("{}\n{msg}\n{msg}\n", meta())).unwrap();
+    assert_eq!(f.markdown(false), Err(STALE));
+    for bytes in [
+        format!("{}\n{msg}", meta()),
+        format!("{}\n{msg}\ninvalid\n", meta()),
+    ] {
+        fs::write(&f.path, &bytes).unwrap();
+        assert!(export::markdown(
+            f.root.path(),
+            f.agent,
+            &f.file,
+            &digest(bytes.as_bytes()),
+            false,
+            &SecurityRuntimeConfig::default()
+        )
+        .is_err());
+    }
+    let mut head = meta();
+    head["payload"]["history_mode"] = json!("paginated");
+    head["ordinal"] = json!(0);
+    let mut page = msg;
+    page["ordinal"] = json!(1);
+    assert!(Fixture::new(Agent::Codex, &[head, page])
+        .markdown(false)
+        .is_err());
+    assert!(Fixture::new(
+        Agent::Claude,
+        &[claude("x", Some("absent"), "user", json!("suffix"))]
+    )
+    .markdown(true)
+    .is_err());
+}
+
+#[test]
+fn saves_only_to_the_exact_markdown_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let md = tmp.path().join("fixture.md");
+    fs::write(&md, "previous").unwrap();
+    assert!(export::write_markdown(&tmp.path().join("fixture.jsonl"), "safe").is_err());
+    assert_eq!(fs::read_to_string(&md).unwrap(), "previous");
+    export::write_markdown(&md, "safe").unwrap();
+    assert_eq!(fs::read_to_string(&md).unwrap(), "safe");
+}
+
+#[test]
+fn adjacent_blocks_share_redaction_context_and_legacy_tool_bodies_stay_private() {
+    for fixture in [
+        Fixture::new(
+            Agent::Codex,
+            &[
+                meta(),
+                item(
+                    json!({"type":"message","role":"user","content":[{"type":"input_text","text":"API_KEY="},{"type":"input_text","text":"split-fixture-value"}]}),
+                ),
+                item(
+                    json!({"type":"message","role":"assistant","content":"[Historical tool result: id]\nlegacy-private-body [truncated]"}),
+                ),
+            ],
+        ),
+        Fixture::new(
+            Agent::Claude,
+            &[
+                claude(
+                    "q",
+                    None,
+                    "user",
+                    json!([{"type":"text","text":"password:"},{"type":"text","text":"split-fixture-value"}]),
+                ),
+                claude(
+                    "a",
+                    Some("q"),
+                    "assistant",
+                    json!("[Historical tool result: id]\nlegacy-private-body [truncated]"),
+                ),
+            ],
+        ),
+    ] {
+        let text = fixture.markdown(false).unwrap();
+        assert!(!text.contains("split-fixture-value") && !text.contains("legacy-private-body"));
+        assert_eq!(fixture.markdown(true), Err(UNSUPPORTED));
+    }
+}
+
+#[test]
+fn rejects_oversize_entries_and_malformed_conversation_records() {
+    let msg = |s: &str| item(json!({"type":"message","role":"user","content":s}));
+    let too_long = "s".repeat(crate::services::tool_risk::sanitize::MAX_SOURCE_BYTES + 1);
+    assert_eq!(
+        Fixture::new(Agent::Codex, &[meta(), msg("first"), msg(&too_long)]).markdown(false),
+        Err(UNSUPPORTED)
+    );
+    let mut broken = claude("a", Some("q"), "assistant", json!("orphan"));
+    broken.as_object_mut().unwrap().remove("uuid");
+    assert_eq!(
+        Fixture::new(
+            Agent::Claude,
+            &[claude("q", None, "user", json!("valid")), broken]
+        )
+        .markdown(false),
+        Err(UNSUPPORTED)
+    );
+}
+
+#[test]
+fn verified_paginated_projection_must_match_the_complete_native_file() {
+    let mut head = meta();
+    head["payload"]["history_mode"] = json!("paginated");
+    head["ordinal"] = json!(0);
+    let mut msg = item(json!({"type":"message","role":"user","content":"whole fixture"}));
+    msg["ordinal"] = json!(1);
+    let f = Fixture::new(Agent::Codex, &[head, msg]);
+    let db = rusqlite::Connection::open(
+        f.root
+            .path()
+            .join(crate::codex_state_db::CODEX_STATE_DB_FILENAME),
+    )
+    .unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT, history_mode TEXT, model_provider TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1, 'paginated', 'fixture')",
+        [ID],
+    )
+    .unwrap();
+    let projection =
+        rusqlite::Connection::open(f.root.path().join("thread_history_1.sqlite")).unwrap();
+    projection.execute_batch("CREATE TABLE thread_history_projection_state(thread_id TEXT, next_rollout_ordinal INTEGER, next_rollout_byte_offset INTEGER)").unwrap();
+    projection
+        .execute(
+            "INSERT INTO thread_history_projection_state VALUES (?1,2,?2)",
+            rusqlite::params![ID, fs::metadata(&f.path).unwrap().len()],
+        )
+        .unwrap();
+    assert!(f.markdown(false).unwrap().contains("whole fixture"));
+    projection
+        .execute(
+            "UPDATE thread_history_projection_state SET next_rollout_ordinal=3",
+            [],
+        )
+        .unwrap();
+    assert_eq!(f.markdown(false), Err(UNSUPPORTED));
+}
+
+#[test]
+fn export_command_checks_consent_and_recycle_bin_in_disposable_homes() {
+    const RUN: &str = "VARY_HISTORY_EXPORT_FIXTURE";
+    let Some(root) = std::env::var_os(RUN) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("export-test.marker"), []).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session_manager::history::export_tests::export_command_checks_consent_and_recycle_bin_in_disposable_homes"])
+            .env(RUN, &root).env("CC_SWITCH_TEST_HOME", &root)
+            .env("CODEX_HOME",root.join("codex")).env("CLAUDE_CONFIG_DIR",root.join("claude"))
+            .env_remove("CODEX_SQLITE_HOME").status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(root.join("export-test.marker").is_file());
+    assert!(crate::config::get_device_config_dir().starts_with(&root));
+    crate::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    for (agent, name) in [(Agent::Codex, "codex"), (Agent::Claude, "claude")] {
+        let home = agent.home();
+        assert_eq!(home, root.join(name));
+        let path = match agent {
+            Agent::Codex => home.join(format!("sessions/rollout-{ID}.jsonl")),
+            Agent::Claude => home.join(format!("projects/sample/{ID}.jsonl")),
+        };
+        let bytes = native::encode(
+            agent,
+            ID,
+            PROJECT,
+            "test",
+            &[Turn::text("user", "visible fixture", "")],
+        )
+        .unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let file = walk(&store(&home).unwrap(), agent, &home)
+            .unwrap()
+            .0
+            .pop()
+            .unwrap();
+        let r = Reference {
+            agent,
+            key: file.key,
+        };
+        let export = || {
+            tauri::async_runtime::block_on(export::native_history_markdown(
+                r.clone(),
+                digest(&bytes),
+                false,
+            ))
+        };
+        assert_eq!(export(), Err("sessionHistory.denied"));
+        let scope = digest(home.to_str().unwrap().as_bytes());
+        super::super::access::update(agent, Some(&scope)).unwrap();
+        assert!(export().unwrap().contains("visible fixture"));
+        trash::move_sessions(agent, vec![r.clone()]).unwrap();
+        assert_eq!(export(), Err(STALE));
+        trash::restore(r.clone()).unwrap();
+        assert!(export().unwrap().contains("visible fixture"));
+        super::super::access::update(agent, None).unwrap();
+        assert_eq!(export(), Err("sessionHistory.denied"));
+    }
+}

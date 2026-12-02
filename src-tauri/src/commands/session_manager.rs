@@ -27,6 +27,65 @@ pub async fn list_native_history(
     .map_err(|_| "sessionHistory.readFailed")?
 }
 #[tauri::command]
+pub(crate) async fn native_history_trash_list(
+    state: tauri::State<'_, crate::store::AppState>,
+    agent: access::Agent,
+) -> history::Result<history::trash::TrashList> {
+    let store = state.proxy_service.intent_runtime.traces.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        history::trash::list(agent, |id| {
+            store.history_match_key(
+                match agent {
+                    access::Agent::Claude => "claude",
+                    access::Agent::Codex => "codex",
+                },
+                id,
+            )
+        })
+    })
+    .await
+    .map_err(|_| "sessionHistory.readFailed")?
+}
+
+#[tauri::command]
+pub(crate) async fn native_history_trash_move(
+    agent: access::Agent,
+    references: Vec<history::Reference>,
+) -> history::Result<()> {
+    tauri::async_runtime::spawn_blocking(move || history::trash::move_sessions(agent, references))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
+}
+
+#[tauri::command]
+pub(crate) async fn native_history_trash_restore(
+    reference: history::Reference,
+) -> history::Result<()> {
+    tauri::async_runtime::spawn_blocking(move || history::trash::restore(reference))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
+}
+
+#[tauri::command]
+pub(crate) async fn native_history_trash_clear_expired(
+    agent: access::Agent,
+) -> history::Result<()> {
+    tauri::async_runtime::spawn_blocking(move || history::trash::clear_expired(agent))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
+}
+
+#[tauri::command]
+pub(crate) async fn native_history_short_sessions(
+    agent: access::Agent,
+    references: Vec<history::Reference>,
+) -> history::Result<Vec<history::Reference>> {
+    tauri::async_runtime::spawn_blocking(move || history::trash::short_sessions(agent, references))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
+}
+
+#[tauri::command]
 pub(crate) fn recent_history_observations(
     state: tauri::State<'_, crate::store::AppState>,
 ) -> history::Result<Vec<crate::proxy::intent::trace::HistoryObservation>> {

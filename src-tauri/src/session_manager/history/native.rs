@@ -4,16 +4,29 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Parsed {
+    export_tools: Option<bool>,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub provider: Option<String>,
     pub turns: Vec<Turn>,
     pub complete: bool,
+    countable_history: bool,
     pub paginated: bool,
     pub records: usize,
 }
 
 impl Parsed {
+    pub fn is_short(&self) -> bool {
+        self.complete
+            && self.countable_history
+            && self
+                .turns
+                .iter()
+                .filter(|turn| turn.role == "user")
+                .nth(1)
+                .is_none()
+    }
+
     fn add(&mut self, role: &str, text: &str, at: &str) {
         if !text.trim().is_empty() {
             self.turns.push(Turn::text(role, text, at));
@@ -21,6 +34,10 @@ impl Parsed {
     }
 
     fn blocks(&mut self, role: &str, content: &Value, at: &str) {
+        if let Some(tools) = self.export_tools {
+            export::blocks(self, role, content, tools);
+            return;
+        }
         if !matches!(role, "user" | "assistant") {
             return;
         }
@@ -86,6 +103,12 @@ impl Parsed {
 
     // Tool activity stays inert, including missing, nonportable and failed calls.
     fn note(&mut self, kind: &str, id: &str, name: &str, body: &Value, at: &str) {
+        if let Some(tools) = self.export_tools {
+            if tools {
+                export::tool(&mut self.turns, kind, name, body);
+            }
+            return;
+        }
         let raw = body
             .as_str()
             .map(str::to_owned)
@@ -149,7 +172,7 @@ fn valid_image(url: &str) -> bool {
 pub(super) fn field<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_default()
 }
-fn runtime_text(s: &str) -> bool {
+pub(super) fn runtime_text(s: &str) -> bool {
     let s = s.trim_start();
     [
         "<environment_context>",
@@ -173,12 +196,24 @@ pub(super) fn decode(
     bytes: &[u8],
     whole: bool,
 ) -> Result<Parsed, &'static str> {
+    decode_with_export(agent, id, bytes, whole, None)
+}
+
+pub(super) fn decode_with_export(
+    agent: Agent,
+    id: &str,
+    bytes: &[u8],
+    whole: bool,
+    export_tools: Option<bool>,
+) -> Result<Parsed> {
     let mut out = Parsed {
+        export_tools,
         cwd: None,
         title: None,
         provider: None,
         turns: Vec::new(),
         complete: whole && bytes.ends_with(b"\n"),
+        countable_history: true,
         paginated: false,
         records: 0,
     };
@@ -186,6 +221,7 @@ pub(super) fn decode(
     let mut leaf = String::new();
     let mut identity = false;
     let mut relocated = None;
+    let mut mirrored_users = 0;
     for (i, line) in bytes
         .split(|b| *b == b'\n')
         .filter(|l| !l.is_empty())
@@ -223,6 +259,10 @@ pub(super) fn decode(
                     }
                     "response_item" => out.response(p, at),
                     "compacted" => {
+                        out.countable_history = false;
+                        if export_tools.is_some() {
+                            return Err(UNSUPPORTED);
+                        }
                         if let Some(history) = p["replacement_history"].as_array() {
                             out.turns.clear();
                             for item in history {
@@ -233,6 +273,9 @@ pub(super) fn decode(
                         }
                     }
                     "event_msg" => {
+                        if field(p, "type") == "user_message" {
+                            mirrored_users += 1;
+                        }
                         if matches!(field(p, "type"), "thread_rolled_back" | "turn_aborted") {
                             out.complete = false;
                         }
@@ -258,12 +301,16 @@ pub(super) fn decode(
                 if let Some(cwd) = v["relocatedCwd"].as_str() {
                     relocated = Some(cwd.to_owned());
                 }
-                if kind == "custom-title" {
-                    out.title = v["customTitle"]
-                        .as_str()
-                        .map(|s| s.chars().take(120).collect());
-                }
                 let key = field(&v, "uuid").to_owned();
+                if matches!(kind, "user" | "assistant")
+                    && v["isSidechain"] != true
+                    && (key.is_empty() || v["message"]["role"] != kind)
+                {
+                    out.countable_history = false;
+                    if export_tools.is_some() {
+                        return Err(UNSUPPORTED);
+                    }
+                }
                 if !key.is_empty() && v["isSidechain"] != true {
                     if matches!(kind, "user" | "assistant") {
                         leaf = key.clone();
@@ -277,6 +324,9 @@ pub(super) fn decode(
                 }
             }
         }
+    }
+    if mirrored_users >= 2 {
+        out.countable_history = false;
     }
     if !identity {
         return Err(UNSUPPORTED);
@@ -296,6 +346,10 @@ pub(super) fn decode(
             };
             chain.push(v);
             if v["subtype"] == "compact_boundary" {
+                out.countable_history = false;
+                if export_tools.is_some() {
+                    return Err(UNSUPPORTED);
+                }
                 if !chain.iter().any(|r| r["isCompactSummary"] == true) {
                     out.complete = false;
                 }
@@ -315,13 +369,15 @@ pub(super) fn decode(
             out.cwd = relocated;
         }
     }
-    if out.title.is_none() {
-        out.title = out
-            .turns
-            .iter()
-            .find(|t| t.role == "user" && !t.text.is_empty())
-            .map(|t| t.text.chars().take(96).collect());
-    }
+    out.title = out
+        .turns
+        .iter()
+        .find(|t| {
+            t.role == "user"
+                && !t.text.is_empty()
+                && (agent != Agent::Claude || titles::usable_prompt(&t.text))
+        })
+        .map(|t| t.text.chars().take(96).collect());
     Ok(out)
 }
 

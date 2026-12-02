@@ -1,6 +1,161 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let mut ids = Vec::new();
+    std::fs::create_dir(root.join("sessions")).unwrap();
+    for _ in 0..4 {
+        let id = Uuid::new_v4().to_string();
+        let bytes = native::encode(Agent::Codex, &id, "/fixture", "fixture", &[]).unwrap();
+        std::fs::write(root.join(format!("sessions/rollout-{id}.jsonl")), bytes).unwrap();
+        ids.push(id);
+    }
+    let db = rusqlite::Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME))
+        .unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1,'Explicit desktop name','Generated title')",
+        [&ids[0]],
+    )
+    .unwrap();
+    db.execute("INSERT INTO threads VALUES (?1,NULL,?1)", [&ids[2]])
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1,NULL,'Generated name')",
+        [&ids[3]],
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("session_index.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"id":ids[1],"thread_name":"Old"}),
+            json!({"id":ids[1],"thread_name":"Renamed CLI thread"})
+        ),
+    )
+    .unwrap();
+    let page = list_page(Agent::Codex, 0, &root, &home, &trash::Index::new()).unwrap();
+    for (id, expected) in ids.iter().zip([
+        Some("Explicit desktop name"),
+        Some("Renamed CLI thread"),
+        None,
+        Some("Generated name"),
+    ]) {
+        let row = page.rows.iter().find(|r| &r.native_id == id).unwrap();
+        assert_eq!(row.title.as_deref(), expected);
+    }
+}
+
+#[test]
+fn claude_reads_late_titles_without_scanning_large_transcripts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = store(tmp.path()).unwrap();
+    let dir = tmp.path().join("projects/fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (auto_only, expected) in [
+        (false, "Renamed after the first turn"),
+        (true, "Generated name"),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let mut b = native::encode(
+            Agent::Claude,
+            &id,
+            "/fixture",
+            "",
+            &[Turn::text("user", "Original prompt", "")],
+        )
+        .unwrap();
+        for record in [
+            json!({"type":"progress","padding":"a".repeat(HEAD*2)}),
+            json!({"type":"ai-title","sessionId":id,"aiTitle":"Generated name"}),
+        ] {
+            b.extend_from_slice(format!("{record}\n").as_bytes());
+        }
+        if !auto_only {
+            b.extend_from_slice(
+                format!(
+                    "{}\n",
+                    json!({"type":"custom-title","sessionId":id,"customTitle":expected})
+                )
+                .as_bytes(),
+            );
+        }
+        let foreign = json!({"type":"custom-title","sessionId":Uuid::new_v4().to_string(),"customTitle":"Different conversation"});
+        b.extend_from_slice(format!("{foreign}\n").as_bytes());
+        std::fs::write(dir.join(format!("{id}.jsonl")), b).unwrap();
+        let page = list_page(Agent::Claude, 0, tmp.path(), &home, &trash::Index::new()).unwrap();
+        assert_eq!(
+            page.rows
+                .iter()
+                .find(|r| r.native_id == id)
+                .unwrap()
+                .title
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn claude_history_uses_saved_prompt_after_placeholder_and_prefers_named_titles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = store(tmp.path()).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let dir = tmp.path().join("projects/example");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut bytes = native::encode(
+        Agent::Claude,
+        &id,
+        "/fixture",
+        "",
+        &[Turn::text("user", ".", "")],
+    )
+    .unwrap();
+    let title = |bytes: &[u8]| {
+        std::fs::write(dir.join(format!("{id}.jsonl")), bytes).unwrap();
+        list_page(Agent::Claude, 0, tmp.path(), &home, &trash::Index::new())
+            .unwrap()
+            .rows
+            .remove(0)
+            .title
+    };
+    assert_eq!(title(&bytes), None);
+    for (record, expected) in [
+        (
+            json!({"type":"progress","padding":"x".repeat(2*HEAD)}),
+            None,
+        ),
+        (
+            json!({"type":"last-prompt","sessionId":id,"lastPrompt":"检查构建结果"}),
+            Some("检查构建结果"),
+        ),
+        (
+            json!({"type":"last-prompt","sessionId":"other","lastPrompt":"Foreign prompt"}),
+            Some("检查构建结果"),
+        ),
+        (
+            json!({"type":"summary","sessionId":id,"summary":"Session summary"}),
+            Some("Session summary"),
+        ),
+        (
+            json!({"type":"ai-title","sessionId":id,"aiTitle":"Generated name"}),
+            Some("Generated name"),
+        ),
+        (
+            json!({"type":"custom-title","sessionId":id,"customTitle":"Pinned name"}),
+            Some("Pinned name"),
+        ),
+    ] {
+        bytes.extend_from_slice(format!("{record}\n").as_bytes());
+        assert_eq!(title(&bytes).as_deref(), expected);
+    }
+}
+
 // Invoke this by itself through scripts/test-session-history.py, never against real stores.
 #[test]
 #[ignore = "uses isolated CLI homes supplied by the native smoke harness"]
@@ -50,6 +205,24 @@ fn native_smoke_publish() {
             .reference;
         let d = detail(r.clone(), 0).unwrap();
         assert!(d.complete);
+        assert!(d
+            .command_preview
+            .as_deref()
+            .is_some_and(|cmd| cmd.contains(id)));
+        let original = action(Action {
+            reference: r.clone(),
+            revision: d.revision.clone(),
+            target: agent,
+            target_scope: digest(home.to_str().unwrap().as_bytes()),
+            open: false,
+            terminal: None,
+            desktop: false,
+        })
+        .unwrap();
+        assert_eq!(original.id, id);
+        assert!(!original.opened);
+        assert!(original.command.contains(d.project.as_deref().unwrap()));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         let commit = || {
             action(Action {
                 reference: r.clone(),
@@ -57,6 +230,8 @@ fn native_smoke_publish() {
                 target: other,
                 target_scope: digest(target.to_str().unwrap().as_bytes()),
                 open: false,
+                terminal: None,
+                desktop: false,
             })
         };
         let receipt = commit().unwrap();
@@ -216,4 +391,29 @@ fn copied_histories_do_not_import_a_usage_row() {
         .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0);
+}
+
+#[test]
+fn resume_terminal_choices_are_platform_scoped_and_prefer_the_configured_option() {
+    let options = publish::terminals(None, |_| true);
+    #[cfg(target_os = "macos")]
+    let (default, alternate) = ("terminal", "iterm2");
+    #[cfg(windows)]
+    let (default, alternate) = ("powershell", "wt");
+    #[cfg(target_os = "linux")]
+    let (default, alternate) = ("system", "konsole");
+    assert_eq!(options[0], default);
+    assert_eq!(publish::terminals(Some(alternate), |_| true)[0], alternate);
+    assert_eq!(publish::terminals(Some("custom"), |_| true), options);
+    assert!(!options.contains(&"custom"));
+    assert_eq!(
+        publish::terminals(Some("warp"), |id| id == "warp"),
+        ["warp"]
+    );
+    assert!(!publish::terminals(Some("warp"), |id| id != "warp").contains(&"warp"));
+    assert_eq!(
+        publish::terminals(Some(alternate), |id| id == default),
+        [default]
+    );
+    assert!(publish::terminals(None, |_| false).is_empty());
 }

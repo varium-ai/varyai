@@ -21,7 +21,12 @@ export function HistoryAccessPage() {
   });
   const change = useMutation({
     onMutate: async () => {
-      for (const key of ["native-history", "native-history-detail"]) {
+      for (const key of [
+        "native-history",
+        "native-history-detail",
+        "native-history-trash",
+        "native-history-command",
+      ]) {
         await client.cancelQueries({ queryKey: [key] });
         client.removeQueries({ queryKey: [key] });
       }

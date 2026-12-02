@@ -14,6 +14,9 @@ pub struct Action {
     pub(super) target: Agent,
     pub(super) target_scope: String,
     pub(super) open: bool,
+    #[serde(default)]
+    pub(super) desktop: bool,
+    pub(super) terminal: Option<String>,
 }
 #[derive(Serialize)]
 pub struct Receipt {
@@ -51,7 +54,7 @@ fn provider(root: &Path) -> Result<String> {
 }
 
 // A moved, unavailable, or newer state database is not evidence of legacy history.
-fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {
+fn state_database(root: &Path) -> Result<Option<metadata_db::Database>> {
     let paths = crate::codex_state_db::codex_state_db_paths(root, &config(root)?);
     if paths.len() != 1 {
         return Err(UNSUPPORTED);
@@ -71,46 +74,82 @@ fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {
             state = Some(root.join(n.as_ref()));
         }
     }
-    let Some(path) = state else {
-        return Ok(None);
-    };
-    use rusqlite::{Connection, OpenFlags, OptionalExtension};
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| UNSUPPORTED)?;
-    let has: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='history_mode')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| UNSUPPORTED)?;
-    let sql = if has {
-        "SELECT coalesce(history_mode,'legacy'),model_provider FROM threads WHERE id=?1"
-    } else {
-        "SELECT 'legacy',model_provider FROM threads WHERE id=?1"
-    };
-    conn.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .map_err(|_| UNSUPPORTED)
+    state
+        .as_deref()
+        .map(metadata_db::Database::open)
+        .transpose()
 }
+
+pub(super) struct Verification<'a> {
+    root: &'a Path,
+    state: std::cell::OnceCell<Result<Option<metadata_db::Database>>>,
+    projection: std::cell::OnceCell<Result<metadata_db::Database>>,
+}
+
+impl<'a> Verification<'a> {
+    pub fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            state: Default::default(),
+            projection: Default::default(),
+        }
+    }
+
+    fn thread_state(&self, id: &str) -> Result<Option<(String, String)>> {
+        use rusqlite::OptionalExtension;
+        let state = self
+            .state
+            .get_or_init(|| state_database(self.root))
+            .as_ref()
+            .map_err(|e| *e)?;
+        let Some(db) = state else { return Ok(None) };
+        let conn = &db.conn;
+        let schema =
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='history_mode')";
+        let has: bool = conn
+            .query_row(schema, [], |r| r.get(0))
+            .map_err(|_| UNSUPPORTED)?;
+        let sql = if has {
+            "SELECT coalesce(history_mode,'legacy'),model_provider FROM threads WHERE id=?1"
+        } else {
+            "SELECT 'legacy',model_provider FROM threads WHERE id=?1"
+        };
+        conn.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(|_| UNSUPPORTED)
+    }
+    pub fn verified(&self, id: &str, parsed: &native::Parsed, size: usize) -> bool {
+        match self.thread_state(id) {
+            Ok(Some((m, _))) if m == "paginated" && parsed.paginated && parsed.complete => {
+                let projection = self.projection.get_or_init(|| {
+                    metadata_db::Database::open(&self.root.join("thread_history_1.sqlite"))
+                });
+                let Ok(db) = projection else { return false };
+                let sql = "SELECT next_rollout_ordinal, next_rollout_byte_offset
+                           FROM thread_history_projection_state WHERE thread_id=?1";
+                db.conn
+                    .query_row(sql, [id], |r| {
+                        Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
+                    })
+                    .is_ok_and(|end| end == (parsed.records, size))
+            }
+            Ok(Some((m, _))) => m == "legacy" && !parsed.paginated,
+            Ok(None) => !parsed.paginated,
+            Err(_) => false,
+        }
+    }
+}
+pub(super) fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {
+    Verification::new(root).thread_state(id)
+}
+
 pub(super) fn verified_history(
     root: &Path,
     id: &str,
     parsed: &native::Parsed,
     size: usize,
 ) -> bool {
-    match thread_state(root, id) {
-        Ok(Some((m, _))) if m == "paginated" && parsed.paginated && parsed.complete => {
-            let path = root.join("thread_history_1.sqlite");
-            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                return false;
-            }
-            rusqlite::Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).and_then(|c|c.query_row("SELECT next_rollout_ordinal,next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id=?1",[id],|r|Ok((r.get::<_,usize>(0)?,r.get::<_,usize>(1)?)))).is_ok_and(|end|end==(parsed.records,size))
-        }
-        Ok(Some((m, _))) => m == "legacy" && !parsed.paginated,
-        Ok(None) => !parsed.paginated,
-        Err(_) => false,
-    }
+    Verification::new(root).verified(id, parsed, size)
 }
 
 fn target_home(agent: Agent, scope: &str) -> Result<PathBuf> {
@@ -127,7 +166,13 @@ fn target_home(agent: Agent, scope: &str) -> Result<PathBuf> {
     }
     Ok(root)
 }
-fn command(agent: Agent, root: &Path, cwd: &str, exe: &Path, id: &str) -> Result<String> {
+pub(super) fn command(
+    agent: Agent,
+    root: &Path,
+    cwd: &str,
+    exe: &Path,
+    id: &str,
+) -> Result<String> {
     let home = root.to_str().ok_or(FAILED)?;
     let exe = exe.to_str().ok_or(FAILED)?;
     if [home, exe, cwd]
@@ -163,45 +208,97 @@ fn command(agent: Agent, root: &Path, cwd: &str, exe: &Path, id: &str) -> Result
         ))
     }
 }
-fn launch(cmd: &str) -> bool {
+#[cfg(target_os = "macos")]
+const TERMINALS: &[&str] = &[
+    "terminal",
+    "iterm2",
+    "alacritty",
+    "kitty",
+    "ghostty",
+    "otty",
+    "wezterm",
+    "kaku",
+    "warp",
+];
+#[cfg(windows)]
+const TERMINALS: &[&str] = &["powershell", "wt", "warp"];
+#[cfg(target_os = "linux")]
+const TERMINALS: &[&str] = &["system", "gnome-terminal", "konsole", "warp"];
+
+pub(super) fn installed_terminals() -> Vec<&'static str> {
+    terminals(
+        crate::settings::get_preferred_terminal().as_deref(),
+        super::super::terminal::installed,
+    )
+}
+
+pub(super) fn terminals(
+    preferred: Option<&str>,
+    installed: impl Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    let mut options: Vec<_> = TERMINALS
+        .iter()
+        .copied()
+        .filter(|id| installed(id))
+        .collect();
+    if let Some(i) = options.iter().position(|value| Some(*value) == preferred) {
+        options[..=i].rotate_right(1);
+    }
+    options
+}
+
+fn launch(cmd: &str, terminal: &str) -> bool {
+    if terminal == "warp" {
+        return super::warp::launch(cmd);
+    }
     #[cfg(target_os = "macos")]
     {
-        crate::session_manager::terminal::launch_terminal("terminal", cmd, None, None).is_ok()
+        let target = if terminal == "iterm2" {
+            "iterm"
+        } else {
+            terminal
+        };
+        crate::session_manager::terminal::launch_terminal(target, cmd, None, None).is_ok()
     }
     #[cfg(windows)]
     {
-        use base64::{engine::general_purpose::STANDARD, Engine};
         use std::os::windows::process::CommandExt;
-        let encoded = STANDARD.encode(
-            cmd.encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        std::process::Command::new("powershell.exe")
+        use std::process::Command;
+        let encoded = super::warp::powershell_encoded(cmd);
+        let mut process = if terminal == "wt" {
+            let mut wt = Command::new("wt.exe");
+            wt.args(["new-tab", "powershell.exe"]);
+            wt
+        } else {
+            let mut ps = Command::new("powershell.exe");
+            ps.creation_flags(0x10);
+            ps
+        };
+        process
             .args(["-NoProfile", "-NoExit", "-EncodedCommand", &encoded])
-            .creation_flags(0x10)
             .spawn()
             .is_ok()
     }
     #[cfg(target_os = "linux")]
     {
-        ["x-terminal-emulator", "gnome-terminal", "konsole"]
-            .iter()
-            .any(|term| {
-                std::process::Command::new(term)
-                    .args([
-                        if *term == "gnome-terminal" {
-                            "--"
-                        } else {
-                            "-e"
-                        },
-                        "sh",
-                        "-c",
-                        cmd,
-                    ])
-                    .spawn()
-                    .is_ok()
-            })
+        let open = |term: &str| {
+            std::process::Command::new(term)
+                .args([
+                    if term == "gnome-terminal" { "--" } else { "-e" },
+                    "sh",
+                    "-c",
+                    cmd,
+                ])
+                .spawn()
+                .is_ok()
+        };
+        if terminal == "system" {
+            ["x-terminal-emulator", "gnome-terminal", "konsole"]
+                .into_iter()
+                .any(open)
+        } else {
+            open(terminal)
+        }
     }
 }
 
@@ -241,12 +338,37 @@ type Published = HashMap<(String, String, PathBuf, String), (String, PathBuf)>;
 static PUBLISHED: LazyLock<Mutex<Published>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn action(a: Action) -> Result<Receipt> {
+    if a.terminal
+        .as_deref()
+        .is_some_and(|id| !TERMINALS.contains(&id))
+    {
+        return Err("sessionHistory.terminalUnavailable");
+    }
     let agent = a.reference.agent;
     let grant = Grant::acquire(agent)?;
     let home = store(&grant.root)?;
-    let s = snapshot(&home, &grant.root, &a.reference)?;
+    let s = snapshot(&home, &grant, &a.reference)?;
     if s.revision != a.revision {
         return Err(STALE);
+    }
+    if a.desktop {
+        if !a.open
+            || a.target != agent
+            || a.terminal.is_some()
+            || target_home(agent, &a.target_scope)? != grant.root
+            || !desktop::available(agent, &grant.root, &s.file.id)
+        {
+            return Err("sessionHistory.originalUnavailable");
+        }
+        grant.finish(|| {
+            trash::ensure_visible(&grant, &s.file.id)?;
+            desktop::open(&s.file.id)
+        })?;
+        return Ok(Receipt {
+            id: s.file.id,
+            command: String::new(),
+            opened: true,
+        });
     }
     let cwd = s
         .parsed
@@ -273,7 +395,7 @@ pub fn action(a: Action) -> Result<Receipt> {
                 return Err("sessionHistory.providerChanged");
             }
         }
-        s.file.id
+        s.file.id.clone()
     } else {
         if !s.parsed.complete || s.parsed.turns.is_empty() {
             return Err(UNSUPPORTED);
@@ -317,7 +439,7 @@ pub fn action(a: Action) -> Result<Receipt> {
                     .and_then(|_| f.sync_all())
                     .map_err(|_| FAILED)?;
                 drop(f);
-                let latest = snapshot(&home, &grant.root, &a.reference)?;
+                let latest = snapshot(&home, &grant, &a.reference)?;
                 if latest.revision != s.revision
                     || !latest.parsed.complete
                     || target_home(a.target, &a.target_scope)? != root
@@ -327,6 +449,7 @@ pub fn action(a: Action) -> Result<Receipt> {
                 }
                 safe_cwd(cwd)?;
                 grant.finish(|| {
+                    trash::ensure_visible(&grant, &s.file.id)?;
                     dir.hard_link(&tmp, &dir, path.file_name().ok_or(FAILED)?)
                         .map_err(|_| FAILED)
                 })
@@ -338,8 +461,16 @@ pub fn action(a: Action) -> Result<Receipt> {
         }
     };
     let cmd = command(a.target, &root, cwd, &exe, &id)?;
-    grant.finish(|| Ok(()))?;
-    let opened = a.open && launch(&cmd);
+    let opened = grant.finish(|| {
+        trash::ensure_visible(&grant, &s.file.id)?;
+        Ok(a.open
+            && match a.terminal.as_deref() {
+                Some(id) => super::super::terminal::installed(id) && launch(&cmd, id),
+                None => installed_terminals()
+                    .first()
+                    .is_some_and(|id| launch(&cmd, id)),
+            })
+    })?;
     Ok(Receipt {
         id,
         command: cmd,

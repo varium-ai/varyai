@@ -6,9 +6,161 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { it, expect, vi } from "vitest";
+import { afterEach, it, expect, vi } from "vitest";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
-import { nativeHistoryApi } from "@/lib/api/sessions";
+import { historyTrashApi, nativeHistoryApi } from "@/lib/api/sessions";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it.each(["codex", "claude"] as const)(
+  "refreshes the %s list and open transcript without switching to a newer session",
+  async (agent) => {
+    const row = {
+      reference: { agent, key: "open-session" },
+      nativeId: "open-session",
+      title: "Open session",
+      project: "/fixture",
+      updated: 1,
+      archived: false,
+    };
+    const list = vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows: [row],
+      next: null,
+      partial: false,
+    });
+    const detail = {
+      messages: [{ role: "user", text: "First question", images: 0 }],
+      next: null,
+      complete: true,
+      revision: "first",
+      project: "/fixture",
+      terminals: [],
+      desktopAvailable: false,
+      targetCliAvailable: false,
+      commandPreview: null,
+    };
+    const read = vi.spyOn(nativeHistoryApi, "read").mockResolvedValue(detail);
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+      entries: [],
+      hiddenMatchKeys: [],
+      expiredCount: 0,
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <NativeHistoryBrowser
+          stores={[
+            {
+              agent,
+              scope: "home",
+              home: "/home",
+              granted: true,
+              hasSavedGrant: true,
+            },
+          ]}
+        />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("First question");
+    list.mockResolvedValue({
+      rows: [
+        {
+          ...row,
+          reference: { agent, key: "new-session" },
+          nativeId: "new-session",
+          title: "New session",
+          updated: 2,
+        },
+        row,
+      ],
+      next: null,
+      partial: false,
+    });
+    read.mockResolvedValue({
+      ...detail,
+      revision: "second",
+      messages: [
+        ...detail.messages,
+        { role: "assistant", text: "New CLI reply", images: 0 },
+      ],
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.refresh" }),
+    );
+    expect(await screen.findByText("New session")).toBeVisible();
+    expect(await screen.findByText("New CLI reply")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Open session" })).toBeVisible();
+    expect(read).toHaveBeenLastCalledWith(row.reference, 0);
+  },
+);
+
+it("labels an unnamed conversation in the list and detail but preserves its native resume ID", async () => {
+  const id = "a1418610-8126-4663-be98-c5614d6a52dd";
+  vi.spyOn(nativeHistoryApi, "resumeCommand").mockResolvedValue(
+    `cd /fixture && codex resume ${id}`,
+  );
+  vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+  vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+    rows: [
+      {
+        reference: { key: "opaque", agent: "codex" },
+        nativeId: id,
+        title: null,
+        project: "/fixture",
+        updated: 1,
+        archived: false,
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
+    messages: [],
+    next: null,
+    complete: false,
+    revision: "r1",
+    terminals: ["terminal", "iterm2"],
+    targetCliAvailable: true,
+    desktopAvailable: false,
+    commandPreview: `cd /fixture && codex resume ${id}`,
+    project: "/fixture",
+  });
+  try {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <NativeHistoryBrowser
+          stores={[
+            {
+              agent: "codex",
+              home: "/fixture",
+              scope: "test",
+              granted: true,
+              hasSavedGrant: true,
+            },
+          ]}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByRole("button", { name: /sessionHistory.untitled/ }),
+    ).toBeVisible();
+    expect(
+      await screen.findByRole("heading", { name: "sessionHistory.untitled" }),
+    ).toBeVisible();
+    expect(screen.queryByText(`cd /fixture && codex resume ${id}`)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.continue" }),
+    );
+    expect(
+      await screen.findByText(`cd /fixture && codex resume ${id}`),
+    ).toBeVisible();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 it("shows recent gateway metadata with no native scan, transcript or continuation", async () => {
   const observations = vi
@@ -58,113 +210,301 @@ it("shows recent gateway metadata with no native scan, transcript or continuatio
   }
 });
 
-it("reads only the granted Agent and never publishes on selection or cancellation", async () => {
-  const ref = { agent: "codex", key: "fixture-key" } as const;
-  const observations = vi
-    .spyOn(nativeHistoryApi, "observations")
-    .mockResolvedValue([]);
-  const list = vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
-    rows: [
-      {
-        reference: ref,
-        title: "A fixture conversation",
-        project: "/fixture",
-        updated: 1,
-        archived: false,
-        nativeId: "fixture",
-      },
-    ],
-    partial: false,
-    next: null,
-  });
-  const read = vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
-    messages: [
-      { role: "user", text: "early fixture", images: 0 },
-      { role: "assistant", text: "Earlier reply", images: 0 },
-      { role: "user", text: "latest fixture", images: 0 },
-    ],
-    next: null,
-    complete: true,
-    revision: "r1",
-    project: "/fixture",
-  });
-  const act = vi.spyOn(nativeHistoryApi, "act").mockResolvedValue({
-    command: "fixture command",
-    id: "target",
-    opened: false,
-  });
-  try {
+it.each(["codex", "claude"] as const)(
+  "confirms handoff from %s and never publishes on cancellation",
+  async (agent) => {
+    const other = agent === "codex" ? "claude" : "codex";
+    const ref = { agent, key: "fixture-key" } as const;
+    const observations = vi
+      .spyOn(nativeHistoryApi, "observations")
+      .mockResolvedValue([]);
+    const list = vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows: [
+        {
+          reference: ref,
+          title: "A fixture conversation",
+          project: "/fixture",
+          updated: 1,
+          archived: false,
+          nativeId: "fixture",
+        },
+        {
+          reference: { agent, key: "second" },
+          title: "Second conversation",
+          project: "/fixture",
+          updated: 0,
+          archived: false,
+          nativeId: "second",
+        },
+      ],
+      partial: false,
+      next: null,
+    });
+    const read = vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
+      messages: [
+        { role: "user", text: "early fixture", images: 0 },
+        { role: "assistant", text: "Earlier reply", images: 0 },
+        { role: "user", text: "latest fixture", images: 0 },
+      ],
+      next: null,
+      complete: true,
+      revision: "r1",
+      terminals: ["terminal", "iterm2"],
+      targetCliAvailable: true,
+      desktopAvailable: false,
+      commandPreview: "fixture command",
+      project: "/fixture",
+    });
+    vi.spyOn(nativeHistoryApi, "resumeCommand").mockResolvedValue(
+      "fixture command",
+    );
+    const act = vi.spyOn(nativeHistoryApi, "act").mockResolvedValue({
+      command: "fixture command",
+      id: "target",
+      opened: false,
+    });
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <NativeHistoryBrowser
+            stores={[
+              {
+                agent,
+                scope: "a",
+                home: "/c",
+                granted: true,
+                hasSavedGrant: true,
+              },
+              {
+                agent: other,
+                scope: "b",
+                home: "/d",
+                granted: false,
+                hasSavedGrant: false,
+              },
+            ]}
+          />
+        </QueryClientProvider>,
+      );
+      expect(
+        await screen.findByRole("button", { name: /A fixture conversation/ }),
+      ).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByText("latest fixture")).toBeVisible();
+      expect(screen.queryByText("early fixture")).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "sessionHistory.earlier" }),
+      );
+      expect(await screen.findByText("early fixture")).toBeVisible();
+      expect(list.mock.calls).toEqual([[agent, 0]]);
+      const header = screen.getByRole("button", {
+        name: "sessionHistory.continue",
+      });
+      fireEvent.click(header);
+      const panel = await screen.findByRole("dialog", {
+        name: "sessionHistory.methods.title",
+      });
+      expect(within(panel).getByText("fixture command")).toBeVisible();
+      fireEvent.keyDown(panel, { key: "Escape" });
+      await waitFor(() => expect(panel).not.toBeInTheDocument());
+      expect(act).not.toHaveBeenCalled();
+
+      fireEvent.click(header);
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: /sessionHistory.switchAgent/,
+        }),
+      );
+      expect(act).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole("button", {
+          name: "sessionHistory.methods.convertCopy",
+        }),
+      ).toBeVisible();
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      expect(act).not.toHaveBeenCalled();
+      for (const open of [false, true]) {
+        fireEvent.click(header);
+        fireEvent.click(
+          await screen.findByRole("button", {
+            name: /sessionHistory.switchAgent/,
+          }),
+        );
+        const key = open
+          ? "sessionHistory.methods.convertOpen"
+          : "sessionHistory.methods.convertCopy";
+        fireEvent.click(await screen.findByRole("button", { name: key }));
+        await waitFor(() =>
+          expect(act).toHaveBeenLastCalledWith({
+            reference: ref,
+            revision: "r1",
+            target: other,
+            targetScope: "b",
+            open,
+            ...(open ? { terminal: "terminal" } : {}),
+          }),
+        );
+        await waitFor(() => expect(header).toBeEnabled());
+      }
+      fireEvent.click(
+        screen.getByRole("button", { name: /Second conversation/ }),
+      );
+      await screen.findByRole("heading", { name: "Second conversation" });
+      fireEvent.click(
+        screen.getByRole("button", { name: "sessionHistory.continue" }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: /sessionHistory.methods.terminal/,
+        }),
+      );
+      await waitFor(() =>
+        expect(act).toHaveBeenLastCalledWith({
+          reference: { agent, key: "second" },
+          target: agent,
+          revision: "r1",
+          targetScope: "a",
+          open: true,
+          terminal: "terminal",
+        }),
+      );
+    } finally {
+      observations.mockRestore();
+      list.mockRestore();
+      read.mockRestore();
+      act.mockRestore();
+    }
+  },
+);
+
+it.each([
+  ["codex", "iterm2"],
+  ["claude", "iterm2"],
+  ["codex", "warp"],
+  ["claude", "warp"],
+] as const)(
+  "copies and opens the selected %s session in %s",
+  async (agent, terminal) => {
+    const reference = { agent, key: "selected" };
+    const scope = "source";
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows: [
+        {
+          reference,
+          nativeId: "native",
+          title: "Example",
+          project: "/fixture",
+          updated: 1,
+          archived: false,
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
+      messages: [],
+      next: null,
+      complete: false,
+      revision: "r2",
+      project: "/fixture",
+      terminals: ["terminal", terminal],
+      targetCliAvailable: true,
+      desktopAvailable: agent === "codex" && terminal === "warp",
+      commandPreview: "verified command",
+    });
+    vi.spyOn(nativeHistoryApi, "resumeCommand").mockResolvedValue(
+      "verified command",
+    );
+    const act = vi.spyOn(nativeHistoryApi, "act").mockResolvedValue({
+      id: "native",
+      command: "verified command",
+      opened: false,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      "navigator",
+      Object.create(navigator, { clipboard: { value: { writeText } } }),
+    );
     render(
       <QueryClientProvider client={new QueryClient()}>
         <NativeHistoryBrowser
           stores={[
             {
-              agent: "codex",
-              scope: "a",
-              home: "/c",
+              agent,
+              scope,
+              home: "/fixture",
               granted: true,
               hasSavedGrant: true,
-            },
-            {
-              agent: "claude",
-              scope: "b",
-              home: "/d",
-              granted: false,
-              hasSavedGrant: false,
             },
           ]}
         />
       </QueryClientProvider>,
     );
+    const header = await screen.findByRole("button", {
+      name: "sessionHistory.continue",
+    });
+    fireEvent.click(header);
+    let panel = within(
+      await screen.findByRole("dialog", {
+        name: "sessionHistory.methods.title",
+      }),
+    );
     expect(
-      await screen.findByRole("button", { name: /A fixture conversation/ }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(await screen.findByText("latest fixture")).toBeVisible();
-    expect(screen.queryByText("early fixture")).toBeNull();
+      panel.getByRole("button", { name: /sessionHistory.switchAgent/ }),
+    ).toBeDisabled();
     fireEvent.click(
-      screen.getByRole("button", { name: "sessionHistory.earlier" }),
-    );
-    expect(await screen.findByText("early fixture")).toBeVisible();
-    expect(list.mock.calls).toEqual([["codex", 0]]);
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "sessionHistory.continue" }),
-      { key: "ArrowDown" },
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", {
-        name: /sessionHistory.switchAgent/,
-      }),
-    );
-    expect(act).not.toHaveBeenCalled();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "common.cancel" }),
-    );
-    expect(act).not.toHaveBeenCalled();
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "sessionHistory.continue" }),
-      { key: "ArrowDown" },
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", {
-        name: /sessionHistory.switchAgent/,
-      }),
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "sessionHistory.createCopy" }),
+      panel.getByRole("button", { name: /sessionHistory.methods.copy/ }),
     );
     await waitFor(() =>
-      expect(act).toHaveBeenCalledWith({
-        reference: ref,
-        revision: "r1",
-        target: "claude",
-        targetScope: "b",
-        open: false,
+      expect(writeText).toHaveBeenCalledWith("verified command"),
+    );
+    expect(act).toHaveBeenLastCalledWith({
+      reference,
+      target: agent,
+      targetScope: scope,
+      revision: "r2",
+      open: false,
+    });
+    fireEvent.click(header);
+    panel = within(
+      await screen.findByRole("dialog", {
+        name: "sessionHistory.methods.title",
       }),
     );
-  } finally {
-    observations.mockRestore();
-    list.mockRestore();
-    read.mockRestore();
-    act.mockRestore();
-  }
-});
+    fireEvent.change(panel.getByRole("combobox"), {
+      target: { value: terminal },
+    });
+    expect(act).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(
+      panel.getByRole("button", { name: /sessionHistory.methods.terminal/ }),
+    );
+    await waitFor(() =>
+      expect(act).toHaveBeenLastCalledWith({
+        reference,
+        target: agent,
+        targetScope: scope,
+        revision: "r2",
+        open: true,
+        terminal,
+      }),
+    );
+    expect(await screen.findByText("sessionHistory.openFailed")).toBeVisible();
+    fireEvent.click(header);
+    const desktop = agent === "codex" && terminal === "warp";
+    const key = desktop
+      ? "sessionHistory.methods.originalApp"
+      : "sessionHistory.methods.originalCli";
+    fireEvent.click(await screen.findByRole("button", { name: key }));
+    await waitFor(() =>
+      expect(act).toHaveBeenLastCalledWith({
+        reference,
+        target: agent,
+        targetScope: scope,
+        revision: "r2",
+        open: true,
+        ...(desktop ? { desktop: true } : {}),
+      }),
+    );
+  },
+);
