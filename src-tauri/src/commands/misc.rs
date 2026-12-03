@@ -1401,8 +1401,7 @@ fn valid_user_shell_path(shell: &str) -> bool {
         return false;
     }
 
-    let path = std::path::Path::new(shell);
-    path.is_file() && is_executable_file(path)
+    is_executable_file(std::path::Path::new(shell))
 }
 
 #[cfg(unix)]
@@ -1410,12 +1409,10 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-#[cfg_attr(windows, allow(dead_code))]
 fn is_executable_file(path: &std::path::Path) -> bool {
     path.is_file()
 }
@@ -4391,23 +4388,7 @@ pub(crate) fn is_agent_installed(app: &str) -> bool {
 fn history_cli_installed(tool: &str, dirs: &[PathBuf]) -> bool {
     dirs.iter()
         .flat_map(|dir| tool_executable_candidates(tool, dir))
-        .any(|p| {
-            let Ok(meta) = p.metadata() else {
-                return false;
-            };
-            if !meta.is_file() {
-                return false;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                meta.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            {
-                true
-            }
-        })
+        .any(|candidate| is_executable_file(&candidate))
 }
 
 /// Presence-only checks: do not run clients, create configs, or prompt for certificates.
@@ -4465,6 +4446,9 @@ mod agent_installation_tests {
         std::fs::create_dir(root.join("sessions")).unwrap();
         assert!(!history_cli_installed("omp", dirs));
         let binary = root.join(if cfg!(windows) { "omp.exe" } else { "omp" });
+        std::fs::create_dir(&binary).unwrap();
+        assert!(!history_cli_installed("omp", dirs));
+        std::fs::remove_dir(&binary).unwrap();
         std::fs::write(&binary, []).unwrap();
         #[cfg(unix)]
         {
@@ -5310,7 +5294,7 @@ fn launch_macos_otty(script_file: &std::path::Path) -> Result<(), String> {
 fn find_macos_otty_cli() -> Option<std::path::PathBuf> {
     macos_otty_cli_candidates()
         .into_iter()
-        .find(|path| path.is_file() && is_executable_file(path))
+        .find(|path| is_executable_file(path))
 }
 
 #[cfg(target_os = "macos")]
