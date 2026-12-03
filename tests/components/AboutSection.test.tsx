@@ -25,6 +25,8 @@ vi.mock("@/lib/api", () => ({
     probeToolInstallations: vi.fn(),
     openExternal: vi.fn(),
     updateDesktopAgent: vi.fn(),
+    getDesktopAgentInstallers: vi.fn(async () => ({})),
+    installDesktopAgent: vi.fn(),
   },
 }));
 vi.mock("sonner", () => ({

@@ -183,7 +183,8 @@ async fn latest_version(
     app: &str,
     info: &AgentVersion,
 ) -> Option<String> {
-    if info.source != Some("desktop") || !cfg!(target_os = "macos") {
+    if info.source != Some("desktop") || !(cfg!(target_os = "macos") || cfg!(target_os = "windows"))
+    {
         return None;
     }
     let arch = if cfg!(target_arch = "aarch64") {

@@ -18,6 +18,7 @@ import type { AppId } from "@/lib/api";
 import type { AgentVersion } from "@/lib/api/settings";
 import { agentConnectionsApi } from "@/lib/api/agentConnections";
 import App from "@/App";
+import { toast } from "sonner";
 
 vi.mock("@/components/providers/RoutingUpstreamsPanel", () => ({
   RoutingUpstreamsPanel: () => <div>Provider fixture</div>,
@@ -97,6 +98,9 @@ vi.mock("@/lib/api/settings", () => ({
     probeToolInstallations: vi.fn(),
     runToolLifecycleAction: vi.fn(),
     updateDesktopAgent: vi.fn(),
+    getDesktopAgentInstallers: vi.fn(),
+    installDesktopAgent: vi.fn(),
+    cancelDesktopAgentInstall: vi.fn(),
     openExternal: vi.fn(),
   },
 }));
@@ -155,6 +159,8 @@ beforeEach(() => {
   );
   vi.mocked(settingsApi.runToolLifecycleAction).mockResolvedValue();
   vi.mocked(settingsApi.updateDesktopAgent).mockResolvedValue();
+  vi.mocked(settingsApi.getDesktopAgentInstallers).mockResolvedValue({});
+  vi.mocked(settingsApi.installDesktopAgent).mockResolvedValue();
 });
 describe("Agent versions and updates", () => {
   it.each<AppId>([
@@ -1511,4 +1517,303 @@ describe("Agent versions and updates", () => {
       document.querySelector(".mp-agent-install-result.failed"),
     ).not.toBeNull();
   });
+
+  it.each<AppId>(["claude-desktop", "codex"])(
+    "installs %s desktop package directly with progress and refreshes status",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        claude: true,
+        [app]: false,
+      });
+      vi.mocked(settingsApi.getDesktopAgentInstallers).mockResolvedValue({
+        [app]: {
+          app,
+          version: app === "codex" ? "26.1123.101703" : "18.19841.1",
+          sizeBytes: 410 * 1024 * 1024,
+          format: "dmg",
+        },
+      });
+      vi.mocked(settingsApi.installDesktopAgent).mockImplementation(
+        async (_app, onProgress) => {
+          onProgress({
+            stage: "downloading",
+            downloadedBytes: 205 * 1024 * 1024,
+            totalBytes: 410 * 1024 * 1024,
+          });
+          onProgress({
+            stage: "verifying",
+            downloadedBytes: 410 * 1024 * 1024,
+            totalBytes: 410 * 1024 * 1024,
+          });
+          vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+            claude: true,
+            [app]: true,
+          });
+        },
+      );
+
+      mount();
+      const notInstalledTab = await screen.findByRole("tab", {
+        name: /agentConnections\.directory\.notInstalled/,
+      });
+      fireEvent.mouseDown(notInstalledTab);
+      fireEvent.click(notInstalledTab);
+
+      const row = await screen.findByRole("group", { name: `apps.${app}` });
+      await waitFor(() =>
+        expect(
+          within(row).getByRole("button", { name: "agentInstall.install" }),
+        ).toHaveAttribute("title", "agentInstall.desktopHint"),
+      );
+      fireEvent.click(
+        within(row).getByRole("button", { name: "agentInstall.install" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).getByText("agentInstall.desktopConsent"),
+      ).toBeInTheDocument();
+      expect(
+        within(dialog).getByRole("button", {
+          name: "agentInstall.openWebsite",
+        }),
+      ).toBeInTheDocument();
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name: "agentInstall.installDesktop",
+        }),
+      );
+      expect(
+        await screen.findByText("agentInstall.desktopInstalled"),
+      ).toBeInTheDocument();
+      expect(settingsApi.installDesktopAgent).toHaveBeenCalledWith(
+        app,
+        expect.any(Function),
+      );
+      expect(settingsApi.openExternal).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<AppId>(["claude-desktop", "codex"])(
+    "stops %s before the first byte without interrupting the other download",
+    async (first) => {
+      const second = first === "codex" ? "claude-desktop" : "codex";
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [first]: false,
+        [second]: false,
+      });
+      vi.mocked(settingsApi.getDesktopAgentInstallers).mockResolvedValue(
+        Object.fromEntries(
+          [first, second].map((app) => [
+            app,
+            { app, version: "1.0", sizeBytes: 100, format: "dmg" },
+          ]),
+        ),
+      );
+      type Progress = Parameters<typeof settingsApi.installDesktopAgent>[1];
+      const tasks = new Map<
+        AppId,
+        { progress: Progress; stop: () => void; finish: () => void }
+      >();
+      vi.mocked(settingsApi.installDesktopAgent).mockImplementation(
+        (app, progress) =>
+          new Promise<void>((finish, reject) => {
+            tasks.set(app, {
+              progress,
+              stop: () => reject("cancelled"),
+              finish,
+            });
+            progress({
+              stage: "downloading",
+              downloadedBytes: app === first ? 0 : 50,
+              totalBytes: 100,
+            });
+          }),
+      );
+      vi.mocked(settingsApi.cancelDesktopAgentInstall)
+        .mockRejectedValueOnce("synthetic-private-stop-error")
+        .mockResolvedValue(true);
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const page = mount(client);
+      const openDirectory = async () => {
+        const tab = await screen.findByRole("tab", {
+          name: /directory.notInstalled/,
+        });
+        fireEvent.mouseDown(tab);
+        fireEvent.click(tab);
+      };
+      await openDirectory();
+      const start = async (app: AppId) => {
+        const row = await screen.findByRole("group", { name: `apps.${app}` });
+        fireEvent.click(
+          await within(row).findByRole("button", {
+            name: "agentInstall.install",
+          }),
+        );
+        fireEvent.click(
+          await screen.findByRole("button", {
+            name: "agentInstall.installDesktop",
+          }),
+        );
+        return within(row);
+      };
+      await start(first);
+      await start(second);
+      page.unmount();
+      mount(client);
+      await openDirectory();
+      const a = within(
+        await screen.findByRole("group", { name: `apps.${first}` }),
+      );
+      const b = within(
+        await screen.findByRole("group", { name: `apps.${second}` }),
+      );
+      expect(await a.findByText(/0%/)).toBeInTheDocument();
+      expect(await b.findByText(/50%/)).toBeInTheDocument();
+      fireEvent.click(
+        a.getByRole("button", { name: "agentInstall.stopDownload" }),
+      );
+      const retryStop = await a.findByRole("button", {
+        name: "agentInstall.stopDownload",
+      });
+      expect(screen.queryByText(/synthetic-private-stop-error/)).toBeNull();
+      fireEvent.click(retryStop);
+      expect(
+        vi.mocked(settingsApi.cancelDesktopAgentInstall).mock.calls,
+      ).toEqual([[first], [first]]);
+      expect(a.getByText("agentInstall.stopping")).toBeInTheDocument();
+      const notice = vi.spyOn(toast, "info").mockReturnValue("stopped");
+      const stale = tasks.get(first)!;
+      await act(async () => stale.stop());
+      expect(notice).toHaveBeenCalledExactlyOnceWith("agentInstall.cancelled");
+      expect(screen.queryByText("agentInstall.cancelled")).toBeNull();
+      notice.mockRestore();
+      expect(b.getByText(/50%/)).toBeInTheDocument();
+      await start(first);
+      await a.findByRole("button", { name: "agentInstall.stopDownload" });
+      act(() =>
+        stale.progress({
+          stage: "installing",
+          downloadedBytes: 100,
+          totalBytes: 100,
+        }),
+      );
+      expect(
+        a.getByRole("button", { name: "agentInstall.stopDownload" }),
+      ).toBeEnabled();
+      act(() =>
+        tasks.get(second)!.progress({
+          stage: "verifying",
+          downloadedBytes: 100,
+          totalBytes: 100,
+        }),
+      );
+      expect(
+        b.queryByRole("button", { name: "agentInstall.stopDownload" }),
+      ).toBeNull();
+      await act(async () => {
+        tasks.get(first)!.finish();
+        tasks.get(second)!.finish();
+      });
+      expect(settingsApi.installDesktopAgent).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("allows opening the official website from the desktop install dialog", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      claude: true,
+      "claude-desktop": false,
+    });
+    vi.mocked(settingsApi.getDesktopAgentInstallers).mockResolvedValue({
+      "claude-desktop": {
+        app: "claude-desktop",
+        version: "18.19841.1",
+        sizeBytes: 410 * 1024 * 1024,
+        format: "dmg",
+      },
+    });
+    vi.mocked(settingsApi.openExternal).mockResolvedValue(undefined);
+    mount();
+    const notInstalledTab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(notInstalledTab);
+    fireEvent.click(notInstalledTab);
+    const row = await screen.findByRole("group", {
+      name: "apps.claude-desktop",
+    });
+    await waitFor(() =>
+      expect(
+        within(row).getByRole("button", { name: "agentInstall.install" }),
+      ).toHaveAttribute("title", "agentInstall.desktopHint"),
+    );
+    fireEvent.click(
+      within(row).getByRole("button", { name: "agentInstall.install" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "agentInstall.openWebsite" }),
+    );
+    await waitFor(() =>
+      expect(settingsApi.openExternal).toHaveBeenCalledWith(
+        "https://claude.ai/download",
+      ),
+    );
+    expect(settingsApi.installDesktopAgent).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText("agentInstall.websiteOpened"),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["download", "download"],
+    ["checksum", "verification"],
+    ["signature", "verification"],
+    ["archive", "archive"],
+    ["install", "install"],
+  ])(
+    "maps desktop install failure %s to sanitized reason %s",
+    async (code, expectedReason) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        claude: true,
+        "claude-desktop": false,
+      });
+      vi.mocked(settingsApi.getDesktopAgentInstallers).mockResolvedValue({
+        "claude-desktop": {
+          app: "claude-desktop",
+          version: "18.19841.1",
+          sizeBytes: 410 * 1024 * 1024,
+          format: "dmg",
+        },
+      });
+      vi.mocked(settingsApi.installDesktopAgent).mockRejectedValue(code);
+      mount();
+      const notInstalledTab = await screen.findByRole("tab", {
+        name: /agentConnections\.directory\.notInstalled/,
+      });
+      fireEvent.mouseDown(notInstalledTab);
+      fireEvent.click(notInstalledTab);
+      const row = await screen.findByRole("group", {
+        name: "apps.claude-desktop",
+      });
+      await waitFor(() =>
+        expect(
+          within(row).getByRole("button", { name: "agentInstall.install" }),
+        ).toHaveAttribute("title", "agentInstall.desktopHint"),
+      );
+      fireEvent.click(
+        within(row).getByRole("button", { name: "agentInstall.install" }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "agentInstall.installDesktop",
+        }),
+      );
+      expect(
+        await screen.findByText(`agentInstall.desktopFailedReason`),
+      ).toBeInTheDocument();
+      expect(expectedReason).toBeTruthy();
+    },
+  );
 });

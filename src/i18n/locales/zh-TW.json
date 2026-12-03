@@ -5962,7 +5962,25 @@
     "unverified": "{{app}} 安裝指令已結束，但未能確認 CLI 可用。請重新偵測或前往官網檢查安裝。",
     "checkFailed": "無法檢查 {{app}} 的安裝狀態，未執行安裝。請重新偵測後重試。",
     "alreadyInstalled": "{{app}} 已安裝，未重複執行安裝。",
-    "websiteOpened": "已開啟 {{app}} 的安裝官網。請完成安裝後重新偵測。"
+    "websiteOpened": "已開啟 {{app}} 的安裝官網。請完成安裝後重新偵測。",
+    "desktopHint": "下載並驗證憑證簽章後，在本機安裝官方桌面應用程式。",
+    "desktopConsent": "將下載 {{app}} 官方安裝套件（v{{version}}，{{size}}），於本機驗證 SHA-256 與官方發布者數位簽章後安裝。安裝完成後，請先在 Vary 中開啟 {{app}} 連線再啟動應用，即可直接使用已設定的供應商。",
+    "installDesktop": "下載並安裝",
+    "downloading": "下載中",
+    "stopDownload": "停止下載",
+    "stopping": "正在停止…",
+    "cancelled": "已停止下載 {{app}}。",
+    "verifying": "驗簽中…",
+    "desktopInstalled": "{{app}} 已完成安裝並通過官方簽章驗證。請先在 Vary 中啟用連線，再開啟應用程式。",
+    "desktopFailedReason": "{{app}} 安裝失敗：{{reason}}。",
+    "failureReasons": {
+      "download": "下載安裝套件失敗",
+      "verification": "安裝套件雜湊或官方簽章驗證失敗",
+      "archive": "安裝套件解包失敗",
+      "alreadyInstalled": "應用程式已安裝",
+      "install": "安裝應用程式失敗",
+      "unsupported": "目前平台不支援此桌面安裝"
+    }
   },
   "subscriptionLogin": {
     "title": "請在瀏覽器中完成 {{name}} 登入",

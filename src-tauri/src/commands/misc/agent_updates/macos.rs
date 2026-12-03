@@ -56,6 +56,25 @@ async fn download(
     release: &Release,
     path: &Path,
 ) -> Result<(), String> {
+    if let Some(allowed_host) = release.allowed_host.as_deref() {
+        if release.sha256.is_none() {
+            return Err("checksum".to_owned());
+        }
+        agent_packages::download_verified_file(
+            client,
+            &release.url,
+            &[allowed_host],
+            agent_packages::ExpectedPackage {
+                size: release.size_bytes,
+                sha256: release.sha256.as_deref(),
+            },
+            path,
+            None,
+            |_, _| {},
+        )
+        .await?;
+        return Ok(());
+    }
     let mut response = client
         .get(release.url.clone())
         .timeout(std::time::Duration::from_secs(15 * 60))
@@ -286,6 +305,131 @@ fn replace_with_rollback(
         };
     }
     Ok(())
+}
+
+fn expected_macos_identity(app: &str) -> Result<(&'static str, &'static str), String> {
+    match app {
+        "codex" => Ok(("com.openai.codex", "2DC432GLL2")),
+        "claude-desktop" => Ok(("com.anthropic.claudefordesktop", "Q6L2SF6YDW")),
+        _ => Err("unsupported".to_owned()),
+    }
+}
+
+fn writable_applications_dir() -> Result<(PathBuf, tempfile::TempDir), String> {
+    let system_apps = PathBuf::from("/Applications");
+    if let Ok(stage) = tempfile::Builder::new()
+        .prefix(".varyai-agent-install-")
+        .tempdir_in(&system_apps)
+    {
+        return Ok((system_apps, stage));
+    }
+    let user_apps = dirs::home_dir()
+        .map(|home| home.join("Applications"))
+        .ok_or_else(|| "install".to_owned())?;
+    std::fs::create_dir_all(&user_apps).map_err(|_| "install".to_owned())?;
+    let stage = tempfile::Builder::new()
+        .prefix(".varyai-agent-install-")
+        .tempdir_in(&user_apps)
+        .map_err(|_| "install".to_owned())?;
+    Ok((user_apps, stage))
+}
+
+pub(super) fn install(
+    runtime: &tokio::runtime::Handle,
+    app: &str,
+    on_progress: &tauri::ipc::Channel<DesktopInstallProgress>,
+    cancel: &agent_packages::CancelToken,
+) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        return Err("cancelled".to_owned());
+    }
+    if desktop_apps::find(app).is_some() {
+        return Err("alreadyInstalled".to_owned());
+    }
+    let (expected_id, expected_team) = expected_macos_identity(app)?;
+    let client = crate::proxy::http_client::get();
+    let resolved = runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err("cancelled".to_owned()),
+            found = agent_packages::resolve_current(&client, app) => {
+                found.ok_or_else(|| "unavailable".to_owned())
+            }
+        }
+    })?;
+    if resolved.main.bundle_id.as_deref() != Some(expected_id)
+        || resolved.main.team_id.as_deref() != Some(expected_team)
+    {
+        return Err("identity".to_owned());
+    }
+    let url = reqwest::Url::parse(&resolved.main.url).map_err(|_| "download".to_owned())?;
+    let host = url
+        .host_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "download".to_owned())?;
+    let temp = tempfile::tempdir().map_err(|_| "download".to_owned())?;
+    let package = temp.path().join(&resolved.main.filename);
+    let _ = on_progress.send(DesktopInstallProgress {
+        stage: "downloading",
+        downloaded_bytes: 0,
+        total_bytes: Some(resolved.main.size_bytes),
+    });
+    runtime.block_on(agent_packages::download_verified_file(
+        &client,
+        &url,
+        &[host.as_str()],
+        agent_packages::ExpectedPackage {
+            size: Some(resolved.main.size_bytes),
+            sha256: Some(&resolved.main.sha256),
+        },
+        &package,
+        Some(cancel),
+        |downloaded, total| {
+            let _ = on_progress.send(DesktopInstallProgress {
+                stage: "downloading",
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+            });
+        },
+    ))?;
+    cancel.finish_download()?;
+    let _ = on_progress.send(DesktopInstallProgress {
+        stage: "verifying",
+        downloaded_bytes: resolved.main.size_bytes,
+        total_bytes: Some(resolved.main.size_bytes),
+    });
+    let (unpacked, _mount) = unpack(&package, temp.path(), resolved.main.format == "zip")?;
+    let candidate = staged_app(&unpacked, expected_id)?;
+    verify_app(
+        &candidate,
+        expected_id,
+        expected_team,
+        &resolved.main.version,
+    )?;
+    let bundle_name = candidate
+        .file_name()
+        .ok_or_else(|| "identity".to_owned())?
+        .to_owned();
+    let _ = on_progress.send(DesktopInstallProgress {
+        stage: "installing",
+        downloaded_bytes: resolved.main.size_bytes,
+        total_bytes: Some(resolved.main.size_bytes),
+    });
+    let (apps_dir, stage) = writable_applications_dir()?;
+    let target = apps_dir.join(bundle_name);
+    if target.exists() {
+        return Err("alreadyInstalled".to_owned());
+    }
+    let staged = stage.path().join("install.app");
+    checked(
+        Command::new("/usr/bin/ditto").arg(&candidate).arg(&staged),
+        "install",
+    )?;
+    verify_app(&staged, expected_id, expected_team, &resolved.main.version)?;
+    if target.exists() {
+        return Err("alreadyInstalled".to_owned());
+    }
+    std::fs::rename(&staged, &target).map_err(|_| "install".to_owned())
 }
 
 pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), String> {

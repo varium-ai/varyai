@@ -24,6 +24,10 @@ describe("compareVersions", () => {
   it("无法解析时保守返回 0", () => {
     expect(compareVersions("", "2.1.154")).toBe(0);
     expect(compareVersions("unknown", "2.1.154")).toBe(0);
+    expect(
+      compareVersions("26.1123.13983.1", "26.1123.13983.0"),
+    ).toBeGreaterThan(0);
+    expect(compareVersions("18.19841.1.0", "18.19841.1")).toBe(0);
   });
 });
 

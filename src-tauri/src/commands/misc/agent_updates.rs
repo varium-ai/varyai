@@ -5,28 +5,34 @@ use base64::Engine;
 use sha2::{Digest, Sha256, Sha512};
 
 #[derive(Debug)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(super) struct Release {
     pub version: String,
     pub url: reqwest::Url,
     sha512: Option<String>,
     sha256: Option<String>,
+    allowed_host: Option<String>,
+    size_bytes: Option<u64>,
+}
+
+fn trusted_hosts_for(app: &str) -> Option<&'static [&'static str]> {
+    match app {
+        "claude-desktop" => Some(&["downloads.claude.ai"]),
+        "workbuddy" => Some(&["download.codebuddy.cn", "download.codebuddy.ai"]),
+        "qoder" => Some(&["static.qoder.com.cn"]),
+        "doubaowork" => Some(&["lf9-apk.ugapk.cn", "lf6-apk.ugapk.cn", "lf3-apk.ugapk.cn"]),
+        "trae" => Some(&["lf-cdn.trae.com.cn"]),
+        "trae-intl" => Some(&["lf-cdn.trae.ai", "lf-static.traecdn.us"]),
+        "kimi" => Some(&["code.kimi.com", "cdn.kimi.com"]),
+        "zcode" => Some(&["cdn-zcode.z.ai", "cdn.codegeex.cn"]),
+        "deepseek-harness" => Some(&["download.deepseek.com"]),
+        _ => None,
+    }
 }
 
 fn trusted_url(app: &str, raw: &str) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(raw).ok()?;
-    let hosts: &[&str] = match app {
-        "claude-desktop" => &["downloads.claude.ai"],
-        "workbuddy" => &["download.codebuddy.cn", "download.codebuddy.ai"],
-        "qoder" => &["static.qoder.com.cn"],
-        "doubaowork" => &["lf9-apk.ugapk.cn", "lf6-apk.ugapk.cn", "lf3-apk.ugapk.cn"],
-        "trae" => &["lf-cdn.trae.com.cn"],
-        "trae-intl" => &["lf-cdn.trae.ai", "lf-static.traecdn.us"],
-        "kimi" => &["code.kimi.com", "cdn.kimi.com"],
-        "zcode" => &["cdn-zcode.z.ai", "cdn.codegeex.cn"],
-        "deepseek-harness" => &["download.deepseek.com"],
-        _ => return None,
-    };
+    let hosts = trusted_hosts_for(app)?;
     (url.scheme() == "https"
         && hosts.contains(&url.host_str()?)
         && url.username().is_empty()
@@ -44,6 +50,8 @@ fn release(app: &str, version: &str, url: &str) -> Option<Release> {
         url,
         sha512: None,
         sha256: None,
+        allowed_host: None,
+        size_bytes: None,
     })
 }
 
@@ -157,6 +165,27 @@ fn zcode_release(text: &str, arch: &str) -> Option<Release> {
 }
 
 pub(super) async fn latest(client: &reqwest::Client, app: &str, arch: &str) -> Option<Release> {
+    if matches!(app, "claude-desktop" | "codex") {
+        if let Some(platform) = agent_packages::current_platform() {
+            if let Some(manifest) = agent_packages::fetch_manifest(client).await {
+                if let Some(resolved) =
+                    agent_packages::select_for_platform(&manifest, app, platform, arch)
+                {
+                    if let Ok(url) = reqwest::Url::parse(&resolved.main.url) {
+                        let allowed_host = url.host_str().map(str::to_owned);
+                        return Some(Release {
+                            version: resolved.main.version,
+                            url,
+                            sha512: None,
+                            sha256: Some(resolved.main.sha256),
+                            allowed_host,
+                            size_bytes: Some(resolved.main.size_bytes),
+                        });
+                    }
+                }
+            }
+        }
+    }
     match app {
         "deepseek-harness" if arch == "arm64" => {
             let url = "https://download.deepseek.com/dsh-desk/feeds/mac-arm64/nightly-mac.yml";
@@ -249,6 +278,8 @@ fn verify_digests(sha512: &[u8], sha256: &[u8], release: &Release) -> bool {
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "windows", test))]
+mod windows;
 
 #[cfg(any(target_os = "macos", test))]
 fn wait_for_update_exit(
@@ -266,6 +297,107 @@ fn wait_for_update_exit(
     Ok(())
 }
 
+static ACTIVE_DESKTOP_INSTALLS: Lazy<
+    std::sync::Mutex<HashMap<String, agent_packages::CancelToken>>,
+> = Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", test)),
+    allow(dead_code)
+)]
+struct DesktopInstallCancelGuard {
+    app: String,
+    token: agent_packages::CancelToken,
+}
+
+impl DesktopInstallCancelGuard {
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", test)),
+        allow(dead_code)
+    )]
+    fn register(app: &str) -> Self {
+        let token = agent_packages::CancelToken::new();
+        let mut guard = match ACTIVE_DESKTOP_INSTALLS.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.insert(app.to_owned(), token.clone());
+        Self {
+            app: app.to_owned(),
+            token,
+        }
+    }
+
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", test)),
+        allow(dead_code)
+    )]
+    fn token(&self) -> &agent_packages::CancelToken {
+        &self.token
+    }
+}
+
+impl Drop for DesktopInstallCancelGuard {
+    fn drop(&mut self) {
+        let mut guard = match ACTIVE_DESKTOP_INSTALLS.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard
+            .get(&self.app)
+            .is_some_and(|current| current.ptr_eq(&self.token))
+        {
+            guard.remove(&self.app);
+        }
+    }
+}
+
+pub(super) fn cancel_desktop_agent_install(app: String) -> Result<bool, String> {
+    let guard = match ACTIVE_DESKTOP_INSTALLS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    Ok(guard
+        .get(&app)
+        .is_some_and(agent_packages::CancelToken::cancel))
+}
+
+pub(super) async fn install_desktop_agent(
+    app: String,
+    on_progress: tauri::ipc::Channel<DesktopInstallProgress>,
+) -> Result<(), String> {
+    if !matches!(app.as_str(), "claude-desktop" | "codex") {
+        return Err("unsupported".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let _guard = TOOL_LIFECYCLE.reserve(&[&app])?;
+            let cancel_guard = DesktopInstallCancelGuard::register(&app);
+            macos::install(&runtime, &app, &on_progress, cancel_guard.token())
+        })
+        .await
+        .map_err(|_| "failed".to_owned())?
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let _guard = TOOL_LIFECYCLE.reserve(&[&app])?;
+            let cancel_guard = DesktopInstallCancelGuard::register(&app);
+            windows::install(&runtime, &app, &on_progress, cancel_guard.token())
+        })
+        .await
+        .map_err(|_| "failed".to_owned())?
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, on_progress);
+        Err("unsupported".to_owned())
+    }
+}
+
 pub(super) async fn update_desktop_agent(app: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -277,7 +409,20 @@ pub(super) async fn update_desktop_agent(app: String) -> Result<(), String> {
         .await
         .map_err(|_| "failed".to_owned())?
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        if !matches!(app.as_str(), "claude-desktop" | "codex") {
+            return Err("unsupported".to_owned());
+        }
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let _guard = TOOL_LIFECYCLE.reserve(&[&app])?;
+            windows::update(&runtime, &app)
+        })
+        .await
+        .map_err(|_| "failed".to_owned())?
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
         Err("unsupported".to_owned())
@@ -440,5 +585,29 @@ mod tests {
         );
         let buddy = r#"{"productVersion":"5.3.14.36279234","url":"https://download.codebuddy.cn/workbuddy/app.zip"}"#;
         assert_eq!(json_release("workbuddy", buddy).unwrap().version, "5.3.14");
+    }
+
+    #[test]
+    fn cancel_desktop_agent_install_signals_active_token_and_ignores_idle_apps() {
+        assert_eq!(cancel_desktop_agent_install("codex".into()), Ok(false));
+        let guard = DesktopInstallCancelGuard::register("codex");
+        assert!(!guard.token().is_cancelled());
+        let other = DesktopInstallCancelGuard::register("claude-desktop");
+        assert_eq!(cancel_desktop_agent_install("codex".into()), Ok(true));
+        assert!(guard.token().is_cancelled());
+        assert_eq!(guard.token().finish_download(), Err("cancelled".into()));
+        assert!(!other.token().is_cancelled());
+        assert_eq!(other.token().finish_download(), Ok(()));
+        assert_eq!(
+            cancel_desktop_agent_install("claude-desktop".into()),
+            Ok(false)
+        );
+        // A stale guard must not unregister a newer attempt for the same row.
+        let retry = DesktopInstallCancelGuard::register("codex");
+        drop(guard);
+        assert_eq!(cancel_desktop_agent_install("codex".into()), Ok(true));
+        assert!(retry.token().is_cancelled());
+        drop(retry);
+        assert_eq!(cancel_desktop_agent_install("codex".into()), Ok(false));
     }
 }

@@ -398,6 +398,7 @@ export function AgentConnectionsPage({
   const [authorizingModel, setAuthorizingModel] = useState(false);
   const updates = useAgentUpdates(
     MANAGED_APP_IDS.filter((app) => installations.data?.[app]),
+    (app) => toast.info(t("agentInstall.cancelled", { app: name(app) })),
   );
   // Mutation-cache state survives navigation while native operations continue.
   const pendingDisconnects = useMutationState({
@@ -834,7 +835,7 @@ export function AgentConnectionsPage({
       app === "codex" && !!updates.cli.get(app)?.codex_missing_platform_package;
     const canInstall =
       repair ||
-      updates.installing === app ||
+      !!updates.installTasks[app] ||
       (!installations.isError && installations.data?.[app] === false);
     return website && canInstall ? (
       <AgentInstallButton
