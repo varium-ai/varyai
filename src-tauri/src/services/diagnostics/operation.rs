@@ -89,6 +89,13 @@ fn safe_reason(error: &str) -> &'static str {
         "agentConnections.noModels" => "no_models",
         "agentConnections.restartUnsupported" => "unsupported",
         "agentConnections.restartConfirmationRequired" => "confirmation_required",
+        "agentConnections.restartFailed" => "restart_failed",
+        "agentConnections.restartChanged" => "restart_changed",
+        "agentConnections.restartBlocked" => "restart_blocked",
+        "agentConnections.restartQuitFailed" => "restart_quit_failed",
+        "agentConnections.restartOpenFailed" => "restart_open_failed",
+        "agentConnections.modelControlConsent" => "model_control_consent",
+        "agentConnections.modelControlUnavailable" => "model_control_unavailable",
         "intentRouting.cancelled" => "cancelled",
         OPERATION_FAILED => "operation_failed",
         super::MISSING => "log_missing",
@@ -196,5 +203,35 @@ mod tests {
             "configuration_conflict"
         );
         operation.cancelled();
+    }
+
+    #[test]
+    fn operation_diagnostics_distinguish_desktop_restart_reasons_without_echoing_private_values() {
+        for (error, expected) in [
+            ("agentConnections.restartFailed", "restart_failed"),
+            ("agentConnections.restartChanged", "restart_changed"),
+            ("agentConnections.restartBlocked", "restart_blocked"),
+            ("agentConnections.restartQuitFailed", "restart_quit_failed"),
+            ("agentConnections.restartOpenFailed", "restart_open_failed"),
+            (
+                "agentConnections.modelControlConsent",
+                "model_control_consent",
+            ),
+            (
+                "agentConnections.modelControlUnavailable",
+                "model_control_unavailable",
+            ),
+            ("agentConnections.restartUnsupported", "unsupported"),
+            (
+                "agentConnections.restartConfirmationRequired",
+                "confirmation_required",
+            ),
+            (
+                "C:\\Users\\private\\Kimi Code.exe failed with secret",
+                "operation_failed",
+            ),
+        ] {
+            assert_eq!(safe_reason(error), expected);
+        }
     }
 }

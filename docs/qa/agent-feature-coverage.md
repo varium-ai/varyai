@@ -1,5 +1,34 @@
 # Agent feature coverage
 
+## Desktop launch and restart diagnostic logging
+
+Desktop launch and restart operations (`restart_agent_connection`, `desktop::restart`, `desktop::restart_manual`) share structured, sanitized `[DesktopRestart]` logging across macOS and Windows and distinct `operation.rs::safe_reason` codes (`restart_failed`, `restart_changed`, `restart_blocked`, `restart_quit_failed`, `restart_open_failed`, `model_control_consent`, `model_control_unavailable`). Background polling (`state`, `launched_since`, `running_executable`) uses non-verbose discovery so routine checks do not emit probe failures. All logged fields omit file paths, command lines, usernames, window titles, and raw errors.
+
+| Agent IDs | Entry point and runtime | Diagnostic logging behavior | Verification |
+| --- | --- | --- | --- |
+| `claude-desktop`, `workbuddy`, `workbuddy-ai`, `codex`, `qoder`, `trae`, `trae-intl`, `doubaowork`, `kimi`, `zcode`, `deepseek-harness`, `t3code` | `desktop::restart` / `desktop::restart_manual` on macOS (`NSRunningApplication` / `/usr/bin/open`) and Windows (`windows::native` Win32/NTSTATUS probes and `ShellExecuteW`) | Emits phase-level `[DesktopRestart]` warnings (Win32 `GetLastError()`, `ShellExecuteW` return code, `NTSTATUS` hex, `CommandLineToArgvW`/token bounds, process/root counts, macOS `open`/AppKit exit status) only during explicit launch/restart/recovery runs, plus distinct `operation.rs` failure reasons. | Rust unit tests on macOS cover `safe_reason`, `main_process_failure_summary`, restart phase error mapping, and `supports_restart` parity. Windows native compilation/runtime verification and live macOS/Windows desktop execution remain pending Windows CI and native acceptance. |
+| `claude`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen`, historical `glm` | CLI/gateway Agents (`supports_restart == false`) | Rejected early with `agentConnections.restartUnsupported` (`reason=unsupported` in `operation.rs`). | Rust unit tests verify `supports_restart == false` and `restartUnsupported` on `restart_manual` / `restart`. |
+
+## Desktop launch model-control short-circuit (`launch_model_control`)
+
+`model_control::Manager::launch_model_control` checks `model_control::supports(app)` before calling `model_control_status(app)` so desktop cold launch (`open_installed`) and restart (`launch`) for non-model-control Agents proceed to native executable launch on Windows and macOS instead of failing with `agentConnections.failed` inside `control_dir`.
+
+| Agent IDs | Entry point and runtime | Behavior | Verification |
+| --- | --- | --- | --- |
+| `claude-desktop`, `codex` (classic and Store), `trae`, `trae-intl`, `doubaowork`, `kimi`, `zcode`, `deepseek-harness`, `t3code` | `model_control::launch` called from Windows `windows::native` (`open_installed`, `launch`) and macOS `desktop` (`open`) | `launch_model_control` returns `Ok(false)` before reading `control_dir`, letting native launch proceed (`ShellExecuteW` / `launch_package` on Windows, `/usr/bin/open` on macOS). | Rust unit test `launch_model_control_returns_false_for_all_non_model_control_agents` on macOS; Windows compilation/runtime and live Windows desktop launch verification pending Windows CI and native acceptance. |
+| `workbuddy`, `workbuddy-ai`, `qoder` | `model_control::launch` (`supports(app) == true`) | Unchanged: checks `status.authorized && status.pending` before spawning the model-control helper. | Existing `model_control` unit tests on macOS; Windows CI and live desktop acceptance pending. |
+| `claude`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen`, historical `glm` | CLI/gateway Agents (`supports(app) == false`, `supports_restart == false`) | `launch_model_control` returns `Ok(false)`; desktop restart remains unsupported. | Verified in `launch_model_control_returns_false_for_all_non_model_control_agents`. |
+
+## WorkBuddy edition names in the Agent list
+
+The tray and main Agent lists share localized names on macOS and Windows. Only display text changes; native adapters, connection IDs, routing and model summaries are unchanged.
+
+| Agent IDs | List label | Verification scope |
+| --- | --- | --- |
+| `workbuddy` (domestic) | WorkBuddy | Four runtime locales; native tray visuals unverified. |
+| `workbuddy-ai` (international) | WorkBuddy AI | Four runtime locales; native tray visuals unverified. |
+| `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Unchanged | No new label or native verification required. |
+
 ## Configuration profile name input
 
 The main-window and tray profile dialogs share the name field for single- and multi-Agent capture and for renaming saved profiles. Only committed renderer input and its counter change on macOS and Windows. The name is truncated to 20 Unicode code points; Agent selection, native adapters, requests, snapshot content, and backend validation are unchanged.

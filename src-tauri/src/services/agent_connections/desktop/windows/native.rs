@@ -40,12 +40,22 @@ use windows_sys::{
 pub(super) struct Native<'a> {
     app: &'a str,
     codex_store_only: bool,
+    verbose: bool,
 }
 impl<'a> Native<'a> {
     pub(super) fn new(app: &'a str) -> Self {
         Self {
             app,
             codex_store_only: false,
+            verbose: false,
+        }
+    }
+
+    pub(super) fn for_restart(app: &'a str) -> Self {
+        Self {
+            app,
+            codex_store_only: false,
+            verbose: true,
         }
     }
 
@@ -53,7 +63,17 @@ impl<'a> Native<'a> {
         Self {
             app: "codex",
             codex_store_only: true,
+            verbose: true,
         }
+    }
+
+    fn verbose_app(&self) -> Option<&str> {
+        self.verbose.then_some(self.app)
+    }
+}
+fn log_probe_error(verbose_app: Option<&str>, api: &str, code: u32) {
+    if let Some(app) = verbose_app {
+        log::warn!("[DesktopRestart] windows probe_failed app={app} api={api} code={code}");
     }
 }
 struct Handle(HANDLE);
@@ -77,12 +97,14 @@ fn process_exited(handle: HANDLE) -> bool {
     let mut code = 0;
     unsafe { GetExitCodeProcess(handle, &mut code) != 0 && code != 259 }
 }
-fn open_live(pid: u32, access: u32) -> Result<Option<Handle>, String> {
+fn open_live(pid: u32, access: u32, verbose_app: Option<&str>) -> Result<Option<Handle>, String> {
     let handle = unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-        if unsafe { GetLastError() } == ERROR_INVALID_PARAMETER {
+        let error = unsafe { GetLastError() };
+        if error == ERROR_INVALID_PARAMETER {
             Ok(None)
         } else {
+            log_probe_error(verbose_app, "OpenProcess", error);
             Err(FAILED.into())
         }
     } else {
@@ -98,9 +120,10 @@ fn utf16(value: &[u16]) -> Result<String, String> {
     )
     .map_err(|_| FAILED.into())
 }
-fn user(process: HANDLE) -> Result<Vec<usize>, String> {
+fn user(process: HANDLE, verbose_app: Option<&str>) -> Result<Vec<usize>, String> {
     let mut token = ptr::null_mut();
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        log_probe_error(verbose_app, "OpenProcessToken", unsafe { GetLastError() });
         return Err(FAILED.into());
     }
     let token = Handle::new(token)?;
@@ -109,6 +132,11 @@ fn user(process: HANDLE) -> Result<Vec<usize>, String> {
         GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut size);
     }
     if size < mem::size_of::<TOKEN_USER>() as u32 || size > 65536 {
+        if let Some(app) = verbose_app {
+            log::warn!(
+                "[DesktopRestart] windows probe_failed app={app} api=GetTokenInformation_size size={size}"
+            );
+        }
         return Err(FAILED.into());
     }
     let mut buffer = vec![0usize; (size as usize).div_ceil(mem::size_of::<usize>())];
@@ -122,38 +150,71 @@ fn user(process: HANDLE) -> Result<Vec<usize>, String> {
         )
     } == 0
     {
+        log_probe_error(verbose_app, "GetTokenInformation", unsafe {
+            GetLastError()
+        });
         return Err(FAILED.into());
     }
     Ok(buffer)
 }
-fn owned(process: HANDLE, pid: u32) -> Result<bool, String> {
-    let own = user(unsafe { GetCurrentProcess() })?;
-    let other = user(process)?;
+fn owned(process: HANDLE, pid: u32, verbose_app: Option<&str>) -> Result<bool, String> {
+    let own = user(unsafe { GetCurrentProcess() }, verbose_app)?;
+    let other = user(process, verbose_app)?;
     let own = unsafe { &*own.as_ptr().cast::<TOKEN_USER>() };
     let other = unsafe { &*other.as_ptr().cast::<TOKEN_USER>() };
     let mut own_session = 0;
     let mut other_session = 0;
-    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut own_session) } == 0
-        || unsafe { ProcessIdToSessionId(pid, &mut other_session) } == 0
-    {
+    if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut own_session) } == 0 {
+        log_probe_error(verbose_app, "ProcessIdToSessionId_self", unsafe {
+            GetLastError()
+        });
+        return Err(FAILED.into());
+    }
+    if unsafe { ProcessIdToSessionId(pid, &mut other_session) } == 0 {
+        log_probe_error(verbose_app, "ProcessIdToSessionId_target", unsafe {
+            GetLastError()
+        });
         return Err(FAILED.into());
     }
     Ok(own_session == other_session && unsafe { EqualSid(own.User.Sid, other.User.Sid) } != 0)
 }
-fn identity(handle: HANDLE, pid: u32, parent: u32) -> Result<Process, String> {
+fn identity(
+    handle: HANDLE,
+    pid: u32,
+    parent: u32,
+    verbose_app: Option<&str>,
+) -> Result<Process, String> {
     let mut code = 0;
-    if unsafe { GetExitCodeProcess(handle, &mut code) } == 0 || code != 259 {
+    if unsafe { GetExitCodeProcess(handle, &mut code) } == 0 {
+        log_probe_error(verbose_app, "GetExitCodeProcess", unsafe { GetLastError() });
         return Err(CHANGED.into());
     }
-    if !owned(handle, pid)? {
+    if code != 259 {
+        if let Some(app) = verbose_app {
+            log::warn!(
+                "[DesktopRestart] windows probe_failed app={app} api=GetExitCodeProcess_exited exit_code={code}"
+            );
+        }
+        return Err(CHANGED.into());
+    }
+    if !owned(handle, pid, verbose_app)? {
         return Err(FAILED.into());
     }
     let mut buffer = vec![0u16; 32768];
     let mut size = buffer.len() as u32;
     if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } == 0 {
+        log_probe_error(verbose_app, "QueryFullProcessImageNameW", unsafe {
+            GetLastError()
+        });
         return Err(FAILED.into());
     }
-    let image = utf16(&buffer[..size as usize])?;
+    let image = utf16(&buffer[..size as usize]).inspect_err(|_| {
+        if let Some(app) = verbose_app {
+            log::warn!(
+                "[DesktopRestart] windows probe_failed app={app} api=QueryFullProcessImageNameW_utf16"
+            );
+        }
+    })?;
     let (mut created, mut exited, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -161,6 +222,7 @@ fn identity(handle: HANDLE, pid: u32, parent: u32) -> Result<Process, String> {
         FILETIME::default(),
     );
     if unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+        log_probe_error(verbose_app, "GetProcessTimes", unsafe { GetLastError() });
         return Err(FAILED.into());
     }
     let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
@@ -180,22 +242,28 @@ fn identity(handle: HANDLE, pid: u32, parent: u32) -> Result<Process, String> {
         aumid,
     })
 }
-fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
+fn command_line(handle: HANDLE, verbose_app: Option<&str>) -> Result<Vec<String>, String> {
     let mut size = 0;
-    unsafe {
+    let query_size_status = unsafe {
         NtQueryInformationProcess(
             handle,
             ProcessCommandLineInformation,
             ptr::null_mut(),
             0,
             &mut size,
-        );
-    }
+        )
+    };
     if size < mem::size_of::<UNICODE_STRING>() as u32 || size > 256 * 1024 {
+        if let Some(app) = verbose_app {
+            log::warn!(
+                "[DesktopRestart] windows probe_failed app={app} api=NtQueryInformationProcess_size ntstatus=0x{:08x} size={size}",
+                query_size_status as u32
+            );
+        }
         return Err(FAILED.into());
     }
     let mut buffer = vec![0usize; (size as usize).div_ceil(mem::size_of::<usize>())];
-    if unsafe {
+    let query_status = unsafe {
         NtQueryInformationProcess(
             handle,
             ProcessCommandLineInformation,
@@ -203,8 +271,14 @@ fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
             size,
             &mut size,
         )
-    } < 0
-    {
+    };
+    if query_status < 0 {
+        if let Some(app) = verbose_app {
+            log::warn!(
+                "[DesktopRestart] windows probe_failed app={app} api=NtQueryInformationProcess ntstatus=0x{:08x} size={size}",
+                query_status as u32
+            );
+        }
         return Err(FAILED.into());
     }
     let value = unsafe { &*buffer.as_ptr().cast::<UNICODE_STRING>() };
@@ -218,6 +292,13 @@ fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
             .checked_add(value.Length as usize)
             .is_none_or(|end| end > buffer.as_ptr() as usize + size as usize)
     {
+        if let Some(app) = verbose_app {
+            log::warn!(
+                "[DesktopRestart] windows probe_failed app={app} api=NtQueryInformationProcess_bounds len={} max_len={} size={size}",
+                value.Length,
+                value.MaximumLength
+            );
+        }
         return Err(FAILED.into());
     }
     let mut command =
@@ -227,10 +308,16 @@ fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
     let argv =
         unsafe { windows_sys::Win32::UI::Shell::CommandLineToArgvW(command.as_ptr(), &mut count) };
     if argv.is_null() {
+        log_probe_error(verbose_app, "CommandLineToArgvW", unsafe { GetLastError() });
         return Err(FAILED.into());
     }
     let result = (|| {
         if !(1..=4096).contains(&count) {
+            if let Some(app) = verbose_app {
+                log::warn!(
+                    "[DesktopRestart] windows probe_failed app={app} api=CommandLineToArgvW_count count={count}"
+                );
+            }
             return Err(FAILED.into());
         }
         let mut args = Vec::new();
@@ -241,6 +328,11 @@ fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
                 length += 1;
             }
             if length == 32768 {
+                if let Some(app) = verbose_app {
+                    log::warn!(
+                        "[DesktopRestart] windows probe_failed app={app} api=CommandLineToArgvW_arg_len index={index}"
+                    );
+                }
                 return Err(FAILED.into());
             }
             args.push(utf16(unsafe { std::slice::from_raw_parts(value, length) })?);
@@ -252,8 +344,15 @@ fn command_line(handle: HANDLE) -> Result<Vec<String>, String> {
     }
     result
 }
-fn snapshot() -> Result<Vec<(u32, u32, String)>, String> {
-    let snapshot = Handle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+fn snapshot(verbose_app: Option<&str>) -> Result<Vec<(u32, u32, String)>, String> {
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        log_probe_error(verbose_app, "CreateToolhelp32Snapshot", unsafe {
+            GetLastError()
+        });
+        return Err(FAILED.into());
+    }
+    let snapshot = Handle(raw);
     let mut entry = PROCESSENTRY32W {
         dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -268,7 +367,9 @@ fn snapshot() -> Result<Vec<(u32, u32, String)>, String> {
         ));
         more = unsafe { Process32NextW(snapshot.0, &mut entry) };
     }
-    if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+    let error = unsafe { GetLastError() };
+    if error != ERROR_NO_MORE_FILES {
+        log_probe_error(verbose_app, "Process32NextW", error);
         return Err(FAILED.into());
     }
     Ok(entries)
@@ -279,14 +380,18 @@ fn same_identity(expected: &Process, actual: &Process) -> bool {
         && normalize(&expected.image) == normalize(&actual.image)
         && expected.aumid == actual.aumid
 }
-fn same_or_exited(process: &Process, access: u32) -> Result<Option<Handle>, String> {
-    let Some(handle) = open_live(process.pid, access)? else {
+fn same_or_exited(
+    process: &Process,
+    access: u32,
+    verbose_app: Option<&str>,
+) -> Result<Option<Handle>, String> {
+    let Some(handle) = open_live(process.pid, access, verbose_app)? else {
         return Ok(None);
     };
     if process_exited(handle.0) {
         return Ok(None);
     }
-    match identity(handle.0, process.pid, process.parent) {
+    match identity(handle.0, process.pid, process.parent, verbose_app) {
         Ok(actual) if same_identity(process, &actual) => Ok(Some(handle)),
         Ok(_) => Err(CHANGED.into()),
         Err(_) if process_exited(handle.0) => Ok(None),
@@ -298,6 +403,8 @@ struct Windows<'a> {
     close: bool,
     shown: bool,
     failed: bool,
+    failure_api: Option<&'static str>,
+    failure_code: u32,
 }
 unsafe extern "system" fn window_callback(window: HWND, context: LPARAM) -> i32 {
     // EnumWindows calls this through the C ABI. A Rust panic crossing that
@@ -311,24 +418,26 @@ unsafe extern "system" fn window_callback(window: HWND, context: LPARAM) -> i32 
             GetWindowThreadProcessId(window, &mut pid);
         }
         if let Some(process) = context.processes.iter().find(|process| process.pid == pid) {
-            let handle = match same_or_exited(process, 0) {
+            let handle = match same_or_exited(process, 0, None) {
                 Ok(Some(handle)) => handle,
                 Ok(None) => return 1,
                 Err(_) => {
                     context.failed = true;
+                    context.failure_api = Some("window_identity");
                     return 0;
                 }
             };
             if unsafe { IsWindowVisible(window) } != 0 {
                 context.shown = true;
             }
-            if context.close
-                && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0
-                && !process_exited(handle.0)
-                && unsafe { GetLastError() } != ERROR_INVALID_WINDOW_HANDLE
-            {
-                context.failed = true;
-                return 0;
+            if context.close && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0 {
+                let last_error = unsafe { GetLastError() };
+                if !process_exited(handle.0) && last_error != ERROR_INVALID_WINDOW_HANDLE {
+                    context.failed = true;
+                    context.failure_api = Some("PostMessageW");
+                    context.failure_code = last_error;
+                    return 0;
+                }
             }
         }
         1
@@ -339,32 +448,45 @@ unsafe extern "system" fn window_callback(window: HWND, context: LPARAM) -> i32 
             if context != 0 {
                 let context = unsafe { &mut *(context as *mut Windows<'_>) };
                 context.failed = true;
+                context.failure_api = Some("panic");
             }
             0
         }
     }
 }
-fn windows(processes: &[Process], close: bool) -> Result<bool, String> {
+fn windows(processes: &[Process], close: bool, app: &str) -> Result<bool, String> {
     let mut context = Windows {
         processes,
         close,
         shown: false,
         failed: false,
+        failure_api: None,
+        failure_code: 0,
     };
-    if unsafe {
+    let enum_ok = unsafe {
         EnumWindows(
             Some(window_callback),
             &mut context as *mut Windows<'_> as LPARAM,
         )
-    } == 0
-        || context.failed
-    {
+    };
+    if enum_ok == 0 || context.failed {
+        let enum_error = if context.failed {
+            context.failure_code
+        } else {
+            unsafe { GetLastError() }
+        };
+        log::warn!(
+            "[DesktopRestart] windows enum_windows_failed app={app} close={close} enum_ok={} api={} code={enum_error}",
+            enum_ok != 0,
+            context.failure_api.unwrap_or("EnumWindows")
+        );
         return Err(RUNNING.into());
     }
     Ok(context.shown)
 }
-fn shell(file: &str, args: Option<&str>) -> Result<(), String> {
+fn shell(app: &str, file: &str, args: Option<&str>) -> Result<(), String> {
     if file.contains('\0') || args.is_some_and(|args| args.contains('\0')) {
+        log::warn!("[DesktopRestart] windows shell_rejected app={app} reason=nul_byte");
         return Err(FAILED.into());
     }
     let file = file.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
@@ -382,26 +504,39 @@ fn shell(file: &str, args: Option<&str>) -> Result<(), String> {
     if result as isize > 32 {
         Ok(())
     } else {
+        let last_error = unsafe { GetLastError() };
+        log::warn!(
+            "[DesktopRestart] windows shell_execute_failed app={app} code={} last_error={last_error} has_args={}",
+            result as isize,
+            args.is_some()
+        );
         Err(FAILED.into())
     }
 }
 impl Runtime for Native<'_> {
+    fn app(&self) -> &str {
+        self.app
+    }
     fn processes(&self) -> Result<Vec<Process>, String> {
         if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
             return Err(FAILED.into());
         }
+        let verbose_app = self.verbose_app();
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let programs = std::env::var("ProgramFiles").unwrap_or_default();
         let programs_x86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
         let mut registered: Option<Vec<String>> = None;
         let mut processes = Vec::new();
-        for (pid, parent, name) in snapshot()? {
+        for (pid, parent, name) in snapshot(verbose_app)? {
             if !matches_process_name(self.app, &name) {
                 continue;
             }
             let mut caller_session = 0;
             let mut target_session = 0;
             if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut caller_session) } == 0 {
+                log_probe_error(verbose_app, "ProcessIdToSessionId_self", unsafe {
+                    GetLastError()
+                });
                 return Err(FAILED.into());
             }
             if unsafe { ProcessIdToSessionId(pid, &mut target_session) } == 0
@@ -409,13 +544,13 @@ impl Runtime for Native<'_> {
             {
                 continue;
             }
-            let Some(handle) = open_live(pid, 0)? else {
+            let Some(handle) = open_live(pid, 0, verbose_app)? else {
                 continue;
             };
             if process_exited(handle.0) {
                 continue;
             }
-            let own_process = match owned(handle.0, pid) {
+            let own_process = match owned(handle.0, pid, verbose_app) {
                 Ok(own_process) => own_process,
                 Err(_) if process_exited(handle.0) => continue,
                 Err(error) => return Err(error),
@@ -423,7 +558,7 @@ impl Runtime for Native<'_> {
             if !own_process {
                 continue;
             }
-            let mut process = match identity(handle.0, pid, parent) {
+            let mut process = match identity(handle.0, pid, parent, verbose_app) {
                 Ok(process) => process,
                 Err(_) if process_exited(handle.0) => continue,
                 Err(error) => return Err(error),
@@ -449,7 +584,7 @@ impl Runtime for Native<'_> {
             if !matches {
                 continue;
             }
-            process.args = match command_line(handle.0) {
+            process.args = match command_line(handle.0, verbose_app) {
                 Ok(args) => args,
                 Err(_) if process_exited(handle.0) => continue,
                 Err(error) => return Err(error),
@@ -462,35 +597,69 @@ impl Runtime for Native<'_> {
         Ok(processes)
     }
     fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String> {
-        let image = if self.app == "codex" && codex_store_registered()? {
+        let image = if self.app == "codex" && codex_store_registered(self.app)? {
             None
         } else {
             Some(installed_image(self.app)?)
         };
+        log::info!(
+            "[DesktopRestart] windows open_installed app={} target={}",
+            self.app,
+            if image.is_some() {
+                "exe"
+            } else {
+                "store_package"
+            }
+        );
         if !valid() {
+            log::warn!(
+                "[DesktopRestart] windows open_installed_rejected app={} reason=invalid",
+                self.app
+            );
             return Err(super::super::super::CONFLICT.into());
         }
-        if !self.processes()?.is_empty() {
+        let live = self.processes()?;
+        if !live.is_empty() {
+            log::warn!(
+                "[DesktopRestart] windows open_installed_rejected app={} reason=already_running count={}",
+                self.app,
+                live.len()
+            );
             return Err(CHANGED.into());
         }
         if let Some(image) = image {
-            if !super::super::super::model_control::launch(self.app, &image)? {
+            if !super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows open_installed_failed app={} phase=model_control error={error}",
+                    self.app
+                );
+            })? {
                 let arguments = super::super::launch_arguments(self.app).join(" ");
                 shell(
+                    self.app,
                     &image.to_string_lossy(),
                     (!arguments.is_empty()).then_some(arguments.as_str()),
                 )?;
+                log::info!(
+                    "[DesktopRestart] windows shell_execute_ok app={} phase=open_installed",
+                    self.app
+                );
             }
         } else {
-            launch_package(CODEX_AUMID)?;
+            launch_package(self.app, CODEX_AUMID)?;
+            log::info!(
+                "[DesktopRestart] windows launch_package_ok app={} phase=open_installed",
+                self.app
+            );
         }
         self.wait_back()
     }
     fn close(&self, processes: &[Process]) -> Result<(), String> {
         let mut live = Vec::new();
         let mut handles = Vec::new();
+        let verbose_app = self.verbose_app();
         for process in processes {
-            if let Some(handle) = same_or_exited(process, 0)? {
+            if let Some(handle) = same_or_exited(process, 0, verbose_app)? {
                 live.push(process.clone());
                 handles.push(handle);
             }
@@ -498,7 +667,7 @@ impl Runtime for Native<'_> {
         if live.is_empty() {
             return Ok(());
         }
-        let result = windows(&live, true).map(|_| ());
+        let result = windows(&live, true, self.app).map(|_| ());
         drop(handles);
         result
     }
@@ -511,10 +680,16 @@ impl Runtime for Native<'_> {
                 return Ok(Closed::Exited);
             }
             if has_unexpected_live_process(&live, processes, main) {
+                log::warn!(
+                    "[DesktopRestart] windows wait_closed_unexpected app={} live={} initial={}",
+                    self.app,
+                    live.len(),
+                    processes.len()
+                );
                 return Err(CHANGED.into());
             }
             if start.elapsed() >= Duration::from_secs(10)
-                || (start.elapsed() >= Duration::from_secs(1) && !windows(&live, false)?)
+                || (start.elapsed() >= Duration::from_secs(1) && !windows(&live, false, self.app)?)
             {
                 return Ok(Closed::Remains);
             }
@@ -522,10 +697,11 @@ impl Runtime for Native<'_> {
         }
     }
     fn end_tree(&self, main: &Process) -> Result<(), String> {
-        let Some(root) = same_or_exited(main, PROCESS_TERMINATE)? else {
+        let verbose_app = self.verbose_app();
+        let Some(root) = same_or_exited(main, PROCESS_TERMINATE, verbose_app)? else {
             return Ok(());
         };
-        let entries = snapshot()?;
+        let entries = snapshot(verbose_app)?;
         let mut tree = vec![(main.clone(), root)];
         loop {
             let mut added = false;
@@ -537,10 +713,10 @@ impl Runtime for Native<'_> {
                 else {
                     continue;
                 };
-                let Ok(Some(child)) = open_live(*pid, PROCESS_TERMINATE) else {
+                let Ok(Some(child)) = open_live(*pid, PROCESS_TERMINATE, None) else {
                     continue;
                 };
-                let Ok(identity) = identity(child.0, *pid, *parent) else {
+                let Ok(identity) = identity(child.0, *pid, *parent, None) else {
                     continue;
                 };
                 if identity.created < ancestor.created {
@@ -559,14 +735,27 @@ impl Runtime for Native<'_> {
             if process_exited(handle.0) {
                 return Ok(());
             }
-            match identity(handle.0, process.pid, process.parent) {
+            match identity(handle.0, process.pid, process.parent, verbose_app) {
                 Ok(actual) if same_identity(process, &actual) => {}
-                Ok(_) => return Err(CHANGED.into()),
+                Ok(_) => {
+                    log::warn!(
+                        "[DesktopRestart] windows end_tree_identity_changed app={}",
+                        self.app
+                    );
+                    return Err(CHANGED.into());
+                }
                 Err(_) if process_exited(handle.0) => return Ok(()),
                 Err(error) => return Err(error),
             }
-            if unsafe { TerminateProcess(handle.0, 0) } == 0 && !process_exited(handle.0) {
-                return Err(RUNNING.into());
+            if unsafe { TerminateProcess(handle.0, 0) } == 0 {
+                let error = unsafe { GetLastError() };
+                if !process_exited(handle.0) {
+                    log::warn!(
+                        "[DesktopRestart] windows terminate_process_failed app={} code={error}",
+                        self.app
+                    );
+                    return Err(RUNNING.into());
+                }
             }
             Ok(())
         })
@@ -574,10 +763,22 @@ impl Runtime for Native<'_> {
     fn wait_gone(&self) -> Result<(), String> {
         let start = Instant::now();
         loop {
-            if self.processes()?.is_empty() {
+            let live = self.processes().inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows wait_gone_probe_failed app={} elapsed_ms={} error={error}",
+                    self.app,
+                    start.elapsed().as_millis()
+                );
+            })?;
+            if live.is_empty() {
                 return Ok(());
             }
             if start.elapsed() >= Duration::from_secs(10) {
+                log::warn!(
+                    "[DesktopRestart] windows wait_gone timed out for app={} remaining={}",
+                    self.app,
+                    live.len()
+                );
                 return Err(RUNNING.into());
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -589,7 +790,12 @@ impl Runtime for Native<'_> {
         if let Some(id) = launch_aumid(self.app, main, &programs)
             .or_else(|| launch_aumid(self.app, main, &programs_x86))
         {
-            return launch_package(id);
+            launch_package(self.app, id)?;
+            log::info!(
+                "[DesktopRestart] windows launch_package_ok app={} phase=launch",
+                self.app
+            );
+            return Ok(());
         }
         let mut image = std::path::PathBuf::from(&main.image);
         if let Some(parent) = image.parent().filter(|parent| {
@@ -607,21 +813,51 @@ impl Runtime for Native<'_> {
             }
         }
         if !image.is_file() || image.is_symlink() {
+            log::warn!(
+                "[DesktopRestart] windows launch_rejected app={} is_file={} is_symlink={}",
+                self.app,
+                image.is_file(),
+                image.is_symlink()
+            );
             return Err(FAILED.into());
         }
-        if super::super::super::model_control::launch(self.app, &image)? {
+        if super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
+            log::warn!(
+                "[DesktopRestart] windows launch_failed app={} phase=model_control error={error}",
+                self.app
+            );
+        })? {
             return Ok(());
         }
         let arguments = super::super::launch_arguments(self.app).join(" ");
         shell(
+            self.app,
             &image.to_string_lossy(),
             (!arguments.is_empty()).then_some(arguments.as_str()),
-        )
+        )?;
+        log::info!(
+            "[DesktopRestart] windows shell_execute_ok app={} phase=launch",
+            self.app
+        );
+        Ok(())
     }
     fn wait_back(&self) -> Result<(), String> {
         let start = Instant::now();
         loop {
-            if !self.processes()?.is_empty() {
+            let live = self.processes().inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows wait_back_probe_failed app={} elapsed_ms={} error={error}",
+                    self.app,
+                    start.elapsed().as_millis()
+                );
+            })?;
+            if !live.is_empty() {
+                log::info!(
+                    "[DesktopRestart] windows wait_back_ok app={} elapsed_ms={} matched={}",
+                    self.app,
+                    start.elapsed().as_millis(),
+                    live.len()
+                );
                 return Ok(());
             }
             if start.elapsed() >= Duration::from_secs(30) {
@@ -636,7 +872,7 @@ impl Runtime for Native<'_> {
     }
 }
 
-fn codex_store_registered() -> Result<bool, String> {
+fn codex_store_registered(app: &str) -> Result<bool, String> {
     // A count-only query does not require opening the protected WindowsApps directory.
     let family = CODEX_PACKAGE_FAMILY
         .encode_utf16()
@@ -655,19 +891,28 @@ fn codex_store_registered() -> Result<bool, String> {
     };
     match result {
         0 | ERROR_INSUFFICIENT_BUFFER => Ok(count > 0),
-        _ => Err(FAILED.into()),
+        _ => {
+            log::warn!(
+                "[DesktopRestart] windows codex_store_registered_failed app={app} code={result}"
+            );
+            Err(FAILED.into())
+        }
     }
 }
 
-fn launch_package(id: &str) -> Result<(), String> {
-    let explorer = std::env::var_os("SystemRoot")
+fn launch_package(app: &str, id: &str) -> Result<(), String> {
+    let Some(explorer) = std::env::var_os("SystemRoot")
         .map(std::path::PathBuf::from)
-        .ok_or(FAILED)?
-        .join("explorer.exe");
-    if !explorer.is_file() {
+        .map(|root| root.join("explorer.exe"))
+        .filter(|path| path.is_file())
+    else {
+        log::warn!(
+            "[DesktopRestart] windows launch_package_failed app={app} reason=missing_explorer"
+        );
         return Err(FAILED.into());
-    }
+    };
     shell(
+        app,
         &explorer.to_string_lossy(),
         Some(&format!(r"shell:AppsFolder\{id}")),
     )
@@ -675,13 +920,21 @@ fn launch_package(id: &str) -> Result<(), String> {
 
 pub(super) fn open_model_control(app: &str, valid: impl Fn() -> bool) -> Result<(), String> {
     let image = installed_image(app)?;
-    if !valid() || !Native::new(app).processes()?.is_empty() {
+    let native = Native::for_restart(app);
+    let is_valid = valid();
+    if !is_valid || !native.processes()?.is_empty() {
+        log::warn!(
+            "[DesktopRestart] windows open_model_control_rejected app={app} valid={is_valid}"
+        );
         return Err(CHANGED.into());
     }
-    if !super::super::super::model_control::launch(app, &image)? {
+    if !super::super::super::model_control::launch(app, &image).inspect_err(|error| {
+        log::warn!("[DesktopRestart] windows open_model_control_failed app={app} error={error}");
+    })? {
+        log::warn!("[DesktopRestart] windows open_model_control_declined app={app}");
         return Err(FAILED.into());
     }
-    Native::new(app).wait_back()
+    native.wait_back()
 }
 
 fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
@@ -743,7 +996,13 @@ fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
     )
     .map(std::path::PathBuf::from);
     if selected.is_none() {
-        log::warn!("[DesktopRestart] no verified Windows executable found for app={app}");
+        log::warn!(
+            "[DesktopRestart] no verified Windows executable found for app={app} registered_count={} local_set={} programs_set={} programs_x86_set={}",
+            registered.len(),
+            !local.is_empty(),
+            !programs.is_empty(),
+            !programs_x86.is_empty()
+        );
     }
     selected.ok_or_else(|| FAILED.into())
 }

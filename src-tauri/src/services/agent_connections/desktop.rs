@@ -54,7 +54,7 @@ pub(super) fn launched_since(app: &str, since_ms: i64) -> Option<bool> {
     }
     #[cfg(target_os = "macos")]
     {
-        let instances = macos::Native { app }.instances().ok()?;
+        let instances = macos::Native::new(app).instances().ok()?;
         launched_since_times(
             instances.iter().map(|instance| instance.launched_ms),
             since_ms,
@@ -157,7 +157,7 @@ fn selected_bundle_ids(app: &str) -> Result<&'static [&'static str], String> {
 pub(crate) fn running_executable(app: &str) -> Result<Option<std::path::PathBuf>, String> {
     #[cfg(target_os = "macos")]
     {
-        let instances = macos::Native { app }.instances()?;
+        let instances = macos::Native::new(app).instances()?;
         let Some(first) = instances.first() else {
             return Ok(None);
         };
@@ -186,7 +186,7 @@ pub(crate) fn state(app: &str, applied_ms: Option<i64>) -> Option<State> {
     #[cfg(target_os = "macos")]
     {
         Some(
-            macos::Native { app }
+            macos::Native::new(app)
                 .instances()
                 .map_or(State::Unknown, |instances| assess(&instances, applied_ms)),
         )
@@ -225,6 +225,7 @@ fn phase_error(error: String, phase: &str) -> String {
 
 #[cfg(any(target_os = "macos", test))]
 trait Runtime {
+    fn app(&self) -> &str;
     fn instances(&self) -> Result<Vec<Instance>, String>;
     fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String>;
     fn quit(&self, instance: &Instance) -> Result<(), String>;
@@ -295,63 +296,133 @@ fn restart_verified_with(
     valid: impl Fn() -> bool,
     manual: bool,
 ) -> Result<(), String> {
+    let app = runtime.app();
     if !valid() {
+        log::warn!("[DesktopRestart] macos rejected app={app} phase=pre_probe_invalid");
         return Err(super::CONFLICT.into());
     }
-    let mut instances = runtime.instances()?;
+    let mut instances = runtime.instances().inspect_err(|error| {
+        log::warn!("[DesktopRestart] macos failed app={app} phase=initial_probe error={error}");
+    })?;
+    log::info!(
+        "[DesktopRestart] macos action_start app={} manual={} initial_instances={}",
+        app,
+        manual,
+        instances.len()
+    );
     // Explicit requests tolerate discovery races before any process is asked to quit.
     for attempt in 0..3 {
         if manual && instances.is_empty() {
-            return runtime.open_installed(valid);
+            log::info!("[DesktopRestart] macos cold_launch app={app}");
+            return runtime.open_installed(valid).inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] macos failed app={app} phase=open_installed error={error}"
+                );
+            });
         }
         let state = assess(&instances, applied_ms);
-        if (!manual && state != State::RestartRequired)
-            || instances.is_empty()
-            || instances
-                .iter()
-                .any(|instance| instance.launched_ms.is_none())
+        if !manual && state != State::RestartRequired {
+            log::warn!(
+                "[DesktopRestart] macos rejected app={} phase=freshness state={:?} instances={}",
+                app,
+                state,
+                instances.len()
+            );
+            return Err(CHANGED.into());
+        }
+        if instances.is_empty() {
+            log::warn!("[DesktopRestart] macos rejected app={app} phase=empty_instances");
+            return Err(CHANGED.into());
+        }
+        if instances
+            .iter()
+            .any(|instance| instance.launched_ms.is_none())
         {
+            log::warn!(
+                "[DesktopRestart] macos rejected app={} phase=missing_launch_time instances={}",
+                app,
+                instances.len()
+            );
             return Err(CHANGED.into());
         }
         let target = &instances.first().ok_or(CHANGED)?.bundle;
         if instances.iter().any(|instance| &instance.bundle != target) {
+            log::warn!(
+                "[DesktopRestart] macos rejected app={} phase=bundle_mismatch instances={}",
+                app,
+                instances.len()
+            );
             return Err(CHANGED.into());
         }
         if !valid() {
+            log::warn!("[DesktopRestart] macos rejected app={app} phase=pre_close_invalid");
             return Err(CHANGED.into());
         }
-        let latest = runtime.instances()?;
+        let latest = runtime.instances().inspect_err(|error| {
+            log::warn!(
+                "[DesktopRestart] macos failed app={app} phase=resample_probe error={error}"
+            );
+        })?;
         if latest == instances {
             break;
         }
         if !manual || attempt == 2 {
+            log::warn!(
+                "[DesktopRestart] macos rejected app={} phase=resample_race attempt={} prev_count={} latest_count={}",
+                app,
+                attempt,
+                instances.len(),
+                latest.len()
+            );
             return Err(CHANGED.into());
         }
         instances = latest;
     }
     let target = instances.first().ok_or(CHANGED)?.bundle.clone();
     for instance in &instances {
-        runtime
-            .quit(instance)
-            .map_err(|error| phase_error(error, QUIT_FAILED))?;
+        runtime.quit(instance).map_err(|error| {
+            let mapped = phase_error(error, QUIT_FAILED);
+            log::warn!("[DesktopRestart] macos failed app={app} phase=quit error={mapped}");
+            mapped
+        })?;
     }
-    runtime.wait_for_exit(&instances)?;
+    runtime.wait_for_exit(&instances).inspect_err(|error| {
+        log::warn!("[DesktopRestart] macos failed app={app} phase=wait_for_exit error={error}");
+    })?;
     if !valid() {
+        log::warn!("[DesktopRestart] macos rejected app={app} phase=post_exit_invalid");
         return Err(super::CONFLICT.into());
     }
-    let live = runtime.instances()?;
+    let live = runtime.instances().inspect_err(|error| {
+        log::warn!("[DesktopRestart] macos failed app={app} phase=post_exit_probe error={error}");
+    })?;
     if !live.is_empty() {
         if manual && relaunched(&live, &target, &instances)? {
+            log::info!(
+                "[DesktopRestart] macos relaunched_during_quit app={} live={}",
+                app,
+                live.len()
+            );
             return Ok(());
         }
+        log::warn!(
+            "[DesktopRestart] macos rejected app={} phase=still_live live={} initial={}",
+            app,
+            live.len(),
+            instances.len()
+        );
         return Err(CHANGED.into());
     }
-    runtime
-        .open(&target)
-        .map_err(|error| phase_error(error, OPEN_FAILED))?;
-    runtime
-        .wait_back(&target, &instances)
-        .map_err(|error| phase_error(error, OPEN_FAILED))
+    runtime.open(&target).map_err(|error| {
+        let mapped = phase_error(error, OPEN_FAILED);
+        log::warn!("[DesktopRestart] macos failed app={app} phase=open error={mapped}");
+        mapped
+    })?;
+    runtime.wait_back(&target, &instances).map_err(|error| {
+        let mapped = phase_error(error, OPEN_FAILED);
+        log::warn!("[DesktopRestart] macos failed app={app} phase=wait_back error={mapped}");
+        mapped
+    })
 }
 
 /// Explicit user action: configuration freshness is not restart authority.
@@ -361,7 +432,7 @@ pub(crate) fn restart_manual(app: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        restart_manual_with(&macos::Native { app })
+        restart_manual_with(&macos::Native::for_restart(app))
     }
     #[cfg(target_os = "windows")]
     {
@@ -398,9 +469,9 @@ pub(crate) fn restart(
         if app == "codex" {
             // An explicit desktop restart is also valid for a current ChatGPT
             // instance; process and configuration identity are still rechecked.
-            restart_verified_with(&macos::Native { app }, applied_ms, valid, true)
+            restart_verified_with(&macos::Native::for_restart(app), applied_ms, valid, true)
         } else {
-            restart_with(&macos::Native { app }, applied_ms, valid)
+            restart_with(&macos::Native::for_restart(app), applied_ms, valid)
         }
     }
     #[cfg(target_os = "windows")]
@@ -416,7 +487,7 @@ pub(crate) fn restart(
 
 #[cfg(target_os = "macos")]
 fn open_installed(app: &str, valid: impl Fn() -> bool) -> Result<(), String> {
-    macos::Native { app }.open_installed(valid)
+    macos::Native::for_restart(app).open_installed(valid)
 }
 
 #[cfg(target_os = "macos")]
@@ -480,6 +551,18 @@ mod macos {
 
     pub(super) struct Native<'a> {
         pub app: &'a str,
+        verbose: bool,
+    }
+    impl<'a> Native<'a> {
+        pub(super) fn new(app: &'a str) -> Self {
+            Self {
+                app,
+                verbose: false,
+            }
+        }
+        pub(super) fn for_restart(app: &'a str) -> Self {
+            Self { app, verbose: true }
+        }
     }
     pub(super) fn launch_model_control(
         app: &str,
@@ -492,9 +575,18 @@ mod macos {
             .args(["-c", "Print :CFBundleExecutable"])
             .arg(bundle.join("Contents/Info.plist"))
             .output()
-            .map_err(|_| FAILED)?;
+            .map_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] macos model_control_plist_failed app={app} kind={:?}",
+                    error.kind()
+                );
+                FAILED
+            })?;
         let name = std::str::from_utf8(&output.stdout)
-            .map_err(|_| FAILED)?
+            .map_err(|_| {
+                log::warn!("[DesktopRestart] macos model_control_plist_invalid_utf8 app={app}");
+                FAILED
+            })?
             .trim();
         if !output.status.success()
             || name.is_empty()
@@ -502,10 +594,19 @@ mod macos {
             || name == "."
             || name == ".."
         {
+            log::warn!(
+                "[DesktopRestart] macos model_control_plist_rejected app={app} status={:?}",
+                output.status.code()
+            );
             return Err(CHANGED.into());
         }
         let executable = bundle.join("Contents/MacOS").join(name);
         if !executable.is_file() || executable.is_symlink() {
+            log::warn!(
+                "[DesktopRestart] macos model_control_executable_rejected app={app} is_file={} is_symlink={}",
+                executable.is_file(),
+                executable.is_symlink()
+            );
             return Err(CHANGED.into());
         }
         super::super::model_control::launch(app, &executable)
@@ -623,6 +724,9 @@ mod macos {
         })
     }
     impl Runtime for Native<'_> {
+        fn app(&self) -> &str {
+            self.app
+        }
         fn instances(&self) -> Result<Vec<Instance>, String> {
             if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
                 return Err(FAILED.into());
@@ -635,7 +739,18 @@ mod macos {
                     if process_gone(app.processIdentifier()) {
                         continue;
                     }
-                    found.push(identity(&app, ids)?);
+                    match identity(&app, ids) {
+                        Ok(instance) => found.push(instance),
+                        Err(error) => {
+                            if self.verbose {
+                                log::warn!(
+                                    "[DesktopRestart] macos instance_identity_failed app={} error={error}",
+                                    self.app
+                                );
+                            }
+                            return Err(error);
+                        }
+                    }
                 }
             }
             found.sort_by_key(|instance| instance.pid);
@@ -643,10 +758,21 @@ mod macos {
         }
         fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String> {
             let target = installed_bundle(self.app)?;
+            log::info!("[DesktopRestart] macos open_installed app={}", self.app);
             if !valid() {
+                log::warn!(
+                    "[DesktopRestart] macos open_installed_rejected app={} reason=invalid",
+                    self.app
+                );
                 return Err(super::super::CONFLICT.into());
             }
-            if !self.instances()?.is_empty() {
+            let live = self.instances()?;
+            if !live.is_empty() {
+                log::warn!(
+                    "[DesktopRestart] macos open_installed_rejected app={} reason=already_running count={}",
+                    self.app,
+                    live.len()
+                );
                 return Err(CHANGED.into());
             }
             self.open(&target)?;
@@ -658,14 +784,32 @@ mod macos {
                 .iter()
                 .flat_map(|id| applications(id).to_vec())
                 .collect::<Vec<_>>();
-            let app = apps
+            let Some(app) = apps
                 .iter()
                 .find(|app| app.processIdentifier() == instance.pid)
-                .ok_or(CHANGED)?;
+            else {
+                log::warn!(
+                    "[DesktopRestart] macos quit_rejected app={} reason=instance_missing",
+                    self.app
+                );
+                return Err(CHANGED.into());
+            };
             if identity(app, ids)? != *instance {
+                log::warn!(
+                    "[DesktopRestart] macos quit_rejected app={} reason=identity_mismatch",
+                    self.app
+                );
                 return Err(CHANGED.into());
             }
-            app.terminate().then_some(()).ok_or_else(|| RUNNING.into())
+            if app.terminate() {
+                Ok(())
+            } else {
+                log::warn!(
+                    "[DesktopRestart] macos quit_rejected app={} reason=terminate_rejected",
+                    self.app
+                );
+                Err(RUNNING.into())
+            }
         }
         fn wait_for_exit(&self, instances: &[Instance]) -> Result<(), String> {
             // AppKit's terminated state can precede kernel exit or retain stale metadata.
@@ -692,9 +836,22 @@ mod macos {
                 crate::config::get_home_dir().join("Applications"),
             ];
             if !bundle_matches(bundle, selected_bundle_ids(self.app)?, &roots) {
+                log::warn!(
+                    "[DesktopRestart] macos open_rejected app={} reason=bundle_mismatch",
+                    self.app
+                );
                 return Err(CHANGED.into());
             }
-            if launch_model_control(self.app, bundle)? {
+            if launch_model_control(self.app, bundle).inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] macos open_failed app={} phase=model_control error={error}",
+                    self.app
+                );
+            })? {
+                log::info!(
+                    "[DesktopRestart] macos open_ok app={} mode=model_control",
+                    self.app
+                );
                 return Ok(());
             }
             // Request a fresh launch after the verified old process exits.
@@ -704,14 +861,53 @@ mod macos {
             if !arguments.is_empty() {
                 command.arg("--args").args(arguments);
             }
-            let status = command.status().map_err(|_| FAILED)?;
-            status.success().then_some(()).ok_or_else(|| FAILED.into())
+            let status = command.status().map_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] macos open_failed app={} phase=spawn kind={:?}",
+                    self.app,
+                    error.kind()
+                );
+                FAILED
+            })?;
+            if status.success() {
+                log::info!(
+                    "[DesktopRestart] macos open_ok app={} mode=open_bundle",
+                    self.app
+                );
+                Ok(())
+            } else {
+                log::warn!(
+                    "[DesktopRestart] macos open_failed app={} phase=exit status={:?}",
+                    self.app,
+                    status.code()
+                );
+                Err(FAILED.into())
+            }
         }
         fn wait_back(&self, bundle: &std::path::Path, previous: &[Instance]) -> Result<(), String> {
             let start = std::time::Instant::now();
             loop {
-                let live = self.instances()?;
-                if relaunched(&live, bundle, previous)? {
+                let live = self.instances().inspect_err(|error| {
+                    log::warn!(
+                        "[DesktopRestart] macos wait_back_probe_failed app={} elapsed_ms={} error={error}",
+                        self.app,
+                        start.elapsed().as_millis()
+                    );
+                })?;
+                if relaunched(&live, bundle, previous).inspect_err(|error| {
+                    log::warn!(
+                        "[DesktopRestart] macos wait_back_rejected app={} elapsed_ms={} error={error} live={}",
+                        self.app,
+                        start.elapsed().as_millis(),
+                        live.len()
+                    );
+                })? {
+                    log::info!(
+                        "[DesktopRestart] macos wait_back_ok app={} elapsed_ms={} matched={}",
+                        self.app,
+                        start.elapsed().as_millis(),
+                        live.len()
+                    );
                     return Ok(());
                 }
                 if start.elapsed() >= std::time::Duration::from_secs(30) {
@@ -898,6 +1094,9 @@ mod tests {
     }
 
     impl Runtime for FakeRuntime {
+        fn app(&self) -> &str {
+            "claude-desktop"
+        }
         fn instances(&self) -> Result<Vec<Instance>, String> {
             self.events.borrow_mut().push("instances");
             Ok(self
@@ -1400,5 +1599,42 @@ mod tests {
             }),
             Err("agentConnections.restartUnsupported".into())
         );
+    }
+
+    #[test]
+    fn desktop_restart_manual_rejects_cli_agents_and_validates_all_desktop_agents() {
+        for app in [
+            "claude",
+            "gemini",
+            "grokbuild",
+            "opencode",
+            "openclaw",
+            "hermes",
+            "pi",
+            "qwen",
+            "glm",
+        ] {
+            assert!(!supports_restart(app), "{app}");
+            assert_eq!(
+                restart_manual(app),
+                Err("agentConnections.restartUnsupported".into())
+            );
+        }
+        for app in [
+            "claude-desktop",
+            "workbuddy",
+            "workbuddy-ai",
+            "codex",
+            "qoder",
+            "trae",
+            "trae-intl",
+            "doubaowork",
+            "kimi",
+            "zcode",
+            "deepseek-harness",
+            "t3code",
+        ] {
+            assert!(supports_restart(app), "{app}");
+        }
     }
 }
