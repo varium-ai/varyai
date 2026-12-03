@@ -1,5 +1,14 @@
 # Agent feature coverage
 
+## Windows DoubaoWork installation detection
+
+Windows desktop presence and version detection (`desktop_apps::windows::detect` and `registered_executables`) now recognize the official ByteDance Saman installer layout (`%LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe`, `%ProgramFiles%\DoubaoWork\Application\DoubaoWork.exe`, custom `InstallLocation`/`UninstallString` directories containing `Application\DoubaoWork.exe`, localized `DisplayName` values such as `豆包工作` / `豆包工作版` / `DoubaoWork`, and quoted `DisplayIcon` paths containing `,0`), while still rejecting the consumer Doubao desktop client (`豆包` / `Doubao`). macOS already discovers DoubaoWork by bundle identifier `com.work.pc.doubao`.
+
+| Agent IDs | Entry point and runtime | Detection behavior | Verification |
+| --- | --- | --- | --- |
+| `doubaowork` | `get_agent_installations` / `get_agent_versions` via `desktop_apps::windows::detect` (Windows) and `desktop_apps::find` (macOS) | Detects `%LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe`, flat `DoubaoWork\DoubaoWork.exe`, and `豆包工作` / `DoubaoWork` Uninstall entries; rejects consumer `豆包` / `Doubao`. | Rust unit test `doubaowork_detects_application_subdir_local_appdata_and_chinese_registrations` on macOS. Live Windows host and Windows CI acceptance pending. |
+| `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Existing Windows and macOS discovery adapters | Unchanged; quoted `DisplayIcon` `,0` parsing also benefits all Windows desktop entries without weakening rejection of invalid paths. | Existing `desktop_apps::windows::tests` and `agent_versions::tests` suites on macOS; Windows CI pending. |
+
 ## Desktop launch and restart diagnostic logging
 
 Desktop launch and restart operations (`restart_agent_connection`, `desktop::restart`, `desktop::restart_manual`) share structured, sanitized `[DesktopRestart]` logging across macOS and Windows and distinct `operation.rs::safe_reason` codes (`restart_failed`, `restart_changed`, `restart_blocked`, `restart_quit_failed`, `restart_open_failed`, `model_control_consent`, `model_control_unavailable`). Background polling (`state`, `launched_since`, `running_executable`) uses non-verbose discovery so routine checks do not emit probe failures. All logged fields omit file paths, command lines, usernames, window titles, and raw errors.
