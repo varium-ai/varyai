@@ -19,6 +19,7 @@ use std::{
 };
 #[derive(Clone)]
 pub(crate) struct OfficialState {
+    pub traces: Arc<super::intent::trace::Store>,
     pub db: Arc<Database>,
     pub upstream: String,
 }
@@ -265,6 +266,10 @@ pub(crate) async fn handle_custom(
         })? {
             return Ok(blocked);
         }
+        state
+            .intent_runtime
+            .traces
+            .observe_direct_history("qoder", &parts.headers, &payload);
     }
     let session = super::security::audit_session_id(&AppType::Qoder, &parts.headers, &payload);
     let mut target = url::Url::parse(
@@ -423,6 +428,9 @@ pub(crate) async fn handle_official(
     )? {
         return Ok(blocked);
     }
+    state
+        .traces
+        .observe_direct_history("qoder", &parts.headers, &payload);
     let bytes = if decoded["body"] != payload {
         let headers = parts
             .headers

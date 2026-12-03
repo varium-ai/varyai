@@ -1,0 +1,789 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let mut ids = Vec::new();
+    std::fs::create_dir(root.join("sessions")).unwrap();
+    for _ in 0..4 {
+        let id = Uuid::new_v4().to_string();
+        let bytes = native::encode(Agent::Codex, &id, "/fixture", "fixture", &[]).unwrap();
+        std::fs::write(root.join(format!("sessions/rollout-{id}.jsonl")), bytes).unwrap();
+        ids.push(id);
+    }
+    let db = rusqlite::Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME))
+        .unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1,'Explicit desktop name','Generated title')",
+        [&ids[0]],
+    )
+    .unwrap();
+    db.execute("INSERT INTO threads VALUES (?1,NULL,?1)", [&ids[2]])
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1,NULL,'Generated name')",
+        [&ids[3]],
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("session_index.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"id":ids[1],"thread_name":"Old"}),
+            json!({"id":ids[1],"thread_name":"Renamed CLI thread"})
+        ),
+    )
+    .unwrap();
+    let page = list_page(
+        Agent::Codex,
+        0,
+        &[(&root, home.try_clone().unwrap())],
+        &trash::Index::new(),
+    )
+    .unwrap();
+    for (id, expected) in ids.iter().zip([
+        Some("Explicit desktop name"),
+        Some("Renamed CLI thread"),
+        None,
+        Some("Generated name"),
+    ]) {
+        let row = page.rows.iter().find(|r| &r.native_id == id).unwrap();
+        assert_eq!(row.title.as_deref(), expected);
+    }
+}
+
+#[test]
+fn claude_reads_late_titles_without_scanning_large_transcripts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = store(tmp.path()).unwrap();
+    let dir = tmp.path().join("projects/fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (auto_only, expected) in [
+        (false, "Renamed after the first turn"),
+        (true, "Generated name"),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let mut b = native::encode(
+            Agent::Claude,
+            &id,
+            "/fixture",
+            "",
+            &[Turn::text("user", "Original prompt", "")],
+        )
+        .unwrap();
+        for record in [
+            json!({"type":"progress","padding":"a".repeat(HEAD*2)}),
+            json!({"type":"ai-title","sessionId":id,"aiTitle":"Generated name"}),
+        ] {
+            b.extend_from_slice(format!("{record}\n").as_bytes());
+        }
+        if !auto_only {
+            b.extend_from_slice(
+                format!(
+                    "{}\n",
+                    json!({"type":"custom-title","sessionId":id,"customTitle":expected})
+                )
+                .as_bytes(),
+            );
+        }
+        let foreign = json!({"type":"custom-title","sessionId":Uuid::new_v4().to_string(),"customTitle":"Different conversation"});
+        b.extend_from_slice(format!("{foreign}\n").as_bytes());
+        std::fs::write(dir.join(format!("{id}.jsonl")), b).unwrap();
+        let page = list_page(
+            Agent::Claude,
+            0,
+            &[(tmp.path(), home.try_clone().unwrap())],
+            &trash::Index::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            page.rows
+                .iter()
+                .find(|r| r.native_id == id)
+                .unwrap()
+                .title
+                .as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn claude_history_uses_saved_prompt_after_placeholder_and_prefers_named_titles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = store(tmp.path()).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let dir = tmp.path().join("projects/example");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut bytes = native::encode(
+        Agent::Claude,
+        &id,
+        "/fixture",
+        "",
+        &[Turn::text("user", ".", "")],
+    )
+    .unwrap();
+    let title = |bytes: &[u8]| {
+        std::fs::write(dir.join(format!("{id}.jsonl")), bytes).unwrap();
+        list_page(
+            Agent::Claude,
+            0,
+            &[(tmp.path(), home.try_clone().unwrap())],
+            &trash::Index::new(),
+        )
+        .unwrap()
+        .rows
+        .remove(0)
+        .title
+    };
+    assert_eq!(title(&bytes), None);
+    for (record, expected) in [
+        (
+            json!({"type":"progress","padding":"x".repeat(2*HEAD)}),
+            None,
+        ),
+        (
+            json!({"type":"last-prompt","sessionId":id,"lastPrompt":"检查构建结果"}),
+            Some("检查构建结果"),
+        ),
+        (
+            json!({"type":"last-prompt","sessionId":"other","lastPrompt":"Foreign prompt"}),
+            Some("检查构建结果"),
+        ),
+        (
+            json!({"type":"summary","sessionId":id,"summary":"Session summary"}),
+            Some("Session summary"),
+        ),
+        (
+            json!({"type":"ai-title","sessionId":id,"aiTitle":"Generated name"}),
+            Some("Generated name"),
+        ),
+        (
+            json!({"type":"custom-title","sessionId":id,"customTitle":"Pinned name"}),
+            Some("Pinned name"),
+        ),
+    ] {
+        bytes.extend_from_slice(format!("{record}\n").as_bytes());
+        assert_eq!(title(&bytes).as_deref(), expected);
+    }
+}
+
+// Invoke this by itself through scripts/test-session-history.py, never against real stores.
+#[test]
+#[ignore = "uses isolated CLI homes supplied by the native smoke harness"]
+fn native_smoke_publish() {
+    use std::fs;
+    let root = PathBuf::from(std::env::var_os("VARY_HISTORY_FIXTURE").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(
+        root.starts_with(std::env::temp_dir().canonicalize().unwrap())
+            && root.join("fixture.marker").is_file()
+    );
+    let sources: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("sources.json")).unwrap()).unwrap();
+    let mut targets = serde_json::Map::new();
+    for (agent, other, name) in [
+        (Agent::Claude, Agent::Codex, "codex"),
+        (Agent::Codex, Agent::Claude, "claude"),
+    ] {
+        let home = agent.home().unwrap().canonicalize().unwrap();
+        let target = other.home().unwrap().canonicalize().unwrap();
+        assert!(home.starts_with(&root) && target.starts_with(&root));
+        assert!(crate::config::get_device_config_dir().starts_with(&root));
+        let path = PathBuf::from(
+            sources[if agent == Agent::Claude {
+                "claude"
+            } else {
+                "codex"
+            }]
+            .as_str()
+            .unwrap(),
+        )
+        .canonicalize()
+        .unwrap();
+        assert!(path.starts_with(&home));
+        let bytes = fs::read(&path).unwrap();
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let id = &stem[stem.len() - 36..];
+        super::super::access::update(agent, Some(&digest(home.to_str().unwrap().as_bytes())))
+            .unwrap();
+        let r = list(agent, 0)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.native_id == id)
+            .unwrap()
+            .reference;
+        let d = detail(r.clone(), 0).unwrap();
+        assert!(d.complete);
+        assert!(d
+            .command_preview
+            .as_deref()
+            .is_some_and(|cmd| cmd.contains(id)));
+        let original = action(Action {
+            reference: r.clone(),
+            revision: d.revision.clone(),
+            target: handoff::Target::for_source(agent).unwrap(),
+            target_scope: digest(home.to_str().unwrap().as_bytes()),
+            open: false,
+            terminal: None,
+            desktop: false,
+        })
+        .unwrap();
+        assert_eq!(original.id, id);
+        assert!(!original.opened);
+        assert!(original.command.contains(d.project.as_deref().unwrap()));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let commit = || {
+            action(Action {
+                reference: r.clone(),
+                revision: d.revision.clone(),
+                target: handoff::Target::for_source(other).unwrap(),
+                target_scope: digest(target.to_str().unwrap().as_bytes()),
+                open: false,
+                terminal: None,
+                desktop: false,
+            })
+        };
+        let receipt = commit().unwrap();
+        assert_eq!(receipt.id, commit().unwrap().id);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        if std::env::var_os("VARY_HISTORY_MORE_TARGETS").is_some() {
+            for extra in [
+                handoff::Target::Opencode,
+                handoff::Target::Grok,
+                handoff::Target::Pi,
+                handoff::Target::Omp,
+            ] {
+                let offered = d.targets.iter().find(|o| o.agent == extra);
+                if extra == handoff::Target::Opencode
+                    && crate::commands::session_cli(extra.tool()).is_err()
+                {
+                    assert!(offered.is_none());
+                    continue;
+                }
+                let option = offered.expect("fixture destination missing from menu");
+                assert!(Path::new(&option.home).starts_with(&root));
+                let publish_extra = |scope: String| {
+                    action(Action {
+                        reference: r.clone(),
+                        revision: d.revision.clone(),
+                        target: extra,
+                        target_scope: scope,
+                        open: false,
+                        terminal: None,
+                        desktop: false,
+                    })
+                };
+                assert!(publish_extra("stale-scope".to_owned()).is_err());
+                let copy = publish_extra(option.scope.clone()).unwrap();
+                assert!(!copy.opened && copy.command.contains(&copy.id));
+                assert_eq!(publish_extra(option.scope.clone()).unwrap().id, copy.id);
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+                println!("{agent:?} -> {extra:?}: verified native publication and repeat");
+                targets.insert(
+                    format!(
+                        "{}-{}",
+                        handoff::Target::for_source(agent).unwrap().tool(),
+                        extra.tool()
+                    ),
+                    json!(copy.id),
+                );
+            }
+        }
+        super::super::access::update(agent, None).unwrap();
+        assert!(detail(r.clone(), 0).is_err());
+        assert!(commit().is_err());
+        targets.insert(name.into(), json!(receipt.id));
+    }
+    if std::env::var_os("VARY_HISTORY_MORE_TARGETS").is_some() {
+        verify_other_sources(&root, &mut targets);
+    }
+    fs::write(
+        root.join("targets.json"),
+        serde_json::to_vec(&targets).unwrap(),
+    )
+    .unwrap();
+}
+
+// Read the new native records back through the same permissions, row lookup, detail
+// and confirmed action endpoints that the Conversation History workspace uses.
+fn verify_other_sources(root: &Path, copies: &mut serde_json::Map<String, serde_json::Value>) {
+    use super::super::access;
+    let access_rows = serde_json::to_value(access::list().unwrap()).unwrap();
+    for source in Agent::ALL {
+        let Some(target) = handoff::Target::for_source(source) else {
+            continue;
+        };
+        let Some(id) = copies
+            .get(&format!("codex-{}", target.tool()))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let home = source.home().unwrap().canonicalize().unwrap();
+        assert!(home.starts_with(root));
+        let grant = access_rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["agent"] == serde_json::to_value(source).unwrap())
+            .unwrap();
+        access::update(source, None).unwrap();
+        assert!(list(source, 0).is_err());
+        access::update(source, Some(grant["scope"].as_str().unwrap())).unwrap();
+        let row = list(source, 0)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.native_id == id)
+            .unwrap_or_else(|| panic!("missing {source:?} copy"));
+        let details = detail(row.reference.clone(), 0).unwrap();
+        assert!(
+            details.complete,
+            "{source:?} should provide a complete native history"
+        );
+        assert!(details
+            .messages
+            .iter()
+            .any(|m| m.role == "user" && m.text.contains("AMBER-7319")));
+        let expected = handoff::Target::candidates(source)
+            .into_iter()
+            .filter(|dest| {
+                *dest != handoff::Target::Opencode || copies.contains_key("codex-opencode")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            details
+                .targets
+                .iter()
+                .map(|opt| opt.agent)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for dest in &details.targets {
+            let request = || Action {
+                reference: row.reference.clone(),
+                revision: details.revision.clone(),
+                target: dest.agent,
+                target_scope: dest.scope.clone(),
+                open: false,
+                desktop: false,
+                terminal: None,
+            };
+            let result = action(request())
+                .unwrap_or_else(|cause| panic!("{source:?} -> {:?}: {cause}", dest.agent));
+            assert_eq!(action(request()).unwrap().id, result.id);
+            assert_ne!(id, result.id);
+            assert!(result.command.contains(&result.id));
+            let receiving = Agent::ALL
+                .into_iter()
+                .find(|a| handoff::Target::for_source(*a) == Some(dest.agent))
+                .unwrap();
+            let consent = access_rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["agent"] == serde_json::to_value(receiving).unwrap())
+                .unwrap();
+            access::update(receiving, Some(consent["scope"].as_str().unwrap())).unwrap();
+            let grant = Grant::acquire(receiving).unwrap();
+            let recovered = list(receiving, 0)
+                .unwrap()
+                .rows
+                .into_iter()
+                .find(|r| r.native_id == result.id)
+                .unwrap();
+            let recovered = snapshot(&store(&grant.root).unwrap(), &grant, &recovered.reference)
+                .unwrap()
+                .parsed;
+            assert!(recovered.complete);
+            assert!(recovered
+                .turns
+                .iter()
+                .any(|t| t.role == "user" && t.text.contains("AMBER-7319")));
+            assert!(shell::ordered(&recovered.turns).any(|item| matches!(item, shell::Item::Shell(pair) if pair.text.contains("SHELL-OUTPUT-8164"))), "{source:?} -> {:?} lost the completed shell pair", dest.agent);
+            access::update(receiving, None).unwrap();
+            copies.insert(
+                format!("chain-{}-{}", target.tool(), dest.agent.tool()),
+                json!(result.id),
+            );
+            println!("{source:?} -> {:?}: source read, confirmation, target publication and reuse verified", dest.agent);
+        }
+        assert_eq!(
+            detail(row.reference.clone(), 0).unwrap().revision,
+            details.revision
+        );
+        access::update(source, None).unwrap();
+        assert!(detail(row.reference, 0).is_err());
+    }
+}
+
+#[test]
+fn native_roundtrip_preserves_first_turn_and_does_not_duplicate_display_mirrors() {
+    let cwd = tempfile::tempdir().unwrap();
+    let cwd = cwd.path().to_str().unwrap();
+    let turns = vec![
+        Turn::text("user", "<div>Early fixture: amber</div>", ""),
+        Turn::text("assistant", "Recorded.", ""),
+    ];
+    for agent in [Agent::Codex, Agent::Claude] {
+        let id = uuid::Uuid::new_v4().to_string();
+        let bytes = native::encode(agent, &id, cwd, "openai", &turns).unwrap();
+        let parsed = native::decode(agent, &id, &bytes, true).unwrap();
+        assert!(parsed.complete);
+        assert_eq!(parsed.turns.len(), 2);
+        assert_eq!(parsed.turns[0].text, turns[0].text);
+        assert_eq!(parsed.cwd.as_deref(), Some(cwd));
+        assert!(!String::from_utf8(bytes).unwrap().contains("token_count"));
+    }
+}
+
+#[test]
+fn codex_tool_discovery_and_configuration_allow_handoff_without_copying_schemas() {
+    let id = Uuid::new_v4().to_string();
+    let mut rows = native::encode(
+        Agent::Codex,
+        &id,
+        "/fixture",
+        "openai",
+        &[Turn::text("user", "Earlier fact", "")],
+    )
+    .unwrap();
+    let schema =
+        json!({"type":"function","name":"fixture","description":"private tool definition"});
+    for payload in [
+        json!({"type":"additional_tools","role":"developer","tools":[schema]}),
+        json!({"type":"configuration_update","reasoning":{"effort":"high"}}),
+        json!({"type":"tool_search_call","call_id":"call1","arguments":{"query":"lookup fixture"}}),
+        json!({"type":"tool_search_output","call_id":"call1","tools":[schema]}),
+    ] {
+        rows.extend(format!("{}\n", json!({"type":"response_item","payload":payload})).bytes());
+    }
+    let parsed = native::decode(Agent::Codex, &id, &rows, true).unwrap();
+    assert!(parsed.complete);
+    let copy = native::encode(Agent::Claude, &id, "/fixture", "", &parsed.turns).unwrap();
+    let reread = native::decode(Agent::Claude, &id, &copy, true).unwrap();
+    assert_eq!(reread.turns.len(), 3);
+    assert_eq!(reread.turns[0].text, "Earlier fact");
+    assert!(reread.turns[1].text.contains("lookup fixture"));
+    assert!(reread.turns[2].text.contains("call1"));
+    assert!(!String::from_utf8(copy)
+        .unwrap()
+        .contains("private tool definition"));
+    rows.extend(b"{\"type\":\"response_item\",\"payload\":{\"type\":\"future_item\"}}\n");
+    assert!(
+        !native::decode(Agent::Codex, &id, &rows, true)
+            .unwrap()
+            .complete
+    );
+}
+
+#[test]
+fn paginated_suffix_and_broken_parent_never_become_convertible() {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut rows = native::encode(
+        Agent::Codex,
+        &id,
+        "/fixture",
+        "openai",
+        &[Turn::text("user", "late fact", "")],
+    )
+    .unwrap();
+    let mut records: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&rows)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    records[0]["payload"]["history_mode"] = json!("paginated");
+    rows = records
+        .iter()
+        .map(|r| format!("{r}\n"))
+        .collect::<String>()
+        .into_bytes();
+    assert!(
+        !native::decode(Agent::Codex, &id, &rows, true)
+            .unwrap()
+            .complete
+    );
+    let row = json!({"type":"user","uuid":"leaf","parentUuid":"missing","sessionId":id,"cwd":"/fixture","message":{"role":"user","content":"late"}});
+    assert!(
+        !native::decode(Agent::Claude, &id, format!("{row}\n").as_bytes(), true)
+            .unwrap()
+            .complete
+    );
+}
+
+#[test]
+fn discovery_refuses_duplicate_native_ids_and_caps_preview_reads() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let d = store(&root).unwrap();
+    let id = Uuid::new_v4().to_string();
+    for name in ["projects/one", "projects/two"] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let file = fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
+        file.set_len(100 * 1024 * 1024).unwrap();
+    }
+    let (rows, _) = walk(&d, Agent::Claude, &root).unwrap();
+    assert_eq!(rows.len(), 2);
+    let r = Reference {
+        agent: Agent::Claude,
+        key: rows[0].key.clone(),
+    };
+    assert!(matches!(
+        locate(&d, &root, &r),
+        Err("sessionHistory.duplicate")
+    ));
+    let (b, whole) = read(&d, &rows[0].path, HEAD).unwrap();
+    assert!(b.len() <= HEAD && !whole);
+}
+
+#[test]
+fn completed_claude_bash_error_becomes_codex_call_without_alternate_branch() {
+    let id = Uuid::new_v4().to_string();
+    let record = |key: &str, parent: Option<&str>, role: &str, content: serde_json::Value| json!({"uuid":key,"parentUuid":parent,"type":role,"sessionId":id,"message":{"role":role,"content":content}});
+    let records = [
+        record("root", None, "user", json!("root fact")),
+        record("sibling", Some("root"), "assistant", json!("other branch")),
+        record(
+            "answer",
+            Some("root"),
+            "assistant",
+            json!([{"type":"tool_use","id":"a","name":"Bash","input":{"command":"fixture-only"}}]),
+        ),
+        record(
+            "result",
+            Some("answer"),
+            "user",
+            json!([{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"fixture error"}]),
+        ),
+    ];
+    let lines = records.iter().map(|r| format!("{r}\n")).collect::<String>();
+    let parsed = native::decode(Agent::Claude, &id, lines.as_bytes(), true).unwrap();
+    assert!(parsed.complete);
+    assert_eq!(parsed.turns.len(), 3);
+    assert!(parsed.turns[2].text.contains("Historical tool error"));
+    let out = String::from_utf8(
+        native::encode(Agent::Codex, &id, "/fixture", "openai", &parsed.turns).unwrap(),
+    )
+    .unwrap();
+    let rows: Vec<serde_json::Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let call = &rows
+        .iter()
+        .find(|v| v["payload"]["type"] == "function_call")
+        .unwrap()["payload"];
+    let result = &rows
+        .iter()
+        .find(|v| v["payload"]["type"] == "function_call_output")
+        .unwrap()["payload"];
+    assert_eq!(call["name"], "exec_command");
+    assert_ne!(call["call_id"], "a");
+    assert_eq!(call["call_id"], result["call_id"]);
+    let args: serde_json::Value =
+        serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args, json!({"cmd":"fixture-only","workdir":"/fixture"}));
+    assert!(result["output"].as_str().unwrap().contains("fixture error"));
+    assert!(result["output"].as_str().unwrap().contains("failed"));
+    assert!(!out.contains("other branch"));
+}
+
+#[test]
+fn completed_codex_shell_calls_become_paired_claude_bash_history() {
+    let id = Uuid::new_v4().to_string();
+    let mut rows = native::encode(
+        Agent::Codex,
+        &id,
+        "/fixture",
+        "",
+        &[Turn::text("user", "Question", "")],
+    )
+    .unwrap();
+    let call = |id: &str, name: &str, args: serde_json::Value| json!({"type":"function_call","name":name,"call_id":id,"arguments":args.to_string()});
+    let result = |id: &str, output: &str| json!({"type":"function_call_output","call_id":id,"output":output});
+    for payload in [
+        call(
+            "first",
+            "exec_command",
+            json!({"cmd":"echo one","workdir":"/other dir"}),
+        ),
+        call("second", "shell_command", json!({"command":"echo two"})),
+        result("second", "two"),
+        result("first", "one"),
+        call("unpaired", "exec_command", json!({"cmd":"pending"})),
+        call("ambiguous", "exec_command", json!({"cmd":"duplicated"})),
+        result("ambiguous", "a"),
+        result("ambiguous", "b"),
+        call("other", "file_search", json!({"cmd":"not a shell"})),
+        result("other", "match"),
+    ] {
+        rows.extend(format!("{}\n", json!({"type":"response_item","payload":payload})).bytes());
+    }
+    let parsed = native::decode(Agent::Codex, &id, &rows, true).unwrap();
+    let converted = native::encode(Agent::Claude, &id, "/fixture", "", &parsed.turns).unwrap();
+    let out: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&converted)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let calls: Vec<_> = out
+        .iter()
+        .filter(|v| v["message"]["content"][0]["type"] == "tool_use")
+        .collect();
+    assert_eq!(calls.len(), 2);
+    for (i, expected) in ["one", "two"].into_iter().enumerate() {
+        let c = calls[i];
+        let block = &c["message"]["content"][0];
+        assert_eq!(block["name"], "Bash");
+        assert_eq!(c["message"]["stop_reason"], "tool_use");
+        assert_eq!(c["message"]["model"], "<synthetic>");
+        let cmd = block["input"]["command"].as_str().unwrap();
+        assert!(cmd.contains(&format!("echo {expected}")));
+        if i == 0 {
+            assert!(cmd.contains("'/other dir'"));
+        }
+        let next = out.iter().find(|r| r["parentUuid"] == c["uuid"]).unwrap();
+        assert_eq!(next["sourceToolAssistantUUID"], c["uuid"]);
+        let r = &next["message"]["content"][0];
+        assert_eq!(r["type"], "tool_result");
+        assert_eq!(r["tool_use_id"], block["id"]);
+        assert_eq!(r["content"], expected);
+    }
+    let reread = native::decode(Agent::Claude, &id, &converted, true).unwrap();
+    assert!(reread.complete);
+    assert_eq!(parsed.turns.len(), reread.turns.len());
+    assert!(reread.turns.iter().any(|t| t.text.contains("pending")));
+}
+
+#[test]
+fn copied_histories_do_not_import_a_usage_row() {
+    let db = crate::Database::memory().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let id = Uuid::new_v4().to_string();
+    let mut src = native::encode(
+        Agent::Codex,
+        &id,
+        "/fixture",
+        "openai",
+        &[
+            Turn::text("user", "hello", ""),
+            Turn::text("assistant", "fixture", ""),
+        ],
+    )
+    .unwrap();
+    for payload in [
+        json!({"type":"function_call","name":"exec_command","arguments":r#"{"cmd":"echo fixture"}"#,"call_id":"one"}),
+        json!({"type":"function_call_output","call_id":"one","output":"fixture"}),
+    ] {
+        src.extend(format!("{}\n", json!({"type":"response_item","payload":payload})).bytes());
+    }
+    let turns = native::decode(Agent::Codex, &id, &src, true).unwrap().turns;
+    for agent in [Agent::Claude, Agent::Codex] {
+        let path = tmp.path().join(format!("rollout-{id}.jsonl"));
+        std::fs::write(
+            &path,
+            native::encode(agent, &id, "/fixture", "openai", &turns).unwrap(),
+        )
+        .unwrap();
+        match agent {
+            Agent::Claude => crate::services::session_usage::check_history_copy(&db, &path),
+            Agent::Codex => crate::services::session_usage_codex::check_history_copy(&db, &path),
+            _ => panic!("unexpected native fixture format"),
+        }
+        .unwrap();
+    }
+    let n: i64 = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn resume_terminal_choices_are_platform_scoped_and_prefer_the_configured_option() {
+    let options = publish::terminals(None, |_| true);
+    #[cfg(target_os = "macos")]
+    let (default, alternate) = ("terminal", "iterm2");
+    #[cfg(windows)]
+    let (default, alternate) = ("powershell", "wt");
+    #[cfg(target_os = "linux")]
+    let (default, alternate) = ("system", "konsole");
+    assert_eq!(options[0], default);
+    assert_eq!(publish::terminals(Some(alternate), |_| true)[0], alternate);
+    assert_eq!(publish::terminals(Some("custom"), |_| true), options);
+    assert!(!options.contains(&"custom"));
+    assert_eq!(
+        publish::terminals(Some("warp"), |id| id == "warp"),
+        ["warp"]
+    );
+    assert!(!publish::terminals(Some("warp"), |id| id != "warp").contains(&"warp"));
+    assert_eq!(
+        publish::terminals(Some(alternate), |id| id == default),
+        [default]
+    );
+    assert!(publish::terminals(None, |_| false).is_empty());
+}
+
+#[test]
+fn cards_read_session_models_without_a_gateway() {
+    let id = Uuid::new_v4().to_string();
+    for (agent, bytes, model) in [
+        (
+            Agent::Claude,
+            vec![
+                json!({"type":"assistant","message":{"model":"claude-opus-4","role":"assistant","content":"ok"},"sessionId":id,"uuid":"first"}),
+                json!({"type":"assistant","message":{"model":"unrelated","role":"assistant","content":"other"},"sessionId":id,"uuid":"side","isSidechain":true}),
+            ],
+            "claude-opus-4",
+        ),
+        (
+            Agent::Codex,
+            vec![
+                json!({"type":"session_meta","payload":{"id":id}}),
+                json!({"type":"turn_context","payload":{"model":"gpt-5"}}),
+            ],
+            "gpt-5",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = store(tmp.path()).unwrap();
+        let path = PathBuf::from("row.jsonl");
+        std::fs::write(
+            tmp.path().join(&path),
+            bytes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let f = FileEntry {
+            id: id.clone(),
+            path,
+            key: "test".into(),
+            modified: 1,
+            model: None,
+            archived: false,
+            summary: None,
+        };
+        assert_eq!(
+            display_row(agent, tmp.path(), &home, &f)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some(model)
+        );
+    }
+}

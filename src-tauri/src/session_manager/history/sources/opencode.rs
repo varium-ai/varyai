@@ -1,0 +1,1604 @@
+//! OpenCode's SQLite sessions and pre-1.2 JSON store.
+use super::*;
+
+use handoff::opencode::{database, db_error, open_readonly};
+use native::field;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::io::ErrorKind;
+
+const LIMIT: &str = "sessionHistory.limit";
+const MAX_ROWS: usize = 60_000;
+const LIST_LIMIT: usize = 200_000;
+
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(windows)]
+type FileId = same_file::Handle;
+
+#[derive(PartialEq)]
+enum Store {
+    Database(PathBuf, FileId),
+    Legacy,
+    Missing,
+}
+
+fn selected(root: &Path) -> Result<Store> {
+    let artifact = database(root)?;
+    let legacy_allowed = artifact == Path::new("opencode.db")
+        && std::env::var_os("OPENCODE_DB").is_none_or(|p| p.is_empty());
+    let path = if artifact.is_absolute() {
+        artifact
+    } else {
+        root.canonicalize().map_err(|_| STALE)?.join(artifact)
+    };
+    match path.symlink_metadata() {
+        Ok(m) if m.is_file() => {
+            #[cfg(unix)]
+            let identity = {
+                use std::os::unix::fs::MetadataExt;
+                (m.dev(), m.ino())
+            };
+            #[cfg(windows)]
+            let identity = same_file::Handle::from_path(&path).map_err(|_| STALE)?;
+            Ok(Store::Database(path, identity))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(if legacy_allowed {
+            Store::Legacy
+        } else {
+            Store::Missing
+        }),
+        _ => Err(STALE),
+    }
+}
+
+fn transaction<T>(path: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let mut db = open_readonly(path)?;
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF")
+        .map_err(db_error)?;
+    let tx = db.transaction().map_err(db_error)?;
+    let result = f(&tx)?;
+    tx.commit().map_err(db_error)?;
+    Ok(result)
+}
+
+// During the v1 migration each copied ID belongs to v2. Once it completes,
+// remaining v1 rows are obsolete, including IDs subsequently deleted in v2.
+fn layouts(db: &Connection) -> Result<Vec<&'static str>> {
+    let table = |name: &str| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+            [name],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(db_error)
+    };
+    let mut tables = vec![];
+    if table("session_v2")? {
+        tables.push("session_v2");
+        if table("kv")? {
+            let phase: Option<bool> = db.query_row(
+                "SELECT COALESCE(json_extract(value,'$.phase')='completed',0) FROM kv WHERE key='migration.v1-v2'",
+                [], |r|r.get(0)).optional().map_err(db_error)?;
+            if phase == Some(true) {
+                return Ok(tables);
+            }
+        }
+    }
+    if table("session")? {
+        tables.push("session");
+    }
+    if tables.is_empty() {
+        return Err(UNSUPPORTED);
+    }
+    Ok(tables)
+}
+
+pub(in crate::session_manager::history) fn card_usage(
+    root: &Path,
+    f: &FileEntry,
+) -> Result<(Option<String>, Option<String>)> {
+    let Store::Database(path, _) = selected(root)? else {
+        return Ok((None, None));
+    };
+    let v2 = f.path == path.join("session_v2").join(&f.id);
+    if !v2 && f.path != path.join("session").join(&f.id) {
+        return Err(STALE);
+    }
+    transaction(&path, |db| {
+        let (table, model, condition, order) = if v2 {
+            (
+                "session_message",
+                "$.model.modelID",
+                "type='assistant'",
+                "seq",
+            )
+        } else {
+            (
+                "message",
+                "$.modelID",
+                "json_extract(doc,'$.role')='assistant'",
+                "time_created",
+            )
+        };
+        // Read only structured fields for this session. Exclude large blobs and malformed records.
+        let sql = format!("WITH messages AS (SELECT *, CASE WHEN length(data)<=?2 AND json_valid(CAST(data AS TEXT))
+            THEN CAST(data AS TEXT) END AS doc FROM {table} WHERE session_id=?1)
+            SELECT substr(json_extract(doc,'{model}'),1,129), CASE WHEN json_type(doc,'$.cost') IN ('real','integer')
+            THEN CAST(json_extract(doc,'$.cost') AS TEXT) END FROM messages WHERE {condition} ORDER BY {order} DESC LIMIT ?3");
+        let mut stmt = db.prepare(&sql).map_err(db_error)?;
+        let mut rows = stmt
+            .query(rusqlite::params![f.id, HEAD, MAX_ROWS + 1])
+            .map_err(db_error)?;
+        let mut model = None;
+        let mut total = rust_decimal::Decimal::ZERO;
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            count += 1;
+            if count > MAX_ROWS {
+                return Ok((model, None));
+            }
+            if model.is_none() {
+                let name: Option<String> = row.get(0).map_err(db_error)?;
+                model = name.as_deref().and_then(usage::model_name);
+            }
+            let cost: Option<String> = row.get(1).map_err(db_error)?;
+            if let Some(value) = cost
+                .and_then(|s| s.parse::<rust_decimal::Decimal>().ok())
+                .filter(|v| *v > rust_decimal::Decimal::ZERO)
+            {
+                total = total.checked_add(value).ok_or(LIMIT)?;
+            }
+        }
+        Ok((
+            model,
+            (total > rust_decimal::Decimal::ZERO).then(|| total.normalize().to_string()),
+        ))
+    })
+}
+
+fn db_list(
+    agent: Agent,
+    root: &Path,
+    path: &Path,
+    db: &Connection,
+) -> Result<(Vec<FileEntry>, bool)> {
+    let mut files = vec![];
+    let mut partial = false;
+    let mut seen = HashSet::new();
+    for table in layouts(db)? {
+        let sql = format!("SELECT id,title,directory,time_updated FROM {table} LIMIT ?");
+        let mut q = db.prepare(&sql).map_err(db_error)?;
+        let mut rows = q.query([LIST_LIMIT + 1]).map_err(db_error)?;
+        let mut visited = 0;
+        while let Some(r) = rows.next().map_err(db_error)? {
+            visited += 1;
+            if visited > LIST_LIMIT {
+                return Err(LIMIT);
+            }
+            let id: String = r.get(0).map_err(db_error)?;
+            if !valid_id(&id) {
+                partial = true;
+                continue;
+            }
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if seen.len() > LIST_LIMIT {
+                return Err(LIMIT);
+            }
+            let updated: i64 = r.get(3).map_err(db_error)?;
+            let key = path.join(table).join(&id);
+            let mut file = entry(agent, root, id, key, updated.max(0) as u64 / 1000);
+            file.summary = Some((r.get(1).map_err(db_error)?, r.get(2).map_err(db_error)?));
+            files.push(file);
+        }
+    }
+    Ok((files, partial))
+}
+
+pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
+    let store = selected(root)?;
+    let rows = match &store {
+        Store::Database(path, _) => transaction(path, |db| db_list(agent, root, path, db))?,
+        Store::Legacy => legacy_list(agent, root, home)?,
+        Store::Missing => (vec![], false),
+    };
+    if selected(root)? != store {
+        return Err(STALE);
+    }
+    Ok(rows)
+}
+
+// Hash length-delimited source records before projecting them for a detail
+// view, carry, or export. Sibling rows and WAL housekeeping are independent.
+struct Snapshot {
+    parsed: native::Parsed,
+    export: Option<bool>,
+    hash: Sha256,
+    remaining: usize,
+    revert: Option<Value>,
+    past_revert: bool,
+    // v1 compaction markers refer back to native message IDs.
+    starts: HashMap<String, usize>,
+    tails: HashMap<String, String>,
+}
+
+impl Snapshot {
+    fn feed(&mut self, b: &[u8]) -> Result<()> {
+        self.remaining = self.remaining.checked_sub(b.len()).ok_or(LIMIT)?;
+        self.hash.update((b.len() as u64).to_be_bytes());
+        self.hash.update(b);
+        Ok(())
+    }
+    fn record(&mut self, id: &str, raw: &[u8]) -> Result<Value> {
+        self.parsed.records += 1;
+        if self.parsed.records > MAX_ROWS {
+            return Err(LIMIT);
+        }
+        self.feed(id.as_bytes())?;
+        self.feed(raw)?;
+        let v: Value = serde_json::from_slice(raw).map_err(|_| UNSUPPORTED)?;
+        if !v.is_object() {
+            return Err(UNSUPPORTED);
+        }
+        Ok(v)
+    }
+    fn compaction(&mut self, summary: &str, at: &str, parent: &str) -> Result<()> {
+        if summary.trim().is_empty() {
+            return Err(UNSUPPORTED);
+        }
+        let tail = if let Some(first) = self.tails.remove(parent) {
+            let start = *self.starts.get(&first).ok_or(STALE)?;
+            let end = *self.starts.get(parent).ok_or(STALE)?;
+            if start > end || end > self.parsed.turns.len() {
+                return Err(STALE);
+            }
+            self.starts.retain(|_, i| {
+                if !(start..end).contains(i) {
+                    return false;
+                }
+                *i = *i - start + 1;
+                true
+            });
+            self.parsed.turns.drain(start..end).collect::<Vec<_>>()
+        } else {
+            self.starts.clear();
+            vec![]
+        };
+        self.tails.clear();
+        self.parsed.turns.clear();
+        self.parsed.countable_history = false;
+        self.parsed.blocks(
+            "assistant",
+            &json!(format!("[Compaction summary]\n{summary}")),
+            at,
+            false,
+        );
+        self.parsed.turns.extend(tail);
+        Ok(())
+    }
+}
+
+pub(super) fn load(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    file: &FileEntry,
+    export: Option<bool>,
+) -> Result<(native::Parsed, String)> {
+    if agent != Agent::Opencode || !valid_id(&file.id) {
+        return Err(STALE);
+    }
+    let store = selected(root)?;
+    let mut s = Snapshot {
+        parsed: native::Parsed::empty(true, export),
+        export,
+        hash: Sha256::new(),
+        remaining: MAX_BYTES,
+        revert: None,
+        past_revert: false,
+        starts: HashMap::new(),
+        tails: HashMap::new(),
+    };
+    s.feed(file.key.as_bytes())?;
+    match &store {
+        Store::Database(path, _) => {
+            if !["session", "session_v2"]
+                .iter()
+                .any(|t| file.path == path.join(t).join(&file.id))
+            {
+                return Err(STALE);
+            }
+            transaction(path, |db| db_load(db, path, file, &mut s))?;
+        }
+        Store::Legacy => legacy_load(home, file, &mut s)?,
+        Store::Missing => return Err(STALE),
+    }
+    if selected(root)? != store || (s.revert.is_some() && !s.past_revert) {
+        return Err(STALE);
+    }
+    Ok((s.parsed, format!("{:x}", s.hash.finalize())))
+}
+
+fn db_load(db: &Connection, path: &Path, file: &FileEntry, s: &mut Snapshot) -> Result<()> {
+    let id = &file.id;
+    for table in layouts(db)? {
+        let sql =
+            format!("SELECT title,directory,time_created,time_updated FROM {table} WHERE id=?");
+        let header = db
+            .query_row(&sql, [id], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .optional()
+            .map_err(db_error)?;
+        let Some((title, cwd, created, updated)) = header else {
+            continue;
+        };
+        if file.path != path.join(table).join(id) {
+            return Err(STALE);
+        }
+        s.feed(&serde_json::to_vec(&(&title, &cwd, created, updated)).map_err(|_| FAILED)?)?;
+        s.parsed.title = title;
+        s.parsed.cwd = cwd;
+        if table == "session_v2" {
+            return db_v2(db, id, s);
+        }
+        // Before revert is finalized, the database can contain abandoned turns.
+        if db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='revert')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(db_error)?
+        {
+            let raw: Option<String> = db
+                .query_row(
+                    "SELECT CAST(revert AS TEXT) FROM session WHERE id=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .map_err(db_error)?;
+            if let Some(raw) = raw {
+                s.feed(raw.as_bytes())?;
+                let revert: Value = serde_json::from_str(&raw).map_err(|_| UNSUPPORTED)?;
+                s.revert = (!revert.is_null()).then_some(revert);
+            }
+        }
+        return db_v1(db, id, s);
+    }
+    Err(STALE)
+}
+
+// SQLite can store the JSON as TEXT or BLOB. Bound the result in SQL before
+// SQLite materializes it in Rust, then charge the entire selected session.
+const DATA: &str = "CASE WHEN length(CAST(data AS BLOB))<=?2 THEN CAST(data AS BLOB) END";
+fn row_doc(r: &rusqlite::Row<'_>, col: usize, id: &str, s: &mut Snapshot) -> Result<Value> {
+    let data = r
+        .get_ref(col)
+        .map_err(db_error)?
+        .as_blob()
+        .map_err(|_| LIMIT)?;
+    s.record(id, data)
+}
+fn check_id(v: &Value, key: &str, expected: &str) -> Result<()> {
+    if v.get(key).is_some_and(|x| x.as_str() != Some(expected)) {
+        return Err(STALE);
+    }
+    Ok(())
+}
+
+fn db_v1(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
+    let limit = MAX_ROWS + 1;
+    let count_sql =
+        format!("SELECT count(*) FROM (SELECT 1 FROM part WHERE session_id=? LIMIT {limit})");
+    let count: usize = db
+        .query_row(&count_sql, [sid], |r| r.get(0))
+        .map_err(db_error)?;
+    if count > MAX_ROWS {
+        return Err(LIMIT);
+    }
+    // The native indexes order the messages by (session_id,time_created,id)
+    // and their parts by (message_id,id), including uncheckpointed WAL rows.
+    let message_sql = format!(
+        "SELECT id,time_created,{DATA} FROM message
+        WHERE session_id=?1 ORDER BY time_created,id LIMIT {limit}"
+    );
+    let part_sql = format!(
+        "SELECT id,{DATA} FROM part
+        WHERE message_id=?1 AND session_id=?3 ORDER BY id LIMIT {limit}"
+    );
+    let mut messages = db.prepare(&message_sql).map_err(db_error)?;
+    let mut query_parts = db.prepare(&part_sql).map_err(db_error)?;
+    let mut rows = messages
+        .query(rusqlite::params![sid, MAX_BYTES])
+        .map_err(db_error)?;
+    let mut seen = 0;
+    while let Some(r) = rows.next().map_err(db_error)? {
+        let mid: String = r.get(0).map_err(db_error)?;
+        let created: i64 = r.get(1).map_err(db_error)?;
+        let v = row_doc(r, 2, &mid, s)?;
+        check_id(&v, "id", &mid)?;
+        check_id(&v, "sessionID", sid)?;
+        s.feed(&created.to_be_bytes())?;
+        let mut part_rows = query_parts
+            .query(rusqlite::params![mid, MAX_BYTES, sid])
+            .map_err(db_error)?;
+        let mut parts = Vec::new();
+        while let Some(r) = part_rows.next().map_err(db_error)? {
+            let id: String = r.get(0).map_err(db_error)?;
+            let mut part = row_doc(r, 1, &id, s)?;
+            check_id(&part, "id", &id)?;
+            check_id(&part, "messageID", &mid)?;
+            check_id(&part, "sessionID", sid)?;
+            part["id"] = Value::String(id);
+            parts.push(part);
+            seen += 1;
+        }
+        v1_message(s, &mid, &v, parts, created)?;
+    }
+    if seen != count {
+        return Err(STALE);
+    }
+    Ok(())
+}
+
+fn db_v2(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
+    let limit = MAX_ROWS + 1;
+    let sql = format!(
+        "SELECT id,type,seq,time_created,{DATA} FROM session_message
+        WHERE session_id=?1 ORDER BY seq LIMIT {limit}"
+    );
+    let mut q = db.prepare(&sql).map_err(db_error)?;
+    let mut rows = q
+        .query(rusqlite::params![sid, MAX_BYTES])
+        .map_err(db_error)?;
+    let mut previous = None;
+    while let Some(r) = rows.next().map_err(db_error)? {
+        let mid: String = r.get(0).map_err(db_error)?;
+        let kind: String = r.get(1).map_err(db_error)?;
+        let seq: i64 = r.get(2).map_err(db_error)?;
+        let created: i64 = r.get(3).map_err(db_error)?;
+        let v = row_doc(r, 4, &mid, s)?;
+        check_id(&v, "id", &mid)?;
+        check_id(&v, "sessionID", sid)?;
+        check_id(&v, "type", &kind)?;
+        if previous == Some(seq) {
+            return Err(UNSUPPORTED);
+        }
+        previous = Some(seq);
+        s.feed(kind.as_bytes())?;
+        s.feed(&seq.to_be_bytes())?;
+        s.feed(&created.to_be_bytes())?;
+        v2_message(s, &kind, &v, &mid, created)?;
+    }
+    Ok(())
+}
+
+fn timestamp(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+fn at(v: &Value, fallback: i64) -> String {
+    timestamp(v["time"]["created"].as_i64().unwrap_or(fallback))
+}
+fn error_text(v: &Value) -> Option<&str> {
+    v.as_str()
+        .or_else(|| v["message"].as_str())
+        .or_else(|| v["data"]["message"].as_str())
+        .or_else(|| v["name"].as_str())
+        .or_else(|| v["type"].as_str())
+}
+
+fn message_error(s: &mut Snapshot, v: &Value, at: &str) {
+    if !v["error"].is_null() {
+        if let Some(text) = error_text(&v["error"]) {
+            s.parsed.note("error", "", "", &json!(text), at, None);
+        } else {
+            s.parsed.complete = false;
+        }
+    }
+}
+
+fn v1_message(
+    s: &mut Snapshot,
+    mid: &str,
+    v: &Value,
+    mut parts: Vec<Value>,
+    created: i64,
+) -> Result<()> {
+    if s.past_revert {
+        return Ok(());
+    }
+    if let Some(revert) = s.revert.as_ref().filter(|r| r["messageID"] == mid) {
+        s.past_revert = true;
+        s.parsed.countable_history = false;
+        if revert["partID"].is_null() {
+            return Ok(());
+        }
+        let boundary = parts
+            .iter()
+            .position(|p| p["id"] == revert["partID"])
+            .ok_or(STALE)?;
+        parts.truncate(boundary);
+        if parts.is_empty() {
+            return Ok(());
+        }
+    }
+    let role = field(v, "role");
+    if !matches!(role, "user" | "assistant") {
+        return Err(UNSUPPORTED);
+    }
+    let at = at(v, created);
+    if role == "assistant" {
+        if let Some(p) = v["providerID"].as_str() {
+            s.parsed.provider = Some(p.to_owned());
+        }
+        if v["summary"] == true {
+            if !v["error"].is_null() || v["finish"] == "error" {
+                message_error(s, v, &at);
+                return Ok(());
+            }
+            if v["finish"].as_str().is_none() && v["time"]["completed"].is_null() {
+                s.parsed.complete = false;
+                return Ok(());
+            }
+            let text = parts
+                .iter()
+                .filter(|p| p["type"] == "text" && p["synthetic"] != true && p["ignored"] != true)
+                .map(|p| p["text"].as_str().ok_or(UNSUPPORTED))
+                .collect::<Result<Vec<_>>>()?
+                .join("\n");
+            s.compaction(&text, &at, field(v, "parentID"))?;
+            s.starts.insert(mid.to_owned(), 0);
+            return Ok(());
+        }
+    }
+    s.starts.insert(mid.to_owned(), s.parsed.turns.len());
+    if role == "user" {
+        for marker in parts.iter().filter(|p| p["type"] == "compaction") {
+            if let Some(first) = marker["tail_start_id"].as_str() {
+                s.tails.insert(mid.to_owned(), first.to_owned());
+            }
+        }
+    }
+    if role == "assistant" && parts.is_empty() && v["error"].is_null() {
+        s.parsed.complete = false;
+    }
+    project_parts(s, role, &parts, &at)?;
+    message_error(s, v, &at);
+    Ok(())
+}
+
+fn v2_message(s: &mut Snapshot, kind: &str, v: &Value, mid: &str, created: i64) -> Result<()> {
+    let at = at(v, created);
+    match kind {
+        "user" => {
+            let mut blocks = vec![];
+            if let Some(text) = v["text"].as_str() {
+                blocks.push(json!({"type":"text","text":text}));
+            }
+            if let Some(files) = v.get("files") {
+                for f in files.as_array().ok_or(UNSUPPORTED)? {
+                    if let (Some(mime), Some(data)) = (f["mime"].as_str(), f["data"].as_str()) {
+                        if mime.starts_with("image/") {
+                            blocks.push(json!({"type":"input_image","image_url":format!("data:{mime};base64,{data}")}));
+                            continue;
+                        }
+                    }
+                    if s.export.is_none() {
+                        s.parsed.complete = false;
+                    }
+                }
+            }
+            if blocks.is_empty() {
+                s.parsed.complete = false;
+            }
+            s.parsed.blocks("user", &Value::Array(blocks), &at, false);
+        }
+        "assistant" => {
+            if let Some(p) = v["model"]["providerID"].as_str() {
+                s.parsed.provider = Some(p.into());
+            }
+            project_parts(
+                s,
+                "assistant",
+                v["content"].as_array().ok_or(UNSUPPORTED)?,
+                &at,
+            )?;
+            message_error(s, v, &at);
+        }
+        "shell" => {
+            let input = json!({"command":v["command"].as_str().ok_or(UNSUPPORTED)?});
+            let failed =
+                v["output"]["exitCode"].as_i64().is_some_and(|n| n != 0) || !v["error"].is_null();
+            let result = v["output"]["output"]
+                .as_str()
+                .or_else(|| error_text(&v["error"]))
+                .ok_or(UNSUPPORTED)?;
+            let part = json!({"type":"tool","id":mid,"name":"shell","state":{"input":input,"status":if failed {"error"}else{"completed"},"output":result}});
+            project_parts(s, "assistant", &[part], &at)?;
+        }
+        "compaction" if v["status"] == "completed" => {
+            let text = v["summary"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(UNSUPPORTED)?;
+            s.compaction(text, &at, "")?;
+        }
+        "idle" | "compaction" if !v["error"].is_null() => message_error(s, v, &at),
+        "system" | "synthetic" | "skill" | "compaction" | "idle" => (),
+        _ => s.parsed.complete = false,
+    }
+    Ok(())
+}
+
+fn flush_blocks(s: &mut Snapshot, role: &str, blocks: &mut Vec<Value>, at: &str) {
+    if !blocks.is_empty() {
+        s.parsed
+            .blocks(role, &Value::Array(std::mem::take(blocks)), at, false);
+    }
+}
+
+fn project_parts(s: &mut Snapshot, role: &str, parts: &[Value], at: &str) -> Result<()> {
+    let mut blocks = vec![];
+    for p in parts {
+        if p["synthetic"] == true || p["ignored"] == true {
+            continue;
+        }
+        match field(p, "type") {
+            "text" => {
+                blocks.push(json!({"type":"text","text":p["text"].as_str().ok_or(UNSUPPORTED)?}))
+            }
+            "reasoning" => blocks.push(json!({"type":"thinking"})),
+            "file" => {
+                let mime = field(p, "mime");
+                let url = field(p, "url");
+                if role == "user"
+                    && mime.starts_with("image/")
+                    && url
+                        .strip_prefix("data:")
+                        .and_then(|s| s.split_once(";base64,"))
+                        .is_some_and(|(m, _)| m == mime)
+                {
+                    blocks.push(json!({"type":"input_image","image_url":url}));
+                } else if s.export.is_none() {
+                    s.parsed.complete = false;
+                }
+            }
+            "tool" if role == "assistant" => tool_part(s, p, &mut blocks, at)?,
+            "step-start" | "step-finish" | "snapshot" | "patch" | "agent" | "compaction" => (),
+            "retry" => message_error(s, p, at),
+            _ => s.parsed.complete = false,
+        }
+    }
+    flush_blocks(s, role, &mut blocks, at);
+    Ok(())
+}
+
+fn tool_part(s: &mut Snapshot, p: &Value, blocks: &mut Vec<Value>, at: &str) -> Result<()> {
+    let name = p["tool"]
+        .as_str()
+        .or_else(|| p["name"].as_str())
+        .ok_or(UNSUPPORTED)?;
+    let id = p["callID"]
+        .as_str()
+        .or_else(|| p["id"].as_str())
+        .filter(|x| !x.is_empty())
+        .ok_or(UNSUPPORTED)?;
+    let state = &p["state"];
+    let input = &state["input"];
+    let is_shell = matches!(name, "bash" | "shell");
+    let started = state["time"]["start"]
+        .as_i64()
+        .or_else(|| p["time"]["created"].as_i64())
+        .map(timestamp);
+    let finished = state["time"]["end"]
+        .as_i64()
+        .or_else(|| p["time"]["completed"].as_i64())
+        .map(timestamp);
+    if s.export.is_some() {
+        blocks
+            .push(json!({"type":"tool_use","name":if is_shell {"Bash"} else {name},"input":input}));
+    } else {
+        flush_blocks(s, "assistant", blocks, at);
+        let call = input["command"]
+            .as_str()
+            .filter(|cmd| is_shell && !cmd.trim().is_empty() && cmd.len() <= 65536)
+            .map(|cmd| shell::Part::Call {
+                command: cmd.to_owned(),
+                workdir: field(input, "workdir").to_owned(),
+            });
+        s.parsed.note(
+            "call",
+            id,
+            name,
+            input,
+            started.as_deref().unwrap_or(at),
+            call,
+        );
+    }
+    let failed = match field(state, "status") {
+        "completed" => is_shell && state["metadata"]["exit"].as_i64().is_some_and(|n| n != 0),
+        "error" => true,
+        "pending" | "running" => {
+            s.parsed.complete = false;
+            return Ok(());
+        }
+        _ => return Err(UNSUPPORTED),
+    };
+    let mut words = vec![];
+    if let Some(out) = state["output"].as_str() {
+        words.push(out);
+    }
+    if let Some(content) = state.get("content") {
+        for block in content.as_array().ok_or(UNSUPPORTED)? {
+            if block["type"] == "text" {
+                words.push(block["text"].as_str().ok_or(UNSUPPORTED)?);
+            }
+        }
+    }
+    if failed {
+        if let Some(error) = error_text(&state["error"]) {
+            words.push(error);
+        }
+    }
+    let body = if state["time"]["compacted"].as_i64().is_some_and(|n| n > 0) {
+        json!("Tool output omitted after compaction")
+    } else {
+        json!(words.join("\n"))
+    };
+    if s.export.is_some() {
+        blocks.push(json!({"type":"tool_result","content":body,"is_error":failed}));
+    } else {
+        s.parsed.note(
+            if failed { "error" } else { "result" },
+            id,
+            name,
+            &body,
+            finished.as_deref().unwrap_or(at),
+            if is_shell {
+                shell::output(&body, failed)
+            } else {
+                None
+            },
+        );
+    }
+    Ok(())
+}
+
+// Open legacy directories one component at a time. Each new handle confines
+// its children, even if a project or session directory is concurrently moved.
+fn directory(home: &Dir, relative: &Path) -> Result<Option<Dir>> {
+    let mut dir = home.try_clone().map_err(|_| FAILED)?;
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(STALE);
+        };
+        match dir.symlink_metadata(name) {
+            Ok(m) if m.is_dir() => (),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            _ => return Err(STALE),
+        }
+        dir = dir.open_dir(name).map_err(|_| STALE)?;
+    }
+    Ok(Some(dir))
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+// The official importer also accepts shorter, prefixed IDs. Source IDs must
+// be usable as one local filename component in every supported store.
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix("ses_").is_some_and(safe_name)
+}
+
+fn read_json(dir: &Dir, name: &str, limit: usize) -> Result<Vec<u8>> {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    if !dir.symlink_metadata(name).is_ok_and(|m| m.is_file()) {
+        return Err(STALE);
+    }
+    let file = dir.open_with(name, &options).map_err(|_| STALE)?;
+    let meta = file.metadata().map_err(|_| FAILED)?;
+    if !meta.is_file() {
+        return Err(STALE);
+    }
+    if meta.len() > limit as u64 {
+        return Err(LIMIT);
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| FAILED)?;
+    if bytes.len() > limit {
+        return Err(LIMIT);
+    }
+    Ok(bytes)
+}
+
+fn legacy_list(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
+    let base = Path::new("storage/session");
+    let Some(sessions) = directory(home, base)? else {
+        return Ok((vec![], false));
+    };
+    let mut files = vec![];
+    let mut partial = false;
+    let mut visited = 0;
+    for project in sessions.entries().map_err(|_| FAILED)? {
+        visited += 1;
+        if visited > LIST_LIMIT {
+            return Err(LIMIT);
+        }
+        let project = project.map_err(|_| FAILED)?;
+        let name = project.file_name();
+        let Some(name) = name.to_str().filter(|s| safe_name(s)) else {
+            continue;
+        };
+        if !project.file_type().map_err(|_| FAILED)?.is_dir() {
+            partial = true;
+            continue;
+        }
+        let Some(dir) = directory(&sessions, Path::new(name))? else {
+            partial = true;
+            continue;
+        };
+        for f in dir.entries().map_err(|_| FAILED)? {
+            visited += 1;
+            if visited > LIST_LIMIT {
+                return Err(LIMIT);
+            }
+            let f = f.map_err(|_| FAILED)?;
+            let filename = f.file_name();
+            let Some((filename, id)) = filename
+                .to_str()
+                .and_then(|n| Some((n, n.strip_suffix(".json")?)))
+            else {
+                continue;
+            };
+            if !valid_id(id) || !f.file_type().map_err(|_| FAILED)?.is_file() {
+                partial = true;
+                continue;
+            }
+            let header = read_json(&dir, filename, 1 << 20)
+                .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|_| UNSUPPORTED));
+            let Ok(header) = header else {
+                partial = true;
+                continue;
+            };
+            if header["id"] != id {
+                partial = true;
+                continue;
+            }
+            let updated = header["time"]["updated"]
+                .as_u64()
+                .or_else(|| header["time"]["created"].as_u64())
+                .unwrap_or(0);
+            let mut file = entry(
+                agent,
+                root,
+                id.to_owned(),
+                base.join(name).join(filename),
+                updated / 1000,
+            );
+            file.summary = Some((
+                header["title"].as_str().map(str::to_owned),
+                header["directory"].as_str().map(str::to_owned),
+            ));
+            files.push(file);
+        }
+    }
+    Ok((files, partial))
+}
+
+type Stamp = Option<(cap_std::time::SystemTime, u64)>;
+fn stamp(home: &Dir, path: &Path) -> Result<Stamp> {
+    match home.symlink_metadata(path) {
+        Ok(m) if m.is_file() || m.is_dir() => {
+            Ok(Some((m.modified().map_err(|_| FAILED)?, m.len())))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        _ => Err(STALE),
+    }
+}
+
+struct Legacy<'a> {
+    home: &'a Dir,
+    checked: Vec<(PathBuf, Stamp)>,
+}
+impl Legacy<'_> {
+    fn watch(&mut self, path: &Path) -> Result<()> {
+        if self.checked.len() > 2 * MAX_ROWS {
+            return Err(LIMIT);
+        }
+        self.checked
+            .push((path.to_owned(), stamp(self.home, path)?));
+        Ok(())
+    }
+    fn doc(&mut self, dir: &Dir, path: &Path, id: &str, s: &mut Snapshot) -> Result<Value> {
+        self.watch(path)?;
+        let name = path.file_name().and_then(|n| n.to_str()).ok_or(STALE)?;
+        let v = s.record(id, &read_json(dir, name, s.remaining)?)?;
+        if v["id"] != id {
+            return Err(STALE);
+        }
+        Ok(v)
+    }
+    fn children(&mut self, path: &Path, prefix: &str, s: &mut Snapshot) -> Result<Vec<Value>> {
+        self.watch(path)?;
+        let Some(dir) = directory(self.home, path)? else {
+            return Ok(vec![]);
+        };
+        let mut ids = vec![];
+        for (n, item) in dir.entries().map_err(|_| FAILED)?.enumerate() {
+            if n >= MAX_ROWS {
+                return Err(LIMIT);
+            }
+            let item = item.map_err(|_| FAILED)?;
+            let name = item.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                continue;
+            };
+            if !id.strip_prefix(prefix).is_some_and(safe_name)
+                || !item.file_type().map_err(|_| FAILED)?.is_file()
+            {
+                return Err(STALE);
+            }
+            ids.push(id.to_owned());
+        }
+        ids.sort_unstable();
+        ids.into_iter()
+            .map(|id| self.doc(&dir, &path.join(format!("{id}.json")), &id, s))
+            .collect()
+    }
+}
+
+fn legacy_load(home: &Dir, file: &FileEntry, s: &mut Snapshot) -> Result<()> {
+    let sid = &file.id;
+    let base = Path::new("storage/session");
+    let parent = file.path.parent().ok_or(STALE)?;
+    let project = parent
+        .strip_prefix(base)
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|p| safe_name(p))
+        .ok_or(STALE)?;
+    if file.path != base.join(project).join(format!("{sid}.json")) {
+        return Err(STALE);
+    }
+    let mut legacy = Legacy {
+        home,
+        checked: vec![],
+    };
+    let dir = directory(home, parent)?.ok_or(STALE)?;
+    let header = legacy.doc(&dir, &file.path, sid, s)?;
+    s.revert = header.get("revert").filter(|r| !r.is_null()).cloned();
+    s.parsed.title = header["title"].as_str().map(str::to_owned);
+    s.parsed.cwd = header["directory"].as_str().map(str::to_owned);
+    let mut messages = legacy.children(&Path::new("storage/message").join(sid), "msg_", s)?;
+    messages.sort_unstable_by(|a, b| {
+        a["time"]["created"]
+            .as_i64()
+            .cmp(&b["time"]["created"].as_i64())
+            .then_with(|| field(a, "id").cmp(field(b, "id")))
+    });
+    for m in messages {
+        let mid = field(&m, "id");
+        if m["sessionID"] != sid.as_str() {
+            return Err(STALE);
+        }
+        let parts = legacy.children(&Path::new("storage/part").join(mid), "prt_", s)?;
+        for p in &parts {
+            if p["messageID"] != mid || p["sessionID"] != sid.as_str() {
+                return Err(STALE);
+            }
+        }
+        v1_message(s, mid, &m, parts, 0)?;
+    }
+    for (path, before) in legacy.checked {
+        if stamp(home, &path)? != before {
+            return Err(STALE);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+    use serde_json::json;
+    use std::fs;
+
+    const A: &str = "ses_0123456789abcdefABCDEFGHIJ";
+    const B: &str = "ses_1123456789abcdefABCDEFGHIJ";
+    const IMAGE: &str = "data:image/png;base64,iVBORw0KGgo=";
+    const V1: &str = "CREATE TABLE session(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER,revert TEXT);
+        CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT);
+        CREATE INDEX messages ON message(session_id,time_created,id);
+        CREATE TABLE part(id TEXT PRIMARY KEY,message_id TEXT,session_id TEXT,data TEXT);
+        CREATE INDEX parts ON part(message_id,id);";
+    const V2: &str = "CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER);
+        CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT);
+        CREATE INDEX messages2 ON session_message(session_id,seq);
+        CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT);";
+
+    fn fixture() -> (tempfile::TempDir, Dir) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = store(dir.path()).unwrap();
+        (dir, home)
+    }
+    fn list(root: &Path, home: &Dir) -> Vec<FileEntry> {
+        let (rows, partial) = entries(Agent::Opencode, root, home).unwrap();
+        assert!(!partial);
+        rows
+    }
+
+    // Never let a developer's configured OPENCODE_DB enter source-reader tests.
+    // A subprocess keeps the setting isolated from concurrent tests.
+    fn isolated() -> bool {
+        if std::env::var_os("OPENCODE_DB").is_none() {
+            return true;
+        }
+        let thread = std::thread::current();
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", thread.name().unwrap()])
+            .env_remove("OPENCODE_DB")
+            .status()
+            .unwrap()
+            .success());
+        false
+    }
+
+    #[test]
+    fn card_usage_reads_authoritative_sqlite_layout() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let db = Connection::open(dir.path().join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        db.execute(
+            "INSERT INTO session VALUES(?,'title','/project',1,2,NULL)",
+            [A],
+        )
+        .unwrap();
+        for (id, model, cost) in [("one", "model-one", "0.01"), ("two", "model-two", "0.12")] {
+            db.execute(
+                "INSERT INTO message VALUES(?,?,?,?)",
+                params![
+                    id,
+                    A,
+                    if id == "one" { 1 } else { 2 },
+                    format!(r#"{{"role":"assistant","modelID":"{model}","cost":{cost}}}"#)
+                ],
+            )
+            .unwrap();
+        }
+        let f = list(dir.path(), &home).pop().unwrap();
+        assert_eq!(
+            card_usage(dir.path(), &f).unwrap(),
+            (Some("model-two".into()), Some("0.13".into()))
+        );
+        db.execute_batch(V2).unwrap();
+        db.execute(
+            "INSERT INTO session_v2 VALUES(?,'title','/project',1,3)",
+            [A],
+        )
+        .unwrap();
+        db.execute("INSERT INTO session_message(id,session_id,type,seq,time_created,data) VALUES('msg_a',?,'assistant',1,3,?)",
+            params![A,r#"{"model":{"modelID":"model-v2"}}"#]).unwrap();
+        let f = list(dir.path(), &home).pop().unwrap();
+        assert_eq!(
+            card_usage(dir.path(), &f).unwrap(),
+            (Some("model-v2".into()), None)
+        );
+    }
+
+    #[test]
+    fn selected_session_reads_live_wal_and_isolates_revisions_and_exports() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        db.execute_batch(V1).unwrap();
+        for (id, mid) in [(A, "msg_a"), (B, "msg_b")] {
+            db.execute(
+                "INSERT INTO session VALUES(?,'title','/project',1000,3000,NULL)",
+                [id],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO message VALUES(?,?,2000,?)",
+                params![mid, id, r#"{"role":"user"}"#],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO part VALUES(?,?,?,?)",
+                params![
+                    mid.replace("msg", "prt"),
+                    mid,
+                    id,
+                    json!({"type":"text","text":"first"}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO part VALUES('prt_i','msg_a',?,?)",
+            params![
+                A,
+                json!({"type":"file","mime":"image/png","url":IMAGE}).to_string()
+            ],
+        )
+        .unwrap();
+        let rows = list(root, &home);
+        let target = rows.iter().find(|f| f.id == A).unwrap();
+        assert_eq!(
+            target.summary,
+            Some((Some("title".into()), Some("/project".into())))
+        );
+        assert_eq!(target.modified, 3);
+        let read = |mode| load(Agent::Opencode, root, &home, target, mode).unwrap();
+        let (p, rev) = read(None);
+        assert!(p.complete);
+        assert_eq!(p.turns.len(), 1);
+        assert_eq!(p.turns[0].images, [IMAGE]);
+        db.execute("UPDATE part SET data='bad' WHERE session_id=?", [B])
+            .unwrap();
+        for mode in [Some(true), Some(false)] {
+            let (p, r) = read(mode);
+            assert_eq!(r, rev);
+            assert_eq!(p.turns[0].text, "first");
+            assert!(p.turns[0].images.is_empty());
+        }
+        db.execute(
+            "UPDATE part SET data=? WHERE id='prt_a'",
+            [json!({"type":"text","text":"other"}).to_string()],
+        )
+        .unwrap();
+        assert_ne!(read(None).1, rev);
+    }
+
+    #[test]
+    fn migration_selects_one_layout_and_never_resurrects_a_deleted_session() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        for id in [A, B] {
+            db.execute("INSERT INTO session VALUES(?,'old','/old',1,2,NULL)", [id])
+                .unwrap();
+        }
+        let old = list(root, &home).into_iter().find(|f| f.id == A).unwrap();
+        db.execute_batch(V2).unwrap();
+        db.execute("INSERT INTO session_v2 VALUES(?,'new','/v2',1,2)", [A])
+            .unwrap();
+        let call = json!({"type":"tool","id":"call_xyz","name":"shell","state":{"status":"error","input":{"command":"false","workdir":"/v2","private":"hidden input"},"error":{"message":"fixture failed"}}});
+        for (mid, kind, seq, body) in [
+            (
+                "msg_a",
+                "assistant",
+                2,
+                json!({"content":[{"type":"reasoning","text":"hidden thought"},call]}),
+            ),
+            (
+                "msg_z",
+                "user",
+                1,
+                json!({"text":"question","files":[{"mime":"image/png","data":"iVBORw0KGgo="}]}),
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO session_message VALUES(?,?,?,?,1000,?)",
+                params![mid, A, kind, seq, body.to_string()],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            load(Agent::Opencode, root, &home, &old, None),
+            Err(STALE)
+        ));
+        let rows = list(root, &home);
+        assert_eq!(rows.len(), 2);
+        let f = rows.iter().find(|f| f.id == A).unwrap();
+        let (p, revision) = load(Agent::Opencode, root, &home, f, None).unwrap();
+        assert!(p.complete);
+        assert_eq!(p.turns[0].images, [IMAGE]);
+        assert!(matches!(
+            &p.turns[2].tool.as_ref().unwrap().part,
+            Some(shell::Part::Output { failed: true, .. })
+        ));
+        let (p, r) = load(Agent::Opencode, root, &home, f, Some(true)).unwrap();
+        assert_eq!(r, revision);
+        let output = p
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(output.contains("fixture failed") && output.contains("false"));
+        assert!(!output.contains("hidden"));
+        db.execute_batch("INSERT INTO kv VALUES('migration.v1-v2','{\"phase\":\"completed\"}')")
+            .unwrap();
+        assert_eq!(list(root, &home).len(), 1);
+        db.execute("DELETE FROM session_v2 WHERE id=?", [A])
+            .unwrap();
+        assert!(list(root, &home).is_empty());
+    }
+
+    #[test]
+    fn legacy_checks_embedded_ids_and_switch_to_database() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let session = root.join("storage/session/global");
+        let messages = root.join("storage/message").join(A);
+        let parts = root.join("storage/part/msg_a");
+        for path in [&session, &messages, &parts] {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::write(
+            session.join(format!("{A}.json")),
+            json!({"id":A,"title":"legacy","time":{"updated":5000}}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            messages.join("msg_a.json"),
+            json!({"id":"msg_a","sessionID":A,"role":"user","time":{"created":2000}}).to_string(),
+        )
+        .unwrap();
+        let part = parts.join("prt_a.json");
+        let body = |id| {
+            json!({"id":"prt_a","messageID":"msg_a","sessionID":id,"type":"text","text":"legacy question"}).to_string()
+        };
+        fs::write(&part, body(A)).unwrap();
+        let f = list(root, &home).pop().unwrap();
+        assert_eq!(f.modified, 5);
+        let read = || load(Agent::Opencode, root, &home, &f, None);
+        assert_eq!(read().unwrap().0.turns[0].text, "legacy question");
+        fs::write(&part, body(B)).unwrap();
+        assert!(read().is_err());
+        let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        assert!(list(root, &home).is_empty());
+        assert!(matches!(read(), Err(STALE)));
+    }
+
+    #[test]
+    fn revert_and_compaction_keep_only_the_active_history() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        db.execute(
+            "INSERT INTO session VALUES(?,'title','/project',1,2,?)",
+            params![A, r#"{"messageID":"msg_b","partID":"prt_2"}"#],
+        )
+        .unwrap();
+        for (mid, role, summary, n) in [
+            ("msg_a", "user", false, 1),
+            ("msg_b", "assistant", false, 2),
+            ("msg_c", "assistant", true, 3),
+        ] {
+            db.execute(
+                "INSERT INTO message VALUES(?,?,?,?)",
+                params![
+                    mid,
+                    A,
+                    n,
+                    json!({"role":role,"summary":summary,"finish":"stop"}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+        for (pid, mid, text) in [
+            ("prt_0", "msg_a", "first"),
+            ("prt_1", "msg_b", "retained"),
+            ("prt_2", "msg_b", "undone"),
+            ("prt_3", "msg_c", "compact summary"),
+        ] {
+            db.execute(
+                "INSERT INTO part VALUES(?,?,?,?)",
+                params![pid, mid, A, json!({"type":"text","text":text}).to_string()],
+            )
+            .unwrap();
+        }
+        let f = list(root, &home).pop().unwrap();
+        let read = |export| load(Agent::Opencode, root, &home, &f, export);
+        for mode in [None, Some(false), Some(true)] {
+            let (p, _) = read(mode).unwrap();
+            assert_eq!(
+                p.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+                ["first", "retained"]
+            );
+            assert!(!p.is_short());
+        }
+        db.execute("UPDATE session SET revert=NULL WHERE id=?", [A])
+            .unwrap();
+        let (p, _) = read(None).unwrap();
+        assert_eq!(p.turns.len(), 1);
+        assert_eq!(p.turns[0].text, "[Compaction summary]\ncompact summary");
+        assert!(!p.is_short());
+        for mode in [Some(false), Some(true)] {
+            let (p, _) = read(mode).unwrap();
+            assert_eq!(p.turns.len(), 1);
+            assert_eq!(p.turns[0].text, "[Compaction summary]\ncompact summary");
+        }
+    }
+
+    #[test]
+    fn completed_compaction_retains_its_tail_and_failed_summary_preserves_history() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        db.execute(
+            "INSERT INTO session VALUES(?,'title','/project',1,2,NULL)",
+            [A],
+        )
+        .unwrap();
+        for (seq,(mid,info,part)) in [
+            ("msg_a",json!({"role":"user"}),json!({"type":"text","text":"old"})),
+            ("msg_b",json!({"role":"user"}),json!({"type":"text","text":"keep"})),
+            ("msg_c",json!({"role":"user"}),json!({"type":"compaction","tail_start_id":"msg_b"})),
+            ("msg_d",json!({"role":"assistant","parentID":"msg_c","summary":true,"finish":"stop"}),json!({"type":"text","text":"summary"})),
+            ("msg_e",json!({"role":"assistant","parentID":"msg_c","summary":true,"finish":"error","error":{"data":{"message":"summary failed"}}}),json!({"type":"text","text":"partial summary"}))
+        ].into_iter().enumerate(){
+            db.execute("INSERT INTO message VALUES(?,?,?,?)",params![mid,A,seq,info.to_string()]).unwrap();
+            db.execute("INSERT INTO part VALUES(?,?,?,?)",params![format!("prt_{seq}"),mid,A,part.to_string()]).unwrap();
+        }
+        let f = list(root, &home).pop().unwrap();
+        let (p, _) = load(Agent::Opencode, root, &home, &f, None).unwrap();
+        assert_eq!(p.turns[0].text, "[Compaction summary]\nsummary");
+        assert_eq!(p.turns[1].text, "keep");
+        assert!(p.turns.last().unwrap().text.contains("summary failed"));
+        assert!(!p
+            .turns
+            .iter()
+            .any(|t| t.text == "partial summary" || t.text == "old"));
+    }
+
+    #[test]
+    fn busy_database_and_malformed_tool_are_uncertain() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        db.execute(
+            "INSERT INTO session VALUES(?,'lock test','/project',1,2,NULL)",
+            [A],
+        )
+        .unwrap();
+        let f = list(root, &home).pop().unwrap();
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(matches!(
+            load(Agent::Opencode, root, &home, &f, None),
+            Err("sessionHistory.openCodeBusy")
+        ));
+        db.execute_batch("ROLLBACK").unwrap();
+        db.execute(
+            "INSERT INTO message VALUES('msg_a',?,1,?)",
+            params![A, r#"{"role":"assistant"}"#],
+        )
+        .unwrap();
+        db.execute("INSERT INTO part VALUES('prt_a','msg_a',?,?)",params![A,r#"{"type":"tool","tool":"bash","callID":"call_0","state":{"status":"completed","input":{"command":"false"},"output":"failure","metadata":{"exit":1}}}"#]).unwrap();
+        let (p, _) = load(Agent::Opencode, root, &home, &f, None).unwrap();
+        assert!(matches!(
+            &p.turns[1].tool.as_ref().unwrap().part,
+            Some(shell::Part::Output { failed: true, .. })
+        ));
+        db.execute("UPDATE part SET data='{}' WHERE id='prt_a'", [])
+            .unwrap();
+        let (p, _) = load(Agent::Opencode, root, &home, &f, None).unwrap();
+        assert!(!p.complete);
+        assert!(!p.is_short());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_rejects_a_symlink_and_fifo_without_opening_them() {
+        use std::os::unix::fs::symlink;
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let session = root.join("storage/session/global");
+        let messages = root.join("storage/message").join(A);
+        for p in [&session, &messages] {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(
+            session.join(format!("{A}.json")),
+            json!({"id":A}).to_string(),
+        )
+        .unwrap();
+        let f = list(root, &home).pop().unwrap();
+        let name = messages.join("msg_a.json");
+        symlink(root.join("unrelated"), &name).unwrap();
+        assert!(matches!(
+            load(Agent::Opencode, root, &home, &f, None),
+            Err(STALE)
+        ));
+        fs::remove_file(&name).unwrap();
+        use std::os::unix::ffi::OsStrExt;
+        let fifo = std::ffi::CString::new(name.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(matches!(
+            load(Agent::Opencode, root, &home, &f, None),
+            Err(STALE)
+        ));
+    }
+
+    #[test]
+    fn external_database_binding_and_missing_override() {
+        // The child gets two fresh paths under a single temporary fixture.
+        if let Some(base) = std::env::var_os("VARY_TEST_OC_SOURCE_OVERRIDE_ROOT") {
+            let base = PathBuf::from(base);
+            let root = base.join("opencode");
+            let home = store(&root).unwrap();
+            assert_eq!(
+                std::env::var_os("OPENCODE_DB"),
+                Some(base.join("target.db").into_os_string())
+            );
+            assert!(list(&root, &home).is_empty());
+            let db = rusqlite::Connection::open(base.join("target.db")).unwrap();
+            db.execute_batch(V1).unwrap();
+            db.execute(
+                "INSERT INTO session VALUES(?,'external','/test',1,2,NULL)",
+                [A],
+            )
+            .unwrap();
+            let mut f = list(&root, &home).pop().unwrap();
+            assert_eq!(f.summary.as_ref().unwrap().0.as_deref(), Some("external"));
+            assert!(load(Agent::Opencode, &root, &home, &f, None).is_ok());
+            f.path = root.join("opencode.db/session").join(A);
+            assert!(matches!(
+                load(Agent::Opencode, &root, &home, &f, None),
+                Err(STALE)
+            ));
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let legacy = base.join("opencode/storage/session/global");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(
+            legacy.join(format!("{B}.json")),
+            json!({"id":B}).to_string(),
+        )
+        .unwrap();
+        let thread = std::thread::current();
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", thread.name().unwrap()])
+            .env("VARY_TEST_OC_SOURCE_OVERRIDE_ROOT", &base)
+            .env("OPENCODE_DB", base.join("target.db"))
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[test]
+    #[ignore = "requires an installed OpenCode 1.x CLI in VARY_TEST_OPENCODE"]
+    fn installed_cli_import_reads_native_history() {
+        assert!(
+            std::env::var_os("OPENCODE_DB").is_none(),
+            "run with an empty fixture environment"
+        );
+        let exe = PathBuf::from(std::env::var_os("VARY_TEST_OPENCODE").unwrap());
+        assert!(exe.is_absolute());
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().canonicalize().unwrap();
+        let root = work.join("data/opencode");
+        fs::create_dir_all(&root).unwrap();
+        let cli = |args: &[&str]| {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.current_dir(&work)
+                .env_clear()
+                .env("HOME", &work)
+                .env("USERPROFILE", &work)
+                .env("TMPDIR", &work)
+                .env("XDG_DATA_HOME", work.join("data"))
+                .env("XDG_CONFIG_HOME", work.join("config"))
+                .env("XDG_STATE_HOME", work.join("state"))
+                .env("XDG_CACHE_HOME", work.join("cache"))
+                .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
+                .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+                .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+                .env("OPENCODE_PURE", "1")
+                .env("NO_COLOR", "1");
+            for key in ["PATH", "SystemRoot"] {
+                if let Some(value) = std::env::var_os(key) {
+                    cmd.env(key, value);
+                }
+            }
+            let out = cmd.args(args).output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let version = cli(&["--version"]);
+        assert!(version.trim().starts_with("1."));
+        let sid = "ses_native_import";
+        let mid = "msg_0123456789abcdefABCDEFGHIJ";
+        let reply = "msg_1123456789abcdefABCDEFGHIJ";
+        let doc = json!({"info":{"id":sid,"version":version.trim(),"slug":"fixture","title":"CLI fixture",
+            "projectID":"global","directory":work,"time":{"created":1000,"updated":3000}},
+            "messages":[{"info":{"id":mid,"sessionID":sid,"time":{"created":1000},"role":"user","agent":"build",
+                "model":{"modelID":"fixture","providerID":"fixture"}},"parts":[
+                {"id":"prt_0123456789abcdefABCDEFGHIJ","messageID":mid,"sessionID":sid,"type":"text","text":"native prompt"},
+                {"id":"prt_1123456789abcdefABCDEFGHIJ","messageID":mid,"sessionID":sid,"type":"file","mime":"image/png","url":IMAGE}]},
+                {"info":{"id":reply,"sessionID":sid,"parentID":mid,"role":"assistant","agent":"build","mode":"build",
+                    "modelID":"fixture","providerID":"original-provider","cost":0,"path":{"cwd":work,"root":work},
+                    "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},
+                    "time":{"created":2000,"completed":3000},"finish":"tool-calls"},
+                 "parts":[{"id":"prt_2123456789abcdefABCDEFGHIJ","messageID":reply,"sessionID":sid,
+                    "type":"tool","tool":"bash","callID":"call_fixture","state":{"status":"error",
+                    "input":{"command":"false","workdir":work},"time":{"start":2000,"end":3000},"error":"native failure"}}]}]});
+        fs::write(work.join("import.json"), doc.to_string()).unwrap();
+        cli(&["import", "import.json"]);
+        let exported: Value = serde_json::from_str(&cli(&["export", sid])).unwrap();
+        let home = store(&root).unwrap();
+        let f = list(&root, &home).pop().unwrap();
+        assert_eq!(f.id, sid);
+        let (p, revision) = load(Agent::Opencode, &root, &home, &f, None).unwrap();
+        assert!(p.complete);
+        assert_eq!(p.title.as_deref(), exported["info"]["title"].as_str());
+        assert_eq!(p.turns.len(), 3);
+        assert_eq!(p.provider.as_deref(), Some("original-provider"));
+        assert!(
+            matches!(&p.turns[2].tool.as_ref().unwrap().part,Some(shell::Part::Output{text,failed:true}) if text=="native failure")
+        );
+        assert_eq!(p.turns[0].text, exported["messages"][0]["parts"][0]["text"]);
+        assert_eq!(p.turns[0].images, [IMAGE]);
+        let (p, r) = load(Agent::Opencode, &root, &home, &f, Some(false)).unwrap();
+        assert_eq!(r, revision);
+        assert_eq!(p.turns.len(), 1);
+        assert_eq!(p.turns[0].text, "native prompt");
+        assert!(p.turns[0].images.is_empty());
+        println!(
+            "Native import, export and source read verified with OpenCode {}",
+            version.trim()
+        );
+    }
+}

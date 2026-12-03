@@ -1,0 +1,45 @@
+import type { TFunction } from "i18next";
+import { getAppLabel } from "@/config/appConfig";
+import type { HistoryAgent, HistoryRef, HistoryRow } from "@/lib/api/sessions";
+
+export function agentName(t: TFunction, agent: HistoryAgent) {
+  if (agent === "omp") return "oh-my-pi";
+  if (agent === "claude") return "Claude Code";
+  const app = agent === "grok" ? "grokbuild" : agent;
+  return t(`apps.${app}`, { defaultValue: getAppLabel(app) });
+}
+
+export function compareAgentNames(
+  t: TFunction,
+  locale: string,
+  a: HistoryAgent,
+  b: HistoryAgent,
+) {
+  return agentName(t, a).localeCompare(agentName(t, b), locale, {
+    sensitivity: "base",
+    numeric: true,
+  });
+}
+
+export function historyKey({ agent, key }: HistoryRef) {
+  return `${agent}:${key}`;
+}
+
+export function historyTitle(t: TFunction, row: HistoryRow) {
+  const title = row.title?.trim();
+  return title &&
+    !(
+      title.toLowerCase() === row.nativeId.toLowerCase() &&
+      /^[0-9a-f-]{16,}$/i.test(title)
+    )
+    ? title
+    : t("sessionHistory.untitled");
+}
+export const basename = (path: string) =>
+  path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+export function historyError(error: unknown) {
+  const key = String(error);
+  return /^sessionHistory\.[a-zA-Z]+$/.test(key)
+    ? key
+    : "sessionHistory.readFailed";
+}

@@ -173,6 +173,7 @@ impl Backup {
 }
 
 pub(crate) struct Manager {
+    traces: std::sync::Arc<crate::proxy::intent::trace::Store>,
     db: std::sync::Arc<Database>,
     server: tokio::sync::Mutex<Option<crate::proxy::qoder_tls::Server>>,
     active: std::sync::atomic::AtomicBool,
@@ -187,8 +188,16 @@ pub struct CertificateStatus {
     pub fingerprint: Option<String>,
 }
 impl Manager {
+    #[cfg(test)]
     pub fn new(db: std::sync::Arc<Database>) -> Self {
+        Self::with_traces(db, Default::default())
+    }
+    pub fn with_traces(
+        db: std::sync::Arc<Database>,
+        traces: std::sync::Arc<crate::proxy::intent::trace::Store>,
+    ) -> Self {
         Self {
+            traces,
             db,
             server: tokio::sync::Mutex::new(None),
             active: std::sync::atomic::AtomicBool::new(false),
@@ -334,6 +343,7 @@ impl Manager {
                     &certificate.directory,
                     crate::proxy::qoder::OfficialState {
                         db: self.db.clone(),
+                        traces: self.traces.clone(),
                         upstream: backup.upstream.clone(),
                     },
                 )
@@ -637,6 +647,7 @@ mod tests {
                 listener,
                 &certificate.directory,
                 crate::proxy::qoder::OfficialState {
+                    traces: Default::default(),
                     db: db.clone(),
                     upstream: "https://example.invalid".into(),
                 },

@@ -1401,8 +1401,7 @@ fn valid_user_shell_path(shell: &str) -> bool {
         return false;
     }
 
-    let path = std::path::Path::new(shell);
-    path.is_file() && is_executable_file(path)
+    is_executable_file(std::path::Path::new(shell))
 }
 
 #[cfg(unix)]
@@ -1410,12 +1409,10 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
-#[cfg_attr(windows, allow(dead_code))]
 fn is_executable_file(path: &std::path::Path) -> bool {
     path.is_file()
 }
@@ -3519,6 +3516,16 @@ fn default_install(installs: &[ToolInstallation]) -> Option<&ToolInstallation> {
     })
 }
 
+pub(crate) fn session_cli(tool: &'static str) -> Result<PathBuf, &'static str> {
+    locate_default_tool(
+        tool,
+        CommandDeadline::from_timeout(Some(std::time::Duration::from_secs(3))),
+    )
+    .ok()
+    .filter(|p| p.is_absolute() && p.is_file())
+    .ok_or("sessionHistory.cliMissing")
+}
+
 fn locate_default_tool(
     tool: &str,
     deadline: Option<CommandDeadline>,
@@ -4145,7 +4152,7 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
 fn agent_cli_tool(app: &str) -> Option<&str> {
     match app {
         "claude" | "codex" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi"
-        | "openclaw" | "hermes" => Some(app),
+        | "openclaw" | "hermes" | "omp" => Some(app),
         "grokbuild" => Some("grok"),
         "qoder" => Some("qoderclicn"),
         _ => None,
@@ -4378,28 +4385,43 @@ pub(crate) fn is_agent_installed(app: &str) -> bool {
         || dirs::home_dir().is_some_and(|home| cli_config_installed_in(app, &home))
 }
 
+fn history_cli_installed(tool: &str, dirs: &[PathBuf]) -> bool {
+    dirs.iter()
+        .flat_map(|dir| tool_executable_candidates(tool, dir))
+        .any(|candidate| is_executable_file(&candidate))
+}
+
 /// Presence-only checks: do not run clients, create configs, or prompt for certificates.
 #[tauri::command]
-pub async fn get_agent_installations() -> Result<HashMap<String, bool>, String> {
-    tokio::task::spawn_blocking(|| {
-        #[cfg(target_os = "windows")]
+pub async fn get_agent_installations(
+    executable_only: Option<bool>,
+) -> Result<HashMap<String, bool>, String> {
+    tokio::task::spawn_blocking(move || {
+        let executable_only = executable_only.unwrap_or(false);
+        #[cfg(windows)]
         let snapshot = desktop_apps::windows::snapshot();
-        #[cfg(target_os = "windows")]
         let home = dirs::home_dir();
         AppType::all()
-            .map(|app| {
-                let id = app.as_str();
-                #[cfg(target_os = "windows")]
-                let installed = desktop_apps::windows::detect(id, &snapshot).is_some()
-                    || agent_cli_tool(id).is_some_and(|tool| {
-                        agent_installed_in(id, &[], &build_tool_search_paths(tool))
+            .map(|app| app.as_str().to_owned())
+            .chain(executable_only.then(|| "omp".to_owned()))
+            .map(|id| {
+                #[cfg(windows)]
+                let desktop = desktop_apps::windows::detect(&id, &snapshot).is_some();
+                #[cfg(not(windows))]
+                let desktop = desktop_apps::find(&id).is_some();
+                let installed = desktop
+                    || agent_cli_tool(&id).is_some_and(|tool| {
+                        let dirs = build_tool_search_paths(tool);
+                        if !executable_only {
+                            return agent_installed_in(&id, &[], &dirs);
+                        }
+                        history_cli_installed(tool, &dirs)
                     })
-                    || home
-                        .as_deref()
-                        .is_some_and(|h| cli_config_installed_in(id, h));
-                #[cfg(not(target_os = "windows"))]
-                let installed = is_agent_installed(id);
-                (id.to_string(), installed)
+                    || (!executable_only
+                        && home
+                            .as_deref()
+                            .is_some_and(|h| cli_config_installed_in(&id, h)));
+                (id, installed)
             })
             .collect()
     })
@@ -4415,6 +4437,27 @@ pub async fn get_agent_versions() -> Result<HashMap<String, AgentVersion>, Strin
 #[cfg(test)]
 mod agent_installation_tests {
     use super::*;
+
+    #[test]
+    fn history_presence_requires_an_installed_omp_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_owned();
+        let dirs = std::slice::from_ref(&root);
+        std::fs::create_dir(root.join("sessions")).unwrap();
+        assert!(!history_cli_installed("omp", dirs));
+        let binary = root.join(if cfg!(windows) { "omp.exe" } else { "omp" });
+        std::fs::create_dir(&binary).unwrap();
+        assert!(!history_cli_installed("omp", dirs));
+        std::fs::remove_dir(&binary).unwrap();
+        std::fs::write(&binary, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(!history_cli_installed("omp", dirs));
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(history_cli_installed("omp", dirs));
+    }
 
     #[test]
     fn t3code_desktop_presence_is_detected_without_running_it(
@@ -5169,26 +5212,11 @@ fn applescript_exec_launcher_command(script_file: &std::path::Path) -> String {
     ))
 }
 
-/// macOS: Terminal.app AppleScript.
-/// A cold `activate` creates a default empty window before `do script` opens the command session.
-/// Use `launch` for cold starts so `do script` can create the only new session without reusing restored windows.
 #[cfg(target_os = "macos")]
 fn build_macos_terminal_applescript(script_file: &std::path::Path) -> String {
-    format!(
-        r#"set launcher_script to {launcher}
-set was_running to application "Terminal" is running
-tell application "Terminal"
-    if was_running then
-        activate
-        do script launcher_script
-    else
-        launch
-        do script launcher_script
-        activate
-    end if
-end tell"#,
-        launcher = applescript_exec_launcher_command(script_file)
-    )
+    crate::session_manager::terminal::macos_terminal_script(&build_macos_dash_c_command(
+        script_file,
+    ))
 }
 
 /// Run AppleScript through `osascript -e` with shared error handling.
@@ -5266,7 +5294,7 @@ fn launch_macos_otty(script_file: &std::path::Path) -> Result<(), String> {
 fn find_macos_otty_cli() -> Option<std::path::PathBuf> {
     macos_otty_cli_candidates()
         .into_iter()
-        .find(|path| path.is_file() && is_executable_file(path))
+        .find(|path| is_executable_file(path))
 }
 
 #[cfg(target_os = "macos")]
@@ -8473,33 +8501,15 @@ mod tests {
         assert!(running_branch.contains("create tab with default profile"));
     }
 
-    /// Terminal `activate` creates a default empty window on cold start; `launch` does not.
     #[cfg(target_os = "macos")]
     #[test]
-    fn terminal_applescript_cold_start_uses_launch_before_do_script() {
+    fn terminal_applescript_opens_one_launcher_session_before_activation() {
         let script = build_macos_terminal_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
-
-        assert!(
-            script.contains(r#"set was_running to application "Terminal" is running"#),
-            "missing was_running detection:\n{script}"
-        );
-        // Cold launches avoid `activate` until after `do script`, so no default empty window is created first.
-        assert!(
-            script.contains(
-                "else\n        launch\n        do script launcher_script\n        activate"
-            ),
-            "cold start should launch before activating:\n{script}"
-        );
-        // Already-running launches should create a fresh session.
-        assert!(
-            script.contains(
-                "if was_running then\n        activate\n        do script launcher_script\n"
-            ),
-            "already-running branch should use bare do script:\n{script}"
-        );
-        assert!(
-            script.contains(r#"set launcher_script to "exec sh '/tmp/cc_switch_launcher.sh'""#),
-            "Terminal should replace the auto-created shell:\n{script}"
+        assert_eq!(
+            script,
+            crate::session_manager::terminal::macos_terminal_script(
+                "exec sh '/tmp/cc_switch_launcher.sh'"
+            )
         );
     }
 

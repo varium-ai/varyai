@@ -1,0 +1,132 @@
+use super::*;
+use tempfile::tempdir;
+
+#[test]
+fn grants_are_explicit_device_local_and_do_not_follow_an_agent_to_another_home() {
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let prefs = dir.path().join("device").join("history.json");
+    let mut grants = read_settings(&prefs).unwrap();
+    let codex = probe(Agent::Codex, &first, &grants);
+    let scope = codex.scope.unwrap();
+    assert!(!codex.granted);
+    assert!(!prefs.exists());
+    assert!(set_grant(&prefs, &mut grants, Agent::Codex, &first, Some(&scope)).is_ok());
+    let mut grants = read_settings(&prefs).unwrap();
+    assert!(probe(Agent::Codex, &first, &grants).granted);
+    assert!(!probe(Agent::Claude, &first, &grants).granted);
+    let moved = probe(Agent::Codex, &second, &grants);
+    assert!(!moved.granted && moved.has_saved_grant);
+    assert!(set_grant(&prefs, &mut grants, Agent::Codex, &second, Some(&scope)).is_err());
+    set_grant(&prefs, &mut grants, Agent::Codex, &second, None).unwrap();
+    assert!(!probe(Agent::Codex, &first, &read_settings(&prefs).unwrap()).granted);
+    assert_eq!(fs::read_dir(first).unwrap().count(), 0);
+}
+
+#[test]
+fn missing_store_cannot_be_created_by_granting_and_invalid_preferences_fail_closed() {
+    let dir = tempdir().unwrap();
+    let prefs = dir.path().join("history.json");
+    let missing = dir.path().join("missing");
+    let mut grants = Settings {
+        enabled: true,
+        ..Settings::default()
+    };
+    assert!(probe(Agent::Claude, &missing, &grants).scope.is_none());
+    assert!(set_grant(
+        &prefs,
+        &mut grants,
+        Agent::Claude,
+        &missing,
+        Some("invalid")
+    )
+    .is_err());
+    assert!(!missing.exists());
+    assert!(!prefs.exists());
+    fs::write(&prefs, b"not json").unwrap();
+    assert!(read_settings(&prefs).is_err());
+    assert!(serde_json::from_str::<Agent>("\"unknown-agent\"").is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn wsl_and_unc_roots_are_rejected_before_filesystem_access() {
+    for path in [
+        r"\\wsl.localhost\Ubuntu\home\fixture",
+        r"\\?\UNC\server\share",
+        r"\\server\share",
+    ] {
+        assert!(!is_local_absolute(Path::new(path)));
+    }
+    assert!(is_local_absolute(Path::new(r"C:\Users\fixture")));
+}
+
+#[test]
+fn history_inventory_covers_each_app_and_the_external_omp_client_once() {
+    use std::collections::HashSet;
+    let ids: HashSet<_> = Agent::ALL.into_iter().map(Agent::gateway_id).collect();
+    let expected: HashSet<String> = crate::app_config::AppType::all()
+        .filter(|app| app.as_str() != "glm")
+        .map(|app| app.as_str().to_owned())
+        .chain(["omp".into()])
+        .collect();
+    assert_eq!(ids.len(), Agent::ALL.len());
+    assert_eq!(ids, expected.iter().map(String::as_str).collect());
+    for agent in Agent::ALL {
+        assert_eq!(
+            serde_json::from_value::<Agent>(serde_json::to_value(agent).unwrap()).unwrap(),
+            agent
+        );
+    }
+}
+
+#[test]
+fn obsolete_glm_key_keeps_other_grants_readable() {
+    let dir = tempdir().unwrap();
+    let prefs = dir.path().join("history.json");
+    fs::write(&prefs, br#"{"glm":"old","pi":"valid"}"#).unwrap();
+    let grants = read_settings(&prefs).unwrap();
+    assert!(grants.disabled.contains(&Agent::Gemini));
+    assert_eq!(grants.grants.len(), 1);
+    assert_eq!(
+        grants.grants.get(&Agent::Pi).map(String::as_str),
+        Some("valid")
+    );
+    assert!(serde_json::from_str::<Agent>(r#""glm""#).is_err());
+}
+
+#[test]
+fn global_pause_preserves_agent_choices_and_reset_restores_discovery() {
+    let dir = tempdir().unwrap();
+    let prefs = dir.path().join("history.json");
+    let a = Agent::Pi;
+    let b = Agent::Codex;
+    let mut settings = read_settings(&prefs).unwrap();
+    assert!(settings.enabled);
+    let homes = || [(a, dir.path().to_owned()), (b, dir.path().to_owned())];
+    assert!(discover(&prefs, &mut settings, homes())
+        .unwrap()
+        .iter()
+        .all(|s| s.granted));
+    set_grant(&prefs, &mut settings, a, dir.path(), None).unwrap();
+    set_global(&prefs, &mut settings, GlobalMode::Off).unwrap();
+    assert!(discover(&prefs, &mut settings, homes())
+        .unwrap()
+        .iter()
+        .all(|s| !s.granted));
+    let mut settings = read_settings(&prefs).unwrap();
+    set_global(&prefs, &mut settings, GlobalMode::On).unwrap();
+    let stores = discover(&prefs, &mut settings, homes()).unwrap();
+    assert!(!stores[0].granted && stores[1].granted);
+    set_global(&prefs, &mut settings, GlobalMode::Restore).unwrap();
+    assert!(discover(&prefs, &mut settings, homes())
+        .unwrap()
+        .iter()
+        .all(|s| s.granted));
+    let other = dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    assert!(!discover(&prefs, &mut settings, [(a, other)]).unwrap()[0].granted);
+}

@@ -177,13 +177,13 @@ describe("WorkspaceNavigation", () => {
   );
 
   it.each([
-    ["en", en, "Settings"],
-    ["zh", zh, "设置"],
-    ["ja", ja, "設定"],
-    ["zh-TW", zhTW, "設定"],
+    ["en", en, "Settings", "Conversation history"],
+    ["zh", zh, "设置", "对话记录"],
+    ["ja", ja, "設定", "会話履歴"],
+    ["zh-TW", zhTW, "設定", "對話記錄"],
   ] as const)(
-    "labels the settings destination in %s",
-    async (language, locale, label) => {
+    "labels settings and conversation history in %s",
+    async (language, locale, label, historyLabel) => {
       const i18n = createInstance();
       await i18n.use(initReactI18next).init({
         lng: language,
@@ -196,6 +196,9 @@ describe("WorkspaceNavigation", () => {
           <WorkspaceNavigation view="settings" onSelect={onSelect} />
         </I18nextProvider>,
       );
+      const history = screen.getByRole("button", { name: historyLabel });
+      fireEvent.click(history);
+      expect(onSelect).toHaveBeenCalledWith("sessions");
       const settings = screen.getByRole("button", { name: label });
       expect(settings).toHaveTextContent(label);
       expect(settings).toHaveAttribute("title", label);

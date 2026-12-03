@@ -1,3 +1,5 @@
+pub(crate) mod transcript;
+
 use std::{ops::Range, sync::LazyLock};
 
 use regex::Regex;
@@ -139,6 +141,15 @@ fn sensitive_name(name: &str) -> bool {
 }
 
 fn redact(text: &str, patterns: &SummaryPatterns) -> String {
+    redact_with_spans(text, patterns, |_| ())
+}
+
+// The export preview tracks only the locations of replacements in the safe output.
+fn redact_with_spans(
+    text: &str,
+    patterns: &SummaryPatterns,
+    mut masked: impl FnMut(Range<usize>),
+) -> String {
     let mut ranges = Vec::new();
     let (matching, offsets) = matching_text(text);
     for rule in BUILTIN_RULES.iter() {
@@ -152,6 +163,7 @@ fn redact(text: &str, patterns: &SummaryPatterns) -> String {
         }
         let Some(regex) = rule.regex.as_ref() else {
             // A missing built-in detector cannot justify preserving the input.
+            masked(0..REDACTED.len());
             return REDACTED.into();
         };
         for capture in regex.captures_iter(&matching) {
@@ -248,7 +260,9 @@ fn redact(text: &str, patterns: &SummaryPatterns) -> String {
     let mut position = 0;
     for range in merged {
         output.push_str(&text[position..range.start]);
+        let start = output.len();
         output.push_str(REDACTED);
+        masked(start..output.len());
         position = range.end;
     }
     output.push_str(&text[position..]);

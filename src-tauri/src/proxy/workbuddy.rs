@@ -242,6 +242,12 @@ async fn forward_to_provider(
     })? {
         return Ok(blocked);
     }
+    if let Some(state) = &state {
+        state
+            .intent_runtime
+            .traces
+            .observe_direct_history("workbuddy", &parts.headers, &payload);
+    }
     let is_api = provider
         .as_ref()
         .is_some_and(|p| p.category.as_deref() != Some("official"));

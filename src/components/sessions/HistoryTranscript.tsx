@@ -1,0 +1,499 @@
+import { HistoryExport } from "./HistoryExport";
+import { useState } from "react";
+import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { ChevronDown, Ellipsis, Terminal, Zap } from "lucide-react";
+import {
+  HistoryResumePopover,
+  type ResumeAction,
+} from "./HistoryResumePopover";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@/components/ui/dropdown-menu";
+import {
+  nativeHistoryApi,
+  canContinueHistory,
+  type HistoryAccess,
+  type HistoryTargetAgent,
+  type HistoryDetail,
+  type HistoryRow,
+} from "@/lib/api/sessions";
+import {
+  agentName,
+  basename,
+  historyError,
+  historyTitle,
+} from "./historyDisplay";
+
+type Message = HistoryDetail["messages"][number];
+function Text({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(```[^\n]*\n[\s\S]*?(?:\n```|$))/g).map((part, i) =>
+        part.startsWith("```") ? (
+          <pre key={i}>
+            <code>{part.replace(/^```[^\n]*\n|\n```$/g, "")}</code>
+          </pre>
+        ) : (
+          part && <p key={i}>{part}</p>
+        ),
+      )}
+    </>
+  );
+}
+function timeline(messages: Message[]) {
+  const turns: Message[][] = [];
+  for (const m of messages) {
+    if (m.role === "user" || !turns.length) turns.push([]);
+    turns[turns.length - 1].push(m);
+  }
+  return turns;
+}
+function isTool(m: Message) {
+  return (
+    m.role === "assistant" &&
+    /^\[Historical tool (call|result|error): [^\n]*\]\n/.test(m.text)
+  );
+}
+function Turn({
+  messages,
+  index,
+  model,
+}: {
+  messages: Message[];
+  index: number;
+  model: string;
+}) {
+  const { t } = useTranslation();
+  const groups: Message[][] = [];
+  for (const m of messages) {
+    const last = groups.at(-1);
+    if (isTool(m) && last && isTool(last[0])) last.push(m);
+    else groups.push([m]);
+  }
+  return (
+    <>
+      {groups.map((g, i) => {
+        const m = g[0];
+        return isTool(m) ? (
+          <details className="history-steps" key={i}>
+            <summary>
+              <ChevronDown size={14} />
+              {t("sessionHistory.toolRecords", { count: g.length })}
+            </summary>
+            {g.map((v, n) => (
+              <pre key={n}>{v.text}</pre>
+            ))}
+          </details>
+        ) : (
+          <div
+            key={i}
+            className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
+          >
+            <small>
+              {m.role === "user"
+                ? t("sessionHistory.userTurn", { turn: index + 1 })
+                : model}
+            </small>
+            <Text text={m.text} />
+            {m.images > 0 && (
+              <small>{t("sessionHistory.images", { count: m.images })}</small>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+interface TranscriptProps {
+  onTrash: () => void;
+  onRefresh: () => void;
+  trashBusy: boolean;
+  row: HistoryRow;
+  route?: { model: string };
+}
+
+export function HistoryTranscript({
+  stores,
+  ...props
+}: TranscriptProps & { stores: HistoryAccess[] }) {
+  const { t } = useTranslation();
+  const store = stores.find(
+    (s) => s.agent === props.row.reference.agent && s.granted,
+  );
+  if (!store)
+    return (
+      <p className="history-notice" role="status">
+        {t("sessionHistory.denied")}
+      </p>
+    );
+  return (
+    <GrantedTranscript
+      key={JSON.stringify([store.agent, store.scope, props.row.reference.key])}
+      {...props}
+      store={store}
+    />
+  );
+}
+
+function GrantedTranscript({
+  row,
+  store,
+  route,
+  onTrash,
+  onRefresh,
+  trashBusy,
+}: TranscriptProps & { store: HistoryAccess }) {
+  const { t } = useTranslation();
+  const [inspect, setInspect] = useState(false);
+  const [selectedTerminal, setTerminal] = useState<string>();
+  const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
+  const [expanded, setExpanded] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const detail = useInfiniteQuery({
+    queryKey: [
+      "native-history-detail",
+      store.agent,
+      store.scope,
+      row.reference.key,
+    ],
+    queryFn: ({ pageParam }) => nativeHistoryApi.read(row.reference, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (p) => p.next,
+    retry: false,
+    gcTime: 0,
+  });
+  const first = detail.data?.pages[0],
+    changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
+  const agent = row.reference.agent;
+  const launchable = canContinueHistory(agent);
+  const legacyNative = agent === "codex" || agent === "claude";
+  const targets = (first?.targets ?? []).filter(
+    (entry) => entry.agent !== agent && canContinueHistory(entry.agent),
+  );
+  const target =
+    targets.find((entry) => entry.agent === selectedTarget) ?? targets[0];
+  const sourceScope =
+    first?.originalScope ?? (legacyNative ? store.scope : undefined);
+  const desktopAvailable =
+    agent === "codex" && !!first?.desktopAvailable && !!sourceScope;
+  const preview = useQuery({
+    queryKey: [
+      "native-history-command",
+      agent,
+      row.reference.key,
+      first?.revision,
+      sourceScope,
+    ],
+    queryFn: () =>
+      nativeHistoryApi.resumeCommand(
+        row.reference,
+        first!.revision,
+        sourceScope!,
+      ),
+    enabled:
+      launchable &&
+      inspect &&
+      !!first?.commandPreview &&
+      !!sourceScope &&
+      !changed,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+  const terminal =
+    selectedTerminal && first?.terminals.includes(selectedTerminal)
+      ? selectedTerminal
+      : first?.terminals[0];
+  const action = useMutation({
+    mutationFn: async ({
+      to,
+      open,
+      launcher,
+      desktop,
+    }: {
+      to: HistoryTargetAgent;
+      open: boolean;
+      launcher?: string;
+      desktop?: boolean;
+    }) => {
+      const scope =
+        to === agent ? sourceScope : targets.find((s) => s.agent === to)?.scope;
+      if (!launchable || !scope || !first || changed)
+        throw "sessionHistory.changed";
+      return nativeHistoryApi.act({
+        reference: row.reference,
+        target: to,
+        revision: first.revision,
+        targetScope: scope,
+        open,
+        ...(launcher ? { terminal: launcher } : {}),
+        ...(desktop ? { desktop: true } : {}),
+      });
+    },
+    onError: (_error, input) => {
+      if (input.desktop) void detail.refetch();
+    },
+    onSuccess: async (r, input) => {
+      setCopyFailed(false);
+      if (input.open && !r.opened) void detail.refetch();
+      if (!input.open) {
+        try {
+          await navigator.clipboard.writeText(r.command);
+        } catch {
+          setCopyFailed(true);
+        }
+      }
+    },
+  });
+  if (detail.isError)
+    return (
+      <p className="history-notice" role="alert">
+        {t(historyError(detail.error))}{" "}
+        <button
+          className="history-control"
+          onClick={() => void detail.refetch()}
+        >
+          {t("common.retry")}
+        </button>
+      </p>
+    );
+  if (!first)
+    return (
+      <p className="history-notice" role="status">
+        {t("common.loading")}
+      </p>
+    );
+  const disabled = action.isPending || !!changed;
+  const turns = timeline(
+    detail.data?.pages
+      .filter((p) => p.revision === first.revision)
+      .flatMap((p) => p.messages) ?? [],
+  );
+  const offset = expanded ? 0 : Math.max(0, turns.length - 1);
+  const receipt = action.data;
+  const openFailed = action.variables?.open && receipt?.opened === false;
+  const command =
+    (action.variables?.to === agent && receipt?.command) ||
+    preview.data ||
+    (preview.isError
+      ? t(historyError(preview.error))
+      : (first.commandPreview ??
+        t(
+          first.project
+            ? "sessionHistory.originalCommandUnavailable"
+            : "sessionHistory.projectMissing",
+        )));
+  const canResume = !!first.commandPreview && !!sourceScope && !preview.isError;
+  const switchUnavailable = !first.project
+    ? t("sessionHistory.projectMissing")
+    : !first.complete
+      ? t("sessionHistory.incomplete")
+      : !target
+        ? t("sessionHistory.noTargets")
+        : undefined;
+  const popover = {
+    agent: agentName(t, agent),
+    other: target ? agentName(t, target.agent) : "",
+    targetHome: target?.home,
+    confirmationKey: [
+      row.reference.key,
+      first.revision,
+      target?.agent,
+      target?.scope,
+    ].join("/"),
+    targetCliAvailable: target?.cliAvailable ?? false,
+    targetPicker: targets.length > 1 && (
+      <select
+        aria-label={t("sessionHistory.targetAgent")}
+        value={target?.agent}
+        onChange={(event) =>
+          setTarget(
+            targets.find((entry) => entry.agent === event.target.value)?.agent,
+          )
+        }
+      >
+        {targets.map((entry) => (
+          <option key={entry.agent} value={entry.agent}>
+            {agentName(t, entry.agent)}
+          </option>
+        ))}
+      </select>
+    ),
+    project: first.project,
+    command,
+    terminals: first.terminals,
+    terminal: terminal ?? "",
+    desktopAvailable,
+    disabled,
+    canResume,
+    switchUnavailable,
+    onTerminalChange: setTerminal,
+    onAction: (method: ResumeAction) => {
+      const handoff = method === "handoffCopy" || method === "handoffTerminal";
+      const openTerminal =
+        method === "terminal" || method === "handoffTerminal";
+      if (!launchable || (handoff && !target)) return;
+      action.mutate({
+        to: handoff && target ? target.agent : agent,
+        open: openTerminal || method === "original",
+        launcher: openTerminal ? terminal : undefined,
+        desktop: method === "original" && desktopAvailable,
+      });
+    },
+    onInspect: () => {
+      setInspect(true);
+      if (preview.isError) void preview.refetch();
+    },
+  };
+  return (
+    <article className="history-article">
+      <div className="history-detail-title">
+        <div>
+          <h2>{historyTitle(t, row)}</h2>
+          <p>
+            {agentName(t, agent)}
+            {first.project && ` · ${basename(first.project)}`}
+            {turns.length > 0 && (
+              <>
+                {" "}
+                ·{" "}
+                {t("sessionHistory.turnCount", {
+                  count: turns.length,
+                  number: `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
+                })}
+              </>
+            )}
+          </p>
+        </div>
+        <div className="history-detail-actions">
+          {launchable && (
+            <>
+              <HistoryResumePopover {...popover} />
+              <HistoryExport
+                row={row}
+                revision={first.revision}
+                disabled={!!changed}
+              />
+            </>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                className="history-control"
+                aria-label={t("sessionHistory.cleanup.more")}
+              >
+                <Ellipsis size={15} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onRefresh}>
+                {t("sessionHistory.refresh")}
+              </DropdownMenuItem>
+              {row.trashable !== false && (
+                <DropdownMenuItem
+                  disabled={disabled || trashBusy}
+                  onSelect={onTrash}
+                >
+                  {t("sessionHistory.cleanup.moveOne")}
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+      {action.isPending && action.variables.to !== agent && (
+        <p role="status" className="history-notice" data-tone="info">
+          {t("sessionHistory.methods.preparing", {
+            agent: agentName(t, action.variables.to),
+          })}
+        </p>
+      )}
+      {receipt && (
+        <div
+          role="status"
+          className="history-notice"
+          data-tone={openFailed ? "error" : copyFailed ? "warning" : "success"}
+        >
+          {t(
+            action.variables?.open
+              ? receipt.opened
+                ? action.variables.desktop
+                  ? "sessionHistory.desktopOpened"
+                  : "sessionHistory.opened"
+                : "sessionHistory.openFailed"
+              : copyFailed
+                ? "sessionHistory.manual"
+                : "sessionHistory.copied",
+          )}
+          {(action.variables?.to !== agent || copyFailed || openFailed) && (
+            <pre>{receipt.command}</pre>
+          )}
+        </div>
+      )}
+      {action.isError && (
+        <p role="alert" className="history-notice" data-tone="error">
+          {t(historyError(action.error))}
+        </p>
+      )}
+      <div className="history-source">
+        {route ? <Zap size={14} /> : <Terminal size={14} />}
+        <span>
+          {t(route ? "sessionHistory.observed" : "sessionHistory.local")}
+          {route?.model && ` · ${route.model}`}
+          {first.project && ` · ${first.project}`}
+        </span>
+      </div>
+      {((!first.complete && turns.length > 0) ||
+        agent === "doubaowork" ||
+        changed) && (
+        <p className="history-notice" data-tone="warning">
+          {t(
+            changed
+              ? "sessionHistory.changed"
+              : agent === "doubaowork"
+                ? "sessionHistory.doubaoTaskHistory"
+                : "sessionHistory.partialTranscript",
+          )}
+        </p>
+      )}
+      {!turns.length && !detail.hasNextPage && (
+        <p className="history-notice">
+          {t("sessionHistory.noReadableMessages")}
+        </p>
+      )}
+      {turns.length > 1 && (
+        <button
+          className="history-more"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded
+            ? t("sessionHistory.hideEarlier")
+            : t("sessionHistory.earlier", { count: turns.length - 1 })}
+        </button>
+      )}
+      {turns.slice(offset).map((msgs, i) => (
+        <Turn
+          key={i + offset}
+          messages={msgs}
+          index={i + offset}
+          model={agentName(t, agent)}
+        />
+      ))}
+      {detail.hasNextPage && !changed && (
+        <button
+          className="history-more"
+          disabled={detail.isFetching}
+          onClick={() => void detail.fetchNextPage()}
+        >
+          {t("sessionHistory.more")}
+        </button>
+      )}
+    </article>
+  );
+}

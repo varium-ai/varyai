@@ -1223,6 +1223,17 @@ fn update_codex_sync_state(
 }
 
 /// 同步单个 Codex JSONL 文件。
+#[cfg(test)]
+pub(crate) fn check_history_copy(db: &Database, path: &Path) -> Result<(), AppError> {
+    sync_single_codex_file(
+        db,
+        path,
+        &build_rollout_index(&[path.to_owned()]),
+        &mut CodexSyncPass::load(db)?,
+    )
+    .map(|_| ())
+}
+
 fn sync_single_codex_file(
     db: &Database,
     file_path: &Path,

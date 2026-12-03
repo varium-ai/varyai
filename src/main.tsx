@@ -34,6 +34,11 @@ import { initializeWindowActivity } from "@/lib/windowActivity";
 import { desktopFontPlatform } from "@/lib/platform";
 
 installGlobalErrorHandlers();
+document.addEventListener(
+  "contextmenu",
+  (event) => event.preventDefault(),
+  true,
+);
 
 document.documentElement.dataset.platform = desktopFontPlatform();
 

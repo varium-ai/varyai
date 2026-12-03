@@ -203,6 +203,11 @@ pub(crate) async fn handle(
                 return Ok(blocked);
             }
         }
+        state.intent_runtime.traces.observe_direct_history(
+            app_type.as_str(),
+            &parts.headers,
+            &payload,
+        );
     }
     let session = super::security::audit_session_id(&app_type, &parts.headers, &payload);
     let mut headers = HeaderMap::new();
@@ -830,6 +835,13 @@ mod tests {
         let task =
             tokio::spawn(async move { axum::serve(listener, upstream).await.expect("serve") });
         let db = Arc::new(crate::database::Database::memory().expect("database"));
+        let temp = tempfile::tempdir().expect("temporary history root");
+        let file = temp.path().join("regular-file");
+        std::fs::write(&file, b"fixture").expect("fixture");
+        let traces =
+            Arc::new(super::super::intent::trace::Store::default().with_gateway_index(&file));
+        let mut runtime = super::super::intent::Runtime::default();
+        runtime.traces = traces.clone();
         let gateway = super::super::server::ProxyServer::new(
             crate::proxy::ProxyConfig {
                 listen_port: 0,
@@ -837,7 +849,8 @@ mod tests {
             },
             db.clone(),
             None,
-        );
+        )
+        .with_intent_runtime(Arc::new(runtime));
         let info = gateway.start().await.expect("gateway");
         let origin = format!("http://127.0.0.1:{}", info.port);
         let client = reqwest::Client::new();
@@ -869,6 +882,7 @@ mod tests {
             let payload = json!({"model":"alpha","input":format!("{} RSA PRIVATE KEY{} SYNTHETIC_ONLY", "-----BEGIN", "-----"),"future":{"preserve":true}});
             let response = client
                 .post(&url)
+                .header("x-session-id", "synthetic-qwen-history")
                 .bearer_auth("synthetic-key")
                 .json(&payload)
                 .send()
@@ -903,6 +917,7 @@ mod tests {
                 .expect("request");
             assert_eq!(disabled.status(), 400);
         }
+        assert!(traces.history_observations().is_err());
         gateway.stop().await.expect("stop");
         task.abort();
     }
@@ -945,6 +960,7 @@ mod tests {
                 axum::serve(listener, upstream).await.expect("serve");
             });
             let db = Arc::new(crate::database::Database::memory().expect("database"));
+            let runtime = Arc::new(super::super::intent::Runtime::default());
             let gateway = super::super::server::ProxyServer::new(
                 crate::proxy::ProxyConfig {
                     listen_port: 0,
@@ -952,7 +968,8 @@ mod tests {
                 },
                 db.clone(),
                 None,
-            );
+            )
+            .with_intent_runtime(runtime.clone());
             let info = gateway.start().await.expect("gateway");
             let origin = format!("http://127.0.0.1:{}", info.port);
             let local = format!("{origin}/agents/{app}/providers/test/v1");
@@ -975,9 +992,23 @@ mod tests {
                 .expect("enabled");
             let client = reqwest::Client::new();
             let content = format!("{} RSA PRIVATE KEY{} SYNTHETIC_ONLY", "-----BEGIN", "-----");
-            let response=client.post(format!("{local}/chat/completions")).bearer_auth("synthetic-native-key").header("cookie","synthetic-cookie").json(&json!({"model":"alpha","messages":[{"role":"user","content":content}],"future":{"preserve":true}})).send().await.expect("request");
+            let response=client.post(format!("{local}/chat/completions")).bearer_auth("synthetic-native-key").header("cookie","synthetic-cookie").header("x-session-id","synthetic-observed-id").json(&json!({"model":"alpha","messages":[{"role":"user","content":content}],"future":{"preserve":true}})).send().await.expect("request");
             assert_eq!(response.status(), 200);
             response.bytes().await.expect("read response");
+            let rows =
+                serde_json::to_value(runtime.traces.history_observations().expect("history"))
+                    .expect("rows");
+            if app == "glm" {
+                assert_eq!(rows, json!([]));
+            } else {
+                assert_eq!(rows[0]["agent"], app);
+                assert_eq!(
+                    rows[0]["key"],
+                    runtime
+                        .traces
+                        .history_match_key(app, "synthetic-observed-id")
+                );
+            }
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     let summary = db
