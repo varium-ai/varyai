@@ -38,6 +38,97 @@ The tray and main Agent lists share localized names on macOS and Windows. Only d
 | `workbuddy-ai` (international) | WorkBuddy AI | Four runtime locales; native tray visuals unverified. |
 | `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Unchanged | No new label or native verification required. |
 
+## Conversation History trash and gateway identity (2026-12-03)
+
+This matrix covers the 20 managed Agent IDs and the separately supported oh-my-pi history ID. GLM is a legacy accounting identifier. Conversation History excludes it from source selection, grants, gateway observations and trash. The Agent dropdown and the local permission dialog share the same installed-client list, sorted by display name. The installation probe checks desktop applications and CLI executables, including the separate oh-my-pi CLI. Read permission, local directory presence and historical gateway traffic do not affect filter eligibility. The global permission switch applies to every entry below. Fresh devices automatically bind readable local stores when Conversation History opens. Turning off an Agent persists across a global pause or restart. Legacy installations keep their previously granted homes. A moved home requires a new binding. The permission panel reports observed page counts and marks incomplete counts with a plus sign. Native eligibility below follows Magpie's source and row guards. It describes the policy the native adapters must enforce. Each gateway entry requires an admitted observation with a client-supplied conversation ID. With a matching granted native row, the renderer can join its metadata using the device-scoped key. Without a match the row offers gateway metadata and gateway trash/restore. Missing or ambiguous IDs produce no gateway row. [Renderer inventory](../../src/config/appConfig.tsx) · [Backend IDs and gateway mapping](../../src-tauri/src/session_manager/access/mod.rs) · [Upstream trash decision and call path](../research/magpie-session-sources.md#trash-policy-at-magpie-main-2026-12-03)
+
+| History ID | Client and native source | Native file trash policy | Gateway identity for the history projection |
+| --- | --- | --- | --- |
+| `claude` | Claude Code CLI, including a desktop Code-tab file owned by Claude | Eligible for an owned writable session | Claude Code session header or explicit metadata |
+| `codex` | Codex CLI and desktop rollouts | Eligible for an owned writable rollout | Thread/session ID |
+| `claude-desktop` | Desktop Code and Cowork indexes in both product profiles, embedded Cowork transcripts, and exact CLI-ID links under a separate Claude Code grant. Ordinary Chat requires identified gateway evidence | No standalone desktop file trash | Explicit desktop thread or session ID |
+| `gemini` | Gemini CLI local JSON snapshots and JSONL journals | No | Explicit session ID |
+| `grok` | Grok Build CLI | Eligible for an owned writable session | `grokbuild` gateway, Grok conversation header or session header |
+| `opencode` | OpenCode CLI/desktop, SQLite or legacy files | No. Upstream offers Forget when the CLI is missing | OpenCode session header or explicit session metadata |
+| `openclaw` | OpenClaw local agent sessions | No | Explicit session ID |
+| `hermes` | Hermes CLI and profile histories | No. Upstream offers Forget when the CLI is missing | Hermes session header or explicit session metadata |
+| `pi` | Pi CLI JSONL | Eligible for an owned writable session | Pi session header or explicit session metadata |
+| `omp` | oh-my-pi CLI JSONL, historical source outside the managed connection registry | Eligible for an owned writable session | Explicit ID on a request attributed to omp |
+| `workbuddy` | WorkBuddy China desktop/CLI | Eligible for an owned writable CN session | CN gateway and conversation ID |
+| `workbuddy-ai` | WorkBuddy international desktop/runtime | Eligible for an owned writable international session | International gateway and conversation ID |
+| `qoder` | Qoder China desktop/CLI | Eligible under upstream `qoder-cn` | CN gateway and Qoder session ID |
+| `doubaowork` | Local agent-mode task journals under Default and numbered Desktop profiles. Read-only user/assistant text from the latest run per task | No native trash | Identified request attributed to Doubao Work |
+| `trae` | TRAE China IDE | No | CN gateway and explicit chat session ID |
+| `trae-intl` | TRAE international IDE | No | International gateway and explicit chat session ID |
+| `kimi` | Kimi Code CLI and desktop Work | No. Upstream offers Forget for CLI history when the CLI is missing | Explicit session ID from the attributed client |
+| `qwen` | Qwen Code CLI | No | Explicit session ID |
+| `zcode` | ZCode desktop and associated CLI data | No | Explicit session ID |
+| `deepseek-harness` | DeepSeek Harness CLI and desktop | Eligible under upstream `dsh` for an owned writable session | Harness session header or explicit session metadata |
+| `t3code` | T3 Code desktop and provider instances | No | Explicit thread/session ID in the T3 gateway namespace |
+
+The gateway index retains the device salt and explicit trash or restore actions. General observations live in bounded memory. Reads project the Agent, opaque key, last-observed milliseconds and, when available, the connected model. Moving a row checks its last observation and the one-minute activity guard. A later observation reappears. Restore preserves its later timestamp and expired receipts remain counted until cleared. [Observation projection](../../src-tauri/src/proxy/intent/trace/session_history.rs) · [Cutoff and restore](../../src-tauri/src/proxy/intent/trace/gateway_trash.rs)
+
+Before the legacy GLM entry was removed from Conversation History, the macOS arm64 native policy regression exercised all 22 IDs with the CLI present and absent, including the refusal to trash WorkBuddy database-only rows in both editions. The gateway identity fixtures exercised all 22 namespaces, ambiguity, edition separation, and the absence of a row without a client ID. Synthetic HTTP requests through the dedicated Kimi, Qwen, ZCode, historical GLM and TRAE CN adapters preserved the forwarded request and usage accounting. Qwen Responses also succeeded with history storage unavailable. The final SQLite index passed a standalone test in the macOS system temporary directory covering read-only listing during a competing writer reservation, unrelated-session exclusion, restart, restoration with newer traffic, and expiry. [Native policy fixtures](../../src-tauri/src/session_manager/history/trash_tests.rs) · [Gateway fixtures](../../src-tauri/src/proxy/intent/trace/session_history_tests.rs) · [HTTP fixtures](../../src-tauri/src/proxy/agent_clients.rs)
+
+These are synthetic request and storage checks. This gateway review collected no native-client traffic from installed apps, and Windows runtime verification remains pending. Gateway attribution for oh-my-pi requires a separately identified request. GLM requests remain available to historical usage accounting and produce no history row. [Gateway observation rules](../../src-tauri/src/proxy/intent/trace/session_history.rs)
+
+### Model and recorded cost on session cards
+
+All 21 identities in the matrix above use the same model and USD cost fields in the list. Native rows can use accounting records for the granted Agent and session. The native fallbacks are Codex turn context, Claude Code assistant records, Pi and oh-my-pi assistant usage, Grok Build session summaries, OpenCode SQLite assistant metadata, Gemini messages, OpenClaw assistant records, and compatible assistant records for Claude Desktop, Qoder, Qwen and both WorkBuddy editions. Pi-format records and OpenCode SQLite messages can also carry a positive cost. Other native formats, including legacy OpenCode, use attributable accounting data when available. Gateway-only cards can use attributable gateway requests without native access. Each card needs a distinct unknown state when a source omits the model or price. Native desktop acceptance on both platforms is pending.
+
+## Claude Code CLI startup context window
+
+Claude Code CLI reads a route’s declared working window on startup. When the selected route has no declared window, the connector preserves the user’s explicit `CLAUDE_CODE_MAX_CONTEXT_TOKENS` setting. Refreshing an existing connection restores a value removed by earlier projections. The shared implementation covers macOS and Windows. Claude Code 2.1.323 on macOS showed the unknown-window warning with a synthetic gateway alias and no configured window, and omitted the warning for the same alias with an explicit 1,048,576-token window. Windows native startup remains unverified.
+
+## Native sessions and cross-Agent continuation (in progress, 2026-12-01)
+
+The P0 table below records the initial Claude Code and Codex delivery. The current workspace reads native sessions from six continuation clients and fourteen additional read-only Agent identities. Doubao Work contributes identified gateway records. The [expanded native acceptance](session-history-self-test.md#test-six-way-continuation-and-read-only-sources) and the trash and gateway table above describe current behavior.
+
+
+History titles use metadata within the granted home: Codex state or recent session index names and Claude Code custom titles, generated titles, summaries and saved prompt labels. Claude CLI ignores punctuation-only prompt placeholders when selecting a label. For both Agents, routed rows display the connected upstream model when recorded. A sampled user message is the fallback, then a localized untitled label. Session identity and resume commands never depend on those labels. Gateway-only entries and other Agents are unchanged.
+
+The [workspace design](https://www.figma.com/design/DgaQbqyYAsgUi5n40HloXF/Vary-AI?node-id=1207-506) is implemented as a toolbar above project, conversation and transcript panes, with read permissions in a dialog. The layout applies to the existing Codex, Claude Code and metadata-only gateway entries; it introduces no additional Agent reader, writer or permission. The existing global navigation is unchanged. Dates, counts and model badges use available records, not design placeholders.
+
+Codex and Claude Code native rows support per-project cleanup and a seven-day recycle bin scoped to the authorized local store. Vary persists visibility in its own index. A single-row menu and the project cleanup bar use the same operation. Redacted Markdown export applies to the authorized native transcript. Gateway-only rows remain metadata-only.
+
+The header menu contains four actions and a read-only hint. Selecting a terminal in its dropdown only sets the launcher. Clicking the terminal row launches it. The original-client row opens an indexed Codex Desktop thread in the default profile when its desktop handler is installed, or resumes the original CLI in the preferred available terminal. The third item copies the original command. The fourth item offers explicit conversion followed by copying the target command or opening the selected terminal, after verifying the target CLI is installed. This applies to the two native CLI rows below. Both require a detected host terminal for launch. The Warp option uses a one-shot tab configuration to run the checked resume command. Both CLI argument paths passed in real Warp tabs on macOS with synthetic executables. Windows and Linux Warp GUI acceptance is pending. With no detected launcher, command copy and confirmed handoff remain available. Terminal opening, command copying and confirmed cross-Agent continuation use the same reference and revision on each host. Gateway-only rows have no transcript for continuation. Codex Desktop thread navigation requires native GUI acceptance. Claude Desktop conversations and redacted context export remain outside this workflow.
+
+Filtering to one Agent keeps the other Agent available as a handoff destination. The fourth menu item shows a blocking reason or a confirmation with the target CLI and selected terminal. Codex tool catalogs and reasoning settings are omitted from converted conversations. Tool discovery calls and result counts are carried as historical text. Claude Code Bash history maps to Codex exec_command; Codex shell history maps to Claude Code Bash. Only one matching call and completed output qualify. Other tools and unresolved calls keep their text representation. The shared converter passed both native CLI directions on macOS using counted shell probes. Windows and Linux native verification remains pending. Incomplete histories and unverified projection boundaries still block conversion.
+
+For both native CLI rows, the macOS Terminal launcher creates one command window before bringing Terminal forward. A regression checks the launch sequence for each CLI. A live warm-start probe added one window, ran a synthetic command there and preserved the existing windows. See the [window-count self-test](session-history-self-test.md#check-the-macos-terminal-window-count) for cold and warm starts.
+
+The [per-Agent source and capability matrix](../research/magpie-session-sources.md#per-agent-coverage-and-work-queue) distinguishes native history, gateway evidence and title/usage-only adapters for every registered ID. The [final implementation plan](../design/sessions-execution-plan.md) prioritizes Codex and Claude Code. See the [self-test candidate](session-history-self-test.md) for the native CLI evidence and boundaries. The legacy global scan, raw-path read, hard-delete and free-form launch commands are not registered in the production workspace. Independent usage/accounting readers are unchanged.
+
+| Agent ID | Entry point | Conversation History workspace and verification |
+| --- | --- | --- |
+| `claude` | Claude Code CLI | Per-home grant, main branch, bounded detail and confirmed fork to/from Codex. macOS Claude Code 2.1.323 read the generated copy and supplied the early turn to a loopback provider. Not a Claude Desktop grant; Windows native test pending. |
+| `codex` | CLI and desktop | Per-home grant, legacy and verified complete paginated rollouts, original-ID resume and confirmed fork to/from Claude. macOS Codex CLI 0.171.0 read the generated copy and supplied the early turn to a loopback provider. Desktop creation/discovery/continuation and Windows native verification pending. |
+| `claude-desktop` | Chat, Code, Cowork | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `gemini` | CLI | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `opencode` | CLI | Destination for Codex and Claude Code. Uses the native importer. OpenCode 1.19.5 on macOS continued copies from both source CLIs against an offline provider in fresh and configured profiles. OpenCode 2.x format coverage is synthetic. Native Windows and Linux acceptance pending. |
+| `openclaw` | gateway-managed agents | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `hermes` | CLI/profiles | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `pi` | CLI | Destination for Codex and Claude Code. Writes a native Pi tree, including configured session directories. Tested both source CLIs with Pi 1.7.0 on macOS: export, resume RPC and a loopback follow-up retained the user prompt and paired shell output. Windows and Linux runtime acceptance pending. |
+| `grokbuild` | CLI | Destination for Codex and Claude Code. Writes native chat history, UI updates and a summary, then resumes the ID. Grok Build 1.0.88 on macOS exported and continued copies from both source CLIs using a loopback provider. Windows and Linux runtime acceptance pending. |
+| `deepseek-harness` | CLI/desktop | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `workbuddy` | China | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `workbuddy-ai` | international | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `qoder` | China | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `kimi` | CLI/desktop Work | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `qwen` | CLI | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `zcode` | desktop/CLI data | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `trae` | CN IDE/Agent | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `trae-intl` | international IDE/Agent | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `doubaowork` | desktop | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `t3code` | desktop/provider instances | No grant, native read or continuation action exposed by this slice; native verification pending. |
+| `glm` | Historical accounting ID | Excluded from the Conversation History inventory. |
+
+The external `omp` executable (oh-my-pi) is a continuation destination for both source CLIs. Its writer creates a native title slot and session tree. On macOS, 19.3.0 continued both sources against a loopback provider and 19.4.1 restored both through RPC. It has no managed Agent entry or source-reading grant. Native Windows and Linux acceptance is pending.
+
+Home precedence: explicit Vary override, then the Agent environment variable, then the default home. The permission is keyed by Agent and canonical home, not by provider or router state; a changed home requires a new grant. Windows UNC/WSL homes are not probed. Live-provider, macOS desktop, Windows native and Windows-to-WSL2 gates remain open.
+
+**Local checks (2026-12-01):** `codex/session-history`, working tree based on `5a6ccd21`, local history UI, permission checks, native readers/writers, gateway observations and tests. macOS 26.6.2 arm64; Node 22.12.0, pnpm 10.12.3, Rust/Cargo 1.98.1. Typecheck, formatting, renderer build, full Vitest suite (5,098 passed), eight CI helper suites and production audit passed. The final additional gateway-only UI regression passed in a focused 13-test run. Cargo fmt check, check, strict Clippy, library tests (8,058 passed, 22 ignored) and full `cargo test --no-fail-fast` passed. The opt-in native smoke ran separately and passed both directions with installed CLIs and a loopback provider. The local arm64 app bundle passed ad-hoc `codesign --verify --deep --strict`; it was not installed or launched. No release signing, remote CI or cross-platform acceptance is claimed.
+
 ## Configuration profile name input
 
 The main-window and tray profile dialogs share the name field for single- and multi-Agent capture and for renaming saved profiles. Only committed renderer input and its counter change on macOS and Windows. The name is truncated to 20 Unicode code points; Agent selection, native adapters, requests, snapshot content, and backend validation are unchanged.

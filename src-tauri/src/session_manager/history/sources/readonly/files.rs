@@ -1,0 +1,608 @@
+use super::*;
+mod gemini;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use std::fmt;
+
+type Summary = (String, Option<String>, Option<String>);
+
+fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)?.as_str()
+}
+
+fn stem(p: &Path) -> Result<&str> {
+    p.file_stem().and_then(|s| s.to_str()).ok_or(STALE)
+}
+
+fn cwd(v: &Value) -> Option<String> {
+    field(v, "cwd")
+        .or_else(|| field(v, "directory"))
+        .or_else(|| field(v, "workDir"))
+        .filter(|s| !s.is_empty() && s.len() <= 8192 && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+pub(super) fn latest_versions(paths: &mut Vec<(PathBuf, u64)>) {
+    let mut latest = HashMap::new();
+    for (p, time) in paths.drain(..) {
+        let Some((version, compressed)) = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(deepseek_harness::parse_session_filename)
+        else {
+            continue;
+        };
+        let key = p.parent().map(Path::to_owned);
+        let rank = (version, time, !compressed);
+        let chosen = latest.entry(key).or_insert_with(|| (rank, p.clone()));
+        if rank > chosen.0 {
+            *chosen = (rank, p);
+        }
+    }
+    paths.extend(latest.into_values().map(|((_, time, _), p)| (p, time)));
+}
+
+// Gemini's filename may contain only an ID prefix. Read the top-level ID before the
+// messages array, even when a long transcript ends outside the bounded header.
+struct GeminiId<'a>(&'a mut Option<String>);
+impl<'de> Visitor<'de> for GeminiId<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Gemini session")
+    }
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<(), M::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "sessionId" {
+                *self.0 = Some(map.next_value()?);
+                break;
+            }
+            if key == "messages" {
+                break;
+            }
+            map.next_value::<IgnoredAny>()?;
+        }
+        Ok(())
+    }
+}
+
+fn gemini_id(bytes: &[u8], whole: bool) -> Result<String> {
+    let mut id = None;
+    let _ = serde_json::Deserializer::from_slice(bytes).deserialize_map(GeminiId(&mut id));
+    if let Some(id) = id {
+        return Ok(id);
+    }
+    if whole {
+        #[derive(Deserialize)]
+        struct Header {
+            #[serde(rename = "sessionId")]
+            id: String,
+        }
+        return serde_json::from_slice::<Header>(bytes)
+            .map(|h| h.id)
+            .map_err(|_| UNSUPPORTED);
+    }
+    Err(UNSUPPORTED)
+}
+
+fn first(bytes: &[u8], whole: bool) -> Result<Value> {
+    let line = bytes
+        .split_inclusive(|b| *b == b'\n')
+        .find(|l| !l.iter().all(u8::is_ascii_whitespace))
+        .ok_or(UNSUPPORTED)?;
+    if !whole && !line.ends_with(b"\n") {
+        return Err(UNSUPPORTED);
+    }
+    serde_json::from_slice(line).map_err(|_| UNSUPPORTED)
+}
+
+fn header(agent: Agent, path: &Path, v: &Value) -> Result<Summary> {
+    let kind = field(v, "type");
+    let directory = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .ok_or(STALE)?;
+    let id = match agent {
+        Agent::Openclaw if kind == Some("session") => field(v, "id").ok_or(UNSUPPORTED)?,
+        Agent::DeepseekHarness if kind == Some("session") && field(v, "id") == Some(directory) => {
+            directory
+        }
+        Agent::Hermes if matches!(kind, Some("session" | "init")) => field(v, "id")
+            .or_else(|| field(v, "sessionId"))
+            .ok_or(UNSUPPORTED)?,
+        Agent::Hermes
+            if field(v, "role").is_some()
+                || (kind == Some("message") && v["message"]["role"].is_string()) =>
+        {
+            stem(path)?
+        }
+        Agent::Workbuddy | Agent::WorkbuddyAi
+            if field(v, "sessionId") == Some(stem(path)?)
+                && matches!(
+                    kind,
+                    Some(
+                        "message"
+                            | "custom-title"
+                            | "ai-title"
+                            | "function_call"
+                            | "function_call_result"
+                            | "reasoning"
+                    )
+                ) =>
+        {
+            stem(path)?
+        }
+        Agent::ClaudeDesktop | Agent::Qoder
+            if field(v, "sessionId") == Some(stem(path)?)
+                && matches!(
+                    kind,
+                    Some("user" | "assistant" | "ai-title" | "custom-title" | "summary" | "system")
+                ) =>
+        {
+            stem(path)?
+        }
+        Agent::Qoder
+            if kind == Some("session_meta") && field(v, "sessionId") == Some(stem(path)?) =>
+        {
+            stem(path)?
+        }
+        Agent::Qwen
+            if field(v, "sessionId") == Some(stem(path)?)
+                && v["uuid"].is_string()
+                && kind.is_some() =>
+        {
+            stem(path)?
+        }
+        Agent::Kimi if v.is_object() && field(v, "sessionId").is_none_or(|id| id == directory) => {
+            directory
+        }
+        _ => return Err(UNSUPPORTED),
+    };
+    if !valid_id(id) {
+        return Err(UNSUPPORTED);
+    }
+    let title = label(
+        field(v, "title")
+            .or_else(|| field(v, "customTitle"))
+            .or_else(|| field(v, "aiTitle")),
+    );
+    Ok((id.to_owned(), title, cwd(v)))
+}
+
+fn identity(agent: Agent, path: &Path, buf: &[u8], whole: bool) -> Result<Summary> {
+    if matches!(
+        agent,
+        Agent::ClaudeDesktop | Agent::Qoder | Agent::Workbuddy | Agent::WorkbuddyAi
+    ) {
+        // The first line can be an unlabelled file snapshot. The following header
+        // records may supply the project's directory or the user's preferred title.
+        let bounded = &buf[..HEAD.min(buf.len())];
+        let mut summary = None;
+        let mut custom = None;
+        let mut generated = None;
+        let expected = stem(path)?;
+        for record in records(bounded, whole && buf.len() <= HEAD).take(128) {
+            let v = record?;
+            if field(&v, "sessionId").is_some_and(|id| id != expected) {
+                return Err(STALE);
+            }
+            if summary.is_none() {
+                summary = header(agent, path, &v).ok();
+            }
+            if field(&v, "sessionId") == Some(expected) && v["isSidechain"] != true {
+                match field(&v, "type") {
+                    Some("custom-title") => custom = label(field(&v, "customTitle")),
+                    Some("ai-title") => generated = label(field(&v, "aiTitle")),
+                    _ => (),
+                }
+                if let Some((_, _, dir)) = &mut summary {
+                    if dir.is_none() {
+                        *dir = cwd(&v);
+                    }
+                }
+            }
+        }
+        let (id, title, dir) = summary.ok_or(UNSUPPORTED)?;
+        return Ok((id, custom.or(generated).or(title), dir));
+    }
+    header(agent, path, &first(buf, whole)?)
+}
+
+pub(super) fn summary(
+    agent: Agent,
+    home: &Dir,
+    path: &Path,
+    scan: &mut Scan,
+) -> Result<Option<(Summary, Option<String>)>> {
+    if !matches_path(agent, path) {
+        return Ok(None);
+    }
+    let (buf, whole) = scan.prefix(home, path, HEAD)?;
+    if agent == Agent::Gemini {
+        let journal = path.extension().is_some_and(|ext| ext == "jsonl");
+        let id = if journal {
+            gemini::journal_id(&buf, whole)?
+        } else {
+            gemini_id(&buf, whole)?
+        };
+        let cwd = path
+            .parent()
+            .and_then(Path::parent)
+            .and_then(|p| scan.prefix(home, &p.join(".project_root"), 8192).ok())
+            .and_then(|(b, whole)| whole.then(|| String::from_utf8(b).ok()).flatten())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
+        let mut parsed = native::Parsed::empty(false, None);
+        let model = if journal && whole {
+            gemini::read_journal(&buf, &id, &mut parsed)?
+        } else if whole {
+            let doc: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
+            gemini::messages(
+                doc["messages"].as_array().into_iter().flatten(),
+                &mut parsed,
+            )
+        } else {
+            None
+        };
+        return Ok(Some(((id, parsed.title, cwd), model)));
+    }
+    let (id, mut title, mut dir) = if agent == Agent::Kimi {
+        let parent = path.parent().ok_or(STALE)?;
+        if checked(home, &parent.join("agents/main/wire.jsonl")).is_err() {
+            return Ok(None);
+        }
+        let v: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
+        header(agent, path, &v)?
+    } else {
+        identity(agent, path, &buf, whole)?
+    };
+    if dir.is_none() && matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+        if let Ok((buf, true)) = scan.prefix(home, &path.with_extension("meta.json"), HEAD) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+                if field(&v, "sessionId").is_none_or(|s| s == id) {
+                    dir = cwd(&v);
+                }
+            }
+        }
+    }
+    if agent == Agent::ClaudeDesktop {
+        let container = path.ancestors().nth(4).ok_or(STALE)?;
+        let meta = container.with_extension("json");
+        if let Ok((b, true)) = scan.prefix(home, &meta, HEAD) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&b) {
+                if field(&v, "sessionId") == container.file_name().and_then(|n| n.to_str())
+                    && field(&v, "cliSessionId") == Some(&id)
+                {
+                    title = label(field(&v, "title")).or(title);
+                }
+            }
+        }
+    }
+    if agent == Agent::Openclaw {
+        let index = path.with_file_name("sessions.json");
+        if !scan.names.contains_key(&index) {
+            let names = scan
+                .prefix(home, &index, 1024 * 1024)
+                .ok()
+                .filter(|(_, whole)| *whole)
+                .and_then(|(b, _)| {
+                    serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok()
+                })
+                .map(crate::session_manager::providers::openclaw::display_names)
+                .unwrap_or_default();
+            scan.names.insert(index.clone(), names);
+        }
+        title = label(
+            scan.names
+                .get(&index)
+                .and_then(|m| m.get(&id))
+                .map(String::as_str),
+        );
+    }
+    if agent == Agent::DeepseekHarness {
+        for line in buf.split(|b| *b == b'\n') {
+            if let Ok(record) = serde_json::from_slice::<Value>(line) {
+                if field(&record, "type") == Some("session/title") {
+                    title = label(record.pointer("/data/title").and_then(Value::as_str));
+                }
+            }
+        }
+    }
+    let model = match agent {
+        Agent::ClaudeDesktop
+        | Agent::Qoder
+        | Agent::Workbuddy
+        | Agent::WorkbuddyAi
+        | Agent::Qwen => titles::model(Agent::Claude, &id, &buf, &[]),
+        Agent::Openclaw => buf
+            .split(|b| *b == b'\n')
+            .rev()
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .filter(|v| v["type"] == "message" && v["message"]["role"] == "assistant")
+            .find_map(|v| field(&v["message"], "model").map(str::to_owned)),
+        _ => None,
+    };
+    Ok(Some(((id, title, dir), model)))
+}
+
+fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at: Option<&str>) {
+    let Some(role @ ("user" | "assistant")) = role else {
+        return;
+    };
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter(|p| {
+                p.get("thought").is_none_or(|v| v != true)
+                    && matches!(
+                        field(p, "type"),
+                        None | Some("text" | "input_text" | "output_text")
+                    )
+            })
+            .filter_map(|p| field(p, "text"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return,
+    };
+    if !text.trim().is_empty() {
+        if role == "user" && parsed.title.is_none() {
+            parsed.title = label(Some(&text));
+        }
+        parsed
+            .turns
+            .push(Turn::text(role, &text, at.unwrap_or_default()));
+    }
+}
+
+fn records(buf: &[u8], whole: bool) -> impl Iterator<Item = Result<Value>> + '_ {
+    buf.split_inclusive(|b| *b == b'\n')
+        .take(MAX_RECORDS)
+        .take_while(move |l| whole || l.ends_with(b"\n"))
+        .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
+        .map(|l| serde_json::from_slice(l).map_err(|_| UNSUPPORTED))
+}
+
+fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()> {
+    for record in records(buf, whole) {
+        let v = record?;
+        match field(&v, "type") {
+            Some("turn.prompt" | "turn.steer") if v["origin"]["kind"] == "user" => {
+                message(parsed, Some("user"), &v["input"], None)
+            }
+            Some("context.append_loop_event")
+                if v["event"]["type"] == "content.part" && v["event"]["part"]["type"] == "text" =>
+            {
+                message(parsed, Some("assistant"), &v["event"]["part"]["text"], None)
+            }
+            Some("context.append_message")
+                if v.get("time").is_none_or(|t| t.as_i64() == Some(0)) =>
+            {
+                message(
+                    parsed,
+                    field(&v["message"], "role"),
+                    &v["message"]["content"],
+                    None,
+                )
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}
+
+// A Qwen journal can contain removals, compression and rewinds. A simple linear
+// conversation needs no reconstruction. Leave other journals metadata-only.
+fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
+    if !whole || buf.iter().filter(|b| **b == b'\n').count() > MAX_RECORDS {
+        return Ok(());
+    }
+    let mut previous = None;
+    let mut seen = HashSet::new();
+    for record in records(buf, whole) {
+        let v = record?;
+        if field(&v, "sessionId") != Some(id) {
+            return Err(STALE);
+        }
+        let key = field(&v, "uuid");
+        let role = field(&v, "type");
+        if key.is_none_or(|s| s.is_empty() || !seen.insert(s.to_owned()))
+            || v.get("parentUuid").is_none()
+            || field(&v, "parentUuid") != previous.as_deref()
+            || !matches!(role, Some("user" | "assistant"))
+            || !v["subtype"].is_null()
+            || !v["agentId"].is_null()
+            || !v["backgroundTurn"].is_null()
+            || !matches!(
+                field(&v, "provenance"),
+                None | Some("real_user" | "assistant_output")
+            )
+        {
+            parsed.turns.clear();
+            return Ok(());
+        }
+        previous = key.map(str::to_owned);
+        message(parsed, role, &v["message"]["parts"], field(&v, "timestamp"));
+    }
+    Ok(())
+}
+
+pub(super) fn claude_branch(
+    parsed: &mut native::Parsed,
+    buf: &[u8],
+    whole: bool,
+    id: &str,
+) -> Result<()> {
+    let mut nodes = HashMap::new();
+    let mut leaf = None;
+    for record in records(buf, whole) {
+        let v = record?;
+        if field(&v, "sessionId").is_some_and(|s| s != id) {
+            return Err(STALE);
+        }
+        if v["isSidechain"] == true {
+            continue;
+        }
+        if let Some(key) = field(&v, "uuid").map(str::to_owned) {
+            if matches!(field(&v, "type"), Some("user" | "assistant")) {
+                if field(&v, "sessionId") != Some(id) {
+                    return Err(STALE);
+                }
+                leaf = Some(key.clone());
+            }
+            if nodes.insert(key, v).is_some() {
+                return Err(UNSUPPORTED);
+            }
+        }
+    }
+    let mut branch = Vec::new();
+    while let Some(key) = leaf {
+        let Some(v) = nodes.remove(&key) else { break };
+        leaf = field(&v, "parentUuid").map(str::to_owned);
+        branch.push(v);
+    }
+    for v in branch.iter().rev() {
+        if v["isMeta"] == true || v["isCompactSummary"] == true {
+            continue;
+        }
+        let role = field(v, "type");
+        if field(&v["message"], "role") == role {
+            message(
+                parsed,
+                role,
+                &v["message"]["content"],
+                field(v, "timestamp"),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
+    let (buf, whole) = bytes(home, &file.path, MAX_BYTES)?;
+    let revision = digest(&buf);
+    let mut parsed = native::Parsed::empty(false, None);
+    (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
+    if agent == Agent::Gemini {
+        if file.path.extension().is_some_and(|ext| ext == "jsonl") {
+            if gemini::journal_id(&buf, whole)? != file.id {
+                return Err(STALE);
+            }
+            if whole {
+                gemini::read_journal(&buf, &file.id, &mut parsed)?;
+            }
+        } else if whole {
+            let val: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
+            if field(&val, "sessionId") != Some(&file.id) {
+                return Err(STALE);
+            }
+            gemini::messages(
+                val["messages"].as_array().ok_or(UNSUPPORTED)?.iter(),
+                &mut parsed,
+            );
+        } else if gemini_id(&buf[..HEAD.min(buf.len())], false)? != file.id {
+            return Err(STALE);
+        }
+        return Ok((parsed, revision));
+    }
+    if agent == Agent::Kimi {
+        let v: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
+        let (id, title, cwd) = header(agent, &file.path, &v)?;
+        if id != file.id
+            || checked(
+                home,
+                &file.path.with_file_name("agents").join("main/wire.jsonl"),
+            )
+            .is_err()
+        {
+            return Err(STALE);
+        }
+        parsed.title = title;
+        parsed.cwd = cwd;
+        let wire = file.path.with_file_name("agents").join("main/wire.jsonl");
+        let (wire_bytes, wire_whole) = bytes(home, &wire, MAX_BYTES)?;
+        kimi_wire(&mut parsed, &wire_bytes, wire_whole)?;
+        let mut hash = Sha256::new();
+        hash.update(revision.as_bytes());
+        hash.update(&wire_bytes);
+        return Ok((parsed, format!("{:x}", hash.finalize())));
+    }
+    if identity(agent, &file.path, &buf, whole)?.0 != file.id {
+        return Err(STALE);
+    }
+    if agent == Agent::Qwen {
+        qwen_linear(&mut parsed, &buf, whole, &file.id)?;
+        if parsed.turns.is_empty() {
+            parsed.title = file.summary.as_ref().and_then(|s| s.0.clone());
+        }
+        return Ok((parsed, revision));
+    }
+    if agent == Agent::ClaudeDesktop
+        || (agent == Agent::Qoder && file.path.components().count() == 3)
+    {
+        claude_branch(&mut parsed, &buf, whole, &file.id)?;
+        return Ok((parsed, revision));
+    }
+    for record in records(&buf, whole) {
+        let v = record?;
+        let ty = field(&v, "type");
+        if matches!(ty, Some("session" | "init" | "session_meta"))
+            && header(agent, &file.path, &v)?.0 != file.id
+        {
+            return Err(STALE);
+        }
+        let at = field(&v, "timestamp");
+        if field(&v, "sessionId").is_some_and(|id| id != file.id) {
+            return Err(STALE);
+        }
+        match agent {
+            Agent::Workbuddy | Agent::WorkbuddyAi if ty == Some("message") => {
+                message(&mut parsed, field(&v, "role"), &v["content"], at)
+            }
+            Agent::Workbuddy | Agent::WorkbuddyAi => (),
+            Agent::DeepseekHarness => {
+                if ty == Some("session/title") {
+                    parsed.title = label(v.pointer("/data/title").and_then(Value::as_str));
+                }
+                let role = match ty {
+                    Some("user/message") => Some("user"),
+                    Some("assistant/message") => Some("assistant"),
+                    _ => None,
+                };
+                if let Some(content) = v
+                    .pointer("/data/content")
+                    .or_else(|| v.pointer("/data/message/content"))
+                {
+                    message(&mut parsed, role, content, at);
+                }
+            }
+            Agent::Qoder => {
+                if v["isSidechain"] == true || v["isMeta"] == true {
+                    continue;
+                }
+                if matches!(ty, Some("user" | "assistant"))
+                    && field(&v, "sessionId") != Some(&file.id)
+                {
+                    return Err(STALE);
+                }
+                if matches!(ty, Some("assistant" | "user"))
+                    && v["message"]["role"].as_str().is_none_or(|r| Some(r) == ty)
+                {
+                    message(&mut parsed, ty, &v["message"]["content"], at);
+                }
+            }
+            Agent::Openclaw | Agent::Hermes => {
+                let msg = if ty == Some("message") {
+                    &v["message"]
+                } else if agent == Agent::Hermes {
+                    &v
+                } else {
+                    continue;
+                };
+                message(&mut parsed, field(msg, "role"), &msg["content"], at);
+            }
+            _ => return Err(UNSUPPORTED),
+        }
+    }
+    Ok((parsed, revision))
+}

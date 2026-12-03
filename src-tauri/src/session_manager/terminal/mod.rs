@@ -1,3 +1,6 @@
+mod availability;
+pub(crate) use availability::installed;
+
 use std::process::Command;
 
 pub fn launch_terminal(
@@ -31,19 +34,22 @@ pub fn launch_terminal(
     }
 }
 
-fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let full_command = build_shell_command(command, cwd);
-    let escaped = escape_osascript(&full_command);
-    let script = format!(
+pub(crate) fn macos_terminal_script(command: &str) -> String {
+    let escaped = escape_osascript(command);
+    // Activating Terminal before it has a command window can create an empty one.
+    format!(
         r#"tell application "Terminal"
-    activate
+    launch
     do script "{escaped}"
+    activate
 end tell"#
-    );
+    )
+}
 
+fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
     let status = Command::new("osascript")
         .arg("-e")
-        .arg(script)
+        .arg(macos_terminal_script(&build_shell_command(command, cwd)))
         .status()
         .map_err(|e| format!("Failed to launch Terminal: {e}"))?;
 
@@ -116,7 +122,7 @@ fn launch_otty(command: &str, cwd: Option<&str>) -> Result<(), String> {
 fn find_otty_cli() -> Option<std::path::PathBuf> {
     otty_cli_candidates()
         .into_iter()
-        .find(|path| path.is_file() && is_executable_file(path))
+        .find(|path| is_executable_file(path))
 }
 
 #[cfg(target_os = "macos")]
@@ -149,7 +155,7 @@ fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     path.metadata()
-        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)
 }
 
@@ -445,6 +451,25 @@ fn escape_osascript(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_opens_one_command_window_before_activation() {
+        for command in ["codex resume sample", "claude --resume sample"] {
+            let command = build_shell_command(command, Some("/tmp/project folder"));
+            let script = macos_terminal_script(&command);
+            let lines: Vec<_> = script.lines().map(str::trim).collect();
+            assert_eq!(
+                lines,
+                [
+                    r#"tell application "Terminal""#,
+                    "launch",
+                    &format!(r#"do script "{command}""#),
+                    "activate",
+                    "end tell",
+                ]
+            );
+        }
+    }
 
     #[test]
     fn build_shell_command_keeps_command_without_cwd_prefix_when_not_provided() {

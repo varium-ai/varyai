@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AppId } from "./types";
 import type { SessionMessage, SessionMeta } from "@/types";
 
 export interface DeleteSessionOptions {
@@ -51,4 +52,158 @@ export const sessionsApi = {
       customConfig,
     });
   },
+};
+
+const historyLaunchAgents = [
+  "codex",
+  "claude",
+  "opencode",
+  "grok",
+  "pi",
+  "omp",
+] as const;
+export type HistoryTargetAgent = (typeof historyLaunchAgents)[number];
+export type HistoryAgent =
+  | Exclude<AppId, "grokbuild" | "glm">
+  | HistoryTargetAgent;
+
+export function canContinueHistory(
+  agent: HistoryAgent,
+): agent is HistoryTargetAgent {
+  return historyLaunchAgents.some((id) => id === agent);
+}
+export interface HistoryTarget {
+  agent: HistoryTargetAgent;
+  home: string;
+  scope: string;
+  cliAvailable: boolean;
+}
+export interface HistoryAccess {
+  agent: HistoryAgent;
+  home: string | null;
+  scope: string | null;
+  granted: boolean;
+  hasSavedGrant: boolean;
+  globalEnabled?: boolean;
+}
+
+export const historyAccessApi = {
+  list: () => invoke<HistoryAccess[]>("list_session_history_access"),
+  setGlobal: (mode: "on" | "off" | "restore") =>
+    invoke<void>("set_global_session_history_access", { mode }),
+  set: (agent: HistoryAgent, scope: string | null) =>
+    invoke<void>("set_session_history_access", { agent, scope }),
+};
+
+export type HistoryRef = { agent: HistoryAgent; key: string };
+export type HistoryRow = {
+  model?: string | null;
+  costUsd?: string | null;
+  matchKey?: string | null;
+  reference: HistoryRef;
+  title: string | null;
+  project: string | null;
+  updated: number;
+  archived: boolean;
+  nativeId: string;
+  trashable?: boolean;
+};
+export type HistoryDetail = {
+  targets: HistoryTarget[];
+  originalScope?: string | null;
+  desktopAvailable: boolean;
+  terminals: string[];
+  commandPreview: string | null;
+  messages: { role: string; text: string; images: number }[];
+  next: number | null;
+  complete: boolean;
+  revision: string;
+  project: string | null;
+};
+export const nativeHistoryApi = {
+  observations: () =>
+    invoke<
+      {
+        agent: HistoryAgent;
+        key: string;
+        model: string;
+        costUsd?: string | null;
+        updated: number;
+      }[]
+    >("recent_history_observations"),
+  list: (agent: HistoryAgent, offset: number) =>
+    invoke<{ rows: HistoryRow[]; next: number | null; partial: boolean }>(
+      "list_native_history",
+      { agent, offset },
+    ),
+  read: (reference: HistoryRef, offset: number) =>
+    invoke<HistoryDetail>("read_native_history", { reference, offset }),
+  resumeCommand: async (
+    reference: HistoryRef,
+    revision: string,
+    scope: string,
+  ) => {
+    if (!canContinueHistory(reference.agent)) throw "sessionHistory.readOnly";
+    return (
+      await continueHistory({
+        reference,
+        target: reference.agent,
+        revision,
+        targetScope: scope,
+        open: false,
+      })
+    ).command;
+  },
+  act: continueHistory,
+};
+
+async function continueHistory(action: {
+  reference: HistoryRef;
+  revision: string;
+  target: HistoryTargetAgent;
+  targetScope: string;
+  open: boolean;
+  terminal?: string;
+  desktop?: boolean;
+}) {
+  if (
+    !canContinueHistory(action.reference.agent) ||
+    !canContinueHistory(action.target)
+  )
+    throw "sessionHistory.readOnly";
+  if (
+    action.desktop &&
+    (action.reference.agent !== "codex" || action.target !== "codex")
+  )
+    throw "sessionHistory.originalUnavailable";
+  return invoke<{ command: string; id: string; opened: boolean }>(
+    "continue_native_history",
+    { action },
+  );
+}
+
+export type HistoryTrashEntry = {
+  reference: HistoryRef;
+  title: string | null;
+  project: string | null;
+  deletedAt: number;
+};
+export const historyTrashApi = {
+  list: (agent: HistoryAgent) =>
+    invoke<{
+      entries: HistoryTrashEntry[];
+      hiddenMatchKeys: string[];
+      expiredCount: number;
+    }>("native_history_trash_list", { agent }),
+  move: (agent: HistoryAgent, references: HistoryRef[]) =>
+    invoke<void>("native_history_trash_move", { agent, references }),
+  restore: (reference: HistoryRef) =>
+    invoke<void>("native_history_trash_restore", { reference }),
+  clearExpired: (agent: HistoryAgent) =>
+    invoke<void>("native_history_trash_clear_expired", { agent }),
+  short: (agent: HistoryAgent, references: HistoryRef[]) =>
+    invoke<HistoryRef[]>("native_history_short_sessions", {
+      agent,
+      references,
+    }),
 };

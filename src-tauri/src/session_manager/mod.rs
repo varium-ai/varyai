@@ -1,3 +1,5 @@
+pub mod access;
+pub mod history;
 pub mod providers;
 pub mod terminal;
 

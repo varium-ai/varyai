@@ -4,6 +4,7 @@ import {
   Command,
   Shuffle,
   Component,
+  MessageSquare,
   ChartColumn,
   ScanEye,
   Settings,
@@ -14,6 +15,7 @@ export type WorkspaceView =
   | "agents"
   | "routing"
   | "providers"
+  | "sessions"
   | "stats"
   | "security"
   | "settings";
@@ -21,6 +23,7 @@ const items = [
   ["agents", Command],
   ["routing", Shuffle],
   ["providers", Component],
+  ["sessions", MessageSquare],
   ["stats", ChartColumn],
   ["security", ScanEye],
   ["settings", Settings],

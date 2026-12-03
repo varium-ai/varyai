@@ -166,8 +166,12 @@ fn load_display_names(sessions_dir: &Path) -> HashMap<String, String> {
         Err(_) => return HashMap::new(),
     };
 
+    display_names(index)
+}
+
+pub(crate) fn display_names(index: serde_json::Map<String, Value>) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    for (_key, entry) in &index {
+    for entry in index.values() {
         if let (Some(id), Some(name)) = (
             entry.get("sessionId").and_then(Value::as_str),
             entry.get("displayName").and_then(Value::as_str),

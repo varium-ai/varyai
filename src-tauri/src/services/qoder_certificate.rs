@@ -641,6 +641,7 @@ mod tests {
             listener,
             &certificate.directory,
             crate::proxy::qoder::OfficialState {
+                traces: Default::default(),
                 db,
                 upstream: format!("http://{address}"),
             },

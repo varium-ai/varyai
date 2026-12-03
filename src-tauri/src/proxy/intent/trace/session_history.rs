@@ -1,0 +1,298 @@
+//! Conversation History admits explicit client IDs independently of routing affinity and live title lookup.
+use super::*;
+use crate::session_manager::access::Agent;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use http::HeaderMap;
+use serde_json::Value;
+
+#[derive(Clone, Serialize)]
+pub(crate) struct HistoryObservation {
+    pub(crate) key: String,
+    pub(crate) agent: Agent,
+    pub(crate) model: String,
+    #[serde(rename = "costUsd", skip_serializing_if = "Option::is_none")]
+    pub(crate) cost_usd: Option<String>,
+    #[serde(skip)]
+    pub(crate) live: bool,
+    pub(super) updated: i64,
+}
+
+fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option<&'a str> {
+    if matches!(agent, "claude" | "claude-desktop")
+        && headers.contains_key("x-claude-code-agent-id")
+    {
+        return None;
+    }
+    let specific: &[&str] = match agent {
+        "claude" => &["x-claude-code-session-id", "claude-code-session-id"],
+        "claude-desktop" => &["x-claude-code-session-id", "thread-id", "thread_id"],
+        "codex" | "t3code" => &["thread-id"],
+        // Grok's conversation ID survives individual CLI session changes.
+        "grokbuild" if headers.contains_key("x-grok-conv-id") => &["x-grok-conv-id"],
+        "grokbuild" => &["x-grok-session-id"],
+        "opencode" => &["x-opencode-session-id", "x-opencode-session"],
+        "hermes" => &["x-hermes-session-id", "x-vary-hermes-session-id"],
+        "pi" => &["x-vary-pi-session-id"],
+        "qoder" => &["x-qoder-session-id"],
+        "deepseek-harness" => &["x-deepseek-harness-session-id"],
+        _ => &[],
+    };
+    let mut id = None;
+    let mut accept = |raw: &'a str| {
+        let value = raw.trim();
+        if value.is_empty()
+            || value.len() > 256
+            || value
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+            || id.is_some_and(|previous| previous != value)
+        {
+            return None;
+        }
+        id = Some(value);
+        Some(())
+    };
+    for header in specific.iter().copied().chain([
+        "x-session-id",
+        "session-id",
+        "session_id",
+        "x-conversation-id",
+    ]) {
+        let mut values = headers.get_all(header).iter();
+        if let Some(value) = values.next() {
+            if values.next().is_some() {
+                return None;
+            }
+            accept(value.to_str().ok()?)?;
+        }
+    }
+    for path in [
+        "/session_id",
+        "/metadata/session_id",
+        "/conversation_id",
+        "/metadata/conversation_id",
+    ] {
+        if let Some(value) = body.pointer(path) {
+            accept(value.as_str()?)?;
+        }
+    }
+    if matches!(agent, "trae" | "trae-intl") {
+        if let Some(value) = body.get("chat_session_id") {
+            accept(value.as_str()?)?;
+        }
+    }
+    if matches!(agent, "claude" | "claude-desktop") {
+        if let Some((_, session)) = body
+            .pointer("/metadata/user_id")
+            .and_then(Value::as_str)
+            .and_then(|s| s.split_once("_session_"))
+        {
+            accept(session)?;
+        }
+    }
+    id
+}
+
+impl Request {
+    pub(in crate::proxy) fn observe_history(
+        &self,
+        agent: &str,
+        headers: &HeaderMap,
+        body: &Value,
+    ) -> Option<String> {
+        let id = client_id(agent, headers, body)?;
+        let digest = self.store.history_digest(agent, id);
+        let mut admitted = false;
+        self.update(|row| {
+            if row.kind.is_none() && row.agent == agent {
+                row.history_session = Some(digest);
+                admitted = true;
+            }
+        });
+        admitted.then(|| format!("history v1:{}", URL_SAFE_NO_PAD.encode(digest)))
+    }
+}
+
+impl Store {
+    // Dedicated provider endpoints do not necessarily create a live routing trace.
+    pub(in crate::proxy) fn observe_direct_history(
+        &self,
+        name: &str,
+        headers: &HeaderMap,
+        body: &Value,
+    ) {
+        let Some(id) = client_id(name, headers, body) else {
+            return;
+        };
+        let Some(agent) = Agent::ALL.into_iter().find(|a| a.gateway_id() == name) else {
+            return;
+        };
+        if matches!(name, "codex" | "t3code" | "grokbuild")
+            && request_kind(headers, false).is_some()
+        {
+            return;
+        }
+        let key = self.history_match_key(name, id);
+        if let Ok(mut rows) = self.direct_history.try_write() {
+            rows.retain(|r| r.key != key);
+            rows.push_front(HistoryObservation {
+                agent,
+                key,
+                updated: chrono::Utc::now().timestamp_millis(),
+                model: String::new(),
+                live: true,
+                cost_usd: None,
+            });
+            rows.truncate(CAPACITY);
+        }
+    }
+
+    pub(crate) fn history_request_ids(&self) -> BTreeMap<String, Vec<String>> {
+        let mut sessions = BTreeMap::<_, Vec<_>>::new();
+        if let Ok(rows) = self.rows.try_read() {
+            for row in rows.iter().filter(|row| row.kind.is_none()) {
+                if let Some(digest) = row.history_session {
+                    sessions
+                        .entry(URL_SAFE_NO_PAD.encode(digest))
+                        .or_default()
+                        .push(row.id.clone());
+                }
+            }
+        }
+        sessions
+    }
+
+    pub(crate) fn with_gateway_index(mut self, root: &std::path::Path) -> Self {
+        self.gateway_index = gateway_trash::Index::open(root).ok();
+        self
+    }
+
+    pub(super) fn history_digest(&self, agent: &str, id: &str) -> [u8; 32] {
+        let salt = self
+            .gateway_index
+            .as_ref()
+            .map_or(self.salt.as_str(), |idx| idx.salt.as_str());
+        let mut hash = Sha256::new();
+        for part in ["gateway-session-history-v1", salt, agent, id] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part.as_bytes());
+        }
+        hash.finalize().into()
+    }
+
+    fn index(&self) -> Result<&gateway_trash::Index, &'static str> {
+        self.gateway_index
+            .as_ref()
+            .ok_or("sessionHistory.readFailed")
+    }
+
+    pub(crate) fn history_observations(&self) -> Result<Vec<HistoryObservation>, &'static str> {
+        self.index()?.visible(self.recent_observations()?)
+    }
+
+    pub(crate) fn gateway_trash_list(&self) -> Result<GatewayBin, &'static str> {
+        self.index()?.bin(chrono::Utc::now().timestamp())
+    }
+    pub(crate) fn gateway_trash_move(&self, refs: &[GatewayRef]) -> Result<(), &'static str> {
+        self.index()?.move_rows(
+            refs,
+            self.recent_observations()?,
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
+    pub(crate) fn gateway_trash_restore(&self, r: &GatewayRef) -> Result<(), &'static str> {
+        self.index()?.restore(r, chrono::Utc::now().timestamp())
+    }
+    pub(crate) fn gateway_trash_clear_expired(&self) -> Result<(), &'static str> {
+        self.index()?.clear_expired(chrono::Utc::now().timestamp())
+    }
+
+    pub(super) fn recent_observations(&self) -> Result<Vec<HistoryObservation>, &'static str> {
+        let rows = self
+            .rows
+            .try_read()
+            .map_err(|_| "sessionHistory.readFailed")?;
+        let mut recent: Vec<_> = rows
+            .iter()
+            .filter_map(|row| {
+                let digest = row.history_session?;
+                let agent = Agent::ALL
+                    .into_iter()
+                    .find(|a| a.gateway_id() == row.agent)?;
+                if row.kind.is_some() {
+                    return None;
+                }
+                let model = row
+                    .steps
+                    .iter()
+                    .rev()
+                    .find(|s| s.kind == Kind::Connected)
+                    .and_then(|s| row.candidates.get(s.candidate?))
+                    .map(|c| c.model.as_str())
+                    .unwrap_or_default();
+                Some(HistoryObservation {
+                    live: true,
+                    cost_usd: None,
+                    key: URL_SAFE_NO_PAD.encode(digest),
+                    agent,
+                    model: if model.len() <= 128 {
+                        model.to_owned()
+                    } else {
+                        String::new()
+                    },
+                    updated: row.started_at,
+                })
+            })
+            .collect();
+        drop(rows);
+        recent.extend(
+            self.direct_history
+                .try_read()
+                .map_err(|_| "sessionHistory.readFailed")?
+                .iter()
+                .cloned(),
+        );
+        recent.sort_by_key(|r| std::cmp::Reverse(r.updated));
+        let mut seen = BTreeSet::new();
+        recent.retain(|r| seen.insert(r.key.clone()));
+        recent.truncate(CAPACITY);
+        let policy = crate::proxy::security::get_security_runtime();
+        for row in &mut recent {
+            if !row.model.is_empty() {
+                row.model = public_model(&row.model, &policy);
+            }
+        }
+        Ok(recent)
+    }
+}
+
+pub(crate) fn public_model(
+    model: &str,
+    policy: &crate::proxy::security::SecurityRuntimeConfig,
+) -> String {
+    if model == "carried"
+        || crate::services::usage_stats::is_placeholder_pricing_model(model)
+        || crate::services::usage_model_labels::canonical_id(model).is_some()
+        || uuid::Uuid::try_parse(model).is_ok()
+        || (model.len() >= 32 && model.bytes().all(|b| b.is_ascii_hexdigit()))
+        || model.len() > 128
+        || !model.as_bytes()[0].is_ascii_alphanumeric()
+        || model.contains("..")
+        || model.contains("//")
+        || model.contains(":/")
+        || ["vary-auto/", "vary-provider/", "auto/"]
+            .iter()
+            .any(|prefix| model.starts_with(prefix))
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
+    {
+        return String::new();
+    }
+    let safe = crate::proxy::request_diagnostics::sanitize_identifier(model);
+    safe.filter(|id| {
+        crate::services::tool_risk::sanitize::transcript::redact_transcript_text(id, policy)
+            .is_some_and(|(_, count)| count == 0)
+    })
+    .unwrap_or_default()
+}

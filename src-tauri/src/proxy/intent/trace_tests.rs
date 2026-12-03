@@ -679,6 +679,35 @@ fn request_purpose_observation_is_bounded_and_nonblocking() -> Result<(), Box<dy
 }
 
 #[test]
+fn history_observations_show_the_connected_model_after_failover() {
+    for agent in ["claude", "codex"] {
+        let store = Arc::new(Store::default());
+        let trace = store.begin(
+            agent,
+            "vary-auto/model-opaque",
+            "Fixture",
+            "ordered",
+            Instant::now(),
+        );
+        trace.observe_history(
+            agent,
+            &http::HeaderMap::new(),
+            &serde_json::json!({"metadata":{"session_id":"synthetic-session"}}),
+        );
+        let mut second = candidate();
+        second.model = "actual-upstream".into();
+        trace.plan(vec![candidate(), second], None);
+        trace.step(Kind::Rejected, Some(0), Some(502));
+        let model = || {
+            serde_json::to_value(store.history_observations().unwrap()).unwrap()[0]["model"].clone()
+        };
+        assert_eq!(model(), "");
+        trace.step(Kind::Connected, Some(1), Some(200));
+        assert_eq!(model(), "actual-upstream");
+    }
+}
+
+#[test]
 fn trace_records_real_attempts_and_keeps_only_bounded_safe_metadata() {
     let store = Arc::new(Store::default());
     let trace = store.begin(

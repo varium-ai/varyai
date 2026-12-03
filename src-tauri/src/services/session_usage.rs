@@ -398,6 +398,11 @@ fn push_committed_tail(tail_buf: &mut Vec<u8>, bytes: &[u8]) {
 /// 只来自外部干预）的处理：截断（游标超过文件大小）与重写（游标边界前
 /// 尾部指纹失配——同尺寸/更大的替换靠 size 检测不出来）都把游标钉到
 /// 当前 EOF、不重放任何旧区间，之后的追加恢复正常增量。
+#[cfg(test)]
+pub(crate) fn check_history_copy(db: &Database, path: &Path) -> Result<(), AppError> {
+    sync_single_file(db, path, None).map(|_| ())
+}
+
 fn sync_single_file(
     db: &Database,
     file_path: &Path,

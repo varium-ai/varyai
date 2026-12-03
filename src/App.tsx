@@ -10,6 +10,7 @@ import { AgentConnectionsPage } from "@/components/agents/AgentConnectionsPage";
 import { RoutingUpstreamsPanel } from "@/components/providers/RoutingUpstreamsPanel";
 import { RoutingPage } from "@/components/routing/RoutingPage";
 import { SecurityCenterPage } from "@/components/security/SecurityCenterPage";
+import { HistoryAccessPage } from "@/components/sessions/HistoryAccessPage";
 import { StatisticsPage } from "@/components/statistics/StatisticsPage";
 import { SettingsPage } from "@/components/settings/SettingsPage";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
@@ -156,6 +157,7 @@ export default function App() {
               onAddProvider={addProvider}
             />
           )}
+          {view === "sessions" && <HistoryAccessPage />}
           {view === "stats" && <StatisticsPage />}
           {view === "security" && (
             <SecurityCenterPage headerAction={<GlobalSecurityToggle />} />

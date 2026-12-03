@@ -273,6 +273,10 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
         _ => AppType::Codex,
     };
     let streaming = gemini_stream || original["stream"].as_bool() == Some(true);
+    state
+        .intent_runtime
+        .traces
+        .observe_direct_history("pi", &parts.headers, &original);
     let session_id = super::security::audit_session_id(&AppType::Pi, &parts.headers, &original);
     let gateway_accounting = scope.is_none();
     let emit_pi_error = |status_code: u16, code: &str| {

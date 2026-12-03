@@ -11,6 +11,7 @@ import { I18nextProvider, initReactI18next } from "react-i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
+import { historyAccessApi, sessionsApi } from "@/lib/api/sessions";
 import { profilesApi } from "@/lib/api/profiles";
 import { resetProviderState, setSettings } from "../msw/state";
 import { emitTauriEvent } from "../msw/tauriMocks";
@@ -91,6 +92,44 @@ describe("Global application shell", () => {
     vi.mocked(profilesApi.captureBundle)
       .mockReset()
       .mockResolvedValue({} as never);
+  });
+  it("adds only history before Statistics and opens read permissions without scanning", async () => {
+    const probe = vi.spyOn(historyAccessApi, "list").mockResolvedValue([]);
+    const scan = vi.spyOn(sessionsApi, "list");
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <App />
+        </QueryClientProvider>,
+      );
+      const buttons = within(screen.getByRole("navigation")).getAllByRole(
+        "button",
+      );
+      expect(
+        buttons.map((button) => button.getAttribute("aria-label")),
+      ).toEqual(
+        [
+          "agents",
+          "routing",
+          "providers",
+          "sessions",
+          "stats",
+          "security",
+          "settings",
+        ].map((id) => `workspaceNav.${id}`),
+      );
+      expect(probe).not.toHaveBeenCalled();
+      fireEvent.click(buttons[3]);
+      expect(
+        await screen.findByRole("heading", { name: "workspaceNav.sessions" }),
+      ).toBeInTheDocument();
+      expect(buttons[3]).toHaveAttribute("aria-current", "page");
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(scan).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+      scan.mockRestore();
+    }
   });
   it("updates the layout language immediately while keeping the selected page", async () => {
     const i18n = createInstance();
