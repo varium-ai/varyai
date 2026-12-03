@@ -140,6 +140,7 @@ pub(super) async fn handle(
             "ordered",
             started,
         );
+        trace.observe_history(app_type.as_str(), &parts.headers, &payload);
         if let Some(id) = super::intent::identity::title_session(
             app_type.as_str(),
             &parts.headers,
@@ -189,6 +190,10 @@ pub(super) async fn handle(
     )? {
         return Ok(blocked);
     }
+    state
+        .intent_runtime
+        .traces
+        .observe_direct_history(app_type.as_str(), &parts.headers, &payload);
     let job = Job {
         app_type: app_type.as_str().into(),
         db: state.db.clone(),

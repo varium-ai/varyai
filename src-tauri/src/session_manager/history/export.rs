@@ -29,7 +29,13 @@ fn text_block(parsed: &mut native::Parsed, start: usize, role: &str, text: &str,
         }
         return;
     }
-    if let Some(last) = parsed.turns[start..].last_mut().filter(|t| t.role == role) {
+    // A hidden thinking block must not split a field name from its secret value.
+    if let Some(last) = parsed.turns[start..]
+        .iter_mut()
+        .rev()
+        .find(|turn| turn.role != "thinking")
+        .filter(|turn| turn.role == role)
+    {
         last.text.push('\n');
         last.text.push_str(text);
     } else if !text.trim().is_empty() {
@@ -56,6 +62,9 @@ pub(super) fn blocks(parsed: &mut native::Parsed, role: &str, content: &Value, t
                 Some(text) => text_block(parsed, start, role, text, tools),
                 None => parsed.complete = false,
             },
+            "thinking" | "redacted_thinking" if tools && role == "assistant" => {
+                thinking_step(&mut parsed.turns);
+            }
             "tool_use" if tools => tool(
                 &mut parsed.turns,
                 "call",
@@ -77,6 +86,12 @@ pub(super) fn blocks(parsed: &mut native::Parsed, role: &str, content: &Value, t
             _ => parsed.complete = false,
         }
     }
+}
+
+// The step is visible in full exports, but vendor reasoning, signatures,
+// encrypted content and attachments never become Markdown or preview data.
+pub(super) fn thinking_step(turns: &mut Vec<Turn>) {
+    turns.push(Turn::text("thinking", "[content omitted]", ""));
 }
 
 // Project only documented text fields. Unknown tools still contribute a call
@@ -130,6 +145,12 @@ pub(super) fn tool(turns: &mut Vec<Turn>, kind: &str, name: &str, body: &Value) 
     turns.push(Turn::text("tool", &note, ""));
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) struct Document {
+    pub(super) text: String,
+    pub(super) redactions: usize,
+}
+
 pub(super) fn markdown(
     root: &Path,
     agent: Agent,
@@ -137,41 +158,39 @@ pub(super) fn markdown(
     revision: &str,
     tools: bool,
     policy: &SecurityRuntimeConfig,
-) -> Result<String> {
+) -> Result<Document> {
     let home = store(root)?;
-    let (bytes, whole) = read(&home, &file.path, MAX_BYTES)?;
-    if !whole {
-        return Err(UNSUPPORTED);
-    }
-    if digest(&bytes) != revision {
+    let (parsed, actual) = load_snapshot(agent, root, &home, file, Some(tools))?;
+    if actual != revision {
         return Err(STALE);
     }
-    let parsed = native::decode_with_export(agent, &file.id, &bytes, true, Some(tools))?;
-    if !parsed.complete
-        || (agent == Agent::Codex
-            && !publish::verified_history(root, &file.id, &parsed, bytes.len()))
-    {
+    if !parsed.complete {
         return Err(UNSUPPORTED);
     }
 
     let project = parsed.cwd.as_deref().filter(|p| !p.is_empty());
     let mut out = String::new();
+    let mut redactions = 0;
     for turn in parsed.turns {
         let heading = match turn.role.as_str() {
             "assistant" => "Assistant",
             "user" => "User",
             "tool" => "Historical tool record",
+            "thinking" => "Thinking step",
             _ => return Err(UNSUPPORTED),
         };
         let lower = turn.text.to_ascii_lowercase();
-        let mut text = if ["data:image/", "<think>", "<thinking>"]
+        let (mut text, masked) = if turn.role == "thinking" {
+            (turn.text, 0)
+        } else if ["data:image/", "<think>", "<thinking>"]
             .iter()
             .any(|tag| lower.contains(tag))
         {
-            String::from("[omitted]")
+            (String::from("[omitted]"), 0)
         } else {
             redact_transcript_text(&turn.text, policy).ok_or(UNSUPPORTED)?
         };
+        redactions += masked;
         if let Some(project) = project {
             text = text.replace(project, "[project]");
             if project.contains('\\') {
@@ -195,7 +214,10 @@ pub(super) fn markdown(
     if out.is_empty() {
         return Err(EMPTY);
     }
-    Ok(out)
+    Ok(Document {
+        text: out,
+        redactions,
+    })
 }
 
 fn with_visible_markdown<T>(
@@ -203,7 +225,7 @@ fn with_visible_markdown<T>(
     reference: &Reference,
     revision: &str,
     include_tools: bool,
-    deliver: impl FnOnce(String) -> Result<T>,
+    deliver: impl FnOnce(Document) -> Result<T>,
 ) -> Result<T> {
     let file = locate(&store(&grant.root)?, &grant.root, reference)?;
     grant.finish(|| trash::ensure_visible(grant, &file.id))?;
@@ -230,7 +252,25 @@ pub(crate) async fn native_history_markdown(
 ) -> Result<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let grant = Grant::acquire(reference.agent)?;
-        with_visible_markdown(&grant, &reference, &revision, include_tools, Ok)
+        with_visible_markdown(&grant, &reference, &revision, include_tools, |doc| {
+            Ok(doc.text)
+        })
+    })
+    .await
+    .map_err(|_| EXPORT_FAILED)?
+}
+
+#[tauri::command]
+pub(crate) async fn preview_native_history_markdown(
+    reference: Reference,
+    revision: String,
+    include_tools: bool,
+) -> Result<usize> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let grant = Grant::acquire(reference.agent)?;
+        with_visible_markdown(&grant, &reference, &revision, include_tools, |doc| {
+            Ok(doc.redactions)
+        })
     })
     .await
     .map_err(|_| EXPORT_FAILED)?
@@ -266,8 +306,8 @@ pub(crate) async fn save_native_history_markdown(
             return Ok(false);
         };
         let path = file.into_path().map_err(|_| EXPORT_FAILED)?;
-        with_visible_markdown(&grant, &reference, &revision, include_tools, |text| {
-            write_markdown(&path, &text)
+        with_visible_markdown(&grant, &reference, &revision, include_tools, |doc| {
+            write_markdown(&path, &doc.text)
         })?;
         Ok(true)
     })

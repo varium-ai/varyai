@@ -13,7 +13,6 @@ it("offers copy and a confirmed handoff when no terminal is installed", async ()
       terminals={[]}
       terminal=""
       disabled={false}
-      canSwitch
       canResume
       targetHome="/fixture/codex"
       desktopAvailable={false}
@@ -49,8 +48,75 @@ it("offers copy and a confirmed handoff when no terminal is installed", async ()
     panel.getByRole("button", { name: "sessionHistory.methods.convertCopy" }),
   ).toBeVisible();
   expect(resume).not.toHaveBeenCalled();
+  fireEvent.click(panel.getByRole("button", { name: "common.back" }));
   fireEvent.click(
     panel.getByRole("button", { name: /sessionHistory.methods.copy/ }),
   );
   expect(resume).toHaveBeenCalledWith("copy");
+});
+
+it("explains the blocked handoff on the fourth item", async () => {
+  render(
+    <HistoryResumePopover
+      agent="Codex"
+      other="Claude Code"
+      project="/fixture"
+      command="checked"
+      terminals={["terminal"]}
+      terminal="terminal"
+      disabled={false}
+      switchUnavailable="sessionHistory.incomplete"
+      canResume
+      desktopAvailable={false}
+      onTerminalChange={vi.fn()}
+      onAction={vi.fn()}
+      onInspect={vi.fn()}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.continue" }),
+  );
+  const fourth = within(
+    within(await screen.findByRole("dialog")).getAllByRole("listitem")[3],
+  );
+  expect(fourth.getByRole("button")).toBeDisabled();
+  expect(fourth.getByText("sessionHistory.incomplete")).toBeVisible();
+});
+
+it("lets a directory-only target copy a command without launching an absent CLI", async () => {
+  const run = vi.fn();
+  render(
+    <HistoryResumePopover
+      agent="Claude Code"
+      other="Pi"
+      targetHome="/pi"
+      project="/project"
+      command="checked"
+      terminals={["terminal"]}
+      terminal="terminal"
+      disabled={false}
+      canResume
+      desktopAvailable={false}
+      targetCliAvailable={false}
+      onTerminalChange={vi.fn()}
+      onAction={run}
+      onInspect={vi.fn()}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.continue" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sessionHistory.switchAgent" }),
+  );
+  expect(screen.getByText("sessionHistory.targetCopyOnly")).toBeVisible();
+  expect(
+    screen.queryByRole("button", {
+      name: "sessionHistory.methods.convertOpen",
+    }),
+  ).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.methods.convertCopy" }),
+  );
+  expect(run).toHaveBeenCalledWith("handoffCopy");
 });

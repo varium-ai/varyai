@@ -689,7 +689,11 @@ fn history_observations_show_the_connected_model_after_failover() {
             "ordered",
             Instant::now(),
         );
-        trace.native_session("synthetic-session");
+        trace.observe_history(
+            agent,
+            &http::HeaderMap::new(),
+            &serde_json::json!({"metadata":{"session_id":"synthetic-session"}}),
+        );
         let mut second = candidate();
         second.model = "actual-upstream".into();
         trace.plan(vec![candidate(), second], None);

@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, Download, FileDown, X } from "lucide-react";
+import { FileDown, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { AppDialog } from "@/components/ui/app-dialog";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,12 @@ const errors = new Set([
   menu + "empty",
   menu + "mdRequired",
 ]);
+
+function exportError(cause: unknown) {
+  return typeof cause === "string" && errors.has(cause)
+    ? cause
+    : menu + "failed";
+}
 
 export function HistoryExport({ row, revision, disabled }: Props) {
   const [open, setOpen] = useState(false);
@@ -75,6 +81,29 @@ function ExportDialog({
   const { t } = useTranslation();
   const [tools, setTools] = useState(false);
   const [pending, setPending] = useState(false);
+  const [count, setCount] = useState<number | null>(null);
+  const [previewError, setPreviewError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const group = useId();
+  const { agent, key } = reference;
+  useEffect(() => {
+    let current = true;
+    invoke<number>("preview_native_history_markdown", {
+      reference: { agent, key },
+      revision,
+      includeTools: tools,
+    }).then(
+      (masked) => {
+        if (current) setCount(masked);
+      },
+      (cause: unknown) => {
+        if (current) setPreviewError(exportError(cause));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [agent, key, revision, tools, attempt]);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const active = useRef(false);
@@ -85,7 +114,7 @@ function ExportDialog({
     };
   }, []);
   async function run(save: boolean) {
-    if (pending) return;
+    if (pending || count === null) return;
     setPending(true);
     setError("");
     setStatus("");
@@ -104,12 +133,7 @@ function ExportDialog({
         if (active.current) setStatus(menu + "copied");
       }
     } catch (cause) {
-      if (active.current)
-        setError(
-          typeof cause === "string" && errors.has(cause)
-            ? cause
-            : menu + "failed",
-        );
+      if (active.current) setError(exportError(cause));
     } finally {
       if (active.current) setPending(false);
     }
@@ -121,27 +145,27 @@ function ExportDialog({
         if (!next) close();
       }}
       pending={pending}
-      title={t(menu + "title")}
-      description={t(menu + "description")}
+      title={t(menu + "dialogTitle")}
+      size="md"
+      className="[&>.vary-dialog-header]:px-6 [&>.vary-dialog-body]:px-6 [&>.vary-dialog-body]:pb-1 [&>.vary-dialog-footer]:px-6 [&>.vary-dialog-footer>button]:h-9"
+      style={{ maxWidth: "min(486px, calc(100vw - 24px))" }}
       footer={
         <>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={pending}
+            disabled={pending || count === null}
             onClick={() => void run(false)}
           >
-            <Copy size={14} aria-hidden />
             {t(menu + "copy")}
           </Button>
           <Button
             type="button"
             size="sm"
-            disabled={pending}
+            disabled={pending || count === null}
             onClick={() => void run(true)}
           >
-            <Download size={14} aria-hidden />
             {t(menu + "save")}
           </Button>
         </>
@@ -158,26 +182,92 @@ function ExportDialog({
       >
         <X aria-hidden />
       </Button>
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={tools}
-          disabled={pending}
-          onChange={(e) => {
-            setTools(e.target.checked);
-            setStatus("");
-            setError("");
-          }}
-        />
-        {t(menu + "tools")}
-      </label>
-      {error && (
-        <p className="mt-3 text-sm text-destructive" role="alert">
-          {t(error)}
-        </p>
+      <fieldset
+        disabled={pending}
+        className="grid gap-3"
+        aria-label={t(menu + "dialogTitle")}
+      >
+        {(["qa", "full"] as const).map((scope) => {
+          const full = scope === "full";
+          const selected = tools === full;
+          const id = group + scope;
+          return (
+            <label
+              key={scope}
+              className={`grid cursor-pointer gap-2 rounded-lg border px-4 py-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${selected ? "border-primary bg-accent ring-1 ring-inset ring-primary" : "border-border bg-background"}`}
+            >
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <input
+                  type="radio"
+                  name={group}
+                  checked={selected}
+                  aria-labelledby={id}
+                  aria-describedby={id + "-description"}
+                  className="h-3.5 w-3.5 shrink-0 appearance-none rounded-full border border-current checked:border-primary checked:bg-primary forced-colors:appearance-auto"
+                  onChange={() => {
+                    setTools(full);
+                    setCount(null);
+                    setPreviewError("");
+                    setError("");
+                    setStatus("");
+                  }}
+                />
+                <span
+                  id={id}
+                  className={`text-sm font-semibold ${selected ? "text-[hsl(var(--link-foreground))]" : "text-foreground"}`}
+                >
+                  {t(menu + scope)}
+                </span>
+                {!full && (
+                  <span className="rounded-md bg-[hsl(var(--primary-fill))] px-2 py-1 text-xs font-medium text-white">
+                    {t(menu + "recommended")}
+                  </span>
+                )}
+              </span>
+              <span
+                id={id + "-description"}
+                className="text-xs leading-relaxed text-muted-foreground"
+              >
+                {t(menu + scope + "Description")}
+              </span>
+              {selected && !previewError && (
+                <span
+                  role="status"
+                  className={`w-fit rounded-md px-2 py-1 text-xs ${count === null ? "text-muted-foreground" : "bg-[var(--success-surface)] text-[var(--success)]"}`}
+                >
+                  {count === null
+                    ? t(menu + "checking")
+                    : count === 0
+                      ? t(menu + "noMatches")
+                      : t(menu + "masked", { count })}
+                </span>
+              )}
+            </label>
+          );
+        })}
+      </fieldset>
+      {(previewError || error) && (
+        <div className="mt-3 flex items-center gap-2">
+          <p className="text-sm text-destructive" role="alert">
+            {t(previewError || error)}
+          </p>
+          {previewError && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setPreviewError("");
+                setAttempt((value) => value + 1);
+              }}
+            >
+              {t("common.retry")}
+            </Button>
+          )}
+        </div>
       )}
       {status && (
-        <p className="mt-3 text-sm text-muted-foreground" role="status">
+        <p className="mt-3 text-sm text-[var(--success)]" role="status">
           {t(status)}
         </p>
       )}

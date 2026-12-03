@@ -152,6 +152,7 @@ mod tests {
             let (env, arg) = match agent {
                 Agent::Codex => ("CODEX_HOME", "resume"),
                 Agent::Claude => ("CLAUDE_CONFIG_DIR", "--resume"),
+                _ => panic!("unexpected Warp fixture"),
             };
             #[cfg(unix)]
             let exe = {

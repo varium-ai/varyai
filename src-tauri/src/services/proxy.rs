@@ -450,7 +450,8 @@ impl ProxyService {
                 crate::proxy::intent::trace::Store::with_history(
                     crate::config::get_app_config_dir().join("routing-history"),
                 )
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .with_gateway_index(&crate::config::get_device_config_dir()),
             );
         }
         let intent_runtime = Arc::new(runtime);
@@ -527,6 +528,10 @@ impl ProxyService {
         }
         Self {
             pi_routing: Arc::new(super::pi_routing::Manager::new(pi_path)),
+            qoder: Arc::new(super::qoder_proxy::Manager::with_traces(
+                db.clone(),
+                intent_runtime.traces.clone(),
+            )),
             intent_runtime,
             agent_connections,
             global_routing_lock,
@@ -536,7 +541,6 @@ impl ProxyService {
             codex_thread_worker: Arc::default(),
             #[cfg(any(target_os = "macos", windows))]
             codex_app_server_worker: Arc::default(),
-            qoder: Arc::new(super::qoder_proxy::Manager::new(db.clone())),
             doubaowork: Arc::new(super::doubao_work::Manager::default()),
             db,
             codex_oauth_manager,

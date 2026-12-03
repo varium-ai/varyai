@@ -273,11 +273,11 @@
 .history-card-meta {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 3px;
+  gap: 6px;
   margin-top: 8px;
 }
 .history-card-model {
+  flex: 1;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -288,10 +288,15 @@
 .history-empty h2 {
   overflow-wrap: anywhere;
 }
-.history-card-meta small {
-  margin-left: auto;
+.history-card-cost {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--mp-fg-2);
+}
+.history-card-cost[data-priced="true"] {
+  color: var(--mp-fg);
 }
 .history-detail {
   padding: 14px 18px;
@@ -421,6 +426,26 @@
 .history-notice {
   padding: 7px 2px;
   overflow-wrap: anywhere;
+}
+.history-notice[data-tone="info"],
+.history-item-button:enabled,
+.history-handoff-actions .history-copy-command {
+  color: hsl(var(--link-foreground));
+}
+.history-notice[data-tone="success"] {
+  color: var(--success);
+}
+.history-notice[data-tone="warning"],
+.history-resume-panel
+  .history-resume-card:has(.history-item-button:disabled)
+  > p {
+  color: var(--warning);
+}
+.history-notice[data-tone="error"] {
+  color: hsl(var(--destructive));
+}
+.history-notice[data-tone] pre {
+  color: var(--mp-fg);
 }
 @container (max-width:760px) {
   .history-toolbar {

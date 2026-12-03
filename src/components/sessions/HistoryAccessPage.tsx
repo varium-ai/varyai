@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { agentName } from "./historyDisplay";
 import { NativeHistoryBrowser } from "./NativeHistoryBrowser";
 import { useState } from "react";
 import { AppDialog } from "@/components/ui/app-dialog";
@@ -44,7 +45,7 @@ export function HistoryAccessPage() {
   return (
     <section className="history-workspace">
       <NativeHistoryBrowser
-        key={`${change.isPending}:${access.isError}:${access.data?.map((s) => `${s.scope}:${s.granted}`).join(";")}`}
+        key={`${change.isPending}:${access.isError}:${access.data?.map((s) => `${s.agent}:${s.scope}:${s.granted}`).join(";")}`}
         stores={change.isPending || access.isError ? [] : (access.data ?? [])}
         onPermissions={() => setPermissionsOpen(true)}
         accessStatus={
@@ -81,7 +82,7 @@ export function HistoryAccessPage() {
           )}
           {!access.isError &&
             access.data?.map((store) => {
-              const label = store.agent === "codex" ? "Codex" : "Claude Code";
+              const label = agentName(t, store.agent);
               return (
                 <div
                   key={store.agent}

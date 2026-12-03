@@ -1,0 +1,401 @@
+//! Read-only sources. Directory handles and native layouts constrain discovery. A row's
+//! reference includes its Agent, grant root, source path and native ID.
+use super::*;
+use crate::session_manager::access::is_local_absolute;
+use crate::session_manager::providers::{deepseek_harness, trae};
+use serde_json::Value;
+use std::io::{ErrorKind, Read};
+use std::path::Component;
+
+mod files;
+mod indexes;
+#[cfg(test)]
+mod tests;
+
+const MAX_VISITS: usize = 32_768;
+const MAX_DISCOVERY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RECORDS: usize = 60_000;
+
+pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
+    use crate::services::{agent_clients, agent_connections::t3code};
+    let config_dir = |id| {
+        agent_clients::config_path(id)
+            .ok()?
+            .parent()
+            .map(Path::to_owned)
+    };
+    let (path, other) = match agent {
+        Agent::Workbuddy | Agent::WorkbuddyAi => {
+            let cn = crate::workbuddy_config::get_workbuddy_dir();
+            let intl = crate::workbuddy_config::get_workbuddy_ai_config_path()
+                .parent()?
+                .to_owned();
+            if agent == Agent::Workbuddy {
+                (cn, intl)
+            } else {
+                (intl, cn)
+            }
+        }
+        Agent::Trae | Agent::TraeIntl => {
+            let base = dirs::data_dir()?;
+            let cn = base.join("Trae CN/logs");
+            let intl = base.join("Trae/logs");
+            if agent == Agent::Trae {
+                (cn, intl)
+            } else {
+                (intl, cn)
+            }
+        }
+        Agent::ClaudeDesktop => return cowork_home(),
+        Agent::Openclaw => return Some(crate::openclaw_config::get_openclaw_dir()),
+        Agent::Gemini => return Some(crate::gemini_config::get_gemini_dir()),
+        Agent::DeepseekHarness => return Some(deepseek_harness::dsh_home()),
+        Agent::Hermes => return Some(crate::hermes_config::get_hermes_dir()),
+        Agent::Kimi => return config_dir("kimi"),
+        Agent::Qwen => return config_dir("qwen"),
+        Agent::Zcode => return config_dir("zcode"),
+        Agent::Qoder => (
+            crate::qoder_config::directory(),
+            crate::config::get_home_dir().join(".qoder"),
+        ),
+        Agent::T3code => return t3code::settings_path().parent().map(Path::to_owned),
+        _ => return None,
+    };
+    if !is_local_absolute(&path) || !is_local_absolute(&other) {
+        return None;
+    }
+    if let (Ok(a), Ok(b)) = (path.canonicalize(), other.canonicalize()) {
+        if a.starts_with(&b) || b.starts_with(&a) {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+fn cowork_home() -> Option<PathBuf> {
+    let base = dirs::data_dir()?;
+    let mut candidates = vec![base.join("Claude"), base.join("Claude-3p")];
+    #[cfg(windows)]
+    if let Some(local) = dirs::data_local_dir() {
+        // Select one known store for this grant. Never use the Packages directory as a grant.
+        for product in ["Claude", "Claude-3p"] {
+            candidates.push(
+                local
+                    .join("Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming")
+                    .join(product),
+            );
+            candidates.push(local.join(product));
+        }
+    }
+    candidates.retain(|dir| is_local_absolute(dir));
+    let found = candidates
+        .iter()
+        .find(|dir| dir.join("local-agent-mode-sessions").is_dir())
+        .cloned();
+    found.or_else(|| candidates.into_iter().next())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+}
+
+fn label(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(160).collect())
+}
+
+fn checked(home: &Dir, path: &Path) -> Result<cap_std::fs::Metadata> {
+    let mut relative = PathBuf::new();
+    for component in path.components() {
+        let Component::Normal(part) = component else {
+            return Err(STALE);
+        };
+        relative.push(part);
+        let meta = home.symlink_metadata(&relative).map_err(|_| STALE)?;
+        if meta.is_symlink() {
+            return Err(STALE);
+        }
+    }
+    let meta = home.symlink_metadata(&relative).map_err(|_| STALE)?;
+    if !meta.is_file() {
+        return Err(STALE);
+    }
+    Ok(meta)
+}
+
+fn modified(meta: &cap_std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|m| m.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+fn bytes(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
+    checked(home, path)?;
+    let file = home.open(path).map_err(|_| STALE)?;
+    let mut buf = Vec::new();
+    if path.extension().is_some_and(|e| e == "zstd") {
+        let mut decoder = zstd::stream::read::Decoder::new(file.take((MAX_BYTES + 1) as u64))
+            .map_err(|_| UNSUPPORTED)?;
+        decoder.window_log_max(25).map_err(|_| UNSUPPORTED)?;
+        decoder
+            .take(limit as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| UNSUPPORTED)?;
+    } else {
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| FAILED)?;
+    }
+    let whole = buf.len() <= limit;
+    buf.truncate(limit);
+    Ok((buf, whole))
+}
+
+// Only descend directories at these exact depths, and only through regular directory entries.
+// Literal components are looked up directly to avoid enumerating unrelated configuration.
+fn layout(agent: Agent) -> &'static [&'static str] {
+    match agent {
+        Agent::ClaudeDesktop => &[
+            "local-agent-mode-sessions",
+            "*",
+            "*",
+            "local_*",
+            ".claude",
+            "projects",
+            "*",
+            "*.jsonl",
+        ],
+        Agent::Workbuddy | Agent::WorkbuddyAi => &["projects", "*", "*.jsonl"],
+        Agent::Openclaw => &["agents", "*", "sessions", "*.jsonl"],
+        Agent::Gemini => &["tmp", "*", "chats", "session-*.json"],
+        Agent::Hermes => &["sessions", "*"],
+        Agent::DeepseekHarness => &["sessions", "*", "session-*", "*"],
+        Agent::Kimi => &["sessions", "*", "*", "state.json"],
+        Agent::Qoder => &["projects", "*", "transcript", "*.jsonl"],
+        Agent::Qwen => &["projects", "*", "chats", "*.jsonl"],
+        Agent::Trae | Agent::TraeIntl => &["*", "*", "*"],
+        _ => &[],
+    }
+}
+
+fn matches_part(pattern: &str, part: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((prefix, suffix)) => {
+            part.starts_with(prefix)
+                && part.ends_with(suffix)
+                && part.len() > prefix.len() + suffix.len()
+        }
+        None => part == pattern,
+    }
+}
+
+fn matches_path(agent: Agent, path: &Path) -> bool {
+    match agent {
+        Agent::Qoder if pattern_matches(&["projects", "*", "*.jsonl"], path) => true,
+        Agent::DeepseekHarness => {
+            pattern_matches(layout(agent), path)
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(deepseek_harness::parse_session_filename)
+                    .is_some()
+        }
+        Agent::Hermes => {
+            pattern_matches(layout(agent), path)
+                && path
+                    .extension()
+                    .is_some_and(|e| e == "json" || e == "jsonl")
+        }
+        _ => pattern_matches(layout(agent), path),
+    }
+}
+
+fn pattern_matches(layout: &[&str], path: &Path) -> bool {
+    let mut components = path.components();
+    !layout.is_empty() && layout.iter().all(|pattern| matches!(components.next(), Some(Component::Normal(n)) if n.to_str().is_some_and(|s| matches_part(pattern,s))))
+        && components.next().is_none()
+}
+
+// Call only on an entry returned by discovery. A database title can share a UUID with
+// a file-backed session, so an Agent-level switch alone cannot decide this.
+pub(crate) fn recycle_eligible(agent: Agent, path: &Path) -> bool {
+    match agent {
+        Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Qoder | Agent::DeepseekHarness => {
+            matches_path(agent, path)
+        }
+        _ => false,
+    }
+}
+
+struct Scan {
+    visited: usize,
+    remaining: usize,
+    partial: bool,
+    paths: Vec<(PathBuf, u64)>,
+    names: HashMap<PathBuf, HashMap<String, String>>,
+}
+
+impl Scan {
+    fn prefix(&mut self, home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
+        if self.remaining == 0 {
+            return Err("sessionHistory.limit");
+        }
+        let result = bytes(home, path, limit.min(self.remaining))?;
+        self.remaining = self.remaining.saturating_sub(result.0.len().max(1));
+        Ok(result)
+    }
+
+    fn walk(&mut self, home: &Dir, dir: &Path, layout: &[&str]) -> Result<()> {
+        let Some((&part, rest)) = layout.split_first() else {
+            return Ok(());
+        };
+        if !part.contains('*') {
+            let child = dir.join(part);
+            match home.symlink_metadata(&child) {
+                Ok(meta) if rest.is_empty() && meta.is_file() => {
+                    self.paths.push((child, modified(&meta)))
+                }
+                Ok(meta) if !rest.is_empty() && meta.is_dir() => self.walk(home, &child, rest)?,
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                _ => self.partial = true,
+            }
+            return Ok(());
+        }
+        let entries = if dir.as_os_str().is_empty() {
+            home.entries()
+        } else {
+            home.read_dir(dir)
+        };
+        let Ok(entries) = entries else {
+            self.partial = true;
+            return Ok(());
+        };
+        for entry in entries {
+            self.visited += 1;
+            if self.visited > MAX_VISITS {
+                return Err("sessionHistory.limit");
+            }
+            let Ok(entry) = entry else {
+                self.partial = true;
+                continue;
+            };
+            let name = entry.file_name();
+            if !name.to_str().is_some_and(|s| matches_part(part, s)) {
+                continue;
+            }
+            let child = dir.join(name);
+            match entry.file_type() {
+                Ok(ty) if rest.is_empty() && ty.is_file() => {
+                    if let Ok(meta) = entry.metadata() {
+                        self.paths.push((child, modified(&meta)));
+                    }
+                }
+                Ok(ty) if !rest.is_empty() && ty.is_dir() => self.walk(home, &child, rest)?,
+                Ok(ty) if !ty.is_symlink() => (),
+                _ => self.partial = true,
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
+    let mut scan = Scan {
+        visited: 0,
+        remaining: MAX_DISCOVERY_BYTES,
+        partial: false,
+        paths: Vec::new(),
+        names: HashMap::new(),
+    };
+    let mut rows = Vec::new();
+    scan.walk(home, Path::new(""), layout(agent))?;
+    if agent == Agent::Qoder {
+        scan.walk(home, Path::new(""), &["projects", "*", "*.jsonl"])?;
+    }
+    if let Some(path) = indexes::path(agent) {
+        match home.symlink_metadata(path) {
+            Ok(m) if m.is_file() => {
+                match indexes::rows(agent, root, home, path, modified(&m), &mut scan.paths) {
+                    Ok((indexed, truncated)) => {
+                        rows = indexed;
+                        scan.partial |= truncated;
+                    }
+                    Err(_) => scan.partial = true,
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            _ => scan.partial = true,
+        }
+    }
+    let mut paths = std::mem::take(&mut scan.paths);
+    if agent == Agent::DeepseekHarness {
+        files::latest_versions(&mut paths);
+    }
+    let indexed: HashMap<_, _> = rows
+        .iter()
+        .map(|r| (r.id.clone(), r.summary.clone().unwrap_or_default().0))
+        .collect();
+    let mut file_ids = HashSet::new();
+    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+        rows = indexes::logs(agent, root, home, &mut scan, paths)?;
+    } else {
+        for (path, timestamp) in paths {
+            match files::summary(agent, home, &path, &mut scan) {
+                Ok(Some(((id, mut title, cwd), model))) if valid_id(&id) => {
+                    if let Some(index_title) = indexed.get(&id) {
+                        if agent == Agent::Hermes {
+                            continue;
+                        }
+                        title = index_title.clone().or(title);
+                    }
+                    file_ids.insert(id.clone());
+                    let mut row = entry(agent, root, id, path, timestamp);
+                    row.model = model;
+                    row.summary = Some((title, cwd));
+                    rows.push(row);
+                }
+                Ok(_) => (),
+                Err(_) => scan.partial = true,
+            }
+        }
+    }
+    rows.retain(|r| indexes::path(agent) != Some(&r.path) || !file_ids.contains(&r.id));
+    Ok((rows, scan.partial))
+}
+
+pub(super) fn load(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    file: &FileEntry,
+    export: Option<bool>,
+) -> Result<(native::Parsed, String)> {
+    if !valid_id(&file.id)
+        || entry(
+            agent,
+            root,
+            file.id.clone(),
+            file.path.clone(),
+            file.modified,
+        )
+        .key != file.key
+    {
+        return Err(STALE);
+    }
+    if export.is_some() {
+        return Err(UNSUPPORTED);
+    }
+    if indexes::path(agent) == Some(file.path.as_path()) {
+        return indexes::load(agent, root, home, file);
+    }
+    if !matches_path(agent, &file.path) {
+        return Err(STALE);
+    }
+    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+        return indexes::load_log(home, file);
+    }
+    files::load(agent, home, file)
+}

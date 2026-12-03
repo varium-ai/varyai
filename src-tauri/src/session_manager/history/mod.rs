@@ -2,15 +2,19 @@ mod desktop;
 pub(crate) mod export;
 #[cfg(test)]
 mod export_tests;
+mod handoff;
 mod metadata_db;
 mod native;
 mod publish;
+mod shell;
+mod sources;
 #[cfg(test)]
 mod tests;
 mod titles;
 pub(crate) mod trash;
 #[cfg(test)]
 mod trash_tests;
+pub(crate) mod usage;
 mod warp;
 use super::access::{Agent, Grant};
 use cap_std::fs::Dir;
@@ -32,6 +36,7 @@ const HEAD: usize = 48 * 1024;
 const PAGE: usize = 60;
 #[derive(Clone, Debug)]
 struct Turn {
+    tool: Option<shell::Record>,
     role: String,
     text: String,
     images: Vec<String>,
@@ -44,6 +49,7 @@ impl Turn {
             text: text.into(),
             at: at.into(),
             images: vec![],
+            tool: None,
         }
     }
 }
@@ -77,6 +83,9 @@ pub struct Row {
     project: Option<String>,
     updated: u64,
     archived: bool,
+    trashable: bool,
+    pub model: Option<String>,
+    pub cost_usd: Option<String>,
     pub native_id: String,
     pub match_key: Option<String>,
 }
@@ -96,8 +105,9 @@ pub struct Message {
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
     desktop_available: bool,
-    target_cli_available: bool,
+    targets: Vec<handoff::OptionInfo>,
     command_preview: Option<String>,
+    original_scope: Option<String>,
     terminals: Vec<&'static str>,
     messages: Vec<Message>,
     next: Option<usize>,
@@ -111,7 +121,23 @@ struct FileEntry {
     path: PathBuf,
     key: String,
     modified: u64,
+    model: Option<String>,
+    // Native indexes can supply the title and project without decoding each transcript.
+    summary: Option<(Option<String>, Option<String>)>,
 }
+pub(super) fn source_home(agent: Agent) -> Option<PathBuf> {
+    match handoff::Target::for_source(agent) {
+        Some(target) => handoff::Location::resolve(target, "")
+            .ok()
+            .map(|loc| loc.root),
+        None => sources::readonly::home(agent),
+    }
+}
+
+pub(super) fn open_code_database(root: &Path) -> Result<PathBuf> {
+    Ok(root.join(handoff::opencode::database(root)?))
+}
+
 fn store(root: &Path) -> Result<Dir> {
     Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(|_| FAILED)
 }
@@ -125,6 +151,7 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
             PathBuf::from("archived_sessions"),
         ],
         Agent::Claude => vec![PathBuf::from("projects")],
+        _ => return sources::entries(agent, root, home),
     };
     let mut rows = Vec::new();
     let mut partial = false;
@@ -212,6 +239,8 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
                 path,
                 key,
                 modified,
+                model: None,
+                summary: None,
             });
         }
     }
@@ -282,7 +311,7 @@ fn list_page(
     let next = (end < files.len()).then_some(end);
     let mut rows = Vec::new();
     for f in files.into_iter().skip(offset).take(PAGE) {
-        match display_row(agent, home, &f) {
+        match display_row(agent, root, home, &f) {
             Ok(row) => rows.push(row),
             Err(_) => partial = true,
         };
@@ -297,23 +326,50 @@ fn list_page(
     })
 }
 
-fn display_row(agent: Agent, home: &Dir, f: &FileEntry) -> Result<Row> {
-    let (b, whole) = read(home, &f.path, HEAD)?;
-    let mut parsed = native::decode(agent, &f.id, &b, whole)?;
-    if agent == Agent::Claude {
-        parsed.title = titles::claude(home, &f.path, &f.id, &b, whole).or(parsed.title);
+fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<Row> {
+    let mut model = f.model.as_deref().and_then(usage::model_name);
+    let mut cost_usd = None;
+    let (title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
+        let (b, whole) = read(home, &f.path, HEAD)?;
+        let mut parsed = native::decode(agent, &f.id, &b, whole)?;
+        let tail = (!whole)
+            .then(|| titles::tail(home, &f.path, HEAD))
+            .flatten()
+            .unwrap_or_default();
+        model = titles::model(agent, &f.id, &b, &tail);
+        if agent == Agent::Claude {
+            parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
+        }
+        (parsed.title, parsed.cwd)
+    } else if let Some(summary) = &f.summary {
+        summary.clone()
+    } else {
+        let (parsed, _) = sources::load(agent, root, home, f, None)?;
+        (parsed.title, parsed.cwd)
+    };
+    if matches!(agent, Agent::Pi | Agent::Omp) {
+        (model, cost_usd) = sources::pi::card_usage(agent, home, f).unwrap_or_default();
+    }
+    if agent == Agent::Opencode {
+        if let Ok((name, cost)) = sources::opencode::card_usage(root, f) {
+            model = name;
+            cost_usd = cost;
+        }
     }
     Ok(Row {
+        model,
+        cost_usd,
         reference: Reference {
             agent,
             key: f.key.clone(),
         },
-        title: parsed.title.and_then(|s| titles::label(&s, &f.id)),
+        title: title.and_then(|s| titles::label(&s, &f.id)),
         native_id: f.id.clone(),
         match_key: None,
-        project: parsed.cwd,
+        project,
         updated: f.modified,
         archived: f.path.starts_with("archived_sessions"),
+        trashable: trash::eligible(agent, f),
     })
 }
 
@@ -325,20 +381,35 @@ struct Snapshot {
 fn snapshot(home: &Dir, grant: &Grant, r: &Reference) -> Result<Snapshot> {
     let file = locate(home, &grant.root, r)?;
     trash::ensure_visible(grant, &file.id)?;
-    let (b, whole) = read(home, &file.path, MAX_BYTES)?;
-    let parsed = decode_full(
-        grant.agent,
-        &publish::Verification::new(&grant.root),
-        &file,
-        &b,
-        whole,
-    )?;
+    let (parsed, revision) = load_snapshot(grant.agent, &grant.root, home, &file, None)?;
     Ok(Snapshot {
         parsed,
         file,
-        revision: digest(&b),
+        revision,
     })
 }
+
+fn load_snapshot(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    file: &FileEntry,
+    export: Option<bool>,
+) -> Result<(native::Parsed, String)> {
+    if !matches!(agent, Agent::Codex | Agent::Claude) {
+        return sources::load(agent, root, home, file, export);
+    }
+    let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
+    let mut parsed = native::decode_with_export(agent, &file.id, &bytes, whole, export)?;
+    if agent == Agent::Codex
+        && parsed.complete
+        && !publish::verified_history(root, &file.id, &parsed, bytes.len())
+    {
+        parsed.complete = false;
+    }
+    Ok((parsed, digest(&bytes)))
+}
+
 fn decode_full(
     agent: Agent,
     verifier: &publish::Verification,
@@ -361,6 +432,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let end = offset.saturating_add(40);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let mut complete = s.parsed.complete && !s.parsed.turns.is_empty();
+    let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
     let messages = s
         .parsed
         .turns
@@ -374,28 +446,45 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         })
         .collect();
     let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
-    complete &= cwd.is_some();
-    let cli = match r.agent {
-        Agent::Claude => "claude",
-        Agent::Codex => "codex",
-    };
-    let command_preview = cwd.and_then(|cwd| {
-        publish::command(r.agent, &grant.root, cwd, Path::new(cli), &s.file.id).ok()
+    if handoff::Target::for_source(r.agent).is_some() {
+        complete &= cwd.is_some();
+    }
+    let source_target = handoff::Target::for_source(r.agent);
+    let original = cwd.and_then(|cwd| {
+        let target = source_target?;
+        let loc = handoff::Location::resolve(target, cwd).ok()?;
+        if loc.root != grant.root {
+            return None;
+        }
+        let command = publish::target_command(
+            target,
+            &loc,
+            cwd,
+            Path::new(target.tool()),
+            &s.file.id,
+            &s.file.path,
+        )
+        .ok()?;
+        Some((command, loc.scope().ok()?))
     });
-    let terminals = publish::installed_terminals();
-    let other = match r.agent {
-        Agent::Codex => Agent::Claude,
-        Agent::Claude => Agent::Codex,
+    let (command_preview, original_scope) = original.unzip();
+    let terminals = if source_target.is_some() && offset == 0 {
+        publish::installed_terminals()
+    } else {
+        Vec::new()
     };
-    let target_cli_available =
-        offset == 0 && complete && crate::commands::session_cli(other).is_ok();
+    let targets = cwd
+        .filter(|_| offset == 0 && complete && has_user)
+        .map(|path| handoff::options(r.agent, path))
+        .unwrap_or_default();
     let desktop_available = offset == 0 && desktop::available(r.agent, &grant.root, &s.file.id);
     grant.finish(|| {
         trash::ensure_visible(&grant, &s.file.id)?;
         Ok(Detail {
             desktop_available,
-            target_cli_available,
+            targets,
             command_preview,
+            original_scope,
             terminals,
             messages,
             next,

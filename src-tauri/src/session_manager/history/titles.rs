@@ -1,5 +1,5 @@
 //! Optional display metadata. Only resolve names for rows already discovered in the granted home.
-use super::{Dir, Path, Row, HEAD};
+use super::{Agent, Dir, Path, Row};
 use serde::Deserialize;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -8,7 +8,7 @@ pub(super) fn label(value: &str, id: &str) -> Option<String> {
     (!s.is_empty() && !s.eq_ignore_ascii_case(id)).then(|| s.chars().take(120).collect())
 }
 
-fn tail(home: &Dir, path: &Path, limit: usize) -> Option<Vec<u8>> {
+pub(super) fn tail(home: &Dir, path: &Path, limit: usize) -> Option<Vec<u8>> {
     if !home.symlink_metadata(path).ok()?.is_file() {
         return None;
     }
@@ -41,18 +41,11 @@ pub(super) fn usable_prompt(text: &str) -> bool {
     text.chars().any(char::is_alphanumeric) && !super::native::runtime_text(text)
 }
 
-pub(super) fn claude(
-    home: &Dir,
-    path: &Path,
-    id: &str,
-    head: &[u8],
-    whole: bool,
-) -> Option<String> {
-    let end = if whole { None } else { tail(home, path, HEAD) };
+pub(super) fn claude(id: &str, head: &[u8], end: &[u8]) -> Option<String> {
     let (mut custom, mut generated, mut summary, mut prompt) = (None, None, None, None);
     for line in head
         .split(|b| *b == b'\n')
-        .chain(end.as_deref().unwrap_or_default().split(|b| *b == b'\n'))
+        .chain(end.split(|b| *b == b'\n'))
     {
         let Ok(entry) = serde_json::from_slice::<ClaudeTitle>(line) else {
             continue;
@@ -120,4 +113,36 @@ pub(super) fn codex(home: &Dir, root: &Path, rows: &mut [Row]) {
             .or_else(|| generated.and_then(|s| label(&s, id)))
             .or_else(|| row.title.take());
     }
+}
+
+pub(super) fn model(agent: Agent, id: &str, head: &[u8], tail: &[u8]) -> Option<String> {
+    let policy = crate::proxy::security::get_security_runtime();
+    for line in tail
+        .split(|b| *b == b'\n')
+        .rev()
+        .chain(head.split(|b| *b == b'\n').rev())
+    {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        let candidate = match agent {
+            Agent::Codex if v["type"] == "turn_context" => &v["payload"]["model"],
+            Agent::Claude
+                if v["type"] == "assistant"
+                    && v["sessionId"] == id
+                    && v["isSidechain"] != true
+                    && v["message"]["role"] == "assistant" =>
+            {
+                &v["message"]["model"]
+            }
+            _ => continue,
+        };
+        if let Some(name) = candidate.as_str() {
+            let safe = crate::proxy::intent::trace::public_model(name, &policy);
+            if !safe.is_empty() {
+                return Some(safe);
+            }
+        }
+    }
+    None
 }

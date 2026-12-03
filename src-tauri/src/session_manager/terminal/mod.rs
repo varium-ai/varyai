@@ -34,19 +34,22 @@ pub fn launch_terminal(
     }
 }
 
-fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let full_command = build_shell_command(command, cwd);
-    let escaped = escape_osascript(&full_command);
-    let script = format!(
+pub(crate) fn macos_terminal_script(command: &str) -> String {
+    let escaped = escape_osascript(command);
+    // Activating Terminal before it has a command window can create an empty one.
+    format!(
         r#"tell application "Terminal"
-    activate
+    launch
     do script "{escaped}"
+    activate
 end tell"#
-    );
+    )
+}
 
+fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
     let status = Command::new("osascript")
         .arg("-e")
-        .arg(script)
+        .arg(macos_terminal_script(&build_shell_command(command, cwd)))
         .status()
         .map_err(|e| format!("Failed to launch Terminal: {e}"))?;
 
@@ -448,6 +451,25 @@ fn escape_osascript(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_opens_one_command_window_before_activation() {
+        for command in ["codex resume sample", "claude --resume sample"] {
+            let command = build_shell_command(command, Some("/tmp/project folder"));
+            let script = macos_terminal_script(&command);
+            let lines: Vec<_> = script.lines().map(str::trim).collect();
+            assert_eq!(
+                lines,
+                [
+                    r#"tell application "Terminal""#,
+                    "launch",
+                    &format!(r#"do script "{command}""#),
+                    "activate",
+                    "end tell",
+                ]
+            );
+        }
+    }
 
     #[test]
     fn build_shell_command_keeps_command_without_cwd_prefix_when_not_provided() {

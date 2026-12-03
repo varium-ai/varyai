@@ -20,6 +20,7 @@ impl Fixture {
         let path = match agent {
             Agent::Codex => root.path().join(format!("sessions/rollout-{ID}.jsonl")),
             Agent::Claude => root.path().join(format!("projects/private/{ID}.jsonl")),
+            _ => panic!("unexpected native fixture format"),
         };
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let bytes = lines.iter().map(|v| format!("{v}\n")).collect::<String>();
@@ -42,6 +43,7 @@ impl Fixture {
             tools,
             &SecurityRuntimeConfig::default(),
         )
+        .map(|document| document.text)
     }
 }
 
@@ -138,6 +140,76 @@ fn exports_complete_native_qa_and_only_opted_in_tool_records() {
             ] {
                 assert!(!output.contains(secret), "private fixture value survived");
             }
+        }
+    }
+}
+
+#[test]
+fn preview_counts_only_masked_spans_in_the_selected_native_export() {
+    let question = "Literal <redacted> and API_KEY='synthetic value'\nphone 13800138000";
+    let output = "password: synthetic password";
+    for fixture in [
+        Fixture::new(
+            Agent::Codex,
+            &[
+                meta(),
+                item(json!({"type":"message","role":"user","content":question})),
+                item(
+                    json!({"type":"reasoning","summary":[{"type":"summary_text","text":"private-summary"}],"encrypted_content":"private-envelope"}),
+                ),
+                item(json!({"type":"function_call_output","call_id":"fixture","output":output})),
+            ],
+        ),
+        Fixture::new(
+            Agent::Claude,
+            &[
+                claude("q", None, "user", json!(question)),
+                claude(
+                    "a",
+                    Some("q"),
+                    "assistant",
+                    json!([{"type":"thinking","thinking":"private-summary","signature":"private-envelope"}]),
+                ),
+                claude(
+                    "r",
+                    Some("a"),
+                    "user",
+                    json!([{"type":"tool_result","tool_use_id":"fixture","content":output}]),
+                ),
+            ],
+        ),
+    ] {
+        for (full, expected) in [(false, 2), (true, 3)] {
+            let document = export::markdown(
+                fixture.root.path(),
+                fixture.agent,
+                &fixture.file,
+                &fixture.revision,
+                full,
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(document.redactions, expected);
+            assert_eq!(document.text.contains("## Thinking step"), full);
+            assert_eq!(document.text.contains("## Historical tool record"), full);
+            if full {
+                assert!(
+                    document.text.find("## Thinking step")
+                        < document.text.find("## Historical tool record")
+                );
+            }
+            for private in [
+                "private-summary",
+                "private-envelope",
+                "synthetic value",
+                "synthetic password",
+                "13800138000",
+            ] {
+                assert!(!document.text.contains(private));
+            }
+            let path = fixture.root.path().join("export.md");
+            export::write_markdown(&path, &document.text).unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), document.text);
         }
     }
 }
@@ -310,18 +382,23 @@ fn export_command_checks_consent_and_recycle_bin_in_disposable_homes() {
     assert!(crate::config::get_device_config_dir().starts_with(&root));
     crate::proxy::security::runtime::set_security_runtime_for_test(Default::default());
     for (agent, name) in [(Agent::Codex, "codex"), (Agent::Claude, "claude")] {
-        let home = agent.home();
+        let home = agent.home().unwrap();
         assert_eq!(home, root.join(name));
         let path = match agent {
             Agent::Codex => home.join(format!("sessions/rollout-{ID}.jsonl")),
             Agent::Claude => home.join(format!("projects/sample/{ID}.jsonl")),
+            _ => panic!("unexpected native fixture format"),
         };
         let bytes = native::encode(
             agent,
             ID,
             PROJECT,
             "test",
-            &[Turn::text("user", "visible fixture", "")],
+            &[Turn::text(
+                "user",
+                "visible fixture API_KEY=synthetic-export-value",
+                "",
+            )],
         )
         .unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -342,15 +419,75 @@ fn export_command_checks_consent_and_recycle_bin_in_disposable_homes() {
                 false,
             ))
         };
+        let preview = || {
+            tauri::async_runtime::block_on(export::preview_native_history_markdown(
+                r.clone(),
+                digest(&bytes),
+                false,
+            ))
+        };
+        assert_eq!(preview(), Err("sessionHistory.denied"));
         assert_eq!(export(), Err("sessionHistory.denied"));
         let scope = digest(home.to_str().unwrap().as_bytes());
         super::super::access::update(agent, Some(&scope)).unwrap();
-        assert!(export().unwrap().contains("visible fixture"));
+        assert_eq!(preview(), Ok(1));
+        let copied = export().unwrap();
+        assert!(copied.contains("visible fixture") && !copied.contains("synthetic-export-value"));
         trash::move_sessions(agent, vec![r.clone()]).unwrap();
+        assert_eq!(preview(), Err(STALE));
         assert_eq!(export(), Err(STALE));
         trash::restore(r.clone()).unwrap();
+        assert_eq!(preview(), Ok(1));
         assert!(export().unwrap().contains("visible fixture"));
         super::super::access::update(agent, None).unwrap();
+        assert_eq!(preview(), Err("sessionHistory.denied"));
         assert_eq!(export(), Err("sessionHistory.denied"));
+    }
+}
+
+#[test]
+fn redaction_count_measures_new_masks_not_literal_placeholders_or_overlapping_rules() {
+    use crate::services::tool_risk::sanitize::transcript::redact_transcript_text;
+    let token = format!("ghp_{}", "B".repeat(36));
+    for (text, expected) in [
+        (format!("API_KEY='{token}'"), 1),
+        (format!("{token} and {token}"), 2),
+        ("literal <redacted> and abc".into(), 0),
+        ("password: '<redacted>'".into(), 0),
+        ("token:".into(), 0),
+        ("password: [13800138000, fixture@example.com]".into(), 1),
+    ] {
+        let (safe, count) = redact_transcript_text(&text, &Default::default()).unwrap();
+        assert_eq!(count, expected);
+        assert!(
+            !safe.contains(&token)
+                && !safe.contains("13800138000")
+                && !safe.contains("fixture@example.com")
+        );
+    }
+}
+
+#[test]
+fn hidden_steps_preserve_redaction_context_between_text_blocks() {
+    let f = Fixture::new(
+        Agent::Claude,
+        &[
+            claude("q", None, "user", json!("Ask")),
+            claude(
+                "a",
+                Some("q"),
+                "assistant",
+                json!([
+                    {"type":"text","text":"password:"},
+                    {"type":"redacted_thinking","data":"opaque-fixture"},
+                    {"type":"text","text":"synthetic-secret"}
+                ]),
+            ),
+        ],
+    );
+    for full in [false, true] {
+        let text = f.markdown(full).unwrap();
+        assert!(!text.contains("synthetic-secret") && !text.contains("opaque-fixture"));
+        assert_eq!(text.contains("## Thinking step"), full);
     }
 }

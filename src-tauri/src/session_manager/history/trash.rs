@@ -37,19 +37,38 @@ pub(crate) struct TrashList {
     pub(super) expired_count: usize,
 }
 
+// Vary keeps a reversible visibility index. Limit its native actions to record
+// kinds with a trash or forget operation in the upstream session manager.
+pub(super) fn eligible_with(
+    agent: Agent,
+    file: &FileEntry,
+    cli_present: impl FnOnce(&'static str) -> bool,
+) -> bool {
+    match agent {
+        Agent::Claude | Agent::Codex | Agent::Grok | Agent::Pi | Agent::Omp => true,
+        Agent::Opencode => !cli_present("opencode"),
+        Agent::Kimi => !cli_present("kimi"),
+        Agent::Hermes => !cli_present("hermes"),
+        _ => sources::readonly::recycle_eligible(agent, &file.path),
+    }
+}
+
+pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
+    eligible_with(agent, file, handoff::cli_present)
+}
+
 fn now() -> u64 {
     chrono::Utc::now().timestamp().max(0) as u64
 }
 
-pub(super) fn index_path(agent: Agent, root: &Path) -> PathBuf {
-    let scope = digest(root.as_os_str().as_encoded_bytes());
+pub(super) fn index_path(agent: Agent, scope: &str) -> PathBuf {
     crate::config::get_device_config_dir()
         .join("session-history-trash")
         .join(format!("{agent:?}-{scope}.json"))
 }
 
 pub(super) fn load(grant: &Grant) -> Result<Index> {
-    match fs::read(index_path(grant.agent, &grant.root)) {
+    match fs::read(index_path(grant.agent, &grant.scope)) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| FAILED),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Index::new()),
         Err(_) => Err(FAILED),
@@ -62,7 +81,7 @@ fn update(grant: &Grant, change: impl FnOnce(&mut Index) -> Result<bool>) -> Res
         let mut index = load(grant)?;
         if change(&mut index)? {
             crate::config::atomic_write_private(
-                &index_path(grant.agent, &grant.root),
+                &index_path(grant.agent, &grant.scope),
                 &serde_json::to_vec(&index).map_err(|_| FAILED)?,
             )
             .map_err(|_| FAILED)?;
@@ -148,7 +167,7 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
         let mut rows: Vec<_> = files
             .iter()
             .filter(|f| active.contains_key(&f.id) && !duplicates.contains(&f.id))
-            .filter_map(|f| display_row(agent, &home, f).ok())
+            .filter_map(|f| display_row(agent, &grant.root, &home, f).ok())
             .collect();
         if agent == Agent::Codex && !rows.is_empty() {
             titles::codex(&home, &grant.root, &mut rows);
@@ -178,12 +197,17 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
     let home = store(&grant.root)?;
     let files = Selection::read(&grant, &home, &references)?;
     let mut additions = BTreeMap::new();
+    let mut installed = None;
     for r in references {
         let file = files.get(&r)?;
         if !additions.contains_key(&file.id) {
             // Match the list's identity check, including rejection of unsupported native origins.
-            let (bytes, whole) = read(&home, &file.path, HEAD)?;
-            native::decode(agent, &file.id, &bytes, whole)?;
+            if !eligible_with(agent, file, |tool| {
+                *installed.get_or_insert_with(|| crate::commands::session_cli(tool).is_ok())
+            }) {
+                return Err(UNSUPPORTED);
+            }
+            display_row(agent, &grant.root, &home, file)?;
             additions.insert(
                 file.id.clone(),
                 Some(Deleted {
@@ -245,6 +269,16 @@ pub(crate) fn short_sessions(agent: Agent, references: Vec<Reference>) -> Result
     for r in references {
         let Ok(file) = files.get(&r) else { continue };
         if !seen.insert(&file.id) || hidden.contains_key(&file.id) {
+            continue;
+        }
+        if !eligible(agent, file) {
+            continue;
+        }
+        if !matches!(agent, Agent::Codex | Agent::Claude) {
+            if sources::load(agent, &grant.root, &home, file, None).is_ok_and(|(p, _)| p.is_short())
+            {
+                selected.push(r);
+            }
             continue;
         }
         let Ok((bytes, true)) = read(&home, &file.path, MAX_BYTES) else {

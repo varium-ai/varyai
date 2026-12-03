@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AppId } from "./types";
 import type { SessionMessage, SessionMeta } from "@/types";
 
 export interface DeleteSessionOptions {
@@ -53,7 +54,28 @@ export const sessionsApi = {
   },
 };
 
-export type HistoryAgent = "codex" | "claude";
+const historyLaunchAgents = [
+  "codex",
+  "claude",
+  "opencode",
+  "grok",
+  "pi",
+  "omp",
+] as const;
+export type HistoryTargetAgent = (typeof historyLaunchAgents)[number];
+export type HistoryAgent = Exclude<AppId, "grokbuild"> | HistoryTargetAgent;
+
+export function canContinueHistory(
+  agent: HistoryAgent,
+): agent is HistoryTargetAgent {
+  return historyLaunchAgents.some((id) => id === agent);
+}
+export interface HistoryTarget {
+  agent: HistoryTargetAgent;
+  home: string;
+  scope: string;
+  cliAvailable: boolean;
+}
 export interface HistoryAccess {
   agent: HistoryAgent;
   home: string | null;
@@ -70,6 +92,8 @@ export const historyAccessApi = {
 
 export type HistoryRef = { agent: HistoryAgent; key: string };
 export type HistoryRow = {
+  model?: string | null;
+  costUsd?: string | null;
   matchKey?: string | null;
   reference: HistoryRef;
   title: string | null;
@@ -77,9 +101,11 @@ export type HistoryRow = {
   updated: number;
   archived: boolean;
   nativeId: string;
+  trashable?: boolean;
 };
 export type HistoryDetail = {
-  targetCliAvailable: boolean;
+  targets: HistoryTarget[];
+  originalScope?: string | null;
   desktopAvailable: boolean;
   terminals: string[];
   commandPreview: string | null;
@@ -92,7 +118,13 @@ export type HistoryDetail = {
 export const nativeHistoryApi = {
   observations: () =>
     invoke<
-      { agent: HistoryAgent; key: string; model: string; updated: number }[]
+      {
+        agent: HistoryAgent;
+        key: string;
+        model: string;
+        costUsd?: string | null;
+        updated: number;
+      }[]
     >("recent_history_observations"),
   list: (agent: HistoryAgent, offset: number) =>
     invoke<{ rows: HistoryRow[]; next: number | null; partial: boolean }>(
@@ -105,8 +137,9 @@ export const nativeHistoryApi = {
     reference: HistoryRef,
     revision: string,
     scope: string,
-  ) =>
-    (
+  ) => {
+    if (!canContinueHistory(reference.agent)) throw "sessionHistory.readOnly";
+    return (
       await continueHistory({
         reference,
         target: reference.agent,
@@ -114,19 +147,30 @@ export const nativeHistoryApi = {
         targetScope: scope,
         open: false,
       })
-    ).command,
+    ).command;
+  },
   act: continueHistory,
 };
 
-function continueHistory(action: {
+async function continueHistory(action: {
   reference: HistoryRef;
   revision: string;
-  target: HistoryAgent;
+  target: HistoryTargetAgent;
   targetScope: string;
   open: boolean;
   terminal?: string;
   desktop?: boolean;
 }) {
+  if (
+    !canContinueHistory(action.reference.agent) ||
+    !canContinueHistory(action.target)
+  )
+    throw "sessionHistory.readOnly";
+  if (
+    action.desktop &&
+    (action.reference.agent !== "codex" || action.target !== "codex")
+  )
+    throw "sessionHistory.originalUnavailable";
   return invoke<{ command: string; id: string; opened: boolean }>(
     "continue_native_history",
     { action },

@@ -1,3 +1,4 @@
+use super::handoff::{Location, Target};
 use super::*;
 use cap_std::fs::OpenOptions;
 use chrono::Local;
@@ -11,7 +12,7 @@ use std::{
 pub struct Action {
     pub(super) reference: Reference,
     pub(super) revision: String,
-    pub(super) target: Agent,
+    pub(super) target: Target,
     pub(super) target_scope: String,
     pub(super) open: bool,
     #[serde(default)]
@@ -152,20 +153,6 @@ pub(super) fn verified_history(
     Verification::new(root).verified(id, parsed, size)
 }
 
-fn target_home(agent: Agent, scope: &str) -> Result<PathBuf> {
-    let path = agent.home();
-    if !super::super::access::is_local_absolute(&path) {
-        return Err(STALE);
-    }
-    let root = path.canonicalize().map_err(|_| STALE)?;
-    if !super::super::access::is_local_absolute(&root)
-        || !root.is_dir()
-        || digest(root.to_str().ok_or(STALE)?.as_bytes()) != scope
-    {
-        return Err(STALE);
-    }
-    Ok(root)
-}
 pub(super) fn command(
     agent: Agent,
     root: &Path,
@@ -173,40 +160,102 @@ pub(super) fn command(
     exe: &Path,
     id: &str,
 ) -> Result<String> {
-    let home = root.to_str().ok_or(FAILED)?;
-    let exe = exe.to_str().ok_or(FAILED)?;
-    if [home, exe, cwd]
-        .iter()
-        .any(|s| s.chars().any(char::is_control))
-        || !canonical_id(id)
-    {
+    if !canonical_id(id) {
         return Err(FAILED);
     }
-    let (env, arg) = match agent {
+    let (name, flag) = match agent {
         Agent::Codex => ("CODEX_HOME", "resume"),
         Agent::Claude => ("CLAUDE_CONFIG_DIR", "--resume"),
+        _ => return Err(UNSUPPORTED),
     };
-    #[cfg(windows)]
-    {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-        if [home, exe, cwd]
-            .iter()
-            .any(|s| s.contains(['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}']))
-        {
-            return Err(UNSUPPORTED);
+    resume_line(cwd, exe, &[(name, root.to_owned())], flag, id)
+}
+
+fn resume_line(
+    cwd: &str,
+    exe: &Path,
+    env: &[(&str, PathBuf)],
+    flag: &str,
+    arg: &str,
+) -> Result<String> {
+    let quote = |s: &str| -> Result<String> {
+        if s.chars().any(char::is_control) {
+            return Err(FAILED);
         }
-        Ok(format!("& {{ Set-Location -LiteralPath {} -ErrorAction Stop; $env:{env}={}; & {} {arg} {id} }}",quote(cwd),quote(home),quote(exe)))
-    }
+        #[cfg(windows)]
+        {
+            if s.contains(['‘', '’', '‚', '‛']) {
+                return Err(UNSUPPORTED);
+            }
+            Ok(format!("'{}'", s.replace('\'', "''")))
+        }
+        #[cfg(not(windows))]
+        Ok(crate::session_manager::terminal::shell_escape(s))
+    };
+    let cwd = quote(cwd)?;
+    let exe = quote(exe.to_str().ok_or(FAILED)?)?;
+    let arg = quote(arg)?;
+    #[cfg(windows)]
+    let mut line = format!("& {{ Set-Location -LiteralPath {cwd} -ErrorAction Stop; ");
     #[cfg(not(windows))]
-    {
-        use crate::session_manager::terminal::shell_escape as q;
-        Ok(format!(
-            "cd {} && env {env}={} {} {arg} {id}",
-            q(cwd),
-            q(home),
-            q(exe)
-        ))
+    let mut line = format!("cd {cwd} && env ");
+    for (name, path) in env {
+        let value = quote(path.to_str().ok_or(FAILED)?)?;
+        #[cfg(windows)]
+        line.push_str(&format!("$env:{name}={value}; "));
+        #[cfg(not(windows))]
+        line.push_str(&format!("{name}={value} "));
     }
+    #[cfg(windows)]
+    line.push_str(&format!("& {exe} {flag} {arg} }}"));
+    #[cfg(not(windows))]
+    line.push_str(&format!("{exe} {flag} {arg}"));
+    Ok(line)
+}
+
+pub(super) fn target_command(
+    target: Target,
+    loc: &Location,
+    cwd: &str,
+    exe: &Path,
+    id: &str,
+    path: &Path,
+) -> Result<String> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id.as_bytes()[0].is_ascii_alphanumeric()
+        || !id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+    {
+        return Err(UNSUPPORTED);
+    }
+    if let Some(native) = target.native() {
+        return command(native, &loc.root, cwd, exe, id);
+    }
+    // Both Pi clients accept a file or a session ID. Prefer the file so
+    // lookup also works across session-directory layouts. Batch wrappers on
+    // Windows reparse arguments, so pass only the generated ID to those.
+    let file = loc.root.join(path);
+    let by_file = matches!(target, Target::Pi | Target::Omp)
+        && !(cfg!(windows)
+            && exe
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
+                }));
+    let arg = if by_file {
+        file.to_str().ok_or(FAILED)?
+    } else {
+        id
+    };
+    let flag = match target {
+        Target::Pi | Target::Opencode => "--session",
+        Target::Grok | Target::Omp => "--resume",
+        _ => return Err(UNSUPPORTED),
+    };
+    resume_line(cwd, exe, &loc.env, flag, arg)
 }
 #[cfg(target_os = "macos")]
 const TERMINALS: &[&str] = &[
@@ -331,10 +380,15 @@ pub(super) fn destination(agent: Agent, cwd: &str, id: &str) -> Result<PathBuf> 
                     now.format("%Y-%m-%dT%H-%M-%S")
                 )))
         }
+        _ => Err(UNSUPPORTED),
     }
 }
 
-type Published = HashMap<(String, String, PathBuf, String), (String, PathBuf)>;
+struct Publication {
+    id: String,
+    artifact: Option<PathBuf>,
+}
+type Published = HashMap<(String, String, Target, String, String), Publication>;
 static PUBLISHED: LazyLock<Mutex<Published>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn action(a: Action) -> Result<Receipt> {
@@ -345,6 +399,7 @@ pub fn action(a: Action) -> Result<Receipt> {
         return Err("sessionHistory.terminalUnavailable");
     }
     let agent = a.reference.agent;
+    let source_target = Target::for_source(agent).ok_or(UNSUPPORTED)?;
     let grant = Grant::acquire(agent)?;
     let home = store(&grant.root)?;
     let s = snapshot(&home, &grant, &a.reference)?;
@@ -353,9 +408,9 @@ pub fn action(a: Action) -> Result<Receipt> {
     }
     if a.desktop {
         if !a.open
-            || a.target != agent
+            || a.target.native() != Some(agent)
             || a.terminal.is_some()
-            || target_home(agent, &a.target_scope)? != grant.root
+            || digest(grant.root.to_str().ok_or(STALE)?.as_bytes()) != a.target_scope
             || !desktop::available(agent, &grant.root, &s.file.id)
         {
             return Err("sessionHistory.originalUnavailable");
@@ -376,91 +431,110 @@ pub fn action(a: Action) -> Result<Receipt> {
         .as_deref()
         .ok_or("sessionHistory.projectMissing")?;
     safe_cwd(cwd)?;
-    let root = target_home(a.target, &a.target_scope)?;
-    let exe = crate::commands::session_cli(a.target)?;
-    let prof = if a.target == Agent::Codex {
-        provider(&root)?
+    let loc = Location::checked(a.target, cwd, &a.target_scope)?;
+    let root = &loc.root;
+    let original = a.target == source_target;
+    let detected = crate::commands::session_cli(a.target.tool()).ok();
+    if !original {
+        if !s.parsed.complete || !s.parsed.turns.iter().any(|t| t.role == "user") {
+            return Err(UNSUPPORTED);
+        }
+        if !loc.available(a.target, detected.is_some()) {
+            return Err("sessionHistory.cliMissing");
+        }
+    }
+    let exe = match detected {
+        Some(path) => path,
+        None if !a.open && !original && a.target != Target::Opencode => {
+            PathBuf::from(a.target.tool())
+        }
+        None => return Err("sessionHistory.cliMissing"),
+    };
+    let prof = if a.target == Target::Codex && root.is_dir() {
+        provider(root)?
+    } else if a.target == Target::Codex {
+        "openai".into()
     } else {
         String::new()
     };
-    let id = if a.target == agent {
-        if root != grant.root {
+    let (id, path) = if original {
+        if *root != grant.root {
             return Err(STALE);
         }
         if agent == Agent::Codex {
-            let saved = thread_state(&root, &s.file.id)?
+            let saved = thread_state(root, &s.file.id)?
                 .map(|(_, p)| p)
                 .or(s.parsed.provider.clone());
             if saved.is_some_and(|p| p != prof) {
                 return Err("sessionHistory.providerChanged");
             }
         }
-        s.file.id.clone()
+        (s.file.id.clone(), s.file.path.clone())
     } else {
-        if !s.parsed.complete || s.parsed.turns.is_empty() {
-            return Err(UNSUPPORTED);
-        }
-        let mut published = PUBLISHED.lock().map_err(|_| FAILED)?;
         let key = (
             a.reference.key.clone(),
             s.revision.clone(),
-            root.clone(),
+            a.target,
+            a.target_scope.clone(),
             prof.clone(),
         );
-        let target = store(&root)?;
-        if let Some((id, path)) = published.get(&key) {
-            if !target.symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        let mut published = PUBLISHED.lock().map_err(|_| FAILED)?;
+        // Reserve one ID across retries, including an importer that may have
+        // written its session before its process timed out. An incomplete import
+        // can never cause a retry to write a second, unrelated native session.
+        let copy = published.entry(key).or_insert_with(|| Publication {
+            id: a.target.id(),
+            artifact: None,
+        });
+        if let Some(path) = &copy.artifact {
+            if !a.target.exists(root, &copy.id, path)? {
+                copy.id = a.target.id();
+                copy.artifact = None;
+            }
+        }
+        if let Some(path) = &copy.artifact {
+            (copy.id.clone(), path.clone())
+        } else {
+            let id = copy.id.clone();
+            target_command(a.target, &loc, cwd, &exe, &id, Path::new(""))?;
+            let native = a
+                .target
+                .native()
+                .map(|target| {
+                    let path = destination(target, cwd, &id)?;
+                    let bytes = native::encode(target, &id, cwd, &prof, &s.parsed.turns)?;
+                    let decoded = native::decode(target, &id, &bytes, true)?;
+                    if !decoded.complete || decoded.turns.len() != s.parsed.turns.len() {
+                        return Err(UNSUPPORTED);
+                    }
+                    Ok((path, bytes))
+                })
+                .transpose()?;
+            let latest = snapshot(&home, &grant, &a.reference)?;
+            if latest.revision != s.revision || !latest.parsed.complete {
                 return Err(STALE);
             }
-            id.clone()
-        } else {
-            let id = Uuid::now_v7().to_string();
-            let path = destination(a.target, cwd, &id)?;
-            command(a.target, &root, cwd, &exe, &id)?;
-            let bytes = native::encode(a.target, &id, cwd, &prof, &s.parsed.turns)?;
-            let decoded = native::decode(a.target, &id, &bytes, true)?;
-            if !decoded.complete || decoded.turns.len() != s.parsed.turns.len() {
-                return Err(UNSUPPORTED);
-            }
-            let parent = path.parent().ok_or(FAILED)?;
-            target.create_dir_all(parent).map_err(|_| FAILED)?;
-            let dir = target.open_dir(parent).map_err(|_| FAILED)?;
-            let tmp = format!(".vary-{}.tmp", Uuid::new_v4());
-            let mut opt = OpenOptions::new();
-            opt.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use cap_std::fs::OpenOptionsExt;
-                opt.mode(0o600);
-            }
-            let mut f = dir.open_with(&tmp, &opt).map_err(|_| FAILED)?;
-            let res = (|| {
-                f.write_all(&bytes)
-                    .and_then(|_| f.sync_all())
-                    .map_err(|_| FAILED)?;
-                drop(f);
-                let latest = snapshot(&home, &grant, &a.reference)?;
-                if latest.revision != s.revision
-                    || !latest.parsed.complete
-                    || target_home(a.target, &a.target_scope)? != root
-                    || (a.target == Agent::Codex && provider(&root)? != prof)
-                {
-                    return Err(STALE);
-                }
+            let path = grant.finish(|| {
+                trash::ensure_visible(&grant, &s.file.id)?;
                 safe_cwd(cwd)?;
-                grant.finish(|| {
-                    trash::ensure_visible(&grant, &s.file.id)?;
-                    dir.hard_link(&tmp, &dir, path.file_name().ok_or(FAILED)?)
-                        .map_err(|_| FAILED)
-                })
-            })();
-            let _ = dir.remove_file(&tmp);
-            res?;
-            published.insert(key, (id.clone(), path));
-            id
+                Location::checked(a.target, cwd, &a.target_scope)?;
+                if let Some((path, bytes)) = native {
+                    std::fs::create_dir_all(root).map_err(|_| FAILED)?;
+                    Location::checked(a.target, cwd, &a.target_scope)?;
+                    if a.target == Target::Codex && provider(root)? != prof {
+                        return Err(STALE);
+                    }
+                    publish_file(root, &path, &bytes)?;
+                    Ok(path)
+                } else {
+                    loc.write(a.target, cwd, &s.parsed, agent, &exe, &id)
+                }
+            })?;
+            copy.artifact = Some(path.clone());
+            (id, path)
         }
     };
-    let cmd = command(a.target, &root, cwd, &exe, &id)?;
+    let cmd = target_command(a.target, &loc, cwd, &exe, &id, &path)?;
     let opened = grant.finish(|| {
         trash::ensure_visible(&grant, &s.file.id)?;
         Ok(a.open
@@ -476,4 +550,30 @@ pub fn action(a: Action) -> Result<Receipt> {
         command: cmd,
         opened,
     })
+}
+
+fn publish_file(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    let target = store(root)?;
+    let parent = path.parent().ok_or(FAILED)?;
+    target.create_dir_all(parent).map_err(|_| FAILED)?;
+    let dir = target.open_dir(parent).map_err(|_| FAILED)?;
+    let tmp = format!(".vary-{}.tmp", Uuid::new_v4());
+    let mut opt = OpenOptions::new();
+    opt.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opt.mode(0o600);
+    }
+    let mut file = dir.open_with(&tmp, &opt).map_err(|_| FAILED)?;
+    let result = (|| {
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| FAILED)?;
+        drop(file);
+        dir.hard_link(&tmp, &dir, path.file_name().ok_or(FAILED)?)
+            .map_err(|_| FAILED)
+    })();
+    let _ = dir.remove_file(&tmp);
+    result
 }

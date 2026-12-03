@@ -1,13 +1,68 @@
 # Conversation History: local acceptance
 
-**Candidate:** `codex/session-history`, based on `b7681948`. This is a local test build, not an installer or a release. The sidebar adds one Conversation History entry before Statistics. The original sidebar, including its footer, stays in place.
+**Candidate:** working tree on `codex/session-history` over `2159490c`. Run `pnpm dev` from this checkout to test the current changes. The Conversation History entry is above Statistics in the sidebar.
+
+## Verify the model and cost on history cards
+
+1. Open Conversation History and refresh a Codex CLI or Claude Code session with at least one assistant response. The card shows the Agent and an identifiable model on the second line. Hover over a truncated label to read it in full.
+2. Send two priced requests in the same routed session. After usage has been recorded, refresh and compare the card with those requests in Usage. The amount is an estimate in USD. A native row and its matching gateway observation represent one session.
+3. Check a session with no price and one with a small positive amount. The first shows the localized unknown-cost label. The second retains sub-cent precision. A verified zero price is displayed as a monetary zero.
+4. With native access disabled, a recent identified gateway session can still show its recorded model and cost. A restored metadata-only receipt after restart has neither field. An account subscription or free allowance cannot be inferred from a zero or missing price.
 
 ## Test the Conversation History toolbar
 
 1. Quit the running desktop app, run `pnpm dev` from this checkout, and open **Conversation History**. Under **Read permissions**, enable the native home of the Agent you want to test. Open a disposable project's Codex or Claude Code conversation. Check the top toolbar for project counts, search, **Trash** and **Read permissions**.
 2. Use **Refresh** next to **Clean up** after adding a CLI message. The list and the open transcript update together. In the conversation list header choose **Clean up**, then check an entry. The scope above the list names one project. **Select <2 turns** selects eligible short chats among the currently displayed rows. Click **Move to trash** and check the list, project counts and bin count.
 3. Open **Trash** and choose **Restore to project**. Return to the project and reopen the conversation. The index permits restoration for seven days. Clearing expired entries removes recovery metadata and keeps the conversations hidden in Vary. The Agent transcript, its database, project files and settings remain on disk.
-4. From a conversation's detail header, use the overflow menu to move one entry directly to trash. Open **Redacted export** to copy or save Markdown. Gateway-only observations have no local transcript to export or delete.
+4. From a conversation's detail header, use the overflow menu to move one entry directly to trash. Open **Sanitized export** to copy or save Markdown. Gateway-only observations provide metadata and can have their own recoverable list entry.
+
+## Test the export dialog
+
+1. Open **Sanitized export** on a disposable conversation with a question, an answer and a completed shell call. **Questions and answers only** starts selected and carries the sharing recommendation. Copy the Markdown and check that it contains the question and answer.
+2. Select **Full record with thinking steps and tool output**. Check that the preview updates for this selection. Copy again and check for the tool call, its supported text output and a step marker if the source recorded thinking.
+3. To exercise the count, use synthetic data that matches an enabled redaction rule. Put one match in the question and another only in tool output. The full record should count both matches. Choose **Save as .md file** and compare its content with the clipboard for the same selection.
+
+## Check the macOS Terminal window count
+
+In a Codex or Claude Code conversation, choose **Continue chat**, select **Terminal**, and click the first menu item once. With Terminal initially quit, expect one new window running the selected session in its project directory. Repeat with Terminal running with all windows closed, then with an existing shell window open. Each click should open one command window and leave any existing shell untouched.
+
+## Test handoff with an Agent filter
+
+Filter to **Codex**, select a complete local conversation and choose the fourth continuation method. The confirmation should name Claude Code CLI and the terminal chosen in the first row. Go back once and verify that the other methods reappear. Confirm the terminal action and check that Claude Code CLI can recall an earlier turn. Repeat with the **Claude Code** filter and confirm that Codex CLI opens in the selected terminal. For an incomplete source, check that the fourth item explains why conversion is unavailable.
+
+In both themes, enabled menu actions use blue text. In the transcript, check for blue progress text, green confirmation after copying or opening, amber manual instructions and red launch errors. A fallback command remains selectable in the regular text color.
+
+On macOS, a Chromium fixture confirmed the selected terminal and target CLI in both directions. In isolated native homes, the installed Codex and Claude Code CLIs each resumed a converted session and returned the earlier fixture fact on the next turn using a loopback provider.
+
+## Test six-way continuation and read-only sources
+
+1. Give read access to each disposable source store, including any custom OpenCode database. Create a conversation in each of the six CLIs and refresh. Open its native row, check the project, and check the fourth item for the other installed destinations.
+2. In a conversation created in Pi, add a new fact and a completed shell call. Continue it in Claude Code, ask for the fact, then refresh and continue the new Claude conversation in Grok Build. Check the recorded output and that the probe ran once. Repeat from OpenCode and oh-my-pi with different facts. Repeating the same conversion before editing the source should reuse the target copy.
+3. Select any local or gateway-only session outside the six. Browse its available transcript or metadata. The detail header has no continuation action. Check the per-record recycle capability in the detail menu and in batch cleanup. Restore a disposable eligible record and verify that its source and project are correct.
+4. With isolated CLI homes, run `python3 scripts/test-session-history.py --all-targets` to exercise the source and destination matrix. Install OpenCode for all thirty paths. Each source needs its own grant after conversion.
+
+The macOS matrix exercised all thirty directions. For the twenty newly added directions it checked native readback, earlier text and completed shell output, repeat-copy identity, and grant revocation. For each of the four new sources, both the installed Codex and Claude Code CLIs also answered the follow-up through a loopback provider without replaying the old command. Pi uses the oh-my-pi session writer for that destination. OpenCode 2.x and its legacy directory layout used synthetic fixtures. Native Windows and Linux acceptance remains open.
+
+Only a source with a known native store can offer a local read grant. The [per-Agent ledger](agent-feature-coverage.md) identifies metadata-only sources. A Pi configuration that locates its session directory relative to the launching project cannot identify a global directory to grant. Source discovery supports absolute configured session directories and Pi's normal project tree.
+
+Final local checks on the working tree over `2159490c` used macOS 26.6.2 arm64, Node 22.12.0, pnpm 10.12.3 and Cargo 1.98.1. Typecheck, renderer build, formatting, Cargo check and strict Clippy passed. Vitest passed 5,177 tests and full Cargo testing passed 8,328 with 31 ignored. The helper suites and production dependency audit passed. The isolated native smoke ran separately. Windows, Linux and live-provider acceptance remain open.
+
+## Additional continuation destinations
+
+1. Open a complete, locally granted Codex or Claude Code conversation with a user message. In the fourth menu item, inspect the destination selector. The sibling CLI appears first when available, followed by OpenCode, Grok Build, Pi and oh-my-pi in that order. A single available target is named directly.
+2. Select a destination and inspect its store in the confirmation. Cancel and verify that there is no new session. Confirm a copy and run the displayed command in the original project. Verify the original user prompt, reply and completed shell output before sending a new message.
+3. Try a target with an existing store and no CLI. The copy action remains available and the terminal launch is hidden. OpenCode requires an executable for both actions because its importer creates the destination.
+4. Run `python3 scripts/test-session-history.py --all-targets` for isolated source creation, conversion, copy reuse and original-file checks. OpenCode requires an installed CLI. Directory fixtures cover the other destinations even on hosts without their CLI. Check real CLI readability separately.
+
+Run `python3 scripts/test-session-opencode.py` on macOS with OpenCode 1.x for its import, export and next-message acceptance. OpenCode 1.19.5 passed for both source CLIs with a fresh profile and a configured external database. OpenCode 2.x has synthetic format coverage.
+
+The macOS adapter tests used Pi 1.7.0, oh-my-pi 19.3.0 and Grok Build 1.0.88. Each exported copies from both source formats and completed a follow-up against a loopback provider with the carried text, image and native shell call/result. Pi 1.7.0 and oh-my-pi 19.4.1 also restored the earlier user prompt and tool output through their native resume commands in RPC mode. Windows and Linux runtime tests remain open.
+
+On the working tree over `2159490c`, macOS 26.6.2 arm64, Node 22.12.0, pnpm 10.12.3 and Cargo 1.98.1 passed the renderer type, format and build checks, 5,134 Vitest cases, Rust formatting, Cargo check and strict Clippy. The full Cargo run passed 8,293 tests with 27 ignored. An earlier run failed the M2 chat history restoration test once. Its isolated rerun and both final Rust suites passed. CI helpers and the production dependency audit passed locally. Chromium exercised the continuation and export controls in light and dark themes. The system save dialog still needs a manual check.
+
+## Native shell history verification on 2026-12-03
+
+The loopback smoke on macOS 26.6.2 ran a counted shell probe in Codex CLI 0.173.0 and Claude Code 2.1.323. After each conversion, the target CLI’s next request contained the matching native call ID and the probe’s recorded output. Both targets returned the fixture value and both counters remained at one. The Claude source exercised Bash to Codex exec_command; the Codex source exercised exec_command to Claude Bash. The harness uses disposable homes and a project directory with a space in its name. Native Windows and Linux runs remain unverified.
 
 ## Cross-Agent carry verification on 2026-12-02
 
@@ -39,7 +94,7 @@ Node 22.12.0, pnpm 10.12.3 and Cargo 1.98.1 were used for the final checks. Type
 
 1. Save current work and quit any running Vary AI instance normally. The test bundle has the same single-instance identity and uses the same device settings. Do not run both at once or replace the installed app. For the terminal picker candidate, open `src-tauri/target/debug/bundle/macos/Vary AI History Cleanup Preview.app` from this checkout. The embedded renderer needs no dev server.
 2. Use a disposable project and accounts suitable for sending the test text to both Agents. With Vary routing off and a working direct provider, start a **new local Claude Code** conversation. Tell it a made-up code, then have one unrelated exchange. Exit the CLI so its transcript is flushed.
-3. Open **Conversation History** and use **Local read permissions** in the top toolbar to grant the displayed Claude Code home. The project directory, session list and detail pane stay in place with no grants. Once authorized, the first matching session is selected. Choose a project and expand earlier turns to check the first message. The bottom **Copy** button copies the original resume command; it must not create a copy.
+3. Open **Conversation History** and use **Local read permissions** in the top toolbar to grant the displayed Claude Code home. The project directory, session list and detail pane stay in place with no grants. Once authorized, the first matching session is selected. Choose a project and expand earlier turns to check the first message. Choose the third item in **Continue chat** to copy the original resume command. Verify that the target session count stays the same.
 4. Open **Continue chat** in the header. Check that the transcript has no footer command bar. The menu lists five items. Change the terminal in the first row: the menu should stay open. Click the row to run the checked command in that terminal. In the second row, open an indexed thread in the default Codex Desktop profile when a registered handler is available, or resume in the original Agent CLI using the preferred available terminal. The third row copies the command, including the original project and ID. Click the fourth row and dismiss the menu once with Escape. Reopen it and choose **Convert and copy command**. Then choose **Convert and open in selected terminal** for the same source and verify that both actions use the same new Codex session ID. Only the copy action is available when no terminal is detected. Ask “What code did I give you earlier?” without repeating the code. Expect the original code and a new target session ID. The fifth row is informational. Gateway-only rows have no continuation menu.
 5. Repeat in the opposite direction from a **new Codex CLI conversation**. Grant its local home separately. Confirm that only the new copy changes when you continue it. To browse a newly created copy, enable the target read permission and refresh. Revoke a grant: its native list/detail should disappear. Open the permissions button to grant again.
 6. With a supported routed request, refresh history. Eligible recent gateway observations identify a matching native row, or show metadata without a transcript. Gateway rows have no resume/copy action. An unbadged local conversation does **not** prove it never used a route.
@@ -62,6 +117,6 @@ The harness creates a temporary project and two fresh Agent homes, starts a loop
 
 - macOS arm64: native CLI smoke exercised both directions with Codex **0.171.0** and Claude Code **2.1.323**, with Vary routing off. The Codex source used native paginated history. Desktop-origin and desktop-visible threads, Windows CLI/terminal, Linux and WSL2 have **not** passed native acceptance here. A Codex CLI success is not desktop acceptance. Other Agents retain their status in the [coverage matrix](agent-feature-coverage.md).
 - Browse reads active and archived uncompressed Codex rollouts and top-level Claude project JSONL. Directory traversal is confined to the authorized home. List pages sample up to 48 KiB per file; filters apply to loaded rows. Detail loads up to 24 MiB / 60,000 records and returns 40 messages at a time. These are limits, not guarantees of complete history. Packed files, custom external SQLite roots, ambiguous copies, broken branches, history bases and unverifiable pagination are not converted. Current pagination must start at ordinal zero, have no gaps and match the native projection cursor for that thread in both count and bytes.
-- Supported pasted images travel with the copy; remote references are not fetched. Tool activity is rendered as inert historical text, with 64 KiB per tool result, not transplanted executable calls. Login files, vendor reasoning and system-role instructions are not copied. **Secrets pasted into a message or present in tool output may travel with that text.** Only confirm when the target provider may receive it. A changed Codex provider blocks original-ID resume when ownership cannot be matched; the app does not migrate it.
+- Supported pasted images travel with the copy; remote references are not fetched. Completed shell calls and their recorded output are written as native Bash or exec_command history. Unmatched, ambiguous and nonportable tools are retained as text. Tool output is capped at 64 KiB before a truncation marker. Login files, vendor reasoning and system-role instructions are not copied. **Secrets pasted into a message or present in tool output may travel with that text.** Only confirm when the target provider may receive it. A changed Codex provider blocks original-ID resume when ownership cannot be matched; the app does not migrate it.
 - Routing badges use **recent in-memory native-ID observations** from the Vary gateway. They do not backfill historical usage logs, reconstruct text or count imported usage. Metadata may disappear after restart or eviction. The session IDs are not compared by title, prompt or cwd.
-- WSL carry and switching other Agents remain outside this candidate. Never use an untrusted project or transcript for a first real-provider test.
+- WSL carry and handoffs outside the six continuation Agents remain outside this candidate. Never use an untrusted project or transcript for a first real-provider test.

@@ -45,7 +45,7 @@ fn missing_store_cannot_be_created_by_granting_and_invalid_preferences_fail_clos
     assert!(!prefs.exists());
     fs::write(&prefs, b"not json").unwrap();
     assert!(read_grants(&prefs).is_err());
-    assert!(serde_json::from_str::<Agent>("\"claude-desktop\"").is_err());
+    assert!(serde_json::from_str::<Agent>("\"unknown-agent\"").is_err());
 }
 
 #[cfg(windows)]
@@ -59,4 +59,22 @@ fn wsl_and_unc_roots_are_rejected_before_filesystem_access() {
         assert!(!is_local_absolute(Path::new(path)));
     }
     assert!(is_local_absolute(Path::new(r"C:\Users\fixture")));
+}
+
+#[test]
+fn history_inventory_covers_each_app_and_the_external_omp_client_once() {
+    use std::collections::HashSet;
+    let ids: HashSet<_> = Agent::ALL.into_iter().map(Agent::gateway_id).collect();
+    let expected: HashSet<String> = crate::app_config::AppType::all()
+        .map(|app| app.as_str().to_owned())
+        .chain(["omp".into()])
+        .collect();
+    assert_eq!(ids.len(), Agent::ALL.len());
+    assert_eq!(ids, expected.iter().map(String::as_str).collect());
+    for agent in Agent::ALL {
+        assert_eq!(
+            serde_json::from_value::<Agent>(serde_json::to_value(agent).unwrap()).unwrap(),
+            agent
+        );
+    }
 }

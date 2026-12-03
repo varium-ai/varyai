@@ -21,6 +21,8 @@ it.each(["codex", "claude"] as const)(
     const row = {
       reference: { agent, key: "open-session" },
       nativeId: "open-session",
+      model: "fixture-native-model",
+      costUsd: "0.125",
       title: "Open session",
       project: "/fixture",
       updated: 1,
@@ -39,7 +41,7 @@ it.each(["codex", "claude"] as const)(
       project: "/fixture",
       terminals: [],
       desktopAvailable: false,
-      targetCliAvailable: false,
+      targets: [],
       commandPreview: null,
     };
     const read = vi.spyOn(nativeHistoryApi, "read").mockResolvedValue(detail);
@@ -65,6 +67,9 @@ it.each(["codex", "claude"] as const)(
       </QueryClientProvider>,
     );
     await screen.findByText("First question");
+    const card = within(screen.getByRole("button", { name: /Open session/ }));
+    expect(card.getByText(/fixture-native-model/)).toBeVisible();
+    expect(card.getByText(/\$0\.125/)).toBeVisible();
     list.mockResolvedValue({
       rows: [
         {
@@ -123,7 +128,7 @@ it("labels an unnamed conversation in the list and detail but preserves its nati
     complete: false,
     revision: "r1",
     terminals: ["terminal", "iterm2"],
-    targetCliAvailable: true,
+    targets: [],
     desktopAvailable: false,
     commandPreview: `cd /fixture && codex resume ${id}`,
     project: "/fixture",
@@ -150,6 +155,11 @@ it("labels an unnamed conversation in the list and detail but preserves its nati
     expect(
       await screen.findByRole("heading", { name: "sessionHistory.untitled" }),
     ).toBeVisible();
+    const card = within(
+      screen.getByRole("button", { name: /sessionHistory.untitled/ }),
+    );
+    expect(card.getByText(/sessionHistory.modelUnknown/)).toBeVisible();
+    expect(card.getByText("sessionHistory.costUnknown")).toBeVisible();
     expect(screen.queryByText(`cd /fixture && codex resume ${id}`)).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "sessionHistory.continue" }),
@@ -170,6 +180,7 @@ it("shows recent gateway metadata with no native scan, transcript or continuatio
         agent: "claude",
         key: "gateway-fixture",
         model: "fixture model",
+        costUsd: "0.000001",
         updated: 100,
       },
     ]);
@@ -198,6 +209,8 @@ it("shows recent gateway metadata with no native scan, transcript or continuatio
       await detail.findByRole("heading", { name: "fixture model" }),
     ).toBeVisible();
     expect(detail.getByText(/sessionHistory.metadataOnly/)).toBeVisible();
+    const card = within(screen.getByRole("button", { name: /fixture model/ }));
+    expect(card.getByText(/0\.000001/)).toBeVisible();
     expect(list).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
     expect(
@@ -250,7 +263,10 @@ it.each(["codex", "claude"] as const)(
       complete: true,
       revision: "r1",
       terminals: ["terminal", "iterm2"],
-      targetCliAvailable: true,
+      targets: [
+        { agent: other, home: "/target", scope: "b", cliAvailable: true },
+        { agent: "pi", home: "/pi", scope: "pi-scope", cliAvailable: true },
+      ],
       desktopAvailable: false,
       commandPreview: "fixture command",
       project: "/fixture",
@@ -290,6 +306,11 @@ it.each(["codex", "claude"] as const)(
         await screen.findByRole("button", { name: /A fixture conversation/ }),
       ).toHaveAttribute("aria-pressed", "true");
       expect(await screen.findByText("latest fixture")).toBeVisible();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: agent === "codex" ? "Codex" : "Claude Code",
+        }),
+      );
       expect(screen.queryByText("early fixture")).toBeNull();
       fireEvent.click(
         screen.getByRole("button", { name: "sessionHistory.earlier" }),
@@ -324,6 +345,16 @@ it.each(["codex", "claude"] as const)(
       expect(act).not.toHaveBeenCalled();
       for (const open of [false, true]) {
         fireEvent.click(header);
+        fireEvent.change(
+          within(await screen.findByRole("dialog")).getByRole("combobox", {
+            name: "settings.terminal.title",
+          }),
+          { target: { value: "iterm2" } },
+        );
+        fireEvent.change(
+          screen.getByRole("combobox", { name: "sessionHistory.targetAgent" }),
+          { target: { value: open ? "pi" : other } },
+        );
         fireEvent.click(
           await screen.findByRole("button", {
             name: /sessionHistory.switchAgent/,
@@ -337,10 +368,10 @@ it.each(["codex", "claude"] as const)(
           expect(act).toHaveBeenLastCalledWith({
             reference: ref,
             revision: "r1",
-            target: other,
-            targetScope: "b",
+            target: open ? "pi" : other,
+            targetScope: open ? "pi-scope" : "b",
             open,
-            ...(open ? { terminal: "terminal" } : {}),
+            ...(open ? { terminal: "iterm2" } : {}),
           }),
         );
         await waitFor(() => expect(header).toBeEnabled());
@@ -408,7 +439,7 @@ it.each([
       revision: "r2",
       project: "/fixture",
       terminals: ["terminal", terminal],
-      targetCliAvailable: true,
+      targets: [],
       desktopAvailable: agent === "codex" && terminal === "warp",
       commandPreview: "verified command",
     });
@@ -450,13 +481,22 @@ it.each([
       }),
     );
     expect(
-      panel.getByRole("button", { name: /sessionHistory.switchAgent/ }),
+      panel.getByRole("button", { name: /sessionHistory.switchOther/ }),
     ).toBeDisabled();
+    expect(
+      within(panel.getAllByRole("listitem")[3]).getByText(
+        "sessionHistory.incomplete",
+      ),
+    ).toBeVisible();
     fireEvent.click(
       panel.getByRole("button", { name: /sessionHistory.methods.copy/ }),
     );
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith("verified command"),
+    );
+    expect(await screen.findByText("sessionHistory.copied")).toHaveAttribute(
+      "data-tone",
+      "success",
     );
     expect(act).toHaveBeenLastCalledWith({
       reference,
@@ -489,7 +529,9 @@ it.each([
         terminal,
       }),
     );
-    expect(await screen.findByText("sessionHistory.openFailed")).toBeVisible();
+    expect(
+      await screen.findByText("sessionHistory.openFailed"),
+    ).toHaveAttribute("data-tone", "error");
     fireEvent.click(header);
     const desktop = agent === "codex" && terminal === "warp";
     const key = desktop

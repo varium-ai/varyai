@@ -41,6 +41,9 @@ const withJson = async <T>(request: Request): Promise<T> => {
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
 export const handlers = [
+  http.post(`${TAURI_ENDPOINT}/gateway_history_trash_list`, () =>
+    success({ entries: [], expiredCount: 0 }),
+  ),
   http.post(`${TAURI_ENDPOINT}/get_usage_model_labels`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/list_connection_presets`, () => success([])),
   http.get(MODELS_DEV_API_URL, () => success({})),

@@ -19,6 +19,9 @@ export type ResumeAction =
 interface Props {
   agent: string;
   other: string;
+  targetPicker?: ReactNode;
+  confirmationKey?: string;
+  targetCliAvailable?: boolean;
   targetHome?: string | null;
   project: string | null;
   command: string;
@@ -26,7 +29,7 @@ interface Props {
   terminal: string;
   desktopAvailable: boolean;
   disabled: boolean;
-  canSwitch: boolean;
+  switchUnavailable?: string;
   canResume: boolean;
   onTerminalChange: (id: string) => void;
   onAction: (action: ResumeAction) => void;
@@ -41,7 +44,6 @@ function ActionItem({
   disabled,
   badge,
   control,
-  expanded,
   children,
 }: {
   number: number;
@@ -51,7 +53,6 @@ function ActionItem({
   disabled: boolean;
   badge?: string;
   control?: ReactNode;
-  expanded?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -63,7 +64,6 @@ function ActionItem({
             disabled={disabled}
             onClick={onClick}
             aria-label={title}
-            aria-expanded={expanded}
             className="history-item-button"
           >
             {number}. {title}
@@ -81,6 +81,9 @@ function ActionItem({
 export function HistoryResumePopover({
   agent,
   other,
+  targetPicker,
+  confirmationKey = other,
+  targetCliAvailable = true,
   targetHome,
   project,
   command,
@@ -88,7 +91,7 @@ export function HistoryResumePopover({
   terminal,
   desktopAvailable,
   disabled,
-  canSwitch,
+  switchUnavailable,
   canResume,
   onTerminalChange,
   onAction,
@@ -96,20 +99,30 @@ export function HistoryResumePopover({
 }: Props) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [handoff, setHandoff] = useState(false);
+  const [handoff, setHandoff] = useState<string | null>(null);
   function run(action: ResumeAction) {
-    setHandoff(false);
+    setHandoff(null);
     setOpen(false);
     onAction(action);
   }
   const options = getTerminalOptions();
+  function terminalLabel(id: string) {
+    const option = options.find((o) => o.value === id);
+    if (option) return t(option.labelKey);
+    return id === "warp"
+      ? "Warp"
+      : id === "system"
+        ? t("sessionHistory.methods.system")
+        : id;
+  }
+  const confirming = handoff === confirmationKey && !switchUnavailable;
   return (
     <Popover
       open={open && !disabled}
       onOpenChange={(value) => {
         setOpen(value);
         if (value) onInspect();
-        else setHandoff(false);
+        else setHandoff(null);
       }}
     >
       <PopoverTrigger asChild>
@@ -127,131 +140,142 @@ export function HistoryResumePopover({
         className="history-resume-panel"
         aria-label={t("sessionHistory.methods.title")}
       >
-        <header>
-          <h3>{t("sessionHistory.methods.title")}</h3>
-          <p>
-            {agent}
-            {project && ` · ${basename(project)}`}
-            {canResume && ` · ${t("sessionHistory.methods.recognized")}`}
-          </p>
-        </header>
-        <ol className="history-resume-items">
-          <ActionItem
-            number={1}
-            title={t("sessionHistory.methods.terminal")}
-            disabled={!terminal || !canResume}
-            onClick={() => run("terminal")}
-            badge={
-              terminal && canResume
-                ? t("sessionHistory.methods.recommended")
-                : undefined
-            }
-            hint={
-              !terminal
-                ? t("sessionHistory.methods.noTerminal")
-                : project
-                  ? t("sessionHistory.methods.openProject", { project })
-                  : t("sessionHistory.projectMissing")
-            }
-            control={
-              terminals.length > 0 && (
-                <select
-                  aria-label={t("settings.terminal.title")}
-                  value={terminal}
-                  disabled={!canResume}
-                  onChange={(e) => onTerminalChange(e.target.value)}
-                >
-                  {terminals.map((id) => {
-                    const label = options.find(
-                      (option) => option.value === id,
-                    )?.labelKey;
-                    return (
-                      <option key={id} value={id}>
-                        {id === "warp"
-                          ? "Warp"
-                          : label
-                            ? t(label)
-                            : id === "system"
-                              ? t("sessionHistory.methods.system")
-                              : id}
-                      </option>
-                    );
-                  })}
-                </select>
-              )
-            }
-          />
-          <ActionItem
-            number={2}
-            title={t(
-              desktopAvailable
-                ? "sessionHistory.methods.originalApp"
-                : "sessionHistory.methods.originalCli",
-              { agent },
+        {confirming ? (
+          <section className="history-handoff-actions">
+            <h3>{t("sessionHistory.switchAgent", { agent: other })}</h3>
+            <p>
+              {t("sessionHistory.disclosure", {
+                agent: other,
+                home: targetHome,
+              })}
+            </p>
+            {!targetCliAvailable && <p>{t("sessionHistory.targetCopyOnly")}</p>}
+            {terminal && targetCliAvailable && (
+              <button
+                type="button"
+                className="history-primary"
+                onClick={() => run("handoffTerminal")}
+              >
+                {t("sessionHistory.methods.convertOpen", {
+                  agent: other,
+                  terminal: terminalLabel(terminal),
+                })}
+              </button>
             )}
-            hint={t(
-              desktopAvailable
-                ? "sessionHistory.methods.appHint"
-                : "sessionHistory.methods.cliHint",
-              { agent },
-            )}
-            disabled={!desktopAvailable && (!terminal || !canResume)}
-            onClick={() => run("original")}
-          />
-          <ActionItem
-            number={3}
-            title={t("sessionHistory.methods.copy")}
-            hint={t("sessionHistory.methods.copyHint")}
-            disabled={!canResume}
-            onClick={() => run("copy")}
-          >
-            <code>{command}</code>
-          </ActionItem>
-          <ActionItem
-            number={4}
-            title={t("sessionHistory.switchAgent", { agent: other })}
-            hint={t("sessionHistory.methods.switchHint", { agent: other })}
-            disabled={!canSwitch}
-            expanded={handoff && canSwitch}
-            onClick={() => setHandoff(!handoff)}
-          >
-            {handoff && canSwitch && (
-              <div className="history-handoff-actions">
-                <p>
-                  {t("sessionHistory.disclosure", {
-                    agent: other,
-                    home: targetHome,
-                  })}
-                </p>
-                <button
-                  type="button"
-                  className="history-control"
-                  onClick={() => run("handoffCopy")}
-                >
-                  {t("sessionHistory.methods.convertCopy")}
-                </button>
-                {terminal && (
-                  <button
-                    type="button"
-                    className="history-primary"
-                    onClick={() => run("handoffTerminal")}
-                  >
-                    {t("sessionHistory.methods.convertOpen")}
-                  </button>
+            <button
+              type="button"
+              className="history-control history-copy-command"
+              onClick={() => run("handoffCopy")}
+            >
+              {t("sessionHistory.methods.convertCopy")}
+            </button>
+            <button
+              autoFocus
+              type="button"
+              className="history-control"
+              onClick={() => setHandoff(null)}
+            >
+              {t("common.back")}
+            </button>
+          </section>
+        ) : (
+          <>
+            <header>
+              <h3>{t("sessionHistory.methods.title")}</h3>
+              <p>
+                {agent}
+                {project && ` · ${basename(project)}`}
+                {canResume && ` · ${t("sessionHistory.methods.recognized")}`}
+              </p>
+            </header>
+            <ol className="history-resume-items">
+              <ActionItem
+                number={1}
+                title={t("sessionHistory.methods.terminal")}
+                disabled={!terminal || !canResume}
+                onClick={() => run("terminal")}
+                badge={
+                  terminal && canResume
+                    ? t("sessionHistory.methods.recommended")
+                    : undefined
+                }
+                hint={
+                  !terminal
+                    ? t("sessionHistory.methods.noTerminal")
+                    : project
+                      ? t("sessionHistory.methods.openProject", { project })
+                      : t("sessionHistory.projectMissing")
+                }
+                control={
+                  terminals.length > 0 && (
+                    <select
+                      aria-label={t("settings.terminal.title")}
+                      value={terminal}
+                      disabled={!canResume}
+                      onChange={(e) => onTerminalChange(e.target.value)}
+                    >
+                      {terminals.map((id) => (
+                        <option key={id} value={id}>
+                          {terminalLabel(id)}
+                        </option>
+                      ))}
+                    </select>
+                  )
+                }
+              />
+              <ActionItem
+                number={2}
+                title={t(
+                  desktopAvailable
+                    ? "sessionHistory.methods.originalApp"
+                    : "sessionHistory.methods.originalCli",
+                  { agent },
                 )}
-              </div>
-            )}
-          </ActionItem>
-          <li className="history-resume-card history-resume-fallback">
-            <div className="history-resume-row">
-              <h4>5. {t("sessionHistory.methods.fallback")}</h4>
-              <span className="history-resume-label">
-                {t("sessionHistory.methods.manual")}
-              </span>
-            </div>
-            <p>{t("sessionHistory.methods.fallbackHint")}</p>
-          </li>
-        </ol>
+                hint={t(
+                  desktopAvailable
+                    ? "sessionHistory.methods.appHint"
+                    : "sessionHistory.methods.cliHint",
+                  { agent },
+                )}
+                disabled={!desktopAvailable && (!terminal || !canResume)}
+                onClick={() => run("original")}
+              />
+              <ActionItem
+                number={3}
+                title={t("sessionHistory.methods.copy")}
+                hint={t("sessionHistory.methods.copyHint")}
+                disabled={!canResume}
+                onClick={() => run("copy")}
+              >
+                <code>{command}</code>
+              </ActionItem>
+              <ActionItem
+                number={4}
+                control={targetPicker}
+                title={
+                  other
+                    ? t("sessionHistory.switchAgent", { agent: other })
+                    : t("sessionHistory.switchOther")
+                }
+                hint={
+                  switchUnavailable ??
+                  t("sessionHistory.methods.switchHint", { agent: other })
+                }
+                disabled={!!switchUnavailable}
+                onClick={() => setHandoff(confirmationKey)}
+              />
+              <li className="history-resume-card history-resume-fallback">
+                <div className="history-resume-row">
+                  <h4>5. {t("sessionHistory.methods.fallback")}</h4>
+                  <span className="history-resume-label">
+                    {t("sessionHistory.methods.manual")}
+                  </span>
+                </div>
+                <p>{t("sessionHistory.methods.fallbackHint")}</p>
+              </li>
+            </ol>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );

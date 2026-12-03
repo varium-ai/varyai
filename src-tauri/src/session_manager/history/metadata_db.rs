@@ -20,9 +20,13 @@ fn stamp(path: &Path) -> Result<Option<(u64, SystemTime)>> {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
-        // All native metadata databases have the .sqlite extension.
-        let wal = path.with_extension("sqlite-wal");
-        let journal = path.with_extension("sqlite-journal");
+        let sidecar = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        let wal = sidecar("-wal");
+        let journal = sidecar("-journal");
         let stamps =
             || -> Result<_> { Ok((stamp(path)?.ok_or(STALE)?, stamp(&wal)?, stamp(&journal)?)) };
         let before = stamps()?;
@@ -71,5 +75,25 @@ impl Database {
             conn,
             _snapshot: snapshot,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_db_extension_keeps_the_latest_wal_rows_visible() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap().join("state.db");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE sessions(id TEXT); INSERT INTO sessions VALUES('fixture');").unwrap();
+        let reader = Database::open(&path).unwrap();
+        assert_eq!(
+            reader
+                .conn
+                .query_row("SELECT id FROM sessions", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "fixture"
+        );
     }
 }

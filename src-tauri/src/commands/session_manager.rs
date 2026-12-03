@@ -10,17 +10,10 @@ pub async fn list_native_history(
     offset: usize,
 ) -> history::Result<history::Page> {
     let store = state.proxy_service.intent_runtime.traces.clone();
+    let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut page = history::list(agent, offset)?;
-        for row in &mut page.rows {
-            row.match_key = Some(store.history_match_key(
-                match agent {
-                    access::Agent::Claude => "claude",
-                    access::Agent::Codex => "codex",
-                },
-                &row.native_id,
-            ));
-        }
+        history::usage::native(&db, &store, agent, &mut page.rows);
         Ok(page)
     })
     .await
@@ -33,15 +26,7 @@ pub(crate) async fn native_history_trash_list(
 ) -> history::Result<history::trash::TrashList> {
     let store = state.proxy_service.intent_runtime.traces.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        history::trash::list(agent, |id| {
-            store.history_match_key(
-                match agent {
-                    access::Agent::Claude => "claude",
-                    access::Agent::Codex => "codex",
-                },
-                id,
-            )
-        })
+        history::trash::list(agent, |id| store.history_match_key(agent.gateway_id(), id))
     })
     .await
     .map_err(|_| "sessionHistory.readFailed")?
@@ -85,15 +70,55 @@ pub(crate) async fn native_history_short_sessions(
         .map_err(|_| "sessionHistory.readFailed")?
 }
 
-#[tauri::command]
-pub(crate) fn recent_history_observations(
+use crate::proxy::intent::trace::{GatewayBin, GatewayRef, HistoryObservation, Store};
+
+async fn gateway_history<T: Send + 'static>(
     state: tauri::State<'_, crate::store::AppState>,
-) -> history::Result<Vec<crate::proxy::intent::trace::HistoryObservation>> {
-    state
-        .proxy_service
-        .intent_runtime
-        .traces
-        .history_observations()
+    action: impl FnOnce(&Store) -> history::Result<T> + Send + 'static,
+) -> history::Result<T> {
+    let store = state.proxy_service.intent_runtime.traces.clone();
+    tauri::async_runtime::spawn_blocking(move || action(&store))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
+}
+
+#[tauri::command]
+pub(crate) async fn recent_history_observations(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> history::Result<Vec<HistoryObservation>> {
+    let db = state.db.clone();
+    gateway_history(state, move |store| {
+        let mut rows = store.history_observations()?;
+        history::usage::gateway(&db, store, &mut rows);
+        Ok(rows)
+    })
+    .await
+}
+#[tauri::command]
+pub(crate) async fn gateway_history_trash_list(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> history::Result<GatewayBin> {
+    gateway_history(state, Store::gateway_trash_list).await
+}
+#[tauri::command]
+pub(crate) async fn gateway_history_trash_move(
+    state: tauri::State<'_, crate::store::AppState>,
+    references: Vec<GatewayRef>,
+) -> history::Result<()> {
+    gateway_history(state, move |store| store.gateway_trash_move(&references)).await
+}
+#[tauri::command]
+pub(crate) async fn gateway_history_trash_restore(
+    state: tauri::State<'_, crate::store::AppState>,
+    reference: GatewayRef,
+) -> history::Result<()> {
+    gateway_history(state, move |store| store.gateway_trash_restore(&reference)).await
+}
+#[tauri::command]
+pub(crate) async fn gateway_history_trash_clear_expired(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> history::Result<()> {
+    gateway_history(state, Store::gateway_trash_clear_expired).await
 }
 #[tauri::command]
 pub async fn read_native_history(

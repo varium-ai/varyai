@@ -4,6 +4,10 @@
 
 **Release test:** With Vary routing off, find a real local conversation created by Codex or Claude Code. In the same project, continue it in the other Agent. The target must use information from an early turn to answer a new question without being reminded. The source remains unchanged, past commands do not run again, and importing the copy adds no usage. Pass this in **both directions**. A file that parses or a terminal window that opens is not enough.
 
+**Expanded scope, 2026-12-03.** Claude Code, Codex, OpenCode, Grok Build, Pi and oh-my-pi can each originate a local conversation and continue one from the other five. Test all thirty directions through the normal list, detail and confirmation endpoints. Bind each confirmation to the selected source revision and destination store. A detected target store can offer a command to copy. OpenCode needs its CLI importer. Vary uses the target's native session writer for Pi to oh-my-pi as well, so selecting this direction uses the same confirmation and copy reuse as the other directions.
+
+Other Agents contribute browsable sessions from individually granted native stores and identified gateway records. Only the six continuation sources have a resume menu. Native and gateway recycle-bin availability follows the record type and Agent capabilities. The [coverage matrix](../qa/agent-feature-coverage.md) tracks the supported stores and remaining native acceptance. The initial P0 milestones below describe the earlier Codex and Claude Code delivery.
+
 ## 1. What ships first
 
 | P0: deliver together | Not a P0 dependency |
@@ -16,7 +20,7 @@
 
 **Terminology:** **Resume** reopens the same ID. **Continue in** writes a separate target-native history with a fresh ID; subsequent turns diverge. **Migrate provider** changes ownership metadata in existing Codex history: that is a separate maintenance operation, never an implicit side effect of either button. None of these copies the working tree, a running job, a sign-in, permissions or MCP configuration.
 
-**Implementation checkpoint (self-test candidate, not release acceptance):** The workspace supports local browse, paged detail, original-ID resume and confirmed two-way copy. The [acceptance walkthrough](../qa/session-history-self-test.md) records supported formats, current limits and the offline native CLI test. Recent gateway observations are available, not a retrospective ledger backfill. Historical tools are inert text in this build. Remaining release gates below are intentionally separate from this candidate.
+**Implementation checkpoint (self-test candidate, not release acceptance):** The workspace supports local browse, paged detail, original-ID resume and confirmed two-way copy. The [acceptance walkthrough](../qa/session-history-self-test.md) records supported formats, current limits and the offline native CLI test. Recent gateway observations are available, not a retrospective ledger backfill. Paired, completed shell tools use native target records. Incomplete and nonportable tool records remain historical text. Remaining release gates below are intentionally separate from this candidate.
 
 ## 2. Discovery, consent and routing evidence
 
@@ -89,7 +93,7 @@ Stage a private sibling temp file, validate it with the target reader, flush/syn
 | `opencode` · CLI | Legacy JSON + SQLite readers and resume line | Later: verify both stores, WAL and duplicate IDs read-only. |
 | `openclaw` · gateway-managed agents | Local per-Agent JSONL and index | Later: view only; distinguish its gateway from the Vary router. |
 | `hermes` · CLI/profiles | DB/file readers; no resume line on manager rows | Later: verify profile ownership and duplicates; no inferred resume. |
-| `pi` · CLI | Configured session roots, file-based resume | Later: verify discovery and quoting. Magpie's Pi → oh-my-pi fork is one-way, not a P0 conversion target. |
+| `pi` · CLI | Configured session roots, file-based resume | Later: verify discovery and quoting. The Pi and oh-my-pi destination writers are separate from Pi source discovery. |
 | `grokbuild` · CLI | Summary and chat-history readers, native resume line | Later: verify newer updates-only stores; separate list, detail and resume results. |
 | `deepseek-harness` · CLI/desktop | Versioned and compressed session readers | Later: verify each runtime, compressed history and ambiguous forks; no unverified resume. |
 | `workbuddy` · China | Edition-specific DB titles, not full transcript reader | Later: join confirmed local project JSONL to CN titles; verify desktop/CLI independently. |

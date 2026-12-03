@@ -2450,7 +2450,11 @@ async fn execute(
         trace.session(key, &consumer);
     }
     let mut dsh_tool_hint = None;
+    let mut history_usage_session = None;
     if !external && !count_tokens && desktop_purpose.is_none() {
+        if !is_compact {
+            history_usage_session = trace.observe_history(agent, &parts.headers, &original);
+        }
         if let Some(id) = identity::title_session(agent, &parts.headers, &original, true) {
             if !is_compact {
                 trace.native_session(&id);
@@ -5332,7 +5336,7 @@ async fn execute(
             provider_id: target.provider_id.clone(),
             request_id: trace.id.clone(),
             request_model: target.model.clone(),
-            session_id: None,
+            session_id: history_usage_session.clone(),
             usage: Default::default(),
             latency_ms: 0,
             status: status.as_u16(),

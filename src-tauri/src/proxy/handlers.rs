@@ -321,6 +321,14 @@ async fn handle_messages_for_app(
             diag.record_proxy_error("route_select", err);
         }
     })?;
+    if ingress == RequestIngress::Direct
+        && (uri.path() == "/claude/v1/messages" || uri.path() == "/claude-desktop/v1/messages")
+    {
+        state
+            .intent_runtime
+            .traces
+            .observe_direct_history(app_type_str, &headers, &body);
+    }
     if let Some(diag) = &diag {
         diag.set_route_target(
             Some(&ctx.provider.id),
@@ -1096,6 +1104,12 @@ pub(crate) async fn handle_chat_completions_with_ingress(
             diag.record_proxy_error("route_select", err);
         }
     })?;
+    if ingress == RequestIngress::Direct && uri.path() == "/codex/v1/chat/completions" {
+        state
+            .intent_runtime
+            .traces
+            .observe_direct_history("codex", &headers, &body);
+    }
     if let Some(diag) = &diag {
         diag.set_route_target(
             Some(&ctx.provider.id),
@@ -1288,6 +1302,17 @@ async fn handle_responses_for_app(
             diag.record_proxy_error("route_select", err);
         }
     })?;
+    if ingress == RequestIngress::Direct
+        && matches!(
+            uri.path(),
+            "/codex/v1/responses" | "/grokbuild/v1/responses"
+        )
+    {
+        state
+            .intent_runtime
+            .traces
+            .observe_direct_history(app_type_str, &headers, &body);
+    }
     if let Some(diag) = &diag {
         diag.set_route_target(
             Some(&ctx.provider.id),
@@ -3364,6 +3389,17 @@ pub(crate) async fn handle_gemini_with_ingress(
         }
     })?
     .with_model_from_uri(&uri);
+    if ingress == RequestIngress::Direct
+        && method == http::Method::POST
+        && uri.path().starts_with("/gemini/")
+        && (uri.path().ends_with(":generateContent")
+            || uri.path().ends_with(":streamGenerateContent"))
+    {
+        state
+            .intent_runtime
+            .traces
+            .observe_direct_history("gemini", &headers, &body);
+    }
     if let Some(diag) = &diag {
         diag.set_route_target(
             Some(&ctx.provider.id),

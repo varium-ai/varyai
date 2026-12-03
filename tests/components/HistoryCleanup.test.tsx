@@ -38,7 +38,7 @@ it("cleans only selected project rows and restores them from the bin", async () 
   vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
     terminals: [],
     desktopAvailable: false,
-    targetCliAvailable: false,
+    targets: [],
     commandPreview: null,
     complete: false,
     revision: "r",

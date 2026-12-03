@@ -3519,13 +3519,7 @@ fn default_install(installs: &[ToolInstallation]) -> Option<&ToolInstallation> {
     })
 }
 
-pub(crate) fn session_cli(
-    agent: crate::session_manager::access::Agent,
-) -> Result<PathBuf, &'static str> {
-    let tool = match agent {
-        crate::session_manager::access::Agent::Claude => "claude",
-        crate::session_manager::access::Agent::Codex => "codex",
-    };
+pub(crate) fn session_cli(tool: &'static str) -> Result<PathBuf, &'static str> {
     locate_default_tool(
         tool,
         CommandDeadline::from_timeout(Some(std::time::Duration::from_secs(3))),
@@ -5185,26 +5179,11 @@ fn applescript_exec_launcher_command(script_file: &std::path::Path) -> String {
     ))
 }
 
-/// macOS: Terminal.app AppleScript.
-/// A cold `activate` creates a default empty window before `do script` opens the command session.
-/// Use `launch` for cold starts so `do script` can create the only new session without reusing restored windows.
 #[cfg(target_os = "macos")]
 fn build_macos_terminal_applescript(script_file: &std::path::Path) -> String {
-    format!(
-        r#"set launcher_script to {launcher}
-set was_running to application "Terminal" is running
-tell application "Terminal"
-    if was_running then
-        activate
-        do script launcher_script
-    else
-        launch
-        do script launcher_script
-        activate
-    end if
-end tell"#,
-        launcher = applescript_exec_launcher_command(script_file)
-    )
+    crate::session_manager::terminal::macos_terminal_script(&build_macos_dash_c_command(
+        script_file,
+    ))
 }
 
 /// Run AppleScript through `osascript -e` with shared error handling.
@@ -8489,33 +8468,15 @@ mod tests {
         assert!(running_branch.contains("create tab with default profile"));
     }
 
-    /// Terminal `activate` creates a default empty window on cold start; `launch` does not.
     #[cfg(target_os = "macos")]
     #[test]
-    fn terminal_applescript_cold_start_uses_launch_before_do_script() {
+    fn terminal_applescript_opens_one_launcher_session_before_activation() {
         let script = build_macos_terminal_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
-
-        assert!(
-            script.contains(r#"set was_running to application "Terminal" is running"#),
-            "missing was_running detection:\n{script}"
-        );
-        // Cold launches avoid `activate` until after `do script`, so no default empty window is created first.
-        assert!(
-            script.contains(
-                "else\n        launch\n        do script launcher_script\n        activate"
-            ),
-            "cold start should launch before activating:\n{script}"
-        );
-        // Already-running launches should create a fresh session.
-        assert!(
-            script.contains(
-                "if was_running then\n        activate\n        do script launcher_script\n"
-            ),
-            "already-running branch should use bare do script:\n{script}"
-        );
-        assert!(
-            script.contains(r#"set launcher_script to "exec sh '/tmp/cc_switch_launcher.sh'""#),
-            "Terminal should replace the auto-created shell:\n{script}"
+        assert_eq!(
+            script,
+            crate::session_manager::terminal::macos_terminal_script(
+                "exec sh '/tmp/cc_switch_launcher.sh'"
+            )
         );
     }
 

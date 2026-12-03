@@ -7,6 +7,7 @@ fn write_session(agent: Agent, root: &Path, id: &str, users: usize) -> PathBuf {
     let path = match agent {
         Agent::Codex => root.join(format!("sessions/rollout-{id}.jsonl")),
         Agent::Claude => root.join(format!("projects/example/{id}.jsonl")),
+        _ => panic!("unexpected native fixture format"),
     };
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut turns = vec![Turn::text("user", "Synthetic title", ""); users];
@@ -50,7 +51,7 @@ fn recycle_bin_with_disposable_grants() {
     let id = Uuid::new_v4().to_string();
     let traces = Store::default();
     for (agent, name) in [(Agent::Claude, "claude"), (Agent::Codex, "codex")] {
-        let root = agent.home();
+        let root = agent.home().unwrap();
         assert_eq!(root, fixture.join(name));
         let first = write_session(agent, &root, &id, 1);
         let before = fs::read(&first).unwrap();
@@ -152,7 +153,7 @@ fn recycle_bin_with_disposable_grants() {
                 s.spawn(|| trash::move_sessions(agent, vec![item.clone()]).unwrap());
             }
         });
-        let active_index = fs::read_to_string(trash::index_path(agent, &root)).unwrap();
+        let active_index = fs::read_to_string(trash::index_path(agent, &scope)).unwrap();
         for private in [
             "Synthetic title",
             "Private fixture body",
@@ -184,7 +185,7 @@ fn recycle_bin_with_disposable_grants() {
             action(Action {
                 reference: r.clone(),
                 revision: digest(&before),
-                target: agent,
+                target: handoff::Target::for_source(agent).unwrap(),
                 target_scope: scope.clone(),
                 open: false,
                 desktop: false,
@@ -220,7 +221,7 @@ fn recycle_bin_with_disposable_grants() {
             after.hidden_match_keys,
             [restarted.history_match_key(name, &id)]
         );
-        let index = fs::read_to_string(trash::index_path(agent, &root)).unwrap();
+        let index = fs::read_to_string(trash::index_path(agent, &scope)).unwrap();
         assert!(
             !index.contains(&r.key)
                 && !index.contains("Synthetic title")
@@ -313,4 +314,52 @@ fn compacted_histories_and_unpaired_user_events_do_not_qualify_as_short() {
         json!({"uuid":"boundary","sessionId":id,"type":"system","subtype":"compact_boundary"});
     let summary = json!({"uuid":"summary","parentUuid":"boundary","sessionId":id,"type":"user","isCompactSummary":true,"message":{"role":"user","content":"Summary"}});
     assert!(!records(Agent::Claude, &[boundary, summary]).is_short());
+}
+
+#[test]
+fn native_recycle_actions_follow_the_source_record_and_installed_cli() {
+    let mut file = FileEntry {
+        id: "fixture".into(),
+        key: "key".into(),
+        path: PathBuf::from("transcript.jsonl"),
+        modified: 0,
+        model: None,
+        summary: None,
+    };
+    for agent in Agent::ALL {
+        file.path = match agent {
+            Agent::Workbuddy | Agent::WorkbuddyAi => "projects/p/id.jsonl",
+            Agent::DeepseekHarness => "sessions/p/session-id/session.jsonl",
+            Agent::Qoder => "projects/p/transcript/id.jsonl",
+            _ => "conversation.jsonl",
+        }
+        .into();
+        let allowed = matches!(
+            agent,
+            Agent::Claude
+                | Agent::Codex
+                | Agent::Pi
+                | Agent::Omp
+                | Agent::Grok
+                | Agent::DeepseekHarness
+                | Agent::Qoder
+                | Agent::Workbuddy
+                | Agent::WorkbuddyAi
+        );
+        assert_eq!(
+            trash::eligible_with(agent, &file, |_| true),
+            allowed,
+            "{agent:?}"
+        );
+        let forget = matches!(agent, Agent::Opencode | Agent::Kimi | Agent::Hermes);
+        assert_eq!(
+            trash::eligible_with(agent, &file, |_| false),
+            allowed || forget,
+            "{agent:?}"
+        );
+    }
+    file.path = "workbuddy.db".into();
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        assert!(!trash::eligible_with(agent, &file, |_| false));
+    }
 }

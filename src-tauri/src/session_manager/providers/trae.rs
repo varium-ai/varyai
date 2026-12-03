@@ -141,7 +141,7 @@ impl TitleLogs {
     }
 }
 
-fn renderer_log(name: &str) -> bool {
+pub(crate) fn renderer_log(name: &str) -> bool {
     name == "renderer.log"
         || name
             .strip_prefix("renderer.")
@@ -292,13 +292,13 @@ fn native_turn(line: &str) -> Option<NativeTurn> {
 }
 
 #[derive(Deserialize)]
-struct TitleUpdate {
-    chat_session_id: String,
-    title: String,
-    updated_at: i64,
+pub(crate) struct TitleUpdate {
+    pub chat_session_id: String,
+    pub title: String,
+    pub updated_at: i64,
 }
 
-fn title_update(line: &str) -> Option<TitleUpdate> {
+pub(crate) fn title_update(line: &str) -> Option<TitleUpdate> {
     let (prefix, rest) = line.split_once(" [RealtimeEventService] Session updated: ")?;
     let timestamp = prefix
         .strip_suffix(" [info] [ai-chat/v2]")

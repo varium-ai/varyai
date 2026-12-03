@@ -2,7 +2,13 @@
 //! headers, upstream errors or caller session identifiers. Observation fails open.
 use serde::{Deserialize, Serialize};
 
+mod gateway_trash;
 mod history;
+pub(crate) use gateway_trash::{GatewayBin, GatewayRef};
+mod session_history;
+pub(crate) use session_history::{public_model, HistoryObservation};
+#[cfg(test)]
+mod session_history_tests;
 pub(crate) use history::Page as HistoryPage;
 use sha2::{Digest, Sha256};
 use std::{
@@ -101,6 +107,8 @@ pub(crate) struct Route {
     #[serde(skip)]
     native_session: Option<[u8; 32]>,
     #[serde(skip)]
+    history_session: Option<[u8; 32]>,
+    #[serde(skip)]
     trae_title_turn: Option<[u8; 32]>,
     #[serde(skip)]
     dsh_conv: Option<String>,
@@ -135,6 +143,8 @@ pub(crate) struct Store {
     active_keys: RwLock<BTreeMap<String, ActiveKey>>,
     salt: String,
     history: Option<history::History>,
+    gateway_index: Option<gateway_trash::Index>,
+    direct_history: RwLock<VecDeque<HistoryObservation>>,
     session_titles: Mutex<BTreeMap<String, SessionTitles>>,
 }
 
@@ -154,8 +164,15 @@ impl Default for Store {
         Self {
             rows: RwLock::default(),
             active_keys: RwLock::default(),
+            direct_history: RwLock::default(),
             salt: uuid::Uuid::new_v4().to_string(),
             history: None,
+            #[cfg(test)]
+            gateway_index: rusqlite::Connection::open_in_memory()
+                .ok()
+                .and_then(|db| gateway_trash::Index::init(db).ok()),
+            #[cfg(not(test))]
+            gateway_index: None,
             session_titles: Mutex::default(),
         }
     }
@@ -390,6 +407,7 @@ impl Store {
                 kind: kind.map(str::to_owned),
                 session: None,
                 native_session: None,
+                history_session: None,
                 trae_title_turn: None,
                 dsh_conv: None,
                 dsh_last_convs: Vec::new(),
@@ -453,48 +471,7 @@ impl Store {
 
     pub(crate) fn history_match_key(&self, agent: &str, id: &str) -> String {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        URL_SAFE_NO_PAD.encode(self.native_session_digest(agent, id))
-    }
-
-    // Only explicit native identities from observed local chat requests, never affinity keys.
-    pub(crate) fn history_observations(&self) -> Result<Vec<HistoryObservation>, &'static str> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        let rows = self
-            .rows
-            .try_read()
-            .map_err(|_| "sessionHistory.readFailed")?;
-        let mut seen = std::collections::HashSet::new();
-        Ok(rows
-            .iter()
-            .filter_map(|r| {
-                let digest = r.native_session?;
-                if r.kind.is_some()
-                    || !matches!(r.agent.as_str(), "codex" | "claude")
-                    || !seen.insert((r.agent.as_str(), digest))
-                {
-                    return None;
-                }
-                let model = r
-                    .steps
-                    .iter()
-                    .rev()
-                    .find(|step| step.kind == Kind::Connected)
-                    .and_then(|step| r.candidates.get(step.candidate?))
-                    .map(|candidate| candidate.model.as_str())
-                    .unwrap_or(&r.model);
-                Some(HistoryObservation {
-                    key: URL_SAFE_NO_PAD.encode(digest),
-                    agent: r.agent.clone(),
-                    model: if model.starts_with("vary-auto/") || model.starts_with("vary-provider/")
-                    {
-                        String::new()
-                    } else {
-                        model.to_owned()
-                    },
-                    updated: r.started_at,
-                })
-            })
-            .collect())
+        URL_SAFE_NO_PAD.encode(self.history_digest(agent, id))
     }
 
     pub(crate) fn attach_trae_sessions(&self, requests: &mut [Route]) {
@@ -993,14 +970,6 @@ pub(crate) struct LiveRoute {
     route: Route,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_title: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct HistoryObservation {
-    key: String,
-    agent: String,
-    model: String,
-    updated: i64,
 }
 
 #[derive(Serialize)]

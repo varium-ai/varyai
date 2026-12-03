@@ -1,0 +1,969 @@
+//! Pi and oh-my-pi JSONL sessions. The active leaf, edits and compaction determine visible history.
+use super::*;
+use crate::session_manager::providers::pi::is_valid_tree_id;
+use native::field;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader};
+use std::path::Component;
+
+pub(super) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+// Each session component is opened relative to its already opened parent.
+pub(super) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
+    if name.file_name() != Some(name.as_os_str())
+        || !parent.symlink_metadata(name).is_ok_and(|m| m.is_dir())
+    {
+        return Err(STALE);
+    }
+    parent.open_dir(name).map_err(|_| STALE)
+}
+
+pub(super) fn regular(dir: &Dir, name: &Path) -> Result<cap_std::fs::File> {
+    if name.file_name() != Some(name.as_os_str())
+        || !dir.symlink_metadata(name).is_ok_and(|m| m.is_file())
+    {
+        return Err(STALE);
+    }
+    let mut opts = cap_std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = dir.open_with(name, &opts).map_err(|_| STALE)?;
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(STALE);
+    }
+    Ok(f)
+}
+
+pub(super) fn label(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn header<'a>(rows: &mut impl Iterator<Item = &'a [u8]>, agent: Agent) -> Result<(Value, bool)> {
+    let mut next = || {
+        serde_json::from_slice::<Value>(rows.next().ok_or(UNSUPPORTED)?).map_err(|_| UNSUPPORTED)
+    };
+    let mut h = next()?;
+    let slot = agent == Agent::Omp && h["type"] == "title";
+    if slot {
+        let title = h["title"].take();
+        h = next()?;
+        if !h.is_object() {
+            return Err(UNSUPPORTED);
+        }
+        h["title"] = title;
+    }
+    if h["type"] != "session" || !is_valid_tree_id(field(&h, "id")) {
+        return Err(UNSUPPORTED);
+    }
+    Ok((h, slot))
+}
+
+fn index_file(
+    agent: Agent,
+    root: &Path,
+    dir: &Dir,
+    path: PathBuf,
+    remaining: &mut usize,
+) -> Result<FileEntry> {
+    let f = regular(dir, Path::new(path.file_name().ok_or(STALE)?))?;
+    let modified = modified(&f.metadata().map_err(|_| STALE)?);
+    let mut reader = BufReader::new(f.take(HEAD.min(*remaining) as u64));
+    let mut lines = Vec::new();
+    reader.read_until(b'\n', &mut lines).map_err(|_| FAILED)?;
+    if agent == Agent::Omp
+        && serde_json::from_slice::<Value>(&lines).is_ok_and(|v| v["type"] == "title")
+    {
+        reader.read_until(b'\n', &mut lines).map_err(|_| FAILED)?;
+    }
+    *remaining -= lines.len();
+    let (h, _) = header(&mut lines.split(|b| *b == b'\n'), agent)?;
+    let id = field(&h, "id");
+    if path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.rsplit_once('_'))
+        .is_some_and(|(_, suffix)| canonical_id(suffix) && suffix != id)
+    {
+        return Err(STALE);
+    }
+    let mut row = entry(agent, root, id.into(), path, modified);
+    // An unnamed header can still have a later session_info or a first prompt on the active branch.
+    if let Some(title) = label(&h["title"]) {
+        row.summary = Some((Some(title), label(&h["cwd"])));
+    }
+    Ok(row)
+}
+
+pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
+    let mut dirs = vec![(PathBuf::new(), home.try_clone().map_err(|_| FAILED)?)];
+    let mut files = Vec::new();
+    let mut partial = false;
+    let mut visited = 0;
+    let mut remaining = 64 << 20;
+    while let Some((prefix, dir)) = dirs.pop() {
+        let Ok(children) = dir.entries() else {
+            partial = true;
+            continue;
+        };
+        for item in children {
+            visited += 1;
+            if visited > 200_000 {
+                return Err("sessionHistory.limit");
+            }
+            let Ok(item) = item else {
+                partial = true;
+                continue;
+            };
+            let name = PathBuf::from(item.file_name());
+            let Ok(ty) = item.file_type() else {
+                partial = true;
+                continue;
+            };
+            if ty.is_dir()
+                && prefix.as_os_str().is_empty()
+                && name.to_str().is_some_and(|s| s.starts_with('-'))
+            {
+                match child(&dir, &name) {
+                    Ok(d) => dirs.push((name, d)),
+                    Err(_) => partial = true,
+                }
+            } else if ty.is_file() && name.extension().is_some_and(|s| s == "jsonl") {
+                if remaining == 0 {
+                    return Ok((files, true));
+                }
+                match index_file(agent, root, &dir, prefix.join(name), &mut remaining) {
+                    Ok(row) => files.push(row),
+                    Err(_) => partial = true,
+                }
+            }
+        }
+    }
+    Ok((files, partial))
+}
+
+pub(super) fn shell_call(name: &str, args: &Value) -> Option<shell::Part> {
+    if !matches!(name, "bash" | "run_terminal_command")
+        || ["async", "pty", "is_background", "run_in_background"]
+            .iter()
+            .any(|k| args[*k] == true)
+        || ["name", "notify", "ready"]
+            .iter()
+            .any(|k| !args[*k].is_null())
+    {
+        return None;
+    }
+    let command = args["command"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 65536)?;
+    Some(shell::Part::Call {
+        command: command.into(),
+        workdir: field(args, "cwd").into(),
+    })
+}
+
+pub(super) fn call(
+    out: &mut native::Parsed,
+    id: &str,
+    name: &str,
+    args: &Value,
+    at: &str,
+    part: Option<shell::Part>,
+    export: Option<bool>,
+) {
+    // The shared Markdown export allowlists Bash.command. Keep other native arguments out of exports.
+    let display = if export.is_some() && matches!(name, "bash" | "run_terminal_command") {
+        "Bash"
+    } else {
+        name
+    };
+    out.note("call", id, display, args, at, part);
+}
+
+pub(super) fn result(
+    out: &mut native::Parsed,
+    id: &str,
+    name: &str,
+    content: &Value,
+    at: &str,
+    status: Option<bool>,
+    export: Option<bool>,
+) {
+    let mut text = Vec::new();
+    let mut images = Vec::new();
+    if let Some(s) = content.as_str() {
+        text.push(s);
+    } else if let Some(blocks) = content.as_array() {
+        for b in blocks {
+            match field(b, "type") {
+                "text" => {
+                    if let Some(s) = b["text"].as_str() {
+                        text.push(s)
+                    } else {
+                        out.complete = false
+                    }
+                }
+                "image" => {
+                    if export.is_none() {
+                        let url = image_url(b);
+                        if native::valid_image(&url) {
+                            images.push(url);
+                        }
+                        // A native tool attachment cannot be replayed by text-only shell records.
+                        out.complete = false;
+                    }
+                }
+                _ => out.complete = false,
+            }
+        }
+    } else {
+        out.complete = false;
+    }
+    let body = Value::String(text.join("\n"));
+    let part = status
+        .and_then(|failed| shell::output(&body, failed))
+        .filter(|_| images.is_empty());
+    out.note(
+        if status == Some(true) {
+            "error"
+        } else {
+            "result"
+        },
+        id,
+        name,
+        &body,
+        at,
+        part,
+    );
+    if !images.is_empty() {
+        if let Some(turn) = out.turns.last_mut() {
+            turn.images = images;
+        }
+    }
+}
+
+pub(super) fn image_url(block: &Value) -> String {
+    block["url"].as_str().map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "data:{};base64,{}",
+            field(block, "mimeType"),
+            field(block, "data")
+        )
+    })
+}
+
+fn message(
+    out: &mut native::Parsed,
+    msg: &Value,
+    content: &Value,
+    at: &str,
+    export: Option<bool>,
+    node_id: &str,
+) {
+    match field(msg, "role") {
+        "user" | "assistant" => {
+            let role = field(msg, "role");
+            if msg["retryRecovery"] == true {
+                return;
+            }
+            let Some(blocks) = content.as_array() else {
+                out.blocks(role, content, at, false);
+                return;
+            };
+            let mut buffer = Vec::new();
+            for b in blocks {
+                match field(b, "type") {
+                    "toolCall" if role == "assistant" => {
+                        out.blocks(role, &Value::Array(std::mem::take(&mut buffer)), at, false);
+                        let name = field(b, "name");
+                        let args = &b["arguments"];
+                        call(
+                            out,
+                            field(b, "id"),
+                            name,
+                            args,
+                            at,
+                            (name == "bash").then(|| shell_call(name, args)).flatten(),
+                            export,
+                        );
+                    }
+                    "image" => buffer.push(json!({"type":"input_image","image_url":image_url(b)})),
+                    "text" | "thinking" | "redacted_thinking" => buffer.push(b.clone()),
+                    _ => out.complete = false,
+                }
+            }
+            out.blocks(role, &Value::Array(buffer), at, false);
+        }
+        "toolResult" => {
+            let name = field(msg, "toolName");
+            let native = name == "bash"
+                && msg["details"]["backgroundSessionId"].is_null()
+                && msg["details"]["asyncId"].is_null();
+            let failed = msg["isError"].as_bool();
+            result(
+                out,
+                field(msg, "toolCallId"),
+                name,
+                content,
+                at,
+                failed,
+                export,
+            );
+            if !native && export.is_none() {
+                if let Some(r) = out.turns.last_mut().and_then(|t| t.tool.as_mut()) {
+                    r.part = None;
+                }
+            }
+        }
+        "bashExecution" if msg["excludeFromContext"] != true => {
+            let args = json!({"command":msg["command"]});
+            let id = format!("bash-execution-{node_id}");
+            let status = msg["exitCode"]
+                .as_i64()
+                .filter(|_| msg["cancelled"] != true)
+                .map(|code| code != 0);
+            call(
+                out,
+                &id,
+                "bash",
+                &args,
+                at,
+                shell_call("bash", &args),
+                export,
+            );
+            result(out, &id, "bash", &msg["output"], at, status, export);
+        }
+        "system" | "developer" | "custom" | "hookMessage" | "bashExecution" => (),
+        _ => out.complete = false,
+    }
+}
+
+fn session_file(home: &Dir, file: &FileEntry) -> Result<cap_std::fs::File> {
+    let mut parts = file.path.components();
+    let Component::Normal(first) = parts.next().ok_or(STALE)? else {
+        return Err(STALE);
+    };
+    match (parts.next(), parts.next()) {
+        (None, None) => regular(home, Path::new(first)),
+        (Some(Component::Normal(name)), None)
+            if first.to_str().is_some_and(|s| s.starts_with('-')) =>
+        {
+            regular(&child(home, Path::new(first))?, Path::new(name))
+        }
+        _ => Err(STALE),
+    }
+}
+
+pub(in crate::session_manager::history) fn card_usage(
+    agent: Agent,
+    home: &Dir,
+    file: &FileEntry,
+) -> Result<(Option<String>, Option<String>)> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = session_file(home, file)?;
+    let size = f.metadata().map_err(|_| STALE)?.len();
+    let mut head = Vec::new();
+    (&mut f)
+        .take(HEAD as u64)
+        .read_to_end(&mut head)
+        .map_err(|_| FAILED)?;
+    let mut rows = head.split(|b| *b == b'\n');
+    if header(&mut rows, agent)?.0["id"] != file.id {
+        return Err(STALE);
+    }
+    let mut tail = Vec::new();
+    if size > HEAD as u64 {
+        f.seek(SeekFrom::End(-(HEAD as i64))).map_err(|_| FAILED)?;
+        f.take(HEAD as u64)
+            .read_to_end(&mut tail)
+            .map_err(|_| FAILED)?;
+    }
+    let policy = crate::proxy::security::get_security_runtime();
+    let mut model = None;
+    let mut cost = rust_decimal::Decimal::ZERO;
+    for line in rows.chain(tail.split(|b| *b == b'\n').skip(1)) {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let msg = &v["message"];
+        if v["type"] != "message" || msg["role"] != "assistant" {
+            continue;
+        }
+        if let Some(name) = msg["responseModel"]
+            .as_str()
+            .or_else(|| msg["model"].as_str())
+        {
+            let safe = crate::proxy::intent::trace::public_model(name, &policy);
+            if !safe.is_empty() {
+                model = Some(safe)
+            }
+        }
+        if size <= HEAD as u64 {
+            if let Some(amount) = msg
+                .pointer("/usage/cost/total")
+                .filter(|n| n.is_number())
+                .and_then(|v| v.to_string().parse::<rust_decimal::Decimal>().ok())
+                .filter(|n| n.is_sign_positive())
+            {
+                cost = cost.checked_add(amount).ok_or(UNSUPPORTED)?;
+            }
+        }
+    }
+    Ok((
+        model,
+        (cost > rust_decimal::Decimal::ZERO).then(|| cost.normalize().to_string()),
+    ))
+}
+
+pub(super) fn load(
+    agent: Agent,
+    _root: &Path,
+    home: &Dir,
+    file: &FileEntry,
+    export: Option<bool>,
+) -> Result<(native::Parsed, String)> {
+    let f = session_file(home, file)?;
+    let mut bytes = Vec::new();
+    f.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| FAILED)?;
+    // A prefix cannot identify the active leaf or subsequent context edits.
+    if bytes.len() > MAX_BYTES {
+        return Err(UNSUPPORTED);
+    }
+    let rev = digest(&bytes);
+    let mut rows = bytes
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.iter().all(u8::is_ascii_whitespace));
+    let (h, slot) = header(&mut rows, agent)?;
+    if h["id"] != file.id {
+        return Err(STALE);
+    }
+    let version = h
+        .get("version")
+        .map_or(Some(1), Value::as_u64)
+        .ok_or(UNSUPPORTED)?;
+    if !(1..=3).contains(&version) {
+        return Err(UNSUPPORTED);
+    }
+    let mut out = native::Parsed::empty(bytes.ends_with(b"\n"), export);
+    out.cwd = label(&h["cwd"]);
+    out.title = label(&h["title"]);
+    let mut entries = Vec::new();
+    let mut parents = Vec::new();
+    let mut ids = HashMap::new();
+    let mut linear = version == 1;
+    for line in rows {
+        if entries.len() >= 60_000 {
+            return Err(UNSUPPORTED);
+        }
+        let row: Value = serde_json::from_slice(line).map_err(|_| UNSUPPORTED)?;
+        if !row.is_object() || row["type"] == "session" || row["type"] == "title" {
+            return Err(UNSUPPORTED);
+        }
+        let i = entries.len();
+        if agent == Agent::Omp && version > 1 && i == 0 && field(&row, "id").is_empty() {
+            linear = true;
+        }
+        let parent = if linear {
+            if version > 1 && !field(&row, "id").is_empty() {
+                return Err(UNSUPPORTED);
+            }
+            i.checked_sub(1)
+        } else {
+            let id = field(&row, "id");
+            if !is_valid_tree_id(id) || ids.contains_key(id) {
+                return Err(UNSUPPORTED);
+            }
+            let parent = match row.get("parentId") {
+                Some(Value::Null) | None => None,
+                Some(Value::String(key)) => {
+                    let parent = ids.get(key).copied();
+                    // Pruned native transcripts can retain only a suffix of this branch.
+                    out.complete &= parent.is_some();
+                    parent
+                }
+                _ => return Err(UNSUPPORTED),
+            };
+            ids.insert(id.to_owned(), i);
+            parent
+        };
+        if !slot {
+            let title = match field(&row, "type") {
+                "session_info" => label(&row["name"]),
+                "title_change" => label(&row["title"]),
+                _ => None,
+            };
+            if title.is_some() {
+                out.title = title;
+            }
+        }
+        parents.push(parent);
+        entries.push(row);
+    }
+    out.records = entries.len() + 1;
+    let mut path = Vec::new();
+    let mut leaf = entries.len().checked_sub(1);
+    while let Some(i) = leaf {
+        path.push(i);
+        leaf = parents[i];
+    }
+    path.reverse();
+    let mut countable = path.len() == entries.len() && h["parentSession"].is_null();
+    if let Some(pos) = path
+        .iter()
+        .rposition(|i| matches!(field(&entries[*i], "type"), "compaction" | "reset_boundary"))
+    {
+        countable = false;
+        let boundary = &entries[path[pos]];
+        if boundary["type"] == "reset_boundary" {
+            path.drain(..=pos);
+        } else {
+            if !boundary["preserveData"]["openaiRemoteCompaction"].is_null()
+                || !boundary["providerReplayThroughEntryId"].is_null()
+            {
+                return Err(UNSUPPORTED);
+            }
+            let summary = boundary["summary"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or(UNSUPPORTED)?;
+            let kept = if linear {
+                boundary["firstKeptEntryIndex"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok()?.checked_sub(1))
+            } else {
+                ids.get(field(boundary, "firstKeptEntryId")).copied()
+            };
+            let start = path[..pos]
+                .iter()
+                .position(|i| Some(*i) == kept)
+                .unwrap_or(pos);
+            path.drain(..start);
+            out.blocks(
+                "assistant",
+                &json!(format!("[Compaction summary]\n{summary}")),
+                field(boundary, "timestamp"),
+                false,
+            );
+        }
+    }
+    let mut edits = HashMap::new();
+    for &i in &path {
+        let row = &entries[i];
+        if row["type"] == "context_edit" {
+            countable = false;
+            edits.insert(
+                field(row, "targetId"),
+                row.get("replacement").ok_or(UNSUPPORTED)?,
+            );
+        }
+    }
+    for i in path {
+        let row = &entries[i];
+        let at = field(row, "timestamp");
+        let legacy_id;
+        let key = if linear {
+            legacy_id = format!("legacy-{i}");
+            legacy_id.as_str()
+        } else {
+            field(row, "id")
+        };
+        match field(row, "type") {
+            "message" => {
+                let msg = &row["message"];
+                let content = match edits.get(key) {
+                    Some(v) if v.is_null() => continue,
+                    Some(v) => v.get("content").ok_or(UNSUPPORTED)?,
+                    None => &msg["content"],
+                };
+                let fallback;
+                let at = if at.is_empty() {
+                    fallback = msg["timestamp"]
+                        .as_i64()
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|t| t.to_rfc3339())
+                        .unwrap_or_default();
+                    &fallback
+                } else {
+                    at
+                };
+                message(&mut out, msg, content, at, export, key);
+            }
+            "branch_summary" => {
+                countable = false;
+                if let Some(s) = label(&row["summary"]) {
+                    out.blocks(
+                        "assistant",
+                        &json!(format!("[Branch summary]\n{s}")),
+                        at,
+                        false,
+                    );
+                }
+            }
+            "compaction"
+            | "context_edit"
+            | "custom"
+            | "custom_message"
+            | "model_change"
+            | "thinking_level_change"
+            | "session_info"
+            | "label"
+            | "usage"
+            | "model_usage"
+            | "title_change"
+            | "credential_pin"
+            | "session_init"
+            | "mode_change"
+            | "ttsr_injection" => (),
+            _ => out.complete = false,
+        }
+    }
+    out.countable_history = countable;
+    if out.title.is_none() {
+        out.title = out
+            .turns
+            .iter()
+            .find(|t| t.role == "user" && !t.text.is_empty())
+            .map(|t| t.text.chars().take(96).collect());
+    }
+    Ok((out, rev))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use std::fs;
+
+    fn save(path: &Path, rows: &[Value]) {
+        fs::write(
+            path,
+            rows.iter().map(|v| format!("{v}\n")).collect::<String>(),
+        )
+        .unwrap();
+    }
+
+    pub(in super::super) fn isolated_cli(
+        variable: &str,
+        home: &Path,
+        cwd: &Path,
+    ) -> std::process::Command {
+        let path = PathBuf::from(
+            std::env::var_os(variable).expect("provide the absolute fixture CLI executable"),
+        );
+        assert!(path.is_absolute());
+        let mut cmd = std::process::Command::new(path);
+        cmd.env_clear()
+            .current_dir(cwd)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env("PI_OFFLINE", "1")
+            .env("PI_CODING_AGENT_DIR", home.join("agent"))
+            .env("GROK_HOME", home.join(".grok"))
+            .stdin(std::process::Stdio::null());
+        for key in [
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+        ] {
+            cmd.env(key, home.join(key));
+        }
+        for key in ["PATH", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd
+    }
+
+    fn verify_export(agent: Agent, cli: &str) {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("agent/sessions");
+        fs::create_dir_all(&root).unwrap();
+        let cwd = tmp.path().join("project");
+        fs::create_dir(&cwd).unwrap();
+        let id = "0190aaaa-0000-7000-8000-00000000000a";
+        let path = root.join(format!("2026-09-27T08-00-00-000Z_{id}.jsonl"));
+        let mut rows = vec![
+            json!({"type":"session","version":3,"id":id,"timestamp":"2026-09-27T08:00:00Z","cwd":cwd}),
+        ];
+        for (key, parent, role, text) in [
+            ("a", None, "user", "fixture question"),
+            ("b", Some("a"), "assistant", "discarded"),
+            ("c", Some("a"), "assistant", "fixture answer"),
+        ] {
+            rows.push(json!({"type":"message","id":key,"parentId":parent,"timestamp":"2026-09-27T08:00:01Z","message":{"role":role,"content":[{"type":"text","text":text}],"timestamp":1_790_496_001_000_i64}}));
+        }
+        save(&path, &rows);
+        let home = store(&root).unwrap();
+        let file = entries(agent, &root, &home).unwrap().0.pop().unwrap();
+        let parsed = load(agent, &root, &home, &file, None).unwrap().0;
+        let html = tmp.path().join("native.html");
+        let result = isolated_cli(cli, tmp.path(), &cwd)
+            .args(["--offline", "--export"])
+            .arg(&path)
+            .arg(&html)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "native export exited {}",
+            result.status
+        );
+        let doc = fs::read_to_string(&html).unwrap();
+        let data = doc
+            .split_once(r#"<script id="session-data" type="application/json">"#)
+            .unwrap()
+            .1
+            .split_once("</script>")
+            .unwrap()
+            .0
+            .trim();
+        let tree: Value = serde_json::from_slice(&STANDARD.decode(data).unwrap()).unwrap();
+        assert_eq!(tree["header"]["id"], id);
+        let mut key = &tree["leafId"];
+        let mut active = Vec::new();
+        while !key.is_null() {
+            let row = tree["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == *key)
+                .unwrap();
+            active.push(row["message"]["content"][0]["text"].as_str().unwrap());
+            key = &row["parentId"];
+        }
+        active.reverse();
+        assert!(parsed.complete);
+        assert_eq!(
+            active,
+            parsed
+                .turns
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn cards_read_only_assistant_prices_for_both_pi_stores() {
+        let id = Uuid::new_v4().to_string();
+        for agent in [Agent::Pi, Agent::Omp] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = store(tmp.path()).unwrap();
+            let path = PathBuf::from("card.jsonl");
+            let rows = [
+                json!({"type":"session","version":3,"id":id}),
+                json!({"type":"message","message":{"role":"assistant","model":"requested","responseModel":"served","usage":{"cost":{"total":0.0012}}}}),
+                json!({"type":"message","message":{"role":"toolResult","model":"wrong","usage":{"cost":{"total":5}}}}),
+            ];
+            std::fs::write(
+                tmp.path().join(&path),
+                rows.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let f = entry(agent, tmp.path(), id.clone(), path, 1);
+            assert_eq!(
+                card_usage(agent, &home, &f).unwrap(),
+                (Some("served".into()), Some("0.0012".into()))
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an offline Pi executable in VARY_TEST_PI"]
+    fn installed_pi_export_agrees_on_active_branch() {
+        verify_export(Agent::Pi, "VARY_TEST_PI");
+    }
+
+    #[test]
+    #[ignore = "requires an offline oh-my-pi executable in VARY_TEST_OMP"]
+    fn installed_omp_export_agrees_on_active_branch() {
+        verify_export(Agent::Omp, "VARY_TEST_OMP");
+    }
+
+    #[test]
+    fn legacy_compaction_reset_and_unresolved_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("legacy.jsonl");
+        let h = json!({"type":"session","id":"legacy","cwd":"/test"});
+        let msg = |text: &str| json!({"type":"message","message":{"role":"user","content":text}});
+        let mut rows = vec![
+            h,
+            msg("retired"),
+            msg("kept"),
+            json!({"type":"compaction","summary":"context","firstKeptEntryIndex":2}),
+            msg("next"),
+        ];
+        save(&path, &rows);
+        let home = store(root.path()).unwrap();
+        let f = entries(Agent::Pi, root.path(), &home)
+            .unwrap()
+            .0
+            .pop()
+            .unwrap();
+        let read = || load(Agent::Pi, root.path(), &home, &f, None).unwrap().0;
+        let p = read();
+        assert!(p.complete && !p.is_short());
+        assert_eq!(
+            p.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            ["[Compaction summary]\ncontext", "kept", "next"]
+        );
+        rows.extend([json!({"type":"reset_boundary"}), msg("new")]);
+        save(&path, &rows);
+        let p = read();
+        assert!(p.complete && !p.is_short());
+        assert_eq!(p.turns.len(), 1);
+        assert_eq!(p.turns[0].text, "new");
+        let mut last = msg("suffix");
+        last["id"] = json!("leaf");
+        last["parentId"] = json!("pruned");
+        save(
+            &path,
+            &[json!({"type":"session","id":"legacy","version":3}), last],
+        );
+        let p = read();
+        assert!(!p.complete);
+        assert_eq!(p.turns[0].text, "suffix");
+    }
+
+    #[test]
+    fn omp_cleared_title_and_unindexed_v3_use_native_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("old.jsonl");
+        save(
+            &path,
+            &[
+                json!({"type":"title","v":1,"title":""}),
+                json!({"type":"session","id":"example","version":3,"title":"superseded","cwd":"/test"}),
+                json!({"type":"message","message":{"role":"user","content":"current"}}),
+                json!({"type":"message","message":{"role":"assistant","content":"reply"}}),
+            ],
+        );
+        let home = store(tmp.path()).unwrap();
+        let file = entries(Agent::Omp, tmp.path(), &home)
+            .unwrap()
+            .0
+            .pop()
+            .unwrap();
+        assert!(file.summary.is_none());
+        let parsed = load(Agent::Omp, tmp.path(), &home, &file, None).unwrap().0;
+        assert!(parsed.complete);
+        assert_eq!(parsed.title.as_deref(), Some("current"));
+        assert_eq!(parsed.turns.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn excludes_links_and_auxiliary_trees() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let file = root.path().join("valid.jsonl");
+        let rows = [json!({"type":"session","id":"example","version":3})];
+        save(&file, &rows);
+        save(&other.path().join("elsewhere.jsonl"), &rows);
+        symlink(other.path(), root.path().join("--linked--")).unwrap();
+        symlink(
+            other.path().join("elsewhere.jsonl"),
+            root.path().join("alias.jsonl"),
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join("--project--/workers")).unwrap();
+        save(
+            &root.path().join("--project--/workers/subagent.jsonl"),
+            &rows,
+        );
+        let home = store(root.path()).unwrap();
+        let (mut files, partial) = entries(Agent::Pi, root.path(), &home).unwrap();
+        assert!(!partial && files.len() == 1);
+        fs::remove_file(&file).unwrap();
+        symlink(other.path().join("elsewhere.jsonl"), file).unwrap();
+        assert!(matches!(
+            load(Agent::Pi, root.path(), &home, &files.pop().unwrap(), None),
+            Err(STALE)
+        ));
+    }
+
+    #[test]
+    fn selected_branch_edits_shell_images_and_exports() {
+        for agent in [Agent::Pi, Agent::Omp] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = if agent == Agent::Omp {
+                root.path().join("-project")
+            } else {
+                root.path().to_owned()
+            };
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("renamed.jsonl");
+            let id = "fixture-id";
+            let mut rows = vec![];
+            if agent == Agent::Omp {
+                rows.push(json!({"type":"title","v":1,"title":"Indexed title"}));
+            }
+            rows.extend([
+                json!({"type":"session","version":3,"id":id,"cwd":"/project"}),
+                json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"private old content"}}),
+                json!({"type":"message","id":"b","parentId":"u","message":{"role":"assistant","content":"abandoned"}}),
+                json!({"type":"context_edit","id":"e","parentId":"u","targetId":"u","replacement":{"content":[{"type":"text","text":"prompt"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}),
+                json!({"type":"message","id":"c","parentId":"e","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private reasoning"},{"type":"toolCall","name":"bash","id":"t","arguments":{"command":"printf ok"}}]}}),
+                json!({"type":"message","id":"r","parentId":"c","message":{"role":"toolResult","toolName":"bash","toolCallId":"t","isError":true,"content":[{"type":"text","text":"shell output"}]}}),
+                json!({"type":"session_info","id":"s","parentId":"r","name":"Named fixture"}),
+            ]);
+            save(&path, &rows);
+            let home = store(root.path()).unwrap();
+            let (entries, partial) = entries(agent, root.path(), &home).unwrap();
+            assert!(!partial);
+            let [file] = &entries[..] else {
+                panic!("expected one fixture")
+            };
+            assert_eq!(file.id, id);
+            if agent == Agent::Omp {
+                assert_eq!(
+                    file.summary.as_ref().unwrap().1.as_deref(),
+                    Some("/project")
+                );
+            }
+            let read = |mode| load(agent, root.path(), &home, file, mode).unwrap();
+            let (out, revision) = read(None);
+            assert!(out.complete);
+            assert_eq!(out.turns[0].text, "prompt");
+            assert_eq!(out.turns[0].images.len(), 1);
+            assert_eq!(out.cwd.as_deref(), Some("/project"));
+            assert!(shell::ordered(&out.turns).any(|i| matches!(i,shell::Item::Shell(p) if p.failed && p.command=="printf ok" && p.text=="shell output")));
+            for tools in [true, false] {
+                let (parsed, rev) = read(Some(tools));
+                assert_eq!(rev, revision);
+                let text = format!("{:?}", parsed.turns);
+                for hidden in ["private old", "private reasoning", "abandoned", "iVBOR"] {
+                    assert!(!text.contains(hidden));
+                }
+                assert_eq!(text.contains("shell output"), tools);
+                assert_eq!(text.contains("printf ok"), tools);
+            }
+            rows.push(json!({"type":"context_edit","id":"d","parentId":"s","targetId":"u","replacement":null}));
+            save(&path, &rows);
+            let (out, rev) = read(None);
+            assert_ne!(rev, revision);
+            assert!(out.turns.iter().all(|t| t.role != "user"));
+            rows.iter_mut().find(|v| v["type"] == "session").unwrap()["id"] = json!("other");
+            save(&path, &rows);
+            assert!(load(agent, root.path(), &home, file, None).is_err());
+        }
+    }
+}

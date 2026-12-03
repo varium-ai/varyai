@@ -1,4 +1,4 @@
-"""Offline native resume smoke. No personal sessions, tools, tokens or cloud provider."""
+"""Offline native resume smoke with disposable homes, a loopback provider and counted shell probes."""
 
 import json
 import os
@@ -11,6 +11,46 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPO = Path(__file__).resolve().parents[1]
 seen = set()
+requested = set()
+PROOF = "SHELL-OUTPUT-8164"
+
+
+def probe_command(agent):
+    suffix = ".cmd" if os.name == "nt" else ""
+    return f"./history-probe-{agent}{suffix}"
+
+
+def has_shell_pair(history, target, source):
+    cmd = probe_command(source)
+    if target == "codex":
+        calls = {
+            item["call_id"]
+            for item in history
+            if item.get("type") == "function_call"
+            and item.get("name") == "exec_command"
+            and json.loads(item["arguments"]).get("cmd") == cmd
+        }
+        return any(
+            item.get("type") == "function_call_output"
+            and item.get("call_id") in calls
+            and PROOF in json.dumps(item.get("output"))
+            for item in history
+        )
+    blocks = [
+        block
+        for message in history if isinstance(message.get("content"), list)
+        for block in message["content"]
+    ]
+    calls = {
+        block["id"]
+        for block in blocks
+        if block.get("type") == "tool_use" and block.get("name") == "Bash"
+        and block["input"].get("command") == cmd
+    }
+    return any(
+        block.get("type") == "tool_result" and block.get("tool_use_id") in calls
+        and PROOF in json.dumps(block.get("content")) for block in blocks
+    )
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -27,19 +67,38 @@ class Fixture(BaseHTTPRequestHandler):
             body = subprocess.check_output(["zstd", "-dqc"], input=body)
         data = json.loads(body)
         codex = self.path.endswith("/responses")
-        messages = json.dumps(data.get("input" if codex else "messages", []))
-        matched = all(s in messages for s in ["AMBER-7319", "Which code was recorded?"])
+        target = "codex" if codex else "claude"
+        history = data.get("input" if codex else "messages", [])
+        messages = json.dumps(history)
+        resume = "Which code was recorded?" in messages
+        issue_call = not resume and "AMBER-7319" in messages and target not in requested
+        if issue_call:
+            requested.add(target)
+        source = "codex" if target == "claude" or "Originated in Codex." in messages else "claude"
+        matched = resume and "AMBER-7319" in messages and has_shell_pair(history, target, source)
         if matched:
-            seen.add("codex" if codex else "claude")
-        text = "AMBER-7319" if matched else "NO_CONTEXT"
+            seen.add(target)
+        text = PROOF if matched else "Fixture turn complete."
         if codex:
-            item = dict(
-                type="message",
-                id="msg_fixture",
-                role="assistant",
-                status="completed",
-                content=[dict(type="output_text", text=text, annotations=[])],
-            )
+            if issue_call:
+                args = json.dumps({"cmd": probe_command(target)})
+                item = dict(type="function_call", id="fc_fixture", call_id="call_fixture",
+                            name="exec_command", arguments=args, status="completed")
+                start = dict(item, arguments="", status="in_progress")
+                fields = {"item_id": item["id"], "output_index": 0}
+                deltas = [
+                    ("response.function_call_arguments.delta", dict(fields, delta=args)),
+                    ("response.function_call_arguments.done", dict(fields, arguments=args)),
+                ]
+            else:
+                item = dict(
+                    type="message", id="msg_fixture", role="assistant", status="completed",
+                    content=[dict(type="output_text", text=text, annotations=[])],
+                )
+                start = dict(item, content=[])
+                deltas = [("response.output_text.delta", dict(
+                    item_id=item["id"], output_index=0, content_index=0, delta=text,
+                ))]
             response = dict(
                 id="resp_fixture",
                 object="response",
@@ -52,23 +111,18 @@ class Fixture(BaseHTTPRequestHandler):
                     "response.created",
                     {"response": dict(response, status="in_progress", output=[])},
                 ),
-                (
-                    "response.output_item.added",
-                    {"output_index": 0, "item": dict(item, content=[])},
-                ),
-                (
-                    "response.output_text.delta",
-                    {
-                        "item_id": item["id"],
-                        "output_index": 0,
-                        "content_index": 0,
-                        "delta": text,
-                    },
-                ),
+                ("response.output_item.added", {"output_index": 0, "item": start}),
+                *deltas,
                 ("response.output_item.done", {"output_index": 0, "item": item}),
                 ("response.completed", {"response": response}),
             ]
         else:
+            if issue_call:
+                block = dict(type="tool_use", id="toolu_fixture", name="Bash", input={})
+                delta = dict(type="input_json_delta", partial_json=json.dumps({"command": probe_command(target)}))
+            else:
+                block = dict(type="text", text="")
+                delta = dict(type="text_delta", text=text)
             message = dict(
                 id="msg_fixture",
                 type="message",
@@ -83,17 +137,17 @@ class Fixture(BaseHTTPRequestHandler):
                 ("message_start", {"message": message}),
                 (
                     "content_block_start",
-                    {"index": 0, "content_block": dict(type="text", text="")},
+                    {"index": 0, "content_block": block},
                 ),
                 (
                     "content_block_delta",
-                    {"index": 0, "delta": dict(type="text_delta", text=text)},
+                    {"index": 0, "delta": delta},
                 ),
                 ("content_block_stop", {"index": 0}),
                 (
                     "message_delta",
                     {
-                        "delta": dict(stop_reason="end_turn", stop_sequence=None),
+                        "delta": dict(stop_reason="tool_use" if issue_call else "end_turn", stop_sequence=None),
                         "usage": dict(output_tokens=2),
                     },
                 ),
@@ -168,9 +222,15 @@ def main():
         )
         sources = {}
         for name, args in [
-            ("claude", ["--bare", "--strict-mcp-config", "--tools", "", "-p"]),
-            ("codex", ["exec", "--skip-git-repo-check"]),
+            ("claude", ["--bare", "--strict-mcp-config", "--tools", "Bash", "--allowedTools", f"Bash({probe_command('claude')})", "-p"]),
+            ("codex", ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write"]),
         ]:
+            probe = cwd / probe_command(name)
+            if os.name == "nt":
+                probe.write_text(f"@echo off\necho once >> {name}.count\necho {PROOF}\n")
+            else:
+                probe.write_text(f"#!/bin/sh\necho once >> {name}.count\necho {PROOF}\n")
+                probe.chmod(0o700)
             run = subprocess.run(
                 [
                     bins[name],
@@ -185,6 +245,8 @@ def main():
             assert run.returncode == 0, (
                 f"{name}: fixture turn failed ({run.returncode})"
             )
+            count = cwd / f"{name}.count"
+            assert count.exists() and len(count.read_text().splitlines()) == 1, f"{name}: source shell probe did not run exactly once"
             files = list(
                 (codex / "sessions").rglob("rollout-*.jsonl")
                 if name == "codex"
@@ -221,22 +283,26 @@ def main():
                                 flush=True,
                             )
         (root / "sources.json").write_text(json.dumps(sources))
-        subprocess.run(
-            [
-                "cargo",
-                "test",
-                "--manifest-path",
-                str(REPO / "src-tauri/Cargo.toml"),
-                "--lib",
-                "session_manager::history::tests::native_smoke_publish",
-                "--",
-                "--ignored",
-                "--exact",
-            ],
-            env=dict(os.environ, **scope, CODEX_SQLITE_HOME=str(codex)),
-            cwd=REPO,
-            check=True,
+        # Build with the normal toolchain, then run the test binary with an
+        # isolated HOME so importers and CLI configuration never use personal stores.
+        build = subprocess.run(
+            ["cargo", "test", "--manifest-path", str(REPO / "src-tauri/Cargo.toml"),
+             "--lib", "--no-run", "--message-format=json-render-diagnostics"],
+            cwd=REPO, check=True, stdout=subprocess.PIPE, text=True,
         )
+        binaries = [record["executable"] for line in build.stdout.splitlines()
+                    if (record := json.loads(line)).get("executable")]
+        assert len(binaries) == 1
+        smoke_env = dict(env, CODEX_SQLITE_HOME=str(codex))
+        if "--all-targets" in sys.argv:
+            for path in [home / ".pi/agent", home / ".omp/agent", home / ".grok"]:
+                path.mkdir(parents=True, exist_ok=True)
+            smoke_env.update(VARY_HISTORY_MORE_TARGETS="1", XDG_DATA_HOME=str(home / "data"),
+                             XDG_CONFIG_HOME=str(home / "config"), XDG_CACHE_HOME=str(home / "cache"),
+                             GROK_HOME=str(home / ".grok"), PI_CODING_AGENT_DIR=str(home / ".pi/agent"),
+                             PI_CODING_AGENT_SESSION_DIR=str(home / "pi-flat"))
+        subprocess.run([binaries[0], "session_manager::history::tests::native_smoke_publish",
+                        "--ignored", "--exact", "--nocapture"], cwd=cwd, env=smoke_env, check=True)
         ids = json.loads((root / "targets.json").read_text())
         commands = {
             "codex": ["exec", "resume", "--skip-git-repo-check", ids["codex"]],
@@ -250,9 +316,18 @@ def main():
                 ids["claude"],
             ],
         }
-        for name, args in commands.items():
+        cases = [(name, args, "Which code was recorded?", name) for name, args in commands.items()]
+        for key, session_id in ids.items():
+            if not key.startswith("chain-"):
+                continue
+            _, source, name = key.split("-")
+            if name in commands:
+                args = [*commands[name][:-1], session_id]
+                cases.append((name, args, "Originated in Codex. Which code was recorded?", f"{source} to {name}"))
+        for name, args, question, label in cases:
+            seen.discard(name)
             result = subprocess.run(
-                [bins[name], *args, "Which code was recorded?"],
+                [bins[name], *args, question],
                 env=env,
                 cwd=cwd,
                 capture_output=True,
@@ -261,10 +336,11 @@ def main():
             valid = (
                 result.returncode == 0
                 and name in seen
-                and b"AMBER-7319" in result.stdout
+                and PROOF.encode() in result.stdout
+                and all(len((cwd / f"{agent}.count").read_text().splitlines()) == 1 for agent in bins)
             )
             print(
-                f"{name}: exit={result.returncode}, earlier and next turn seen={name in seen}, reply verified={valid}",
+                f"{label}: exit={result.returncode}, paired native shell output seen={name in seen}, reply and no replay verified={valid}",
                 flush=True,
             )
             if not valid:

@@ -10,12 +10,26 @@ pub(super) struct Parsed {
     pub provider: Option<String>,
     pub turns: Vec<Turn>,
     pub complete: bool,
-    countable_history: bool,
+    pub(super) countable_history: bool,
     pub paginated: bool,
     pub records: usize,
 }
 
 impl Parsed {
+    pub(super) fn empty(complete: bool, export_tools: Option<bool>) -> Self {
+        Self {
+            cwd: None,
+            title: None,
+            provider: None,
+            turns: Vec::new(),
+            complete,
+            countable_history: true,
+            paginated: false,
+            records: 0,
+            export_tools,
+        }
+    }
+
     pub fn is_short(&self) -> bool {
         self.complete
             && self.countable_history
@@ -27,13 +41,7 @@ impl Parsed {
                 .is_none()
     }
 
-    fn add(&mut self, role: &str, text: &str, at: &str) {
-        if !text.trim().is_empty() {
-            self.turns.push(Turn::text(role, text, at));
-        }
-    }
-
-    fn blocks(&mut self, role: &str, content: &Value, at: &str) {
+    pub(super) fn blocks(&mut self, role: &str, content: &Value, at: &str, native_tools: bool) {
         if let Some(tools) = self.export_tools {
             export::blocks(self, role, content, tools);
             return;
@@ -66,28 +74,54 @@ impl Parsed {
                             self.complete = false;
                         }
                     }
-                    "tool_use" => {
-                        self.note("call", field(b, "id"), field(b, "name"), &b["input"], at)
-                    }
-                    "tool_result" => self.note(
-                        if b["is_error"] == true {
-                            "error"
+                    "tool_use" | "tool_result" => {
+                        self.flush_message(role, &mut parts, &mut images, at);
+                        if b["type"] == "tool_use" {
+                            self.note(
+                                "call",
+                                field(b, "id"),
+                                field(b, "name"),
+                                &b["input"],
+                                at,
+                                (native_tools && role == "assistant")
+                                    .then(|| shell::claude_call(b))
+                                    .flatten(),
+                            );
                         } else {
-                            "result"
-                        },
-                        field(b, "tool_use_id"),
-                        "",
-                        &b["content"],
-                        at,
-                    ),
+                            self.note(
+                                if b["is_error"] == true {
+                                    "error"
+                                } else {
+                                    "result"
+                                },
+                                field(b, "tool_use_id"),
+                                "",
+                                &b["content"],
+                                at,
+                                (native_tools && role == "user")
+                                    .then(|| shell::output(&b["content"], b["is_error"] == true))
+                                    .flatten(),
+                            );
+                        }
+                    }
                     _ => self.complete = false,
                 }
             }
         } else {
             self.complete = false;
         }
+        self.flush_message(role, &mut parts, &mut images, at);
+    }
+
+    pub(super) fn flush_message(
+        &mut self,
+        role: &str,
+        parts: &mut Vec<&str>,
+        images: &mut Vec<String>,
+        at: &str,
+    ) {
         let text = parts
-            .into_iter()
+            .drain(..)
             .filter(|s| role != "user" || !runtime_text(s))
             .collect::<Vec<_>>()
             .join("\n");
@@ -96,13 +130,21 @@ impl Parsed {
                 role: role.into(),
                 text,
                 at: at.into(),
-                images,
+                images: std::mem::take(images),
+                tool: None,
             });
         }
     }
 
-    // Tool activity stays inert, including missing, nonportable and failed calls.
-    fn note(&mut self, kind: &str, id: &str, name: &str, body: &Value, at: &str) {
+    pub(super) fn note(
+        &mut self,
+        kind: &str,
+        id: &str,
+        name: &str,
+        body: &Value,
+        at: &str,
+        part: Option<shell::Part>,
+    ) {
         if let Some(tools) = self.export_tools {
             if tools {
                 export::tool(&mut self.turns, kind, name, body);
@@ -113,43 +155,89 @@ impl Parsed {
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| body.to_string());
-        let mut end = raw.len().min(65536);
-        while !raw.is_char_boundary(end) {
-            end -= 1;
-        }
-        let marker = if end < raw.len() { " [truncated]" } else { "" };
-        self.add(
+        let mut turn = Turn::text(
             "assistant",
             &format!(
-                "[Historical tool {kind}: {name} {id}]\n{}{marker}",
-                &raw[..end]
+                "[Historical tool {kind}: {name} {id}]\n{}",
+                shell::bounded(&raw)
             ),
             at,
         );
+        if !id.trim().is_empty() {
+            turn.tool = Some(shell::Record {
+                id: id.into(),
+                part,
+            });
+        }
+        self.turns.push(turn);
     }
 
     fn response(&mut self, p: &Value, at: &str) {
         match field(p, "type") {
-            "message" => self.blocks(field(p, "role"), &p["content"], at),
+            "message" => self.blocks(field(p, "role"), &p["content"], at, false),
+            "reasoning" if self.export_tools == Some(true) => {
+                export::thinking_step(&mut self.turns)
+            }
             "reasoning" => (),
+            // Runtime tool catalogs and reasoning settings do not belong to the conversation.
+            "additional_tools" if p["tools"].is_array() => (),
+            "configuration_update" if p["reasoning"].is_object() => (),
+            "tool_search_call" if p.get("arguments").is_some_and(|args| !args.is_null()) => self
+                .note(
+                    "call",
+                    field(p, "call_id"),
+                    "tool_search",
+                    &p["arguments"],
+                    at,
+                    None,
+                ),
+            "tool_search_output" => {
+                if let Some(tools) = p["tools"].as_array() {
+                    self.note(
+                        "result",
+                        field(p, "call_id"),
+                        "tool_search",
+                        &json!({"tool_count": tools.len()}),
+                        at,
+                        None,
+                    );
+                } else {
+                    self.complete = false;
+                }
+            }
             "function_call" | "custom_tool_call" | "local_shell_call" => self.note(
                 "call",
-                field(p, "call_id"),
+                p["call_id"]
+                    .as_str()
+                    .or_else(|| {
+                        (p["type"] == "local_shell_call")
+                            .then(|| p["id"].as_str())
+                            .flatten()
+                    })
+                    .unwrap_or_default(),
                 field(p, "name"),
                 p.get("arguments")
                     .or_else(|| p.get("input"))
                     .unwrap_or(&p["action"]),
                 at,
+                shell::codex_call(p),
             ),
-            "function_call_output" | "custom_tool_call_output" => {
-                self.note("result", field(p, "call_id"), "", &p["output"], at)
-            }
+            "function_call_output" | "custom_tool_call_output" => self.note(
+                "result",
+                field(p, "call_id"),
+                "",
+                &p["output"],
+                at,
+                (p["type"] == "function_call_output")
+                    .then(|| shell::codex_output(&p["output"]))
+                    .flatten(),
+            ),
             _ => self.complete = false,
         }
     }
 }
 
-fn valid_image(url: &str) -> bool {
+pub(super) fn valid_image(url: &str) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let Some((mime, data)) = url.split_once(";base64,") else {
         return false;
@@ -206,17 +294,7 @@ pub(super) fn decode_with_export(
     whole: bool,
     export_tools: Option<bool>,
 ) -> Result<Parsed> {
-    let mut out = Parsed {
-        export_tools,
-        cwd: None,
-        title: None,
-        provider: None,
-        turns: Vec::new(),
-        complete: whole && bytes.ends_with(b"\n"),
-        countable_history: true,
-        paginated: false,
-        records: 0,
-    };
+    let mut out = Parsed::empty(whole && bytes.ends_with(b"\n"), export_tools);
     let mut nodes = HashMap::new();
     let mut leaf = String::new();
     let mut identity = false;
@@ -323,6 +401,7 @@ pub(super) fn decode_with_export(
                     }
                 }
             }
+            _ => return Err(UNSUPPORTED),
         }
     }
     if mirrored_users >= 2 {
@@ -361,7 +440,15 @@ pub(super) fn decode_with_export(
             if v["isMeta"] != true || v["isCompactSummary"] == true {
                 let role = field(v, "type");
                 if matches!(role, "user" | "assistant") {
-                    out.blocks(role, &v["message"]["content"], field(v, "timestamp"));
+                    let result = &v["toolUseResult"];
+                    out.blocks(
+                        role,
+                        &v["message"]["content"],
+                        field(v, "timestamp"),
+                        v["message"]["role"] == role
+                            && result["interrupted"] != true
+                            && result["backgroundTaskId"].is_null(),
+                    );
                 }
             }
         }
@@ -379,6 +466,33 @@ pub(super) fn decode_with_export(
         })
         .map(|t| t.text.chars().take(96).collect());
     Ok(out)
+}
+
+pub(super) fn stamp<'a>(at: &'a str, now: &'a str) -> &'a str {
+    if chrono::DateTime::parse_from_rfc3339(at).is_ok() {
+        at
+    } else {
+        now
+    }
+}
+
+pub(super) fn claude_row(
+    id: &str,
+    cwd: &str,
+    parent: &mut Option<String>,
+    at: &str,
+    role: &str,
+    blocks: Vec<Value>,
+    stop: &str,
+) -> Value {
+    let msg = if role == "user" {
+        json!({"role":"user","content":blocks})
+    } else {
+        json!({"id":format!("msg_{}",uuid::Uuid::new_v4().simple()),"type":"message","role":"assistant","content":blocks,"model":"<synthetic>","stop_reason":stop,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}})
+    };
+    let u = uuid::Uuid::new_v4().to_string();
+    let previous = parent.replace(u.clone());
+    json!({"parentUuid":previous,"isSidechain":false,"type":role,"message":msg,"uuid":u,"timestamp":at,"userType":"external","entrypoint":"cli","cwd":cwd,"sessionId":id,"version":"2.0.0"})
 }
 
 pub(super) fn encode(
@@ -405,12 +519,17 @@ pub(super) fn encode(
         )?;
     }
     let mut parent = None;
-    for t in turns {
-        let at = if chrono::DateTime::parse_from_rfc3339(&t.at).is_ok() {
-            &t.at
-        } else {
-            &now
+    for item in shell::ordered(turns) {
+        let t = match item {
+            shell::Item::Message(turn) => turn,
+            shell::Item::Shell(pair) => {
+                for record in pair.records(agent, id, cwd, &mut parent, &now)? {
+                    emit(record)?;
+                }
+                continue;
+            }
         };
+        let at = stamp(&t.at, &now);
         let user = t.role == "user";
         match agent {
             Agent::Claude => {
@@ -425,16 +544,15 @@ pub(super) fn encode(
                         .ok_or(UNSUPPORTED)?;
                     blocks.push(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}));
                 }
-                let msg = if user {
-                    json!({"role":"user","content":blocks})
-                } else {
-                    json!({"id":format!("msg_{}",uuid::Uuid::new_v4().simple()),"type":"message","role":"assistant","content":blocks,"model":"<synthetic>","stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}})
-                };
-                let u = uuid::Uuid::new_v4().to_string();
-                emit(
-                    json!({"parentUuid":parent,"isSidechain":false,"type":t.role,"message":msg,"uuid":u,"timestamp":at,"userType":"external","entrypoint":"cli","cwd":cwd,"sessionId":id,"version":"2.0.0"}),
-                )?;
-                parent = Some(u);
+                emit(claude_row(
+                    id,
+                    cwd,
+                    &mut parent,
+                    at,
+                    &t.role,
+                    blocks,
+                    "end_turn",
+                ))?;
             }
             Agent::Codex => {
                 let mut blocks = Vec::new();
@@ -456,6 +574,7 @@ pub(super) fn encode(
                 };
                 emit(json!({"timestamp":at,"type":"event_msg","payload":p}))?;
             }
+            _ => return Err(UNSUPPORTED),
         }
     }
     Ok(bytes)
