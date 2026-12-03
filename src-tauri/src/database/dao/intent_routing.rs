@@ -130,7 +130,7 @@ impl Database {
         providers: Option<Vec<crate::provider::Provider>>,
     ) -> Result<RoutingCatalog, String> {
         let mut groups = self.list_intent_routing_groups()?;
-        let (auto_create, preferences) = {
+        let (auto_create, preferences, request_counts) = {
             let conn = self.extension_connection().lock().map_err(|_| FAILED)?;
             let enabled: Option<String> = conn
                 .query_row(
@@ -151,7 +151,8 @@ impl Database {
                 .map_err(|_| FAILED)?
                 .collect::<Result<std::collections::BTreeMap<_, _>, _>>()
                 .map_err(|_| FAILED)?;
-            (enabled.as_deref() == Some("true"), preferences)
+            let counts = Self::query_routing_group_request_counts(&conn)?;
+            (enabled.as_deref() == Some("true"), preferences, counts)
         };
         let mut omitted_groups = 0;
         let providers = match providers {
@@ -309,6 +310,7 @@ impl Database {
             removed_groups,
             stand_ins,
             matched_members,
+            request_counts,
             auto_create,
             omitted_groups,
             context_settings: self.routing_context_settings()?,
@@ -868,6 +870,46 @@ impl Database {
         conn.execute("DELETE FROM intent_routing_preferences WHERE key IN (SELECT key FROM intent_routing_preferences WHERE key LIKE 'model_cache:%' ORDER BY rowid DESC LIMIT -1 OFFSET 63)", []).map_err(|_| FAILED)?;
         conn.execute("INSERT INTO intent_routing_preferences(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![format!("model_cache:{key}"),value]).map_err(|_| FAILED)?;
         Ok(())
+    }
+    pub(crate) fn record_routing_group_request(&self, group_id: &str) -> Result<(), String> {
+        if !valid_id(group_id) {
+            return Err("intentRouting.invalid".into());
+        }
+        let conn = self.extension_connection().lock().map_err(|_| FAILED)?;
+        conn.execute(
+            "INSERT INTO intent_routing_group_stats (group_id, request_count, updated_at)
+             VALUES (?1, 1, ?2)
+             ON CONFLICT(group_id) DO UPDATE SET
+                request_count = MIN(9223372036854775807, request_count + 1),
+                updated_at = excluded.updated_at",
+            params![group_id, chrono::Utc::now().timestamp()],
+        )
+        .map_err(|_| FAILED)?;
+        Ok(())
+    }
+
+    pub(crate) fn routing_group_request_counts(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, u64>, String> {
+        let conn = self.extension_connection().lock().map_err(|_| FAILED)?;
+        Self::query_routing_group_request_counts(&conn)
+    }
+
+    fn query_routing_group_request_counts(
+        conn: &rusqlite::Connection,
+    ) -> Result<std::collections::BTreeMap<String, u64>, String> {
+        let mut stmt = conn
+            .prepare("SELECT group_id, request_count FROM intent_routing_group_stats")
+            .map_err(|_| FAILED)?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id: String = r.get(0)?;
+                let count: i64 = r.get(1)?;
+                Ok((id, u64::try_from(count).unwrap_or(0)))
+            })
+            .map_err(|_| FAILED)?;
+        rows.collect::<Result<std::collections::BTreeMap<_, _>, _>>()
+            .map_err(|_| FAILED.to_owned())
     }
 }
 

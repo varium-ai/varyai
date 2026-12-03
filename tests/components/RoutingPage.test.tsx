@@ -19,12 +19,21 @@ import { routingUpstreamsApi } from "@/lib/api/routingUpstreams";
 vi.mock("@/components/routing/IntentRoutingPanel", () => ({
   IntentRoutingPanel: ({
     createRequest,
+    requestCounts,
     toolbarActions,
   }: {
     createRequest: number;
+    requestCounts?: Record<string, number>;
     toolbarActions?: import("react").ReactNode;
   }) => (
-    <div data-create-request={createRequest}>Group editor{toolbarActions}</div>
+    <div
+      data-create-request={createRequest}
+      data-request-counts={
+        requestCounts ? JSON.stringify(requestCounts) : undefined
+      }
+    >
+      Group editor{toolbarActions}
+    </div>
   ),
 }));
 vi.mock("@/lib/api/routingTrace", () => ({
@@ -401,7 +410,12 @@ it("keeps all group candidates and matched difficulty on pinned continuations", 
       candidates: [
         route.candidates[0],
         route.candidates[1],
-        { ...route.candidates[1], providerId: "p3", providerName: "Fallback", model: "model-c" },
+        {
+          ...route.candidates[1],
+          providerId: "p3",
+          providerName: "Fallback",
+          model: "model-c",
+        },
       ],
       steps: [
         { kind: "pinned", atMs: 1 },
@@ -413,15 +427,71 @@ it("keeps all group candidates and matched difficulty on pinned continuations", 
   expect(await screen.findByText("routingPage.step.pinned")).toHaveClass(
     "rt-mode",
   );
-  expect(
-    document.querySelectorAll(".rt-accts li:not(.rt-sub)"),
-  ).toHaveLength(3);
-  expect(
-    document.querySelector(".rt-sub .rt-cls-badge"),
-  ).toHaveTextContent("routingPage.classificationBadge.hard");
+  expect(document.querySelectorAll(".rt-accts li:not(.rt-sub)")).toHaveLength(
+    3,
+  );
+  expect(document.querySelector(".rt-sub .rt-cls-badge")).toHaveTextContent(
+    "routingPage.classificationBadge.hard",
+  );
   expect(
     await screen.findByText(
       "routingPage.state.streaming · routingPage.classificationResult.hard",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("highlights compaction rule routing in the live stage header, badge, and footer", async () => {
+  snapshot([
+    {
+      ...route,
+      kind: "compact",
+      state: "streaming",
+      candidates: [route.candidates[1], route.candidates[0]],
+      steps: [
+        { kind: "strategy", atMs: 0 },
+        { kind: "rule", atMs: 1 },
+        { kind: "attempt", candidate: 0, atMs: 2 },
+      ],
+    },
+  ]);
+  show(configuredCatalog());
+  expect(
+    await screen.findByText("routingPage.compactionRuleMatched"),
+  ).toHaveClass("rt-mode");
+  expect(document.querySelector(".rt-sub .rt-cls-badge")).toHaveTextContent(
+    "routingPage.purposes.compact",
+  );
+  expect(
+    await screen.findByText(
+      "routingPage.state.streaming · routingPage.compactionActive",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("keeps pinned reason on pinned compaction while still showing compaction badge and footer", async () => {
+  snapshot([
+    {
+      ...route,
+      kind: "compact",
+      state: "routing",
+      candidates: [route.candidates[0], route.candidates[1]],
+      steps: [
+        { kind: "strategy", atMs: 0 },
+        { kind: "pinned", atMs: 1 },
+        { kind: "attempt", candidate: 0, atMs: 2 },
+      ],
+    },
+  ]);
+  show(configuredCatalog());
+  expect(await screen.findByText("routingPage.step.pinned")).toHaveClass(
+    "rt-mode",
+  );
+  expect(document.querySelector(".rt-sub .rt-cls-badge")).toHaveTextContent(
+    "routingPage.purposes.compact",
+  );
+  expect(
+    await screen.findByText(
+      "routingPage.state.routing · routingPage.compactionActive",
     ),
   ).toBeInTheDocument();
 });
@@ -1070,4 +1140,23 @@ it("masks duplicate supplier labels and email-shaped IDs in the stage and toolti
   expect(
     screen.getByText("Synthetic relay · fixture.account@example.test"),
   ).toBeInTheDocument();
+});
+
+it("passes live persistent request counts from trace snapshot to IntentRoutingPanel", async () => {
+  vi.mocked(routingTraceApi.snapshot).mockResolvedValue({
+    requests: [],
+    accounts: [],
+    capacity: 60,
+    running: true,
+    days: [],
+    groupRequestCounts: { configured: 37 },
+  });
+  show();
+  const panel = await screen.findByText("Group editor");
+  await waitFor(() =>
+    expect(panel).toHaveAttribute(
+      "data-request-counts",
+      JSON.stringify({ configured: 37 }),
+    ),
+  );
 });

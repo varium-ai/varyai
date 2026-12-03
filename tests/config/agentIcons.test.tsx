@@ -36,6 +36,17 @@ describe("official agent icons", () => {
     },
   );
 
+  it("renders Claude Code with the pixel Clawd icon distinct from Claude Desktop", () => {
+    expect(APP_ICON_NAME.claude).toBe("claude-code");
+    expect(APP_ICON_NAME["claude-desktop"]).toBe("claude");
+    expect(APP_ICON_NAME.claude).not.toBe(APP_ICON_NAME["claude-desktop"]);
+    expect(hasIcon("claude-code")).toBe(true);
+    expect(hasIcon("claude")).toBe(true);
+    const { container } = render(<>{APP_ICON_MAP.claude.icon}</>);
+    expect(container.querySelector("svg")).toBeInTheDocument();
+    expect(container.querySelector("svg path")).toBeInTheDocument();
+  });
+
   it("keeps client marks separate from model provider marks", () => {
     expect(APP_ICON_NAME.doubaowork).not.toBe("doubao");
     expect(APP_ICON_NAME.kimi).not.toBe("kimi");

@@ -194,6 +194,10 @@ pub(crate) async fn get_agent_connection(
     state: State<'_, AppState>,
     app: String,
 ) -> Result<Status, String> {
+    state
+        .proxy_service
+        .wait_for_startup_restore(std::time::Duration::from_secs(10))
+        .await;
     if app == "doubaowork" {
         let (active, waiting) = state.proxy_service.doubaowork_connection_status();
         let manager = state.proxy_service.agent_connections.clone();
@@ -288,6 +292,10 @@ pub(crate) async fn get_agent_native_model(
 pub(crate) async fn list_agent_connections(
     state: State<'_, AppState>,
 ) -> Result<Vec<Status>, String> {
+    state
+        .proxy_service
+        .wait_for_startup_restore(std::time::Duration::from_secs(10))
+        .await;
     let manager = state.proxy_service.agent_connections.clone();
     let mut statuses = tokio::task::spawn_blocking(move || {
         agent_connections::APPS

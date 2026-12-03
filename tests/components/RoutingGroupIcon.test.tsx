@@ -72,10 +72,16 @@ describe("RoutingGroupIcon", () => {
           : client === "claude"
             ? "Claude"
             : "Gemini";
-      expect(screen.getByRole("img", { name: label })).toHaveAttribute(
-        "width",
-        "20",
-      );
+      const icon = screen.getByRole("img", { name: label });
+      if (client === "claude") {
+        expect(icon.querySelector("[style]")).toHaveStyle({
+          width: "20px",
+          height: "20px",
+        });
+        expect(icon.querySelector("svg path")).toBeInTheDocument();
+      } else {
+        expect(icon.querySelector("img")).toHaveAttribute("width", "20");
+      }
       expect(container.querySelector(".lucide-box")).toBeNull();
     },
   );

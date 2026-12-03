@@ -171,6 +171,7 @@ export function IntentRoutingPanel({
   onAddProvider,
   createRequest = 0,
   maskAccounts = false,
+  requestCounts,
   showCreateButton = true,
   toolbarActions,
 }: {
@@ -178,6 +179,7 @@ export function IntentRoutingPanel({
   onAddProvider?: () => void;
   createRequest?: number;
   maskAccounts?: boolean;
+  requestCounts?: Record<string, number>;
   showCreateButton?: boolean;
   toolbarActions?: ReactNode;
 }) {
@@ -1110,13 +1112,9 @@ export function IntentRoutingPanel({
       {trialResult && (
         <div role="status" className="space-y-2 text-sm">
           <p>
-            {t(
-              trialResult.outcome === "timeout" &&
-                draft.classificationBudgetMs >= MAX_CLASSIFICATION_BUDGET_MS
-                ? "intentRouting.trialOutcome.timeoutAtLimit"
-                : `intentRouting.trialOutcome.${trialResult.outcome}`,
-              { budgetMs: draft.classificationBudgetMs },
-            )}
+            {t(`intentRouting.trialOutcome.${trialResult.outcome}`, {
+              budgetMs: draft.classificationBudgetMs,
+            })}
           </p>
           {trialResult.intentId && (
             <p>
@@ -2011,6 +2009,8 @@ export function IntentRoutingPanel({
                     providers.data &&
                     !routingGroupHasReadyMember(providers.data, group, matched);
                   const summary = memberSummary(group);
+                  const effectiveRequestCounts =
+                    requestCounts ?? groups.data?.requestCounts;
                   return (
                     <tr
                       key={group.id}
@@ -2141,16 +2141,24 @@ export function IntentRoutingPanel({
                       <td className="rt-group-number">
                         {members.length + (countClassifier ? 1 : 0)}
                       </td>
-                      <td
-                        className="rt-group-number rt-group-no-stat"
-                        title={t("routingPage.groupStatsUnavailable")}
-                      >
-                        <span
-                          aria-label={t("routingPage.groupStatsUnavailable")}
+                      {effectiveRequestCounts !== undefined ? (
+                        <td className="rt-group-number">
+                          {(
+                            effectiveRequestCounts[group.id] ?? 0
+                          ).toLocaleString()}
+                        </td>
+                      ) : (
+                        <td
+                          className="rt-group-number rt-group-no-stat"
+                          title={t("routingPage.groupStatsUnavailable")}
                         >
-                          —
-                        </span>
-                      </td>
+                          <span
+                            aria-label={t("routingPage.groupStatsUnavailable")}
+                          >
+                            —
+                          </span>
+                        </td>
+                      )}
                       <td>
                         <div className="rt-group-actions">
                           <Button

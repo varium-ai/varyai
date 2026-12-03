@@ -43,6 +43,31 @@ import {
   type GatewayPolicy,
 } from "@/lib/api/gateway";
 
+const SECRET_HIDDEN_STORAGE_KEY = "vary.gatewayKeySecretHidden";
+
+function loadHiddenSecrets(): Record<string, boolean> {
+  try {
+    const parsed: unknown = JSON.parse(
+      localStorage.getItem(SECRET_HIDDEN_STORAGE_KEY) ?? "{}",
+    );
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter(([, value]) => value === true),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function saveHiddenSecrets(next: Record<string, boolean>) {
+  try {
+    localStorage.setItem(SECRET_HIDDEN_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    /* Optional preferences. */
+  }
+}
+
 type View = "keys" | "agents" | "usage" | "connect";
 export function GatewayKeysPanel({
   port,
@@ -108,7 +133,15 @@ export function GatewayKeysPanel({
   const [limit, setLimit] = useState("");
   const [period, setPeriod] = useState<GatewayPolicy["period"]>("daily");
   const [editing, setEditing] = useState<string | null>(null);
-  const [secret, setSecret] = useState("");
+  const [revealedSecret, setRevealedSecret] = useState<{
+    keyId: string;
+    value: string;
+  } | null>(null);
+  const [hiddenSecrets, setHiddenSecrets] = useState(loadHiddenSecrets);
+  const secret = revealedSecret?.value ?? "";
+  const secretHidden = revealedSecret
+    ? Boolean(hiddenSecrets[revealedSecret.keyId])
+    : false;
   const [pending, setPending] = useState(false);
   const [deleting, setDeleting] = useState<GatewayKey | null>(null);
   const [usageKey, setUsageKey] = useState("");
@@ -181,6 +214,20 @@ export function GatewayKeysPanel({
     setPeriod("daily");
     setFormOpen(false);
   }
+  function clearSecret() {
+    setRevealedSecret(null);
+  }
+  function toggleSecretVisibility() {
+    if (!revealedSecret) return;
+    const { keyId } = revealedSecret;
+    setHiddenSecrets((current) => {
+      const next = { ...current };
+      if (next[keyId]) delete next[keyId];
+      else next[keyId] = true;
+      saveHiddenSecrets(next);
+      return next;
+    });
+  }
   function edit(key: GatewayKey) {
     setNameError(false);
     setEditing(key.id);
@@ -191,7 +238,7 @@ export function GatewayKeysPanel({
       key.policy.tokenLimit === null ? "" : String(key.policy.tokenLimit),
     );
     setPeriod(key.policy.period);
-    setSecret("");
+    clearSecret();
     setFormOpen(true);
   }
   const connect = keys.find((key) => key.id === connectKey);
@@ -470,7 +517,7 @@ export function GatewayKeysPanel({
               size="sm"
               disabled={pending}
               onClick={() => {
-                setSecret("");
+                clearSecret();
                 setView(tab);
               }}
             >
@@ -482,7 +529,7 @@ export function GatewayKeysPanel({
           <Button
             size="sm"
             onClick={() => {
-              setSecret("");
+              clearSecret();
               reset();
               setFormOpen(true);
             }}
@@ -503,7 +550,7 @@ export function GatewayKeysPanel({
           <Dialog
             open={Boolean(secret)}
             onOpenChange={(open) => {
-              if (!open) setSecret("");
+              if (!open) clearSecret();
             }}
           >
             <DialogContent className="p-6 gap-3">
@@ -511,28 +558,50 @@ export function GatewayKeysPanel({
               <DialogDescription>
                 {t("gatewayKeys.savedSecret")}
               </DialogDescription>
-              <code className="block break-all select-all text-xs">
-                {secret}
+              <code
+                className={
+                  secretHidden
+                    ? "block select-none text-xs tracking-widest text-muted-foreground"
+                    : "block break-all select-all text-xs"
+                }
+              >
+                {secretHidden ? "•".repeat(24) : secret}
               </code>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      void run(async () => {
+                        await navigator.clipboard.writeText(secret);
+                        toast.success(t("gatewayKeys.copied"));
+                      })
+                    }
+                  >
+                    {t("common.copy")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={toggleSecretVisibility}
+                  >
+                    {t(
+                      secretHidden
+                        ? "gatewayKeys.showSecret"
+                        : "gatewayKeys.dismiss",
+                    )}
+                  </Button>
+                </div>
                 <Button
+                  type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() =>
-                    void run(async () => {
-                      await navigator.clipboard.writeText(secret);
-                      toast.success(t("gatewayKeys.copied"));
-                    })
-                  }
+                  onClick={clearSecret}
                 >
-                  {t("common.copy")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setSecret("")}
-                >
-                  {t("gatewayKeys.dismiss")}
+                  {t("common.close")}
                 </Button>
               </div>
             </DialogContent>
@@ -640,7 +709,9 @@ export function GatewayKeysPanel({
                             onClick={() =>
                               void run(async () => {
                                 const value = await gatewayApi.reveal(key.id);
-                                setSecret(value ?? "");
+                                setRevealedSecret(
+                                  value ? { keyId: key.id, value } : null,
+                                );
                                 if (!value)
                                   toast.error(t("gatewayKeys.legacySecret"));
                               })
@@ -663,7 +734,7 @@ export function GatewayKeysPanel({
                           disabled={pending}
                           onClick={() =>
                             void run(async () => {
-                              setSecret("");
+                              clearSecret();
                               await gatewayApi.revoke(key.id);
                             })
                           }
@@ -686,7 +757,7 @@ export function GatewayKeysPanel({
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        setSecret("");
+                        clearSecret();
                         setUsageKey(key.id);
                         setView("usage");
                       }}
@@ -951,7 +1022,14 @@ export function GatewayKeysPanel({
           void run(async () => {
             await gatewayApi.delete(id);
             setDeleting(null);
-            setSecret("");
+            clearSecret();
+            setHiddenSecrets((current) => {
+              if (!current[id]) return current;
+              const next = { ...current };
+              delete next[id];
+              saveHiddenSecrets(next);
+              return next;
+            });
             if (usageKey === id) setUsageKey("");
             if (connectKey === id) setConnectKey("");
           });

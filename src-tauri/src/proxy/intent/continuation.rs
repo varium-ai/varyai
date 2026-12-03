@@ -22,6 +22,35 @@ const MAX_SNAPSHOT_BYTES: usize = 128 * 1024;
 const ENVELOPE_BYTES: usize = 64;
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum HeldClassification {
+    Matched,
+    Easy,
+    Hard,
+}
+
+impl HeldClassification {
+    pub(super) fn from_pair(pair: (&str, Option<&str>)) -> Option<Self> {
+        if pair.0 != "matched" {
+            return None;
+        }
+        Some(match pair.1 {
+            Some("easy") => Self::Easy,
+            Some("hard") => Self::Hard,
+            _ => Self::Matched,
+        })
+    }
+
+    pub(super) fn into_pair(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::Matched => ("matched", None),
+            Self::Easy => ("matched", Some("easy")),
+            Self::Hard => ("matched", Some("hard")),
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
@@ -34,6 +63,8 @@ pub(super) struct Snapshot {
     pub completed_sessions: HashSet<String>,
     pub opaque: BTreeMap<String, Option<String>>,
     pub items: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_classification: Option<HeldClassification>,
 }
 
 impl Snapshot {
@@ -123,6 +154,13 @@ fn snapshot_size(snapshot: &Snapshot) -> Option<usize> {
             }
             size += 67 + if owner.is_some() { 66 } else { 4 };
         }
+    }
+    if let Some(classification) = snapshot.held_classification {
+        let token_len = match classification {
+            HeldClassification::Matched => 7,
+            HeldClassification::Easy | HeldClassification::Hard => 4,
+        };
+        size += r#","held_classification":"""#.len() + token_len;
     }
     (size + ENVELOPE_BYTES <= MAX_SNAPSHOT_BYTES).then_some(size)
 }
@@ -548,6 +586,7 @@ mod tests {
             completed_sessions: [hash("session", "synthetic-session")].into(),
             opaque: [(hash("opaque", "synthetic-opaque"), Some(target.clone()))].into(),
             items: [(hash("item", "synthetic-item"), Some(target))].into(),
+            held_classification: None,
         }
     }
 
@@ -889,6 +928,63 @@ mod tests {
         // SAFETY: the synthetic temporary path is a valid NUL-terminated string.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert!(matches!(Store::load(path, key).await, Err(ERROR)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reload_preserves_and_clears_held_classification_with_exact_size_budget() -> TestResult
+    {
+        let (_dir, path, key) = fixture()?;
+        let scope = hash("scope", "synthetic-classification-scope");
+        let id = hash("conversation", "synthetic-classification-conv");
+
+        for classification in [
+            None,
+            Some(HeldClassification::Easy),
+            Some(HeldClassification::Hard),
+            Some(HeldClassification::Matched),
+        ] {
+            let mut snap = snapshot();
+            snap.held_classification = classification;
+            let serialized = serde_json::to_string(&snap)?;
+            assert_eq!(snapshot_size(&snap), Some(serialized.len()));
+        }
+
+        // Legacy snapshots without held_classification still deserialize cleanly.
+        let legacy_json = serde_json::to_string(&snapshot())?;
+        assert!(!legacy_json.contains("held_classification"));
+        let legacy: Snapshot = serde_json::from_str(&legacy_json)?;
+        assert_eq!(legacy.held_classification, None);
+
+        let store = Store::load(path.clone(), key.clone()).await?;
+        let mut hard = snapshot();
+        hard.held_classification = Some(HeldClassification::Hard);
+        store.record(&scope, &id, hard);
+        store.flush().await?;
+        drop(store);
+
+        let reloaded = Store::load(path.clone(), key.clone()).await?;
+        let restored = reloaded
+            .scope(&scope)
+            .into_iter()
+            .find_map(|(saved_id, snap)| (saved_id == id).then_some(snap))
+            .ok_or("missing reloaded snapshot")?;
+        assert_eq!(restored.held_classification, Some(HeldClassification::Hard));
+
+        // A later turn with no matched classification must clear rather than resurrect the old badge.
+        let mut cleared = snapshot();
+        cleared.held_classification = None;
+        reloaded.record(&scope, &id, cleared);
+        reloaded.flush().await?;
+        drop(reloaded);
+
+        let reloaded_again = Store::load(path, key).await?;
+        let restored_again = reloaded_again
+            .scope(&scope)
+            .into_iter()
+            .find_map(|(saved_id, snap)| (saved_id == id).then_some(snap))
+            .ok_or("missing reloaded snapshot after clear")?;
+        assert_eq!(restored_again.held_classification, None);
         Ok(())
     }
 }

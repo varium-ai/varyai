@@ -210,7 +210,7 @@ fn discover(providers: impl IntoIterator<Item = Provider>, minimum: usize) -> Ve
                 members,
                 intent_recognition_enabled: false,
                 classifier_target: None,
-                classification_budget_ms: 2000,
+                classification_budget_ms: super::DEFAULT_CLASSIFICATION_BUDGET_MS,
                 rules: vec![],
                 retired_policy: None,
                 auto_generated: true,

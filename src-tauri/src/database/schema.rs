@@ -445,6 +445,11 @@ impl Database {
                 id TEXT PRIMARY KEY, revision INTEGER NOT NULL, config TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS intent_routing_preferences (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS intent_routing_group_stats (
+                group_id TEXT PRIMARY KEY,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+             );
              CREATE TABLE IF NOT EXISTS routing_upstreams (
                 id TEXT PRIMARY KEY, revision INTEGER NOT NULL, config TEXT NOT NULL);
 ",

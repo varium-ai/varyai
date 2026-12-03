@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
 import { profilesApi } from "@/lib/api/profiles";
 import { resetProviderState, setSettings } from "../msw/state";
+import { emitTauriEvent } from "../msw/tauriMocks";
 vi.mock("@/lib/api/profiles", () => ({
   profilesApi: { list: vi.fn(), captureBundle: vi.fn() },
 }));
@@ -245,5 +246,31 @@ describe("Global application shell", () => {
       screen.getByRole("button", { name: "workspaceNav.security" }),
     );
     expect(await screen.findByTestId("security")).toBeInTheDocument();
+  });
+  it("invalidates agent-connections and proxyStatus on agent-connections-updated event", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    render(
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("agents");
+    invalidateSpy.mockClear();
+
+    await act(async () => {
+      emitTauriEvent("agent-connections-updated", undefined);
+    });
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["agent-connections"],
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["proxyStatus"],
+      });
+    });
   });
 });

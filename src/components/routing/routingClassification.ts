@@ -5,6 +5,7 @@ export type ClassificationBadgeTone =
   | "hard"
   | "matched"
   | "neutral"
+  | "timeout"
   | "failed";
 
 export interface RoutingClassificationDisplay {
@@ -27,10 +28,20 @@ const KNOWN_CLASSIFICATION_OUTCOMES = new Set([
   "no_user_text",
 ]);
 
-/** Maps recorded trace classification outcome and difficulty to localized stage badge and footer keys. */
+/** Maps recorded trace compaction, classification outcome, and difficulty to localized stage badge and footer keys. */
 export function resolveRoutingClassification(
-  trace?: Pick<RoutingTrace, "classificationOutcome" | "classificationResult">,
+  trace?: Pick<
+    RoutingTrace,
+    "kind" | "classificationOutcome" | "classificationResult"
+  >,
 ): RoutingClassificationDisplay | undefined {
+  if (trace?.kind === "compact") {
+    return {
+      tone: "matched",
+      badgeKey: "routingPage.purposes.compact",
+      detailKey: "routingPage.compactionActive",
+    };
+  }
   const outcome = trace?.classificationOutcome;
   if (!outcome) return undefined;
 
@@ -56,6 +67,14 @@ export function resolveRoutingClassification(
     };
   }
 
+  if (outcome === "timeout") {
+    return {
+      tone: "timeout",
+      badgeKey: "routingPage.classificationBadge.timeout",
+      detailKey: "routingPage.classificationOutcome.timeout",
+    };
+  }
+
   if (outcome === "no_match") {
     return {
       tone: "neutral",
@@ -67,7 +86,7 @@ export function resolveRoutingClassification(
   if (["no_user_text", "no_rules", "privacy"].includes(outcome)) {
     return {
       tone: "neutral",
-      badgeKey: "routingPage.classificationBadge.skipped",
+      badgeKey: `routingPage.classificationOutcome.${outcome}`,
       detailKey: `routingPage.classificationOutcome.${outcome}`,
     };
   }

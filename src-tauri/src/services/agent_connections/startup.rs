@@ -148,7 +148,16 @@ fn normalize(value: &mut Value, path: &[String]) {
                         .into_iter()
                         .zip(std::mem::take(rows))
                         .collect::<Vec<_>>();
-                    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+                    if inference {
+                        // Claude Desktop treats inferenceModels[0] as the default model.
+                        // Preserve index 0 so switching the default model advances applied_at_ms,
+                        // while still ignoring order-only shuffles among remaining entries.
+                        if ordered.len() > 1 {
+                            ordered[1..].sort_by(|a, b| a.0.cmp(&b.0));
+                        }
+                    } else {
+                        ordered.sort_by(|a, b| a.0.cmp(&b.0));
+                    }
                     *rows = ordered.into_iter().map(|(_, value)| value).collect();
                 }
             }
@@ -306,7 +315,6 @@ mod tests {
     #[test]
     fn native_catalog_schemas_ignore_only_presentation_and_order() {
         for value in [
-            json!({"inferenceModels":[{"name":"alpha","labelOverride":"Alpha","supports1m":true},{"name":"beta","labelOverride":"Beta"}]}),
             json!({"provider":{"varyai":{"models":{"alpha":{"name":"Alpha","limit":{"context":128000}}}}}}),
             json!({"models":{"alpha":{"provider":"varyai","model":"alpha","display_name":"Alpha"}}}),
             json!({"modelProviders":{"openai":[{"id":"alpha","name":"Alpha","baseUrl":"http://127.0.0.1:1"},{"id":"beta","name":"Beta"}]}}),
@@ -342,6 +350,31 @@ mod tests {
             relabel(&mut after.files[0].installed);
             assert!(!changed(&before, &after));
         }
+        let mut desktop_before = receipt(
+            "claude-desktop",
+            json!({"inferenceModels":[
+                {"name":"alpha","labelOverride":"Alpha","supports1m":true},
+                {"name":"beta","labelOverride":"Beta","supports1m":true},
+                {"name":"gamma","labelOverride":"Gamma","supports1m":true}
+            ]}),
+        );
+        desktop_before.files[0].fields = vec![vec!["inferenceModels".into()]];
+        let mut desktop_tail_reordered = desktop_before.clone();
+        desktop_tail_reordered.files[0].installed["inferenceModels"] = json!([
+            {"name":"alpha","labelOverride":"Alpha Renamed","supports1m":true},
+            {"name":"gamma","labelOverride":"Gamma","supports1m":true},
+            {"name":"beta","labelOverride":"Beta","supports1m":true}
+        ]);
+        assert!(!changed(&desktop_before, &desktop_tail_reordered));
+
+        let mut desktop_default_switched = desktop_before.clone();
+        desktop_default_switched.files[0].installed["inferenceModels"] = json!([
+            {"name":"beta","labelOverride":"Beta","supports1m":true},
+            {"name":"alpha","labelOverride":"Alpha","supports1m":true},
+            {"name":"gamma","labelOverride":"Gamma","supports1m":true}
+        ]);
+        assert!(changed(&desktop_before, &desktop_default_switched));
+
         let mut before = receipt(
             "claude-desktop",
             json!({"inferenceModels":[{"name":"alpha","labelOverride":"Alpha","supports1m":true}]}),

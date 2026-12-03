@@ -184,10 +184,9 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
         }
     }
 
-    // Extract last_active_at, summary, and custom-title from tail lines (reverse order)
+    // Read the latest activity and message preview from the end of the transcript.
     let mut last_active_at: Option<i64> = None;
     let mut summary: Option<String> = None;
-    let mut custom_title: Option<String> = None;
 
     for line in tail.iter().rev() {
         let value: Value = match serde_json::from_str(line) {
@@ -196,16 +195,6 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
         };
         if last_active_at.is_none() {
             last_active_at = value.get("timestamp").and_then(parse_timestamp_to_ms);
-        }
-        // Look for custom-title entry (take the last one, i.e. first in reverse)
-        if custom_title.is_none()
-            && value.get("type").and_then(Value::as_str) == Some("custom-title")
-        {
-            custom_title = value
-                .get("customTitle")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
         }
         if summary.is_none() {
             if value.get("isMeta").and_then(Value::as_bool) == Some(true) {
@@ -218,7 +207,7 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
                 }
             }
         }
-        if last_active_at.is_some() && summary.is_some() && custom_title.is_some() {
+        if last_active_at.is_some() && summary.is_some() {
             break;
         }
     }
@@ -226,9 +215,9 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
     let session_id = session_id.or_else(|| infer_session_id_from_filename(path));
     let session_id = session_id?;
 
-    // Title priority: custom-title > first user message > directory basename
-    let has_native_title = custom_title.is_some();
-    let title = custom_title
+    let native_title = transcript_title(&session_id, head.iter().chain(&tail).rev());
+    let has_native_title = native_title.is_some();
+    let title = native_title
         .map(|t| truncate_summary(&t, TITLE_MAX_CHARS))
         .or_else(|| first_user_message.map(|t| truncate_summary(&t, TITLE_MAX_CHARS)))
         .or_else(|| {
@@ -252,6 +241,43 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: Some(format!("claude --resume {session_id}")),
     })
+}
+
+// In newest-first order, the first rename wins over any generated title.
+fn transcript_title<'a>(
+    session_id: &str,
+    lines: impl Iterator<Item = &'a String>,
+) -> Option<String> {
+    let mut generated = None;
+    for line in lines {
+        if !line.contains("custom-title") && !line.contains("ai-title") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let kind = record.get("type").and_then(Value::as_str);
+        let field = match kind {
+            Some("custom-title") => "customTitle",
+            Some("ai-title") if generated.is_none() => "aiTitle",
+            _ => continue,
+        };
+        if record.get("sessionId").and_then(Value::as_str) != Some(session_id) {
+            continue;
+        }
+        if let Some(title) = record
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if field == "customTitle" {
+                return Some(title.to_owned());
+            }
+            generated = Some(title.to_owned());
+        }
+    }
+    generated
 }
 
 fn is_agent_session(path: &Path) -> bool {
@@ -403,6 +429,48 @@ mod tests {
 
         let meta = parse_session(&path).unwrap();
         assert_eq!(meta.title.as_deref(), Some("How do I deploy?"));
+    }
+
+    #[test]
+    fn generated_title_is_native_and_rename_wins_across_sample_windows() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("fixture.jsonl");
+        let prefix = "{\"sessionId\":\"fixture\",\"cwd\":\"/example/project\"}\n";
+        let first = r#"{"type":"ai-title","aiTitle":"First","sessionId":"fixture"}"#;
+        let updated = r#"{"type":"ai-title","aiTitle":" Updated ","sessionId":"fixture"}"#;
+        let rename = r#"{"type":"custom-title","customTitle":"Chosen","sessionId":"fixture"}"#;
+        let padding = "{}\n".repeat(40);
+        for (early, late, expected) in [
+            (first, "", "First"),
+            (first, updated, "Updated"),
+            (rename, updated, "Chosen"),
+            (first, rename, "Chosen"),
+        ] {
+            std::fs::write(&path, format!("{prefix}{early}\n{padding}{late}\n")).unwrap();
+            let meta = parse_session(&path).unwrap();
+            assert_eq!(meta.title.as_deref(), Some(expected));
+            assert!(meta.has_native_title);
+        }
+    }
+
+    #[test]
+    fn generated_title_requires_matching_native_metadata() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("fixture.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                "{\"sessionId\":\"fixture\",\"cwd\":\"/example/project\"}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"Other\",\"sessionId\":\"other\"}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":false,\"sessionId\":\"fixture\"}\n",
+                "{\"type\":\"ai-title\",\"aiTitle\":\"  \",\"sessionId\":\"fixture\"}\n",
+                "{\"type\":\"user\",\"aiTitle\":\"Not a title\",\"sessionId\":\"fixture\"}\n",
+            ),
+        )
+        .unwrap();
+        let meta = parse_session(&path).unwrap();
+        assert_eq!(meta.title.as_deref(), Some("project"));
+        assert!(!meta.has_native_title);
     }
 
     #[test]

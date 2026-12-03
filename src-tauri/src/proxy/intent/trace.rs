@@ -831,6 +831,20 @@ pub(super) fn request_kind(headers: &http::HeaderMap, compact: bool) -> Option<&
     {
         return Some(known_kind(marker).unwrap_or("unknown"));
     }
+    if headers
+        .get("x-deepseek-harness-compact")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|value| {
+            !value.is_empty()
+                && !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+        })
+    {
+        return Some("compact");
+    }
     #[derive(serde::Deserialize)]
     struct Metadata {
         thread_source: Option<String>,
@@ -958,4 +972,6 @@ pub(crate) struct Snapshot {
     pub running: bool,
     pub days: Vec<String>,
     pub history_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_request_counts: Option<BTreeMap<String, u64>>,
 }

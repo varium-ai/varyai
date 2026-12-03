@@ -20,7 +20,7 @@ const APP_CONFIG: Array<{
   icon: string;
   nameKey: string;
 }> = [
-  { id: "claude", icon: "claude", nameKey: "apps.claudeCode" },
+  { id: "claude", icon: APP_ICON_NAME.claude, nameKey: "apps.claudeCode" },
   {
     id: "claude-desktop",
     icon: "claude",

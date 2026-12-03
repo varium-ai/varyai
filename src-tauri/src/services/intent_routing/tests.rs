@@ -451,11 +451,15 @@ fn validates_bounds_and_group_local_references() {
     invalid.members[0].model_id = "vary-auto/other".into();
     assert!(invalid.validate().is_err());
     invalid = fixture();
-    invalid.classification_budget_ms = 5001;
+    invalid.classification_budget_ms = 499;
+    assert!(invalid.validate().is_err());
+    invalid.classification_budget_ms = 500;
     assert!(invalid.validate().is_ok());
-    invalid.classification_budget_ms = 15000;
+    invalid.classification_budget_ms = 15_000;
     assert!(invalid.validate().is_ok());
-    invalid.classification_budget_ms = 15001;
+    invalid.classification_budget_ms = 60_000;
+    assert!(invalid.validate().is_ok());
+    invalid.classification_budget_ms = 60_001;
     assert!(invalid.validate().is_err());
     invalid = fixture();
     invalid.rules[0].description = "x".repeat(501);
@@ -1065,4 +1069,56 @@ fn official_and_oauth_catalogs_create_editable_groups_without_transport_approval
         db.save_provider("codex", &account).expect("empty catalog");
         assert!(discover_groups([api, account]).is_empty());
     }
+}
+
+#[test]
+fn routing_group_request_counts_persist_across_reopen_and_rename() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("varyai.db");
+    let db = Database::init_native_at(&path).expect("init native");
+    db.save_provider("codex", &provider()).expect("provider");
+    db.register_routing_fixture("codex", &provider().id)
+        .expect("register fixture");
+    let mut group = fixture();
+    group.id = "group-stats-fixture".into();
+    group.name = "Original Group".into();
+    group.client = "global".into();
+    group.enabled = true;
+    let saved = db.save_intent_routing_group(group).expect("save group");
+    assert!(db
+        .intent_routing_catalog()
+        .expect("initial catalog")
+        .request_counts
+        .is_empty());
+    assert!(db.record_routing_group_request("bad/id").is_err());
+    db.record_routing_group_request(&saved.id)
+        .expect("record 1");
+    db.record_routing_group_request(&saved.id)
+        .expect("record 2");
+    assert_eq!(
+        db.routing_group_request_counts()
+            .expect("counts")
+            .get(&saved.id),
+        Some(&2)
+    );
+    let mut renamed = saved.clone();
+    renamed.name = "Renamed Group".into();
+    let renamed = db.save_intent_routing_group(renamed).expect("rename group");
+    assert_eq!(renamed.id, saved.id);
+    drop(db);
+
+    let reopened = Database::init_native_at(&path).expect("reopen native");
+    let catalog = reopened.intent_routing_catalog().expect("reopened catalog");
+    assert_eq!(catalog.request_counts.get(&saved.id), Some(&2));
+    assert_eq!(catalog.request_counts.get("untouched-group"), None);
+    reopened
+        .record_routing_group_request(&saved.id)
+        .expect("record 3");
+    assert_eq!(
+        reopened
+            .routing_group_request_counts()
+            .expect("reopened counts")
+            .get(&saved.id),
+        Some(&3)
+    );
 }

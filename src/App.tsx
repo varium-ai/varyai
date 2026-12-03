@@ -102,6 +102,12 @@ export default function App() {
       ),
     );
   });
+  useTauriEvent("agent-connections-updated", () => {
+    void Promise.all([
+      client.invalidateQueries({ queryKey: ["agent-connections"] }),
+      client.invalidateQueries({ queryKey: proxyKeys.status }),
+    ]);
+  });
   return (
     <div
       className="vary-workspace flex h-screen flex-col overflow-hidden"

@@ -386,6 +386,21 @@ impl Drop for CodexAuthFileTransaction {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HotSwitchOutcome {
+    pub logical_target_changed: bool,
+}
+
+pub(crate) struct StartupRestoreGuard {
+    tx: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Drop for StartupRestoreGuard {
+    fn drop(&mut self) {
+        self.tx.send_replace(true);
+    }
+}
+
 #[derive(Clone)]
 pub struct ProxyService {
     db: Arc<Database>,
@@ -409,13 +424,9 @@ pub struct ProxyService {
     codex_thread_worker: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
     #[cfg(any(target_os = "macos", windows))]
     codex_app_server_worker: Arc<std::sync::Mutex<Option<super::codex_app_server::Worker>>>,
+    startup_restore: Arc<tokio::sync::watch::Sender<bool>>,
     upstream_protocol_backfill_inflight:
         Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HotSwitchOutcome {
-    pub logical_target_changed: bool,
 }
 
 impl ProxyService {
@@ -536,6 +547,7 @@ impl ProxyService {
             codex_thread_worker: Arc::default(),
             #[cfg(any(target_os = "macos", windows))]
             codex_app_server_worker: Arc::default(),
+            startup_restore: Arc::new(tokio::sync::watch::channel(true).0),
             qoder: Arc::new(super::qoder_proxy::Manager::new(db.clone())),
             doubaowork: Arc::new(super::doubao_work::Manager::default()),
             db,
@@ -1072,6 +1084,21 @@ impl ProxyService {
         });
     }
 
+    pub(crate) fn begin_startup_restore(&self) -> StartupRestoreGuard {
+        self.startup_restore.send_replace(false);
+        StartupRestoreGuard {
+            tx: self.startup_restore.clone(),
+        }
+    }
+
+    pub(crate) async fn wait_for_startup_restore(&self, timeout: std::time::Duration) {
+        let mut rx = self.startup_restore.subscribe();
+        if *rx.borrow() {
+            return;
+        }
+        let _ = tokio::time::timeout(timeout, rx.wait_for(|ready| *ready)).await;
+    }
+
     pub(crate) fn start_codex_app_server_worker(&self) {
         #[cfg(any(target_os = "macos", windows))]
         if let Ok(mut worker) = self.codex_app_server_worker.lock() {
@@ -1082,6 +1109,38 @@ impl ProxyService {
                     self.intent_runtime.codex_activity.clone(),
                     self.agent_connections.clone(),
                 ));
+            }
+        }
+    }
+
+    pub(crate) async fn wait_codex_app_server_first_sample(&self, timeout: std::time::Duration) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let receiver = self
+                .codex_app_server_worker
+                .lock()
+                .ok()
+                .and_then(|worker| worker.as_ref().map(|w| w.first_sample_receiver()));
+            if let Some(mut rx) = receiver {
+                if !*rx.borrow() {
+                    let _ = tokio::time::timeout(timeout, rx.wait_for(|ready| *ready)).await;
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = timeout;
+    }
+
+    pub(crate) async fn stop_codex_app_server_worker(&self) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let worker = self
+                .codex_app_server_worker
+                .lock()
+                .ok()
+                .and_then(|mut worker| worker.take());
+            if let Some(worker) = worker {
+                worker.stop().await;
             }
         }
     }
@@ -2859,6 +2918,9 @@ impl ProxyService {
     }
 
     pub(crate) async fn stop_before_exit(&self) -> Result<(), String> {
+        // Stop the Codex app-server worker before shutdown restores config.toml so it
+        // cannot sample the temporary restored config and advance startup freshness.
+        self.stop_codex_app_server_worker().await;
         self.stop_inner(true).await
     }
 
@@ -16991,6 +17053,74 @@ experimental_bearer_token = "PROXY_MANAGED"
         assert_eq!(hits.load(Ordering::SeqCst), hits_after_success);
 
         server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_restore_barrier_waits_for_guard_and_respects_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let service = ProxyService::new_with_codex_oauth_manager(
+            Arc::new(Database::memory()?),
+            Arc::new(CodexOAuthManager::new(dir.path().join("oauth"))),
+        );
+        // Ready by default so callers without startup restoration do not wait.
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            service.wait_for_startup_restore(std::time::Duration::from_secs(5)),
+        )
+        .await?;
+
+        let guard = service.begin_startup_restore();
+        let waiter_service = service.clone();
+        let blocked = tokio::spawn(async move {
+            waiter_service
+                .wait_for_startup_restore(std::time::Duration::from_secs(5))
+                .await;
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        assert!(!blocked.is_finished());
+
+        // Dropping the guard releases waiting callers promptly.
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_millis(200), blocked).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stop_before_exit_stops_codex_worker() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut service = ProxyService::new_with_codex_oauth_manager(
+            Arc::new(Database::memory()?),
+            Arc::new(CodexOAuthManager::new(dir.path().join("oauth"))),
+        );
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, "model='synthetic'\n")?;
+        service.intent_client = Arc::new(super::super::intent_routing::client::Manager::new(
+            config.clone(),
+            dir.path().join("receipt.json"),
+            service.intent_runtime.clone(),
+        ));
+        service.start_codex_app_server_worker();
+        service
+            .wait_codex_app_server_first_sample(std::time::Duration::from_secs(2))
+            .await;
+        #[cfg(any(target_os = "macos", windows))]
+        assert!(service
+            .codex_app_server_worker
+            .lock()
+            .expect("worker lock")
+            .is_some());
+
+        let _ = service.stop_before_exit().await;
+        #[cfg(any(target_os = "macos", windows))]
+        assert!(service
+            .codex_app_server_worker
+            .lock()
+            .expect("worker lock")
+            .is_none());
+        // Calling again is a safe no-op.
+        service.stop_codex_app_server_worker().await;
         Ok(())
     }
 }

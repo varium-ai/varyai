@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::app_config::AppType;
-use crate::database::Profile;
+use crate::database::{Profile, MAX_PROFILE_NAME_LEN};
 use crate::error::AppError;
 use crate::services::{McpService, PromptService, ProviderService, SkillService};
 use crate::store::AppState;
@@ -251,6 +251,9 @@ impl ProfileService {
         if name.is_empty() {
             return Err(AppError::InvalidInput("Profile name is empty".to_string()));
         }
+        if name.chars().count() > MAX_PROFILE_NAME_LEN {
+            return Err(AppError::Message("profiles.nameTooLong".into()));
+        }
         let payload = Self::snapshot_current(state, scope)?;
         let now = chrono::Utc::now().timestamp();
         let profile = Profile {
@@ -285,6 +288,9 @@ impl ProfileService {
             let name = name.trim().to_string();
             if name.is_empty() {
                 return Err(AppError::InvalidInput("Profile name is empty".to_string()));
+            }
+            if name != profile.name && name.chars().count() > MAX_PROFILE_NAME_LEN {
+                return Err(AppError::Message("profiles.nameTooLong".into()));
             }
             profile.name = name;
         }

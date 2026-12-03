@@ -997,7 +997,12 @@ impl Bindings {
         body["input"].as_array().is_some_and(|items| {
             items
                 .iter()
-                .filter(|item| item["type"] == "function_call")
+                .filter(|item| {
+                    matches!(
+                        item["type"].as_str(),
+                        Some("function_call" | "custom_tool_call")
+                    )
+                })
                 .all(|item| {
                     item["call_id"].as_str().is_some_and(|id| {
                         let key = continuation::hash("call", id);
@@ -1251,6 +1256,29 @@ impl Bindings {
             }
             changed |= self.remember_call(id, target);
         }
+        let anthropic_seals = response
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .chain(value.get("content_block"))
+            .filter_map(|block| match block["type"].as_str() {
+                Some("thinking") => block["signature"].as_str(),
+                Some("redacted_thinking") => block["data"].as_str(),
+                _ => None,
+            })
+            .chain(
+                value
+                    .get("delta")
+                    .filter(|delta| delta["type"] == "signature_delta")
+                    .and_then(|delta| delta["signature"].as_str()),
+            );
+        for seal in anthropic_seals.filter(|seal| !seal.is_empty() && seal.len() <= 256 * 1024) {
+            if self.full() {
+                break;
+            }
+            changed |= remember(&mut self.opaque, "opaque", seal, target);
+        }
         if let Some(choices) = response.get("choices").and_then(Value::as_array) {
             for call in choices
                 .iter()
@@ -1299,7 +1327,10 @@ impl Bindings {
             {
                 changed |= remember(&mut self.opaque, "opaque", ciphertext, target);
             }
-            if item["type"] == "function_call" {
+            if matches!(
+                item["type"].as_str(),
+                Some("function_call" | "custom_tool_call")
+            ) {
                 if let Some(id) = item["call_id"].as_str().filter(|id| id.len() <= 256) {
                     changed |= self.remember_call(id, target);
                 }
@@ -1394,8 +1425,18 @@ impl Observer {
         let kind = value["type"].as_str().unwrap_or("");
         self.pending_tools |= value.get("response").unwrap_or(value)["output"]
             .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["type"] == "function_call"))
-            || value["item"]["type"] == "function_call"
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    matches!(
+                        item["type"].as_str(),
+                        Some("function_call" | "custom_tool_call")
+                    )
+                })
+            })
+            || matches!(
+                value["item"]["type"].as_str(),
+                Some("function_call" | "custom_tool_call")
+            )
             || value["content_block"]["type"] == "tool_use"
             || value["content"]
                 .as_array()
@@ -1696,6 +1737,86 @@ pub(crate) fn emit_failed_usage_log(
         streaming,
         error_message: Some(error_message),
     });
+}
+
+enum GroupStatMessage {
+    Increment {
+        db: Arc<crate::database::Database>,
+        group_id: String,
+    },
+    #[cfg(test)]
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+static GROUP_STAT_SENDER: std::sync::OnceLock<
+    std::sync::Mutex<Option<tokio::sync::mpsc::Sender<GroupStatMessage>>>,
+> = std::sync::OnceLock::new();
+
+fn start_group_stat_worker() -> Option<tokio::sync::mpsc::Sender<GroupStatMessage>> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<GroupStatMessage>(1024);
+    std::thread::Builder::new()
+        .name("intent-group-stats".into())
+        .spawn(move || {
+            while let Some(message) = rx.blocking_recv() {
+                match message {
+                    GroupStatMessage::Increment { db, group_id } => {
+                        if let Err(err) = db.record_routing_group_request(&group_id) {
+                            log::warn!(
+                                "[Intent] stage=group_stats category=write_failed group_id={group_id} error={err}"
+                            );
+                        }
+                    }
+                    #[cfg(test)]
+                    GroupStatMessage::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+fn enqueue_group_stat_message(message: GroupStatMessage) -> Result<(), &'static str> {
+    let Ok(mut slot) = GROUP_STAT_SENDER
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+    else {
+        return Err("locked");
+    };
+    if slot.as_ref().is_none_or(|tx| tx.is_closed()) {
+        *slot = start_group_stat_worker();
+    }
+    let Some(sender) = slot.as_ref() else {
+        return Err("unavailable");
+    };
+    sender.try_send(message).map_err(|_| "unavailable")
+}
+
+pub(super) fn should_count_group_request(
+    group: &crate::services::intent_routing::RoutingGroup,
+    count_tokens: bool,
+    desktop_probe: bool,
+) -> bool {
+    !group.is_direct_model()
+        && !count_tokens
+        && !desktop_probe
+        && crate::services::intent_routing::valid_id(&group.id)
+}
+
+pub(super) fn record_group_request_async(db: Arc<crate::database::Database>, group_id: String) {
+    if let Err(category) = enqueue_group_stat_message(GroupStatMessage::Increment { db, group_id })
+    {
+        log::warn!("[Intent] stage=group_stats category={category}");
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn flush_group_stats_for_test() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if enqueue_group_stat_message(GroupStatMessage::Flush(tx)).is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+    }
 }
 
 impl Drop for StreamObservation {
@@ -2314,6 +2435,13 @@ async fn execute(
     );
     let count_tokens =
         protocol == Protocol::Anthropic && parts.uri.path() == "/v1/messages/count_tokens";
+    if should_count_group_request(
+        &session.group,
+        count_tokens,
+        desktop_purpose == Some(super::connections::desktop::Purpose::Probe),
+    ) {
+        record_group_request_async(state.db.clone(), session.group.id.clone());
+    }
     let streaming = !count_tokens
         && (original["stream"] == true
             || (protocol == Protocol::Gemini
@@ -2486,19 +2614,41 @@ async fn execute(
         items.iter().any(|item| {
             matches!(
                 item["type"].as_str(),
-                Some("function_call" | "function_call_output")
+                Some(
+                    "function_call"
+                        | "function_call_output"
+                        | "custom_tool_call"
+                        | "custom_tool_call_output"
+                )
             )
         })
     });
     let per_turn_routing = matches!(session.group.affinity.as_str(), "off" | "turn");
     let per_turn_intent = per_turn_routing && session.group.uses_classifier();
+    let per_turn_strip_opaque = !count_tokens
+        && !desktop_probe
+        && !is_compact
+        && per_turn_intent
+        && (!opaque_state || opaque_is_strippable_reasoning(protocol, &original));
+    let stripped_planning_projection = (protocol != Protocol::Responses
+        && opaque_state
+        && opaque_is_strippable_reasoning(protocol, &original))
+    .then(|| strip_reasoning_projection(protocol, &original, &endpoint))
+    .flatten();
+    let planning_projection = stripped_planning_projection.as_ref().unwrap_or(&projection);
     let turn_tool_replay = (!count_tokens
         && !desktop_probe
         && !is_compact
         && per_turn_routing
-        && !opaque_state
+        && (!opaque_state || per_turn_strip_opaque)
         && has_tool_items)
-        .then(|| codex_replay::inline_tool_history(&projection, true))
+        .then(|| {
+            if per_turn_intent {
+                codex_replay::inline_tool_history_stripping_reasoning(planning_projection, true)
+            } else {
+                codex_replay::inline_tool_history(&projection, true)
+            }
+        })
         .flatten();
     let closed_inline_tool_turn = turn_tool_replay.as_ref().is_some_and(|history| {
         history.new_user_turn
@@ -2585,8 +2735,10 @@ async fn execute(
                             || conditions.agents.iter().any(|allowed| allowed == agent))
                 })
         });
-    let compact_inline_tools_shape =
-        route_compaction && codex_replay::portable_compaction_tools(&projection);
+    let compact_strip_opaque =
+        route_compaction && (!opaque_state || opaque_is_strippable_reasoning(protocol, &original));
+    let compact_inline_tools_shape = route_compaction
+        && codex_replay::portable_compaction_tools_stripping_reasoning(planning_projection);
     let portable_reroutable = length::portable(&projection)
         && !opaque_state
         && !native_request
@@ -2596,12 +2748,21 @@ async fn execute(
         && named_conversation
         && matches!(session.group.affinity.as_str(), "off" | "turn");
     let codex_inline_replay = codex_per_turn
-        .then(|| codex_replay::inline_tool_history(&projection, false))
+        .then(|| {
+            if per_turn_intent {
+                codex_replay::inline_tool_history_stripping_reasoning(&projection, false)
+            } else {
+                codex_replay::inline_tool_history(&projection, false)
+            }
+        })
         .flatten();
     let (
         mut pinned,
         mut affinity,
         checkpoint_owner,
+        previous_owner,
+        sealed_reasoning_owners,
+        known_owners,
         last_input_tokens,
         closed_tool_turn,
         prior_session_binding,
@@ -2624,7 +2785,9 @@ async fn execute(
                     )));
         let closed_tool_turn = closed_inline_tool_turn
             && session_owner != Some(usize::MAX)
-            && bindings.knows_tool_calls(&bindings.continuation_projection(&consumer, &projection));
+            && ((per_turn_strip_opaque && responses_replay)
+                || bindings
+                    .knows_tool_calls(&bindings.continuation_projection(&consumer, &projection)));
         let resolution = if count_tokens || closed_tool_turn {
             Ok(None)
         } else if let Some(replay) = turn_tool_replay
@@ -2665,7 +2828,10 @@ async fn execute(
                     &bindings.continuation_projection(&consumer, &projection),
                     None,
                 )
-            } else if (has_tool_items || opaque_state) && pinned.is_none() {
+            } else if (has_tool_items
+                || (opaque_state && !compact_strip_opaque && !per_turn_strip_opaque))
+                && pinned.is_none()
+            {
                 Err(())
             } else {
                 Ok(pinned)
@@ -2703,32 +2869,118 @@ async fn execute(
             Err(()) => None,
         };
         let original_owner = pinned;
+        let previous_owner = original_owner.or(session_owner);
+        let mut sealed_reasoning_owners = HashMap::new();
+        if protocol == Protocol::Responses {
+            if let Some(items) = original["input"].as_array() {
+                for item in items {
+                    if item["type"] == "reasoning" {
+                        if let Some(enc) = item["encrypted_content"]
+                            .as_str()
+                            .filter(|text| !text.is_empty())
+                        {
+                            let key = continuation::hash("opaque", enc);
+                            if let Some(&owner) = bindings
+                                .opaque
+                                .get(&key)
+                                .filter(|&&owner| owner != usize::MAX)
+                            {
+                                sealed_reasoning_owners.insert(key, owner);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if protocol == Protocol::Anthropic {
+            if let Some(messages) = original["messages"].as_array() {
+                for message in messages {
+                    let Some(blocks) = message["content"].as_array() else {
+                        continue;
+                    };
+                    for block in blocks {
+                        if let Some(seal) = anthropic_block_seal(block) {
+                            let key = continuation::hash("opaque", seal);
+                            if let Some(&owner) = bindings
+                                .opaque
+                                .get(&key)
+                                .filter(|&&owner| owner != usize::MAX)
+                            {
+                                sealed_reasoning_owners.insert(key, owner);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let known_owners = if protocol != Protocol::Responses {
+            let mut owners = Vec::new();
+            for &owner in bindings
+                .sessions
+                .values()
+                .chain(bindings.calls.values())
+                .chain(bindings.responses.values())
+                .chain(bindings.opaque.values())
+                .chain(bindings.items.values())
+            {
+                if owner != usize::MAX && !owners.contains(&owner) {
+                    owners.push(owner);
+                }
+            }
+            owners
+        } else {
+            Vec::new()
+        };
         let mut affinity = None;
         let completed = conversation.as_ref().is_some_and(|key| {
             bindings
                 .completed_sessions
                 .contains(&continuation::hash("session", key))
         });
+        // Self-heal uncompleted derived-session bindings (e.g., persisted from an earlier
+        // build's speculative bind on an ambiguous failure) when the request carries no
+        // continuation state that requires the prior upstream.
+        let has_server_cursor = projection
+            .get("previous_response_id")
+            .is_some_and(|id| !id.is_null())
+            || projection
+                .get("conversation")
+                .is_some_and(|id| !id.is_null());
+        if !named_conversation
+            && !completed
+            && !requires_owner
+            && !has_server_cursor
+            && !has_tool_items
+            && !opaque_state
+            && !native_request
+            && !is_compact
+        {
+            pinned = None;
+        }
         let inline_new_turn = codex_inline_replay.as_ref().is_some_and(|history| {
             history.new_user_turn
                 && (!per_turn_intent || !history.closed_tool_calls)
-                && (completed || history.follows_interruption)
+                && (completed || history.follows_interruption || per_turn_intent)
         });
         if (!is_compact || route_compaction)
-            && !opaque_state
+            && (!opaque_state || compact_strip_opaque || per_turn_strip_opaque)
             && (inline_new_turn
                 || compact_inline_tools
-                || ((completed || route_compaction)
-                    && length::portable_ignoring(&projection, |item| {
+                || ((completed
+                    || route_compaction
+                    || (per_turn_intent && ends_with_user_message(planning_projection)))
+                    && length::portable_ignoring(planning_projection, |item| {
                         // Codex sends inline browser context and non-opaque replay markers in both turns and summaries.
-                        responses_replay
+                        // Routed compaction and per-turn intent routing strip foreign encrypted reasoning items before switching targets.
+                        (responses_replay
                             && (codex_replay::is_page_context(item)
                                 || length::empty_reasoning(item)
-                                || codex_replay::is_reasoning_preference(item))
+                                || codex_replay::is_reasoning_preference(item)))
+                            || ((route_compaction || per_turn_strip_opaque)
+                                && item["type"] == "reasoning")
                     })))
         {
             match session.group.affinity.as_str() {
-                "strict" => {}
+                "strict" if !route_compaction => {}
                 "off" | "turn" => {
                     pinned = None;
                 }
@@ -2750,6 +3002,9 @@ async fn execute(
             pinned,
             affinity,
             checkpoint_owner,
+            previous_owner,
+            sealed_reasoning_owners,
+            known_owners,
             bindings.last_input_tokens,
             closed_tool_turn,
             prior_session_binding,
@@ -2885,7 +3140,17 @@ async fn execute(
     }
     let canonical_projection =
         match super::group_forward::canonical_request(protocol, &body, &endpoint) {
-            Ok(value) => value,
+            Ok(value) => {
+                if protocol != Protocol::Responses
+                    && opaque_state
+                    && (per_turn_strip_opaque || compact_strip_opaque)
+                    && value["_group_projection_incomplete"] == true
+                {
+                    strip_reasoning_projection(protocol, &body, &endpoint).unwrap_or(value)
+                } else {
+                    value
+                }
+            }
             Err(_) => return fail(StatusCode::BAD_REQUEST, "routing_invalid_input"),
         };
     let routing_body = match &dlp_request {
@@ -3080,7 +3345,10 @@ async fn execute(
                                 });
                             }
                         }
-                        (result.intent_id, matched_classification)
+                        (
+                            result.intent_id.or(result.timeout_rule_id),
+                            matched_classification,
+                        )
                     }
                     Err(_) => {
                         trace.classification("unavailable", None);
@@ -3112,24 +3380,21 @@ async fn execute(
     };
     let (matched_rules, carried_classification) = match scoped.update(|bindings| {
         if pinned.is_some() {
-            let carried = bindings.held_classification.or_else(|| {
-                session.group.uses_classifier().then(|| {
-                    bindings.held_rules.iter().find_map(|id| {
-                        classifier::classification_difficulty(&session.group, Some(id.as_str()))
-                            .map(|difficulty| ("matched", Some(difficulty)))
-                    })
-                })?
-            });
-            (bindings.held_rules.clone(), carried)
+            // A hard fallback can be held for routing without a classifier verdict.
+            (bindings.held_rules.clone(), bindings.held_classification)
         } else {
             let rules = crate::services::intent_routing::rules::matching(
                 &session.group,
                 &facts,
                 classified.as_deref(),
             );
-            bindings.held_rules = rules.clone();
-            if checkpoint_owner.is_none() {
+            if checkpoint_owner.is_none() && !is_compact {
+                bindings.held_rules = rules.clone();
+                let classification_changed = bindings.held_classification != matched_classification;
                 bindings.held_classification = matched_classification;
+                if classification_changed {
+                    bindings.persist();
+                }
             }
             (rules, None)
         }
@@ -3682,6 +3947,61 @@ async fn execute(
                 }
             }
         };
+        let payload = if protocol == Protocol::Responses {
+            if compact_strip_opaque || per_turn_strip_opaque || !sealed_reasoning_owners.is_empty()
+            {
+                replay_recovery::strip_encrypted_reasoning_wire_if(&payload, |item| {
+                    if compact_strip_opaque && checkpoint_owner != Some(index) {
+                        return true;
+                    }
+                    let owner = item["encrypted_content"].as_str().and_then(|enc| {
+                        sealed_reasoning_owners
+                            .get(&continuation::hash("opaque", enc))
+                            .copied()
+                    });
+                    owner.is_some_and(|o| o != index)
+                        || (per_turn_strip_opaque
+                            && owner.is_none()
+                            && previous_owner.is_some_and(|prev| prev != index))
+                })
+                .unwrap_or(payload)
+            } else {
+                payload
+            }
+        } else if protocol == Protocol::Anthropic {
+            if compact_strip_opaque
+                || per_turn_strip_opaque
+                || !sealed_reasoning_owners.is_empty()
+                || (pinned.is_none() && known_owners.iter().any(|&owner| owner != index))
+            {
+                strip_anthropic_thinking_if(&payload, |block| {
+                    if compact_strip_opaque && checkpoint_owner != Some(index) {
+                        return true;
+                    }
+                    let owner = anthropic_block_seal(block).and_then(|seal| {
+                        sealed_reasoning_owners
+                            .get(&continuation::hash("opaque", seal))
+                            .copied()
+                    });
+                    owner.is_some_and(|o| o != index)
+                        || (owner.is_none()
+                            && pinned.is_none()
+                            && (previous_owner.is_some_and(|prev| prev != index)
+                                || known_owners.iter().any(|&o| o != index)))
+                })
+                .unwrap_or(payload)
+            } else {
+                payload
+            }
+        } else if (compact_strip_opaque && checkpoint_owner != Some(index))
+            || (pinned.is_none()
+                && (known_owners.iter().any(|&owner| owner != index)
+                    || (per_turn_strip_opaque && previous_owner.is_some_and(|prev| prev != index))))
+        {
+            strip_foreign_opaque_reasoning(protocol, &payload).unwrap_or(payload)
+        } else {
+            payload
+        };
         let payload = if official_conversion {
             match official_bridge::request_wire(
                 &payload,
@@ -3899,7 +4219,7 @@ async fn execute(
         // Once dispatched, a named conversation cannot move after an ambiguous failure.
         if let Some(key) = conversation
             .as_ref()
-            .filter(|_| !count_tokens && checkpoint_owner.is_none())
+            .filter(|_| named_conversation && !count_tokens && checkpoint_owner.is_none())
         {
             if let Err(code) = scoped.update(|bindings| bindings.bind_session(key, index)) {
                 last_failed = Some(FailedAttempt {
@@ -5765,6 +6085,187 @@ fn opaque_continuation(protocol: Protocol, body: &Value) -> bool {
         }
         Protocol::Responses => false,
     }
+}
+
+/// Whether opaque continuation state consists only of vendor-sealed reasoning/thinking
+/// that can be stripped when routing to another model on a new turn or compaction.
+fn opaque_is_strippable_reasoning(protocol: Protocol, body: &Value) -> bool {
+    match protocol {
+        Protocol::Responses | Protocol::Anthropic | Protocol::Chat => true,
+        Protocol::Gemini => {
+            body["cachedContent"].is_null()
+                && !body["contents"].as_array().is_some_and(|contents| {
+                    contents.iter().any(|content| {
+                        content["parts"].as_array().is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                part.get("functionResponse").is_some_and(|result| {
+                                    result["id"].as_str().is_none_or(str::is_empty)
+                                })
+                            })
+                        })
+                    })
+                })
+        }
+    }
+}
+
+/// Strip foreign vendor-sealed reasoning/thinking items when routing to a
+/// different upstream target so replay/summarization does not fail on foreign seals.
+fn strip_foreign_opaque_reasoning(protocol: Protocol, payload: &[u8]) -> Option<Vec<u8>> {
+    match protocol {
+        Protocol::Responses => replay_recovery::strip_encrypted_reasoning_wire(payload),
+        Protocol::Anthropic | Protocol::Chat | Protocol::Gemini => {
+            let mut body: Value = serde_json::from_slice(payload).ok()?;
+            strip_foreign_opaque_reasoning_value(protocol, &mut body)
+                .then(|| serde_json::to_vec(&body).ok())
+                .flatten()
+        }
+    }
+}
+
+fn anthropic_block_seal(block: &Value) -> Option<&str> {
+    if block["type"] == "redacted_thinking" {
+        return block["data"].as_str().filter(|text| !text.is_empty());
+    }
+    block["signature"].as_str().filter(|text| !text.is_empty())
+}
+
+fn is_sealed_anthropic_block(block: &Value) -> bool {
+    let is_redacted = block["type"] == "redacted_thinking";
+    let is_signed = block.get("signature").is_some_and(|signature| {
+        !signature.is_null() && signature.as_str().is_none_or(|text| !text.is_empty())
+    });
+    is_redacted || is_signed
+}
+
+fn strip_anthropic_thinking_value(
+    body: &mut Value,
+    mut should_strip: impl FnMut(&Value) -> bool,
+) -> bool {
+    let mut changed = false;
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages {
+            let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let before = blocks.len();
+            blocks.retain(|block| !(is_sealed_anthropic_block(block) && should_strip(block)));
+            if blocks.len() != before {
+                changed = true;
+                if blocks.is_empty() {
+                    blocks.push(json!({"type": "text", "text": ""}));
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn strip_anthropic_thinking_if(
+    payload: &[u8],
+    should_strip: impl FnMut(&Value) -> bool,
+) -> Option<Vec<u8>> {
+    let mut body: Value = serde_json::from_slice(payload).ok()?;
+    strip_anthropic_thinking_value(&mut body, should_strip)
+        .then(|| serde_json::to_vec(&body).ok())
+        .flatten()
+}
+
+/// In-place removal of sealed/signed reasoning blocks on a parsed request JSON value.
+fn strip_foreign_opaque_reasoning_value(protocol: Protocol, body: &mut Value) -> bool {
+    let mut changed = false;
+    match protocol {
+        Protocol::Responses => return false,
+        Protocol::Anthropic => {
+            return strip_anthropic_thinking_value(body, |_| true);
+        }
+        Protocol::Chat => {
+            if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+                for message in messages {
+                    let Some(fields) = message.as_object_mut() else {
+                        continue;
+                    };
+                    for key in ["reasoning_content", "reasoning", "reasoning_details"] {
+                        if fields.get(key).is_some_and(sealed_chat_reasoning) {
+                            fields.remove(key);
+                            changed = true;
+                        }
+                    }
+                    if let Some(parts) = fields.get_mut("content").and_then(Value::as_array_mut) {
+                        for part in parts {
+                            if let Some(obj) = part.as_object_mut() {
+                                if obj.remove("thoughtSignature").is_some() {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(calls) = fields.get_mut("tool_calls").and_then(Value::as_array_mut)
+                    {
+                        for call in calls {
+                            if let Some(google) = call
+                                .get_mut("extra_content")
+                                .and_then(Value::as_object_mut)
+                                .and_then(|extra| extra.get_mut("google"))
+                                .and_then(Value::as_object_mut)
+                            {
+                                if google.remove("thought_signature").is_some() {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Protocol::Gemini => {
+            if let Some(contents) = body.get_mut("contents").and_then(Value::as_array_mut) {
+                for content in contents {
+                    let Some(parts) = content.get_mut("parts").and_then(Value::as_array_mut) else {
+                        continue;
+                    };
+                    let before = parts.len();
+                    parts.retain(|part| part["thought"] != true);
+                    if parts.len() != before {
+                        changed = true;
+                    }
+                    for part in parts.iter_mut() {
+                        if let Some(obj) = part.as_object_mut() {
+                            if obj.remove("thoughtSignature").is_some() {
+                                changed = true;
+                            }
+                        }
+                    }
+                    if parts.is_empty() && before > 0 {
+                        parts.push(json!({"text": ""}));
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn strip_reasoning_projection(protocol: Protocol, body: &Value, endpoint: &str) -> Option<Value> {
+    if protocol == Protocol::Responses {
+        return None;
+    }
+    let mut stripped = body.clone();
+    strip_foreign_opaque_reasoning_value(protocol, &mut stripped)
+        .then(|| super::group_forward::canonical_request(protocol, &stripped, endpoint).ok())
+        .flatten()
+}
+
+fn ends_with_user_message(projection: &Value) -> bool {
+    projection["input"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .rev()
+            .find(|item| !codex_replay::is_page_context(item))
+            .is_some_and(|item| {
+                (item["type"].is_null() || item["type"] == "message") && item["role"] == "user"
+            })
+    })
 }
 
 /// Visible Chat reasoning is replayable text. Only sealed vendor state requires

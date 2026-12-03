@@ -243,7 +243,7 @@ fn native_storage_recovers_an_interrupted_owned_transaction() {
         .unwrap();
         std::process::exit(0);
     }
-    for extension_version in [7, super::NATIVE_EXTENSION_SCHEMA_VERSION] {
+    for extension_version in [7, 8, super::NATIVE_EXTENSION_SCHEMA_VERSION] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("varyai.db");
         let db = Database::init_native_at(&path).unwrap();

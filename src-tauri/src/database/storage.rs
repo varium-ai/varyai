@@ -12,6 +12,7 @@ use std::{path::Path, sync::Mutex, time::Duration};
 pub(super) const EXTENSION_TABLES: &[&str] = &[
     "intent_routing_groups",
     "intent_routing_preferences",
+    "intent_routing_group_stats",
     "routing_upstreams",
     "gateway_keys",
     "gateway_usage",
@@ -189,6 +190,7 @@ impl Database {
                     "DELETE FROM vary.routing_upstreams;
                     DELETE FROM vary.intent_routing_groups;
                     DELETE FROM vary.intent_routing_preferences;
+                    DELETE FROM vary.intent_routing_group_stats;
                     DROP TABLE IF EXISTS vary.routing_upstream_origins;",
                 )?;
             }
@@ -286,6 +288,7 @@ impl Database {
                     "gateway_usage_models" => version >= 4 && !intent_layout,
                     "intent_routing_groups" => version >= 5 || intent_layout,
                     "intent_routing_preferences" => version >= 5 || intent_layout && version == 4,
+                    "intent_routing_group_stats" => version >= 9,
                     "routing_upstreams" => version >= 6 && !(native && version == 6),
                     _ => true,
                 };
