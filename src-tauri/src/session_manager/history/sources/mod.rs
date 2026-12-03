@@ -13,6 +13,7 @@ fn entry(agent: Agent, root: &Path, id: String, path: PathBuf, modified: u64) ->
         key,
         modified,
         model: None,
+        archived: false,
         summary: None,
     }
 }

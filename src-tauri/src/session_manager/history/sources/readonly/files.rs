@@ -1,4 +1,5 @@
 use super::*;
+mod gemini;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -218,7 +219,12 @@ pub(super) fn summary(
     }
     let (buf, whole) = scan.prefix(home, path, HEAD)?;
     if agent == Agent::Gemini {
-        let id = gemini_id(&buf, whole)?;
+        let journal = path.extension().is_some_and(|ext| ext == "jsonl");
+        let id = if journal {
+            gemini::journal_id(&buf, whole)?
+        } else {
+            gemini_id(&buf, whole)?
+        };
         let cwd = path
             .parent()
             .and_then(Path::parent)
@@ -226,15 +232,19 @@ pub(super) fn summary(
             .and_then(|(b, whole)| whole.then(|| String::from_utf8(b).ok()).flatten())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
-        let model = serde_json::from_slice::<Value>(&buf).ok().and_then(|v| {
-            v["messages"]
-                .as_array()?
-                .iter()
-                .rev()
-                .filter(|m| m["type"] == "gemini")
-                .find_map(|m| field(m, "model").map(str::to_owned))
-        });
-        return Ok(Some(((id, None, cwd), model)));
+        let mut parsed = native::Parsed::empty(false, None);
+        let model = if journal && whole {
+            gemini::read_journal(&buf, &id, &mut parsed)?
+        } else if whole {
+            let doc: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
+            gemini::messages(
+                doc["messages"].as_array().into_iter().flatten(),
+                &mut parsed,
+            )
+        } else {
+            None
+        };
+        return Ok(Some(((id, parsed.title, cwd), model)));
     }
     let (id, mut title, mut dir) = if agent == Agent::Kimi {
         let parent = path.parent().ok_or(STALE)?;
@@ -417,7 +427,12 @@ fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
     Ok(())
 }
 
-fn claude_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
+pub(super) fn claude_branch(
+    parsed: &mut native::Parsed,
+    buf: &[u8],
+    whole: bool,
+    id: &str,
+) -> Result<()> {
     let mut nodes = HashMap::new();
     let mut leaf = None;
     for record in records(buf, whole) {
@@ -469,28 +484,24 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     let mut parsed = native::Parsed::empty(false, None);
     (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
     if agent == Agent::Gemini {
-        if !whole {
-            if gemini_id(&buf[..HEAD.min(buf.len())], false)? != file.id {
+        if file.path.extension().is_some_and(|ext| ext == "jsonl") {
+            if gemini::journal_id(&buf, whole)? != file.id {
                 return Err(STALE);
             }
-            return Ok((parsed, revision));
-        }
-        let val: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
-        if field(&val, "sessionId") != Some(&file.id) {
+            if whole {
+                gemini::read_journal(&buf, &file.id, &mut parsed)?;
+            }
+        } else if whole {
+            let val: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
+            if field(&val, "sessionId") != Some(&file.id) {
+                return Err(STALE);
+            }
+            gemini::messages(
+                val["messages"].as_array().ok_or(UNSUPPORTED)?.iter(),
+                &mut parsed,
+            );
+        } else if gemini_id(&buf[..HEAD.min(buf.len())], false)? != file.id {
             return Err(STALE);
-        }
-        for msg in val["messages"]
-            .as_array()
-            .ok_or(UNSUPPORTED)?
-            .iter()
-            .take(MAX_RECORDS)
-        {
-            let role = match field(msg, "type") {
-                Some("user") => Some("user"),
-                Some("gemini") => Some("assistant"),
-                _ => None,
-            };
-            message(&mut parsed, role, &msg["content"], field(msg, "timestamp"));
         }
         return Ok((parsed, revision));
     }

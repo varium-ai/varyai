@@ -10,7 +10,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import en from "@/i18n/locales/en.json";
-import { APP_IDS, getAppLabel } from "@/config/appConfig";
+import { proxyApi } from "@/lib/api/proxy";
+import { MANAGED_APP_IDS, getAppLabel } from "@/config/appConfig";
 import { HistoryAccessPage } from "@/components/sessions/HistoryAccessPage";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
 import { HistoryTranscript } from "@/components/sessions/HistoryTranscript";
@@ -26,7 +27,9 @@ import {
 
 const launchers = ["codex", "claude", "opencode", "grok", "pi", "omp"] as const;
 const inventory = [
-  ...APP_IDS.map((id) => (id === "grokbuild" ? ("grok" as const) : id)),
+  ...MANAGED_APP_IDS.filter((id) => id !== "glm").map((id) =>
+    id === "grokbuild" ? ("grok" as const) : id,
+  ),
   "omp" as const,
 ];
 const readOnly = inventory.filter(
@@ -83,9 +86,14 @@ function transcript(agent: HistoryAgent) {
   );
 }
 const btn = (name: string) => screen.getByRole("button", { name });
+const selectAgent = (value: HistoryAgent | "") =>
+  fireEvent.change(screen.getByRole("combobox"), { target: { value } });
 const browse = (stores: HistoryAccess[]) =>
   mount(<NativeHistoryBrowser stores={stores} />);
 beforeEach(() => {
+  vi.spyOn(proxyApi, "getHistoryAgentInstallations").mockResolvedValue(
+    Object.fromEntries([...MANAGED_APP_IDS, "omp"].map((id) => [id, true])),
+  );
   vi.spyOn(nativeHistoryApi, "read").mockResolvedValue(detail);
   vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
     rows: [],
@@ -263,15 +271,71 @@ it("merges native pages and observation-only agents, namespaces equal keys, and 
   );
   fireEvent.click(btn("sessionHistory.cleanup.exit"));
   fireEvent.click(screen.getByTitle("sessionHistory.allProjects"));
-  fireEvent.click(btn("Claude Desktop"));
+  selectAgent("claude-desktop");
   const pane = within(
     screen.getByRole("region", { name: "sessionHistory.details" }),
   );
   expect(pane.getByRole("heading", { name: "Desktop model" })).toBeVisible();
   expect(pane.getByText("sessionHistory.metadataOnly")).toBeVisible();
   expect(pane.queryByRole("button")).toBeNull();
-  fireEvent.click(btn("Qwen Code"));
+  selectAgent("qwen");
   expect(pane.getByRole("heading", { name: "Qwen model" })).toBeVisible();
+});
+it("offers the full Agent inventory in one collapsed filter and can clear a selection", async () => {
+  browse(inventory.map((agent) => access(agent, false)));
+  await screen.findByRole("option", { name: "Pi" });
+  const filter = screen.getByRole("combobox", {
+    name: "sessionHistory.filterAgents",
+  });
+  expect(filter).toHaveValue("");
+  expect(
+    within(filter)
+      .getAllByRole("option")
+      .map((option) => (option as HTMLOptionElement).value),
+  ).toHaveLength(inventory.length + 1);
+  const names = within(filter)
+    .getAllByRole("option")
+    .slice(1)
+    .map((o) => o.textContent!);
+  expect(names).toEqual(
+    [...names].sort((a, b) =>
+      a.localeCompare(b, "zh", { sensitivity: "base", numeric: true }),
+    ),
+  );
+  expect(screen.queryByRole("button", { name: "Pi" })).toBeNull();
+  selectAgent("pi");
+  expect(filter).toHaveDisplayValue("Pi");
+  selectAgent("");
+  expect(filter).toHaveDisplayValue("sessionHistory.allAgents");
+});
+it("uses only installation status even when history or native folders disagree", async () => {
+  vi.mocked(proxyApi.getHistoryAgentInstallations).mockResolvedValue({
+    pi: true,
+    omp: false,
+    doubaowork: true,
+  });
+  vi.mocked(nativeHistoryApi.observations).mockResolvedValue([
+    { agent: "omp", key: "old", model: "Historical", updated: 1 },
+  ]);
+  vi.spyOn(historyAccessApi, "list").mockResolvedValue([
+    { ...access("pi", false), home: null, scope: null },
+    access("omp"),
+    access("doubaowork"),
+  ]);
+  mount(<HistoryAccessPage />);
+  await screen.findByRole("option", { name: "Pi" });
+  const filter = screen.getByRole("combobox");
+  expect(
+    within(filter)
+      .getAllByRole("option")
+      .map((o) => (o as HTMLOptionElement).value)
+      .sort(),
+  ).toEqual(["", "doubaowork", "pi"]);
+  fireEvent.click(btn("sessionHistory.permissions"));
+  const dialog = within(await screen.findByRole("dialog"));
+  await dialog.findByRole("group", { name: "Pi" });
+  expect(dialog.queryByRole("group", { name: "oh-my-pi" })).toBeNull();
+  expect(dialog.getAllByRole("group")).toHaveLength(2);
 });
 it("lists the returned read permissions under each distinct inventory name", async () => {
   vi.spyOn(historyAccessApi, "list").mockResolvedValue(
@@ -280,6 +344,16 @@ it("lists the returned read permissions under each distinct inventory name", asy
   mount(<HistoryAccessPage />);
   fireEvent.click(btn("sessionHistory.permissions"));
   const menu = within(await screen.findByRole("dialog"));
+  expect(screen.queryByRole("group", { name: "GLM" })).toBeNull();
+  await menu.findByRole("group", { name: "Pi" });
+  const labels = menu
+    .getAllByRole("group")
+    .map((el) => el.getAttribute("aria-label")!);
+  expect(labels).toEqual(
+    [...labels].sort((a, b) =>
+      a.localeCompare(b, "zh", { sensitivity: "base", numeric: true }),
+    ),
+  );
   for (const id of inventory) {
     const name =
       id === "claude"
@@ -307,7 +381,7 @@ it("refreshes changed cursors without displaying detached pages, and counts only
   );
   browse([access("pi"), access("omp")]);
   await screen.findByRole("button", { name: /pi page 0/ });
-  fireEvent.click(btn("Pi"));
+  selectAgent("pi");
   fireEvent.click(btn("sessionHistory.more"));
   await screen.findByRole("button", { name: /pi page 5/ });
   expect(nativeHistoryApi.list).not.toHaveBeenCalledWith("omp", 8);
@@ -326,6 +400,17 @@ it("refreshes changed cursors without displaying detached pages, and counts only
   expect(screen.queryByRole("button", { name: /pi page 5/ })).toBeNull();
 });
 
+it("switches away from a project the selected Agent does not have", async () => {
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [{ ...row(agent), project: `/fixture/${agent}-project` }],
+    next: null,
+    partial: false,
+  }));
+  browse([access("pi"), access("codex")]);
+  fireEvent.click(await screen.findByRole("button", { name: /pi-project/ }));
+  selectAgent("codex");
+  expect(await screen.findByRole("heading", { name: "codex" })).toBeVisible();
+});
 it("keeps a failed reader separate from working readers and an unavailable native home", async () => {
   vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => {
     if (agent === "pi") throw "sessionHistory.denied";
@@ -338,11 +423,11 @@ it("keeps a failed reader separate from working readers and an unavailable nativ
   browse([
     access("pi"),
     access("opencode"),
-    { ...access("glm", false), scope: null, home: null },
+    { ...access("grok", false), scope: null, home: null },
   ]);
   await screen.findByRole("heading", { name: "Readable OpenCode" });
   expect(screen.getByRole("alert")).toHaveTextContent("sessionHistory.denied");
-  fireEvent.click(btn("GLM"));
+  selectAgent("grok");
   const pane = within(
     screen.getByRole("region", { name: "sessionHistory.details" }),
   );
@@ -432,7 +517,7 @@ it("counts native and unmatched gateway sessions once and marks incomplete count
   expect(
     await screen.findByText("By project · 1+ projects, 3+ conversations"),
   ).toBeVisible();
-  fireEvent.click(btn("Pi"));
+  selectAgent("pi");
   expect(
     screen.getByRole("heading", { name: "All projects · 1+ chats" }),
   ).toBeVisible();

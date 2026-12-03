@@ -1907,6 +1907,7 @@ pub fn run() {
             // The legacy all-Agent, raw-path, delete and shell IPCs are not workspace capabilities.
             commands::list_session_history_access,
             commands::set_session_history_access,
+            commands::set_global_session_history_access,
             commands::list_native_history,
             commands::native_history_trash_list,
             commands::native_history_trash_move,

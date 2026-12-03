@@ -243,6 +243,38 @@ pub(crate) fn profile_configuration_paths() -> Result<Vec<PathBuf>, AppError> {
     ])
 }
 
+/// Exact product data roots for the normal and third-party Desktop profiles.
+pub(crate) fn history_data_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let local = windows_local_app_data_dir();
+        let roaming = dirs::config_dir().unwrap_or_else(|| local.with_file_name("Roaming"));
+        let mut roots = Vec::new();
+        for paths in windows_path_sets(&local, &roaming) {
+            for config in [
+                paths.normal_data_path,
+                paths.normal_config_path,
+                paths.threep_config_path,
+            ] {
+                if let Some(parent) = config.parent() {
+                    roots.push(parent.to_owned());
+                    roots.push(parent.with_file_name("Claude-3p"));
+                }
+            }
+        }
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::data_dir()
+            .into_iter()
+            .flat_map(|base| [base.join("Claude"), base.join("Claude-3p")])
+            .collect()
+    }
+}
+
 pub fn default_proxy_routes() -> Vec<ClaudeDesktopDefaultRoute> {
     DEFAULT_PROXY_ROUTES.to_vec()
 }

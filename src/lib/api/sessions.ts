@@ -63,7 +63,9 @@ const historyLaunchAgents = [
   "omp",
 ] as const;
 export type HistoryTargetAgent = (typeof historyLaunchAgents)[number];
-export type HistoryAgent = Exclude<AppId, "grokbuild"> | HistoryTargetAgent;
+export type HistoryAgent =
+  | Exclude<AppId, "grokbuild" | "glm">
+  | HistoryTargetAgent;
 
 export function canContinueHistory(
   agent: HistoryAgent,
@@ -82,10 +84,13 @@ export interface HistoryAccess {
   scope: string | null;
   granted: boolean;
   hasSavedGrant: boolean;
+  globalEnabled?: boolean;
 }
 
 export const historyAccessApi = {
   list: () => invoke<HistoryAccess[]>("list_session_history_access"),
+  setGlobal: (mode: "on" | "off" | "restore") =>
+    invoke<void>("set_global_session_history_access", { mode }),
   set: (agent: HistoryAgent, scope: string | null) =>
     invoke<void>("set_session_history_access", { agent, scope }),
 };

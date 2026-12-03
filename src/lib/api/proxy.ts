@@ -11,6 +11,9 @@ export const proxyApi = {
   async launchDoubaoWorkForAudit(): Promise<void> {
     return invoke("launch_doubao_work_for_audit");
   },
+  async getHistoryAgentInstallations(): Promise<Record<string, boolean>> {
+    return invoke("get_agent_installations", { executableOnly: true });
+  },
   async getAgentInstallations(): Promise<Record<string, boolean>> {
     return invoke("get_agent_installations");
   },

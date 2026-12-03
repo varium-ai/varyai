@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::io::{ErrorKind, Read};
 use std::path::Component;
 
+mod desktop_index;
+mod doubao;
 mod files;
 mod indexes;
 #[cfg(test)]
@@ -47,6 +49,7 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
             }
         }
         Agent::ClaudeDesktop => return cowork_home(),
+        Agent::DoubaoWork => return dirs::data_dir().map(|d| d.join("DoubaoWork")),
         Agent::Openclaw => return Some(crate::openclaw_config::get_openclaw_dir()),
         Agent::Gemini => return Some(crate::gemini_config::get_gemini_dir()),
         Agent::DeepseekHarness => return Some(deepseek_harness::dsh_home()),
@@ -73,26 +76,9 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
 }
 
 fn cowork_home() -> Option<PathBuf> {
-    let base = dirs::data_dir()?;
-    let mut candidates = vec![base.join("Claude"), base.join("Claude-3p")];
-    #[cfg(windows)]
-    if let Some(local) = dirs::data_local_dir() {
-        // Select one known store for this grant. Never use the Packages directory as a grant.
-        for product in ["Claude", "Claude-3p"] {
-            candidates.push(
-                local
-                    .join("Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming")
-                    .join(product),
-            );
-            candidates.push(local.join(product));
-        }
-    }
-    candidates.retain(|dir| is_local_absolute(dir));
-    let found = candidates
-        .iter()
-        .find(|dir| dir.join("local-agent-mode-sessions").is_dir())
-        .cloned();
-    found.or_else(|| candidates.into_iter().next())
+    crate::claude_desktop_config::history_data_dirs()
+        .into_iter()
+        .find(|p| is_local_absolute(p) && p.symlink_metadata().is_ok_and(|m| m.is_dir()))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -170,7 +156,7 @@ fn layout(agent: Agent) -> &'static [&'static str] {
         ],
         Agent::Workbuddy | Agent::WorkbuddyAi => &["projects", "*", "*.jsonl"],
         Agent::Openclaw => &["agents", "*", "sessions", "*.jsonl"],
-        Agent::Gemini => &["tmp", "*", "chats", "session-*.json"],
+        Agent::Gemini => &["tmp", "*", "chats", "session-*"],
         Agent::Hermes => &["sessions", "*"],
         Agent::DeepseekHarness => &["sessions", "*", "session-*", "*"],
         Agent::Kimi => &["sessions", "*", "*", "state.json"],
@@ -203,7 +189,7 @@ fn matches_path(agent: Agent, path: &Path) -> bool {
                     .and_then(deepseek_harness::parse_session_filename)
                     .is_some()
         }
-        Agent::Hermes => {
+        Agent::Gemini | Agent::Hermes => {
             pattern_matches(layout(agent), path)
                 && path
                     .extension()
@@ -310,6 +296,10 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
         paths: Vec::new(),
         names: HashMap::new(),
     };
+    if agent == Agent::DoubaoWork {
+        let rows = doubao::entries(root, home, &mut scan)?;
+        return Ok((rows, scan.partial));
+    }
     let mut rows = Vec::new();
     scan.walk(home, Path::new(""), layout(agent))?;
     if agent == Agent::Qoder {
@@ -362,6 +352,9 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
             }
         }
     }
+    if agent == Agent::ClaudeDesktop {
+        desktop_index::append(root, home, &mut scan, &mut rows)?;
+    }
     rows.retain(|r| indexes::path(agent) != Some(&r.path) || !file_ids.contains(&r.id));
     Ok((rows, scan.partial))
 }
@@ -390,6 +383,12 @@ pub(super) fn load(
     }
     if indexes::path(agent) == Some(file.path.as_path()) {
         return indexes::load(agent, root, home, file);
+    }
+    if agent == Agent::DoubaoWork {
+        return doubao::load(home, file);
+    }
+    if agent == Agent::ClaudeDesktop && desktop_index::is_index(&file.path) {
+        return desktop_index::load(home, file);
     }
     if !matches_path(agent, &file.path) {
         return Err(STALE);

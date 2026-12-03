@@ -66,6 +66,12 @@ fn recycle_bin_with_disposable_grants() {
         assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
         let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
         super::super::access::update(agent, Some(&scope)).unwrap();
+        let active = Grant::acquire(agent).unwrap();
+        super::super::access::update_global(super::super::access::GlobalMode::Off).unwrap();
+        assert!(matches!(list(agent, 0), Err("sessionHistory.denied")));
+        assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
+        super::super::access::update_global(super::super::access::GlobalMode::On).unwrap();
+        assert_eq!(active.finish(|| Ok(())), Err("sessionHistory.denied"));
         let rows = list(agent, 0).unwrap().rows;
         let r = rows
             .iter()
@@ -324,6 +330,7 @@ fn native_recycle_actions_follow_the_source_record_and_installed_cli() {
         path: PathBuf::from("transcript.jsonl"),
         modified: 0,
         model: None,
+        archived: false,
         summary: None,
     };
     for agent in Agent::ALL {

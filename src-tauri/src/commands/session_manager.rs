@@ -144,6 +144,15 @@ pub async fn list_session_history_access() -> Result<Vec<access::Access>, &'stat
 }
 
 #[tauri::command]
+pub async fn set_global_session_history_access(
+    mode: access::GlobalMode,
+) -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(move || access::update_global(mode))
+        .await
+        .map_err(|_| "sessionHistory.error")?
+}
+
+#[tauri::command]
 pub async fn set_session_history_access(
     agent: access::Agent,
     scope: Option<String>,

@@ -1,0 +1,115 @@
+//! Gemini CLI 0.71 stores metadata, message replacements, patches and rewinds in one journal.
+use super::*;
+use indexmap::IndexMap;
+
+pub(super) fn journal_id(buf: &[u8], whole: bool) -> Result<String> {
+    let header = first(buf, whole)?;
+    let metadata = header.get("$set").unwrap_or(&header);
+    field(metadata, "sessionId")
+        .filter(|id| valid_id(id))
+        .map(str::to_owned)
+        .ok_or(UNSUPPORTED)
+}
+
+pub(super) fn messages<'a>(
+    rows: impl Iterator<Item = &'a Value>,
+    parsed: &mut native::Parsed,
+) -> Option<String> {
+    let mut model = None;
+    for msg in rows.take(MAX_RECORDS) {
+        let role = match field(msg, "type") {
+            Some("user") => Some("user"),
+            Some("gemini") => {
+                if let Some(name) = field(msg, "model") {
+                    model = Some(name.to_owned());
+                }
+                Some("assistant")
+            }
+            _ => None,
+        };
+        message(parsed, role, &msg["content"], field(msg, "timestamp"));
+    }
+    model
+}
+
+pub(super) fn read_journal(
+    buf: &[u8],
+    id: &str,
+    parsed: &mut native::Parsed,
+) -> Result<Option<String>> {
+    let mut rows = IndexMap::<String, Value>::new();
+    let mut title = None;
+    let mut work = 0usize;
+    for line in buf
+        .split_inclusive(|b| *b == b'\n')
+        .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
+    {
+        work += 1;
+        if work > MAX_RECORDS {
+            return Err("sessionHistory.limit");
+        }
+        let mut v: Value = match serde_json::from_slice(line) {
+            Ok(v) => v,
+            Err(e) if e.is_eof() && !line.ends_with(b"\n") => break,
+            Err(_) => return Err(UNSUPPORTED),
+        };
+        if let Some(rewind) = field(&v, "$rewindTo") {
+            // Gemini removes the named message and everything after it.
+            rows.truncate(rows.get_index_of(rewind).unwrap_or(0));
+        } else if let Some(patch) = v.get_mut("$patch") {
+            if !patch.is_object() {
+                return Err(UNSUPPORTED);
+            }
+            if let Some(ids) = patch["removeIds"].as_array() {
+                let remove: HashSet<_> = ids.iter().filter_map(Value::as_str).collect();
+                work += rows.len();
+                rows.retain(|id, _| !remove.contains(id.as_str()));
+            }
+            if let Some(ids) = patch["orderIds"].as_array() {
+                let order: HashMap<_, _> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .enumerate()
+                    .map(|(i, id)| (id, i))
+                    .collect();
+                work += rows.len();
+                rows.sort_by_cached_key(|id, _| order.get(id.as_str()).copied());
+            }
+            let mut updates = patch["updates"].take();
+            for edit in std::iter::once(patch).chain(updates.as_array_mut().into_iter().flatten()) {
+                if let Some(target) = field(edit, "id").and_then(|id| rows.get_mut(id)) {
+                    if let Some(content) = edit.get_mut("content") {
+                        target["content"] = content.take();
+                    }
+                }
+            }
+        } else if let Some(key) = field(&v, "id") {
+            rows.insert(key.to_owned(), v);
+        } else {
+            let reset = v.get("$set").is_some();
+            let mut meta = if reset { v["$set"].take() } else { v };
+            if field(&meta, "sessionId").is_some_and(|other| other != id) {
+                return Err(STALE);
+            }
+            if let Some(text) = meta.get("summary") {
+                title = label(text.as_str());
+            }
+            if let Some(items) = meta.get_mut("messages").and_then(Value::as_array_mut) {
+                if reset {
+                    rows.clear();
+                }
+                work += items.len();
+                if work > MAX_RECORDS {
+                    return Err("sessionHistory.limit");
+                }
+                for item in items {
+                    if let Some(key) = field(item, "id") {
+                        rows.insert(key.to_owned(), item.take());
+                    }
+                }
+            }
+        }
+    }
+    parsed.title = title;
+    Ok(messages(rows.values(), parsed))
+}

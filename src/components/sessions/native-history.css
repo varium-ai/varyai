@@ -100,14 +100,14 @@
   border: 1px solid transparent;
 }
 .history-control:hover,
-.history-folder:hover,
-.history-chips button:hover {
+.history-folder:hover {
   background: var(--mp-hover);
 }
 .history-primary:hover {
   background: var(--primary-fill-hover);
 }
 .history-workspace button:focus-visible,
+.history-workspace select:focus-visible,
 .history-workspace summary:focus-visible {
   outline: 2px solid var(--mp-accent);
   outline-offset: -2px;
@@ -180,13 +180,11 @@
   margin-top: 5px;
 }
 .history-folder[aria-pressed="true"],
-.history-card[aria-pressed="true"],
-.history-chips button[aria-pressed="true"] {
+.history-card[aria-pressed="true"] {
   border-color: var(--mp-accent);
   background: var(--history-selected);
 }
-.history-folder[aria-pressed="true"],
-.history-chips button[aria-pressed="true"] {
+.history-folder[aria-pressed="true"] {
   color: var(--mp-link);
 }
 .history-list {
@@ -204,21 +202,12 @@
 .history-detail-title p {
   margin-top: 3px;
 }
-.history-chips {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 9px;
-}
-.history-chips button {
-  padding: 3px 7px;
-  border-radius: 20px;
-  border: 1px solid var(--mp-line);
-  color: var(--mp-fg-2);
-  background: var(--mp-card);
-  font-size: 11px;
-  line-height: 18px;
+.history-agent-select {
+  display: block;
+  appearance: auto;
+  max-width: 100%;
+  margin-top: 7px;
+  cursor: pointer;
 }
 .history-card {
   display: block;

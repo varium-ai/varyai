@@ -448,12 +448,16 @@ function GrantedTranscript({
           {first.project && ` · ${first.project}`}
         </span>
       </div>
-      {((!first.complete && turns.length > 0) || changed) && (
+      {((!first.complete && turns.length > 0) ||
+        agent === "doubaowork" ||
+        changed) && (
         <p className="history-notice" data-tone="warning">
           {t(
             changed
               ? "sessionHistory.changed"
-              : "sessionHistory.partialTranscript",
+              : agent === "doubaowork"
+                ? "sessionHistory.doubaoTaskHistory"
+                : "sessionHistory.partialTranscript",
           )}
         </p>
       )}

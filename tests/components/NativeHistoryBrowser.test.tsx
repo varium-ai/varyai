@@ -1,3 +1,4 @@
+import { proxyApi } from "@/lib/api/proxy";
 import {
   fireEvent,
   render,
@@ -77,6 +78,7 @@ it.each(["codex", "claude"] as const)(
           reference: { agent, key: "new-session" },
           nativeId: "new-session",
           title: "New session",
+          costUsd: "0",
           updated: 2,
         },
         row,
@@ -95,7 +97,10 @@ it.each(["codex", "claude"] as const)(
     fireEvent.click(
       screen.getByRole("button", { name: "sessionHistory.refresh" }),
     );
-    expect(await screen.findByText("New session")).toBeVisible();
+    const newCard = within(
+      await screen.findByRole("button", { name: /New session/ }),
+    );
+    expect(newCard.getByText(/\$0\.00/)).toBeVisible();
     expect(await screen.findByText("New CLI reply")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Open session" })).toBeVisible();
     expect(read).toHaveBeenLastCalledWith(row.reference, 0);
@@ -159,7 +164,11 @@ it("labels an unnamed conversation in the list and detail but preserves its nati
       screen.getByRole("button", { name: /sessionHistory.untitled/ }),
     );
     expect(card.getByText(/sessionHistory.modelUnknown/)).toBeVisible();
-    expect(card.getByText("sessionHistory.costUnknown")).toBeVisible();
+    expect(card.getByText("—")).toHaveAttribute(
+      "title",
+      "sessionHistory.costUnknown",
+    );
+    expect(card.queryByText("sessionHistory.costUnknown")).toBeNull();
     expect(screen.queryByText(`cd /fixture && codex resume ${id}`)).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "sessionHistory.continue" }),
@@ -280,6 +289,10 @@ it.each(["codex", "claude"] as const)(
       opened: false,
     });
     try {
+      vi.spyOn(proxyApi, "getHistoryAgentInstallations").mockResolvedValue({
+        codex: true,
+        claude: true,
+      });
       render(
         <QueryClientProvider client={new QueryClient()}>
           <NativeHistoryBrowser
@@ -306,10 +319,9 @@ it.each(["codex", "claude"] as const)(
         await screen.findByRole("button", { name: /A fixture conversation/ }),
       ).toHaveAttribute("aria-pressed", "true");
       expect(await screen.findByText("latest fixture")).toBeVisible();
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: agent === "codex" ? "Codex" : "Claude Code",
-        }),
+      fireEvent.change(
+        screen.getByRole("combobox", { name: "sessionHistory.filterAgents" }),
+        { target: { value: agent } },
       );
       expect(screen.queryByText("early fixture")).toBeNull();
       fireEvent.click(

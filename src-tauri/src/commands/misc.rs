@@ -4155,7 +4155,7 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
 fn agent_cli_tool(app: &str) -> Option<&str> {
     match app {
         "claude" | "codex" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi"
-        | "openclaw" | "hermes" => Some(app),
+        | "openclaw" | "hermes" | "omp" => Some(app),
         "grokbuild" => Some("grok"),
         "qoder" => Some("qoderclicn"),
         _ => None,
@@ -4388,28 +4388,59 @@ pub(crate) fn is_agent_installed(app: &str) -> bool {
         || dirs::home_dir().is_some_and(|home| cli_config_installed_in(app, &home))
 }
 
+fn history_cli_installed(tool: &str, dirs: &[PathBuf]) -> bool {
+    dirs.iter()
+        .flat_map(|dir| tool_executable_candidates(tool, dir))
+        .any(|p| {
+            let Ok(meta) = p.metadata() else {
+                return false;
+            };
+            if !meta.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        })
+}
+
 /// Presence-only checks: do not run clients, create configs, or prompt for certificates.
 #[tauri::command]
-pub async fn get_agent_installations() -> Result<HashMap<String, bool>, String> {
-    tokio::task::spawn_blocking(|| {
-        #[cfg(target_os = "windows")]
+pub async fn get_agent_installations(
+    executable_only: Option<bool>,
+) -> Result<HashMap<String, bool>, String> {
+    tokio::task::spawn_blocking(move || {
+        let executable_only = executable_only.unwrap_or(false);
+        #[cfg(windows)]
         let snapshot = desktop_apps::windows::snapshot();
-        #[cfg(target_os = "windows")]
         let home = dirs::home_dir();
         AppType::all()
-            .map(|app| {
-                let id = app.as_str();
-                #[cfg(target_os = "windows")]
-                let installed = desktop_apps::windows::detect(id, &snapshot).is_some()
-                    || agent_cli_tool(id).is_some_and(|tool| {
-                        agent_installed_in(id, &[], &build_tool_search_paths(tool))
+            .map(|app| app.as_str().to_owned())
+            .chain(executable_only.then(|| "omp".to_owned()))
+            .map(|id| {
+                #[cfg(windows)]
+                let desktop = desktop_apps::windows::detect(&id, &snapshot).is_some();
+                #[cfg(not(windows))]
+                let desktop = desktop_apps::find(&id).is_some();
+                let installed = desktop
+                    || agent_cli_tool(&id).is_some_and(|tool| {
+                        let dirs = build_tool_search_paths(tool);
+                        if !executable_only {
+                            return agent_installed_in(&id, &[], &dirs);
+                        }
+                        history_cli_installed(tool, &dirs)
                     })
-                    || home
-                        .as_deref()
-                        .is_some_and(|h| cli_config_installed_in(id, h));
-                #[cfg(not(target_os = "windows"))]
-                let installed = is_agent_installed(id);
-                (id.to_string(), installed)
+                    || (!executable_only
+                        && home
+                            .as_deref()
+                            .is_some_and(|h| cli_config_installed_in(&id, h)));
+                (id, installed)
             })
             .collect()
     })
@@ -4425,6 +4456,24 @@ pub async fn get_agent_versions() -> Result<HashMap<String, AgentVersion>, Strin
 #[cfg(test)]
 mod agent_installation_tests {
     use super::*;
+
+    #[test]
+    fn history_presence_requires_an_installed_omp_executable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_owned();
+        let dirs = std::slice::from_ref(&root);
+        std::fs::create_dir(root.join("sessions")).unwrap();
+        assert!(!history_cli_installed("omp", dirs));
+        let binary = root.join(if cfg!(windows) { "omp.exe" } else { "omp" });
+        std::fs::write(&binary, []).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(!history_cli_installed("omp", dirs));
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(history_cli_installed("omp", dirs));
+    }
 
     #[test]
     fn t3code_desktop_presence_is_detected_without_running_it(

@@ -1,0 +1,167 @@
+//! Claude Desktop records session cards separately from optional Code or Cowork transcripts.
+use super::*;
+
+const MAX_METADATA: usize = 8 * 1024 * 1024;
+const CODE: &[&str] = &["claude-code-sessions", "*", "*", "local_*.json"];
+const COWORK: &[&str] = &["local-agent-mode-sessions", "*", "*", "local_*.json"];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Metadata {
+    session_id: String,
+    cli_session_id: Option<String>,
+    title: Option<String>,
+    cwd: Option<String>,
+    model: Option<String>,
+    initial_message: Option<String>,
+    last_activity_at: Option<u64>,
+    #[serde(default)]
+    is_archived: bool,
+}
+
+impl Metadata {
+    fn parse(path: &Path, bytes: &[u8], whole: bool) -> Result<Self> {
+        if !whole {
+            return Err("sessionHistory.limit");
+        }
+        let meta: Self = serde_json::from_slice(bytes).map_err(|_| UNSUPPORTED)?;
+        if path.file_stem().and_then(|s| s.to_str()) != Some(&meta.session_id)
+            || !valid_id(&meta.session_id)
+            || meta
+                .cli_session_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && !valid_id(id))
+        {
+            return Err(STALE);
+        }
+        Ok(meta)
+    }
+    fn id(&self) -> &str {
+        self.cli_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&self.session_id)
+    }
+}
+
+pub(super) fn is_index(path: &Path) -> bool {
+    pattern_matches(CODE, path) || pattern_matches(COWORK, path)
+}
+
+pub(super) fn append(
+    root: &Path,
+    home: &Dir,
+    scan: &mut Scan,
+    rows: &mut Vec<FileEntry>,
+) -> Result<()> {
+    scan.walk(home, Path::new(""), CODE)?;
+    scan.walk(home, Path::new(""), COWORK)?;
+    let embedded: HashSet<_> = rows
+        .iter()
+        .filter_map(|f| {
+            Some((
+                f.path.ancestors().nth(4)?.with_extension("json"),
+                f.id.clone(),
+            ))
+        })
+        .collect();
+    for (path, modified) in std::mem::take(&mut scan.paths) {
+        let meta = scan
+            .prefix(home, &path, MAX_METADATA)
+            .and_then(|(b, whole)| Metadata::parse(&path, &b, whole));
+        let Ok(meta) = meta else {
+            scan.partial = true;
+            continue;
+        };
+        let id = meta.id().to_owned();
+        if embedded.contains(&(path.clone(), id.clone())) {
+            continue;
+        }
+        let updated = meta
+            .last_activity_at
+            .filter(|n| *n > 0)
+            .map_or(
+                modified,
+                |n| if n >= 1_000_000_000_000 { n / 1000 } else { n },
+            );
+        let mut row = entry(Agent::ClaudeDesktop, root, id, path, updated);
+        row.model = meta.model;
+        row.archived = meta.is_archived;
+        row.summary = Some((
+            label(meta.title.as_deref()).or_else(|| label(meta.initial_message.as_deref())),
+            meta.cwd
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control)),
+        ));
+        rows.push(row);
+    }
+    Ok(())
+}
+
+fn code_file(home: &Dir, id: &str) -> Result<PathBuf> {
+    if !canonical_id(id) || !home.symlink_metadata("projects").is_ok_and(|m| m.is_dir()) {
+        return Err(STALE);
+    }
+    let mut found = None;
+    // Only probe the named transcript in each project. Other sessions need not be opened.
+    for (i, project) in home.read_dir("projects").map_err(|_| STALE)?.enumerate() {
+        if i >= MAX_VISITS {
+            return Err("sessionHistory.limit");
+        }
+        let project = project.map_err(|_| STALE)?;
+        if !project.file_type().map_err(|_| STALE)?.is_dir() {
+            continue;
+        }
+        let path = Path::new("projects")
+            .join(project.file_name())
+            .join(format!("{id}.jsonl"));
+        match home.symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && found.is_none() => found = Some(path),
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            _ => return Err(STALE),
+        }
+    }
+    found.ok_or(STALE)
+}
+
+fn linked_transcript(id: &str) -> Result<(native::Parsed, String)> {
+    let grant = Grant::acquire(Agent::Claude)?;
+    let home = store(&grant.root)?;
+    let file = code_file(&home, id)?;
+    trash::ensure_visible(&grant, id)?;
+    let (contents, whole) = bytes(&home, &file, MAX_BYTES)?;
+    let mut parsed = native::Parsed::empty(false, None);
+    files::claude_branch(&mut parsed, &contents, whole, id)?;
+    let revision = digest(&contents);
+    grant.finish(|| {
+        trash::ensure_visible(&grant, id)?;
+        Ok((parsed, revision))
+    })
+}
+
+pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
+    let (bytes, whole) = bytes(home, &file.path, MAX_METADATA)?;
+    let meta = Metadata::parse(&file.path, &bytes, whole)?;
+    if meta.id() != file.id {
+        return Err(STALE);
+    }
+    let revision = digest(&bytes);
+    if pattern_matches(CODE, &file.path) {
+        if let Some(id) = meta.cli_session_id.as_deref().filter(|s| canonical_id(s)) {
+            if let Ok((mut parsed, linked_revision)) = linked_transcript(id) {
+                parsed.cwd = meta.cwd.clone();
+                parsed.title = meta.title.clone();
+                return Ok((
+                    parsed,
+                    digest(format!("{revision}/{linked_revision}").as_bytes()),
+                ));
+            }
+        }
+    }
+    let mut parsed = native::Parsed::empty(false, None);
+    parsed.cwd = meta.cwd;
+    parsed.title = meta.title;
+    if let Some(text) = meta.initial_message.filter(|s| !s.trim().is_empty()) {
+        parsed.turns.push(Turn::text("user", &text, ""));
+    }
+    Ok((parsed, revision))
+}

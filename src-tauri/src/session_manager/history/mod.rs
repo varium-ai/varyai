@@ -122,6 +122,7 @@ struct FileEntry {
     key: String,
     modified: u64,
     model: Option<String>,
+    archived: bool,
     // Native indexes can supply the title and project without decoding each transcript.
     summary: Option<(Option<String>, Option<String>)>,
 }
@@ -236,6 +237,7 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
                 digest(format!("{agent:?}\0{}\0{}", root.display(), path.display()).as_bytes());
             rows.push(FileEntry {
                 id: id.into(),
+                archived: path.starts_with("archived_sessions"),
                 path,
                 key,
                 modified,
@@ -280,9 +282,12 @@ fn locate(home: &Dir, root: &Path, r: &Reference) -> Result<FileEntry> {
 }
 pub fn list(agent: Agent, offset: usize) -> Result<Page> {
     let grant = Grant::acquire(agent)?;
-    let home = store(&grant.root)?;
+    let roots = std::iter::once(&grant.root)
+        .chain(&grant.additional_roots)
+        .map(|root| Ok((root.as_path(), store(root)?)))
+        .collect::<Result<Vec<_>>>()?;
     let hidden = trash::load(&grant)?;
-    let page = list_page(agent, offset, &grant.root, &home, &hidden)?;
+    let page = list_page(agent, offset, &roots, &hidden)?;
     grant.finish(|| Ok(page))
 }
 
@@ -298,25 +303,37 @@ fn duplicate_ids(files: &[FileEntry]) -> HashSet<String> {
 fn list_page(
     agent: Agent,
     offset: usize,
-    root: &Path,
-    home: &Dir,
+    roots: &[(&Path, Dir)],
     hidden: &trash::Index,
 ) -> Result<Page> {
-    let (mut files, mut partial) = walk(home, agent, root)?;
-    let duplicates = duplicate_ids(&files);
-    partial |= !duplicates.is_empty();
-    files.retain(|f| !duplicates.contains(&f.id) && !hidden.contains_key(&f.id));
-    files.sort_unstable_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.key.cmp(&b.key)));
+    let mut files = Vec::new();
+    let mut partial = false;
+    for (index, (root, home)) in roots.iter().enumerate() {
+        let (entries, incomplete) = walk(home, agent, root)?;
+        let duplicates = duplicate_ids(&entries);
+        partial |= incomplete || !duplicates.is_empty();
+        files.extend(
+            entries
+                .into_iter()
+                .filter(|f| !duplicates.contains(&f.id) && !hidden.contains_key(&f.id))
+                .map(|f| (index, f)),
+        );
+    }
+    files.sort_unstable_by(|(_, a), (_, b)| {
+        b.modified.cmp(&a.modified).then_with(|| a.key.cmp(&b.key))
+    });
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
     let mut rows = Vec::new();
-    for f in files.into_iter().skip(offset).take(PAGE) {
+    for (index, f) in files.into_iter().skip(offset).take(PAGE) {
+        let (root, home) = &roots[index];
         match display_row(agent, root, home, &f) {
             Ok(row) => rows.push(row),
             Err(_) => partial = true,
         };
     }
     if agent == Agent::Codex && !rows.is_empty() {
+        let (root, home) = &roots[0];
         titles::codex(home, root, &mut rows);
     }
     Ok(Page {
@@ -368,7 +385,7 @@ fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<R
         match_key: None,
         project,
         updated: f.modified,
-        archived: f.path.starts_with("archived_sessions"),
+        archived: f.archived,
         trashable: trash::eligible(agent, f),
     })
 }
@@ -379,9 +396,23 @@ struct Snapshot {
     file: FileEntry,
 }
 fn snapshot(home: &Dir, grant: &Grant, r: &Reference) -> Result<Snapshot> {
-    let file = locate(home, &grant.root, r)?;
+    match snapshot_at(home, &grant.root, grant, r) {
+        Err(STALE) => {
+            for root in &grant.additional_roots {
+                match snapshot_at(&store(root)?, root, grant, r) {
+                    Err(STALE) => continue,
+                    result => return result,
+                }
+            }
+            Err(STALE)
+        }
+        result => result,
+    }
+}
+fn snapshot_at(home: &Dir, root: &Path, grant: &Grant, r: &Reference) -> Result<Snapshot> {
+    let file = locate(home, root, r)?;
     trash::ensure_visible(grant, &file.id)?;
-    let (parsed, revision) = load_snapshot(grant.agent, &grant.root, home, &file, None)?;
+    let (parsed, revision) = load_snapshot(grant.agent, root, home, &file, None)?;
     Ok(Snapshot {
         parsed,
         file,

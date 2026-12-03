@@ -190,15 +190,15 @@ impl Index {
         let mut entries = Vec::new();
         let mut expired_count = 0;
         while let Some(r) = rows.next().map_err(|_| FAILED)? {
+            let name: String = r.get(0).map_err(|_| FAILED)?;
+            let Some(agent) = Agent::ALL.into_iter().find(|a| a.gateway_id() == name) else {
+                continue;
+            };
             let deleted_at: i64 = r.get(3).map_err(|_| FAILED)?;
             if deleted_at <= now - WEEK {
                 expired_count += 1;
                 continue;
             }
-            let name: String = r.get(0).map_err(|_| FAILED)?;
-            let Some(agent) = Agent::ALL.into_iter().find(|a| a.gateway_id() == name) else {
-                continue;
-            };
             entries.push(Entry {
                 reference: GatewayRef {
                     agent,

@@ -39,7 +39,13 @@ fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
         ),
     )
     .unwrap();
-    let page = list_page(Agent::Codex, 0, &root, &home, &trash::Index::new()).unwrap();
+    let page = list_page(
+        Agent::Codex,
+        0,
+        &[(&root, home.try_clone().unwrap())],
+        &trash::Index::new(),
+    )
+    .unwrap();
     for (id, expected) in ids.iter().zip([
         Some("Explicit desktop name"),
         Some("Renamed CLI thread"),
@@ -88,7 +94,13 @@ fn claude_reads_late_titles_without_scanning_large_transcripts() {
         let foreign = json!({"type":"custom-title","sessionId":Uuid::new_v4().to_string(),"customTitle":"Different conversation"});
         b.extend_from_slice(format!("{foreign}\n").as_bytes());
         std::fs::write(dir.join(format!("{id}.jsonl")), b).unwrap();
-        let page = list_page(Agent::Claude, 0, tmp.path(), &home, &trash::Index::new()).unwrap();
+        let page = list_page(
+            Agent::Claude,
+            0,
+            &[(tmp.path(), home.try_clone().unwrap())],
+            &trash::Index::new(),
+        )
+        .unwrap();
         assert_eq!(
             page.rows
                 .iter()
@@ -118,11 +130,16 @@ fn claude_history_uses_saved_prompt_after_placeholder_and_prefers_named_titles()
     .unwrap();
     let title = |bytes: &[u8]| {
         std::fs::write(dir.join(format!("{id}.jsonl")), bytes).unwrap();
-        list_page(Agent::Claude, 0, tmp.path(), &home, &trash::Index::new())
-            .unwrap()
-            .rows
-            .remove(0)
-            .title
+        list_page(
+            Agent::Claude,
+            0,
+            &[(tmp.path(), home.try_clone().unwrap())],
+            &trash::Index::new(),
+        )
+        .unwrap()
+        .rows
+        .remove(0)
+        .title
     };
     assert_eq!(title(&bytes), None);
     for (record, expected) in [
@@ -319,6 +336,7 @@ fn verify_other_sources(root: &Path, copies: &mut serde_json::Map<String, serde_
             .iter()
             .find(|item| item["agent"] == serde_json::to_value(source).unwrap())
             .unwrap();
+        access::update(source, None).unwrap();
         assert!(list(source, 0).is_err());
         access::update(source, Some(grant["scope"].as_str().unwrap())).unwrap();
         let row = list(source, 0)
@@ -757,6 +775,7 @@ fn cards_read_session_models_without_a_gateway() {
             key: "test".into(),
             modified: 1,
             model: None,
+            archived: false,
             summary: None,
         };
         assert_eq!(

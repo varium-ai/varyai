@@ -18,6 +18,7 @@ import {
   type HistoryAgent,
 } from "@/lib/api/sessions";
 import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
+import { useInstalledHistoryAgents } from "./useInstalledHistoryAgents";
 import { isMac } from "@/lib/platform";
 import { byAgent, useHistoryTrash, HistoryTrashView } from "./HistoryTrash";
 import { HistoryTranscript } from "./HistoryTranscript";
@@ -72,7 +73,7 @@ function HistoryCardMetadata({
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
-    : t("sessionHistory.costUnknown");
+    : "—";
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
@@ -82,7 +83,9 @@ function HistoryCardMetadata({
         className="history-card-cost"
         data-priced={priced}
         title={
-          priced ? t("sessionHistory.costRecorded", { amount: costUsd }) : cost
+          priced
+            ? t("sessionHistory.costRecorded", { amount: costUsd })
+            : t("sessionHistory.costUnknown")
         }
       >
         {priced && amount >= 0.000001 ? "≈" : ""}
@@ -95,14 +98,36 @@ type ProjectFilter =
   | { kind: "all" | "unfiled" | "gateway" }
   | { kind: "project"; path: string };
 
+type BrowserProps = {
+  stores: HistoryAccess[];
+  onPermissions?: (agent?: HistoryAgent) => void;
+  accessStatus?: "ready" | "loading" | "error";
+};
+
 export function NativeHistoryBrowser({
+  scopeKey,
+  ...props
+}: BrowserProps & { scopeKey?: string }) {
+  const [agent, setAgent] = useState<HistoryAgent | null>(null);
+  return (
+    <HistoryBrowserContent
+      key={scopeKey}
+      {...props}
+      agent={agent}
+      setAgent={setAgent}
+    />
+  );
+}
+
+function HistoryBrowserContent({
   stores,
   onPermissions,
   accessStatus = "ready",
-}: {
-  stores: HistoryAccess[];
-  onPermissions?: () => void;
-  accessStatus?: "ready" | "loading" | "error";
+  agent,
+  setAgent,
+}: BrowserProps & {
+  agent: HistoryAgent | null;
+  setAgent: (agent: HistoryAgent | null) => void;
 }) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
@@ -110,7 +135,6 @@ export function NativeHistoryBrowser({
   const [search, setSearch] = useState("");
   const [folderSearch, setFolderSearch] = useState("");
   const [project, setProject] = useState<ProjectFilter>({ kind: "all" });
-  const [agent, setAgent] = useState<HistoryAgent | null>(null);
   const [key, setKey] = useState("");
   const trash = useHistoryTrash(stores);
   const [bin, setBin] = useState(false);
@@ -149,9 +173,12 @@ export function NativeHistoryBrowser({
   const gateway = [...observed.values()].filter(
     (o) => !local.has(historyKey(o)) && !trash.hidden.has(historyKey(o)),
   );
-  const filterAgents = [
-    ...new Set([...stores.map((s) => s.agent), ...gateway.map((o) => o.agent)]),
-  ];
+  const installations = useInstalledHistoryAgents();
+  const filterAgents = installations.data ?? [];
+  useEffect(() => {
+    if (agent && installations.data && !installations.data.includes(agent))
+      setAgent(null);
+  }, [agent, installations.data, setAgent]);
   const filteredRows = rows.filter(
     (r) => !agent || r.reference.agent === agent,
   );
@@ -249,6 +276,9 @@ export function NativeHistoryBrowser({
       </button>
     );
   }
+  const selectedStore = stores.find((s) => s.agent === agent);
+  const paused = stores[0]?.globalEnabled === false;
+  const needsGrant = !paused && selectedStore?.scope && !selectedStore.granted;
   const availableStores = stores.filter((s) => !agent || s.agent === agent);
   let status = "sessionHistory.empty";
   if (
@@ -262,8 +292,9 @@ export function NativeHistoryBrowser({
   } else if (filteredSources.some((s) => s.error) || observations.isError) {
     status = "sessionHistory.readFailed";
   } else if (!filteredSources.length && !filteredGateway.length) {
-    status =
-      availableStores.length && availableStores.every((s) => !s.home)
+    status = paused
+      ? "sessionHistory.localAccess.paused"
+      : availableStores.length && availableStores.every((s) => !s.home)
         ? "sessionHistory.unavailable"
         : "sessionHistory.accessNeeded";
   }
@@ -343,6 +374,11 @@ export function NativeHistoryBrowser({
     );
     try {
       await Promise.all([
+        installations.refetch(),
+        client.refetchQueries({
+          queryKey: ["session-history-access"],
+          type: "active",
+        }),
         client.refetchQueries({ queryKey: ["native-history"], type: "active" }),
         observations.refetch(),
         trash.refresh(),
@@ -424,7 +460,7 @@ export function NativeHistoryBrowser({
             <button
               className="history-control"
               aria-haspopup="dialog"
-              onClick={onPermissions}
+              onClick={() => onPermissions?.()}
             >
               {t("sessionHistory.permissions")}
             </button>
@@ -540,30 +576,56 @@ export function NativeHistoryBrowser({
                 )}
               </div>
             </div>
-            <div className="history-chips">
-              <button
-                aria-pressed={!agent}
-                onClick={() => {
-                  resetSelection();
-                  setAgent(null);
-                }}
-              >
-                {t("sessionHistory.allAgents")}
-              </button>
+            <select
+              className="history-control history-agent-select"
+              aria-label={t("sessionHistory.filterAgents")}
+              value={agent ?? ""}
+              onChange={(event) => {
+                const next =
+                  filterAgents.find((id) => id === event.target.value) ?? null;
+                resetSelection();
+                if (
+                  next &&
+                  project.kind === "project" &&
+                  !rows.some(
+                    (r) =>
+                      r.reference.agent === next && r.project === project.path,
+                  )
+                ) {
+                  setProject({ kind: "all" });
+                }
+                setAgent(next);
+              }}
+            >
+              <option value="">{t("sessionHistory.allAgents")}</option>
               {filterAgents.map((id) => (
-                <button
-                  key={id}
-                  onClick={() => {
-                    resetSelection();
-                    setAgent(id);
-                  }}
-                  aria-pressed={agent === id}
-                >
+                <option key={id} value={id}>
                   {agentName(t, id)}
-                </button>
+                </option>
               ))}
-            </div>
+            </select>
           </div>
+          {needsGrant && onPermissions && (
+            <div className="history-notice">
+              <p>
+                {t("sessionHistory.agentAccessNeeded", {
+                  agent: agentName(t, selectedStore.agent),
+                })}
+              </p>
+              <button
+                type="button"
+                className="history-control"
+                aria-haspopup="dialog"
+                onClick={() => onPermissions(selectedStore.agent)}
+              >
+                {t(
+                  selectedStore.hasSavedGrant
+                    ? "sessionHistory.manageAccess"
+                    : "sessionHistory.allow",
+                )}
+              </button>
+            </div>
+          )}
           {cleaning && (
             <div className="history-clean-bar">
               <p aria-live="polite">
@@ -797,9 +859,13 @@ export function NativeHistoryBrowser({
               {sources.length ? <MessageSquare /> : <LockKeyhole />}
               <h2>{t(status)}</h2>
               {status === "sessionHistory.accessNeeded" &&
+                !needsGrant &&
                 onPermissions &&
                 accessStatus !== "loading" && (
-                  <button className="history-primary" onClick={onPermissions}>
+                  <button
+                    className="history-primary"
+                    onClick={() => onPermissions?.()}
+                  >
                     {t("sessionHistory.manageAccess")}
                   </button>
                 )}

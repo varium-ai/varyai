@@ -2,11 +2,21 @@
 
 **Candidate:** working tree on `codex/session-history` over `2159490c`. Run `pnpm dev` from this checkout to test the current changes. The Conversation History entry is above Statistics in the sidebar.
 
+## Check local history access
+
+Open **All Agents** and verify alphabetical order by display name. An installed Agent should appear even without a local session directory or gateway traffic. An uninstalled Agent should be absent even with leftover files or gateway observations. Choose an installed Agent. The closed dropdown displays the current selection. Switch back to **All Agents** to clear the filter.
+
+On a fresh device, opening Conversation History enables reading of supported local stores. In **Local read permissions**, turn off one readable Agent, pause the global switch, then enable it again. While paused, only gateway observations should appear. The individual Agent should stay off after resuming or restarting. **Restore all defaults** enables discovery again for every supported store. Turning off reading preserves original files. Older permission files listed only enabled homes, so the migration retains those homes and keeps every unlisted Agent off. GLM should be absent. Doubao Work can also read local agent-mode task journals. Enable its switch and compare the latest run of a local task with the list and detail views. Check that a task without a saved assistant reply shows only its recorded user turns.
+
+For Claude Desktop, open **Local read permissions** and check the profile paths. An existing grant for just one profile must be renewed when the other profile is added. Verify a Code card opens its matching CLI transcript with Claude Code access enabled. Switch Claude Code access off and verify the Desktop card stays visible with only its own local information. For Cowork, verify that an embedded transcript takes precedence over its matching index and that an index-only card can show the initial user message.
+
+Gemini CLI on macOS and Windows can use both JSON snapshots and append-only JSONL journals under the project chats directory. Select a session with edited or rewound messages and compare its visible conversation with Gemini's own view.
+
 ## Verify the model and cost on history cards
 
 1. Open Conversation History and refresh a Codex CLI or Claude Code session with at least one assistant response. The card shows the Agent and an identifiable model on the second line. Hover over a truncated label to read it in full.
 2. Send two priced requests in the same routed session. After usage has been recorded, refresh and compare the card with those requests in Usage. The amount is an estimate in USD. A native row and its matching gateway observation represent one session.
-3. Check a session with no price and one with a small positive amount. The first shows the localized unknown-cost label. The second retains sub-cent precision. A verified zero price is displayed as a monetary zero.
+3. Check a session with no price and one with a small positive amount. The first shows an em dash with the localized unknown-cost tooltip. The second retains sub-cent precision. A verified zero price is displayed as a monetary zero.
 4. With native access disabled, a recent identified gateway session can still show its recorded model and cost. A restored metadata-only receipt after restart has neither field. An account subscription or free allowance cannot be inferred from a zero or missing price.
 
 ## Test the Conversation History toolbar

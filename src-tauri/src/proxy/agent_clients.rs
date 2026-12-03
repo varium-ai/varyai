@@ -998,13 +998,17 @@ mod tests {
             let rows =
                 serde_json::to_value(runtime.traces.history_observations().expect("history"))
                     .expect("rows");
-            assert_eq!(rows[0]["agent"], app);
-            assert_eq!(
-                rows[0]["key"],
-                runtime
-                    .traces
-                    .history_match_key(app, "synthetic-observed-id")
-            );
+            if app == "glm" {
+                assert_eq!(rows, json!([]));
+            } else {
+                assert_eq!(rows[0]["agent"], app);
+                assert_eq!(
+                    rows[0]["key"],
+                    runtime
+                        .traces
+                        .history_match_key(app, "synthetic-observed-id")
+                );
+            }
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     let summary = db

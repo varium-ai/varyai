@@ -9,6 +9,18 @@ export function agentName(t: TFunction, agent: HistoryAgent) {
   return t(`apps.${app}`, { defaultValue: getAppLabel(app) });
 }
 
+export function compareAgentNames(
+  t: TFunction,
+  locale: string,
+  a: HistoryAgent,
+  b: HistoryAgent,
+) {
+  return agentName(t, a).localeCompare(agentName(t, b), locale, {
+    sensitivity: "base",
+    numeric: true,
+  });
+}
+
 export function historyKey({ agent, key }: HistoryRef) {
   return `${agent}:${key}`;
 }
