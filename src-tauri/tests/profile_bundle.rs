@@ -1226,6 +1226,8 @@ fn trae_profiles_deliver_when_connected_without_binding_preview_to_runtime() {
                 }
                 Err(_) => break,
             };
+            // macOS inherits O_NONBLOCK from the listening Unix socket.
+            socket.set_nonblocking(false).unwrap();
             let mut line = String::new();
             BufReader::new(socket.try_clone().unwrap())
                 .read_line(&mut line)

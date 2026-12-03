@@ -223,8 +223,11 @@ impl Manager {
         app: &str,
         executable: &Path,
     ) -> Result<bool, String> {
+        if !supports(app) {
+            return Ok(false);
+        }
         let status = self.model_control_status(app)?;
-        if !supports(app) || !status.authorized || !status.pending {
+        if !status.authorized || !status.pending {
             return Ok(false);
         }
         let dir = self.control_dir(app)?;
@@ -533,6 +536,34 @@ mod tests {
                 assert!(control.join("status.json").is_file(), "{app}");
             }
         }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn launch_model_control_returns_false_for_all_non_model_control_agents() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: dir.path().into(),
+        };
+        let mut checked = 0;
+        for app in crate::app_config::AppType::all() {
+            let id = app.as_str();
+            if supports(id) {
+                continue;
+            }
+            assert_eq!(
+                manager.launch_model_control(id, Path::new("/synthetic/client")),
+                Ok(false),
+                "{id} must skip model-control launch without failing"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 17, "expected all non-model-control agents");
+        assert_eq!(
+            manager.launch_model_control("unknown", Path::new("/synthetic/client")),
+            Ok(false)
+        );
         Ok(())
     }
 }

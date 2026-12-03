@@ -769,3 +769,160 @@ fn nsis_fallback_registrations_detect_qoder_cn_qwen_code_and_deepseek_without_cr
     assert!(detect("qoder", &wrong_snapshot).is_none());
     assert!(detect("qwen", &wrong_snapshot).is_none());
 }
+
+#[test]
+fn doubaowork_detects_application_subdir_local_appdata_and_chinese_registrations() {
+    // 1. Default %LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe
+    let local_root = tempfile::tempdir().unwrap();
+    let local_app_exe = local_root
+        .path()
+        .join("DoubaoWork")
+        .join("Application")
+        .join("DoubaoWork.exe");
+    let local_snapshot = Snapshot {
+        local: Some(local_root.path().into()),
+        ..Snapshot::default()
+    };
+    assert!(detect("doubaowork", &local_snapshot).is_none());
+    file(&local_app_exe);
+    assert!(detect("doubaowork", &local_snapshot).is_some());
+
+    // 2. Flat %LOCALAPPDATA%\DoubaoWork\DoubaoWork.exe and %ProgramFiles%\DoubaoWork\Application\DoubaoWork.exe
+    let local_flat = tempfile::tempdir().unwrap();
+    file(&local_flat.path().join("DoubaoWork").join("DoubaoWork.exe"));
+    assert!(detect(
+        "doubaowork",
+        &Snapshot {
+            local: Some(local_flat.path().into()),
+            ..Snapshot::default()
+        }
+    )
+    .is_some());
+
+    let program_files = tempfile::tempdir().unwrap();
+    file(
+        &program_files
+            .path()
+            .join("DoubaoWork")
+            .join("Application")
+            .join("DoubaoWork.exe"),
+    );
+    assert!(detect(
+        "doubaowork",
+        &Snapshot {
+            roots: vec![program_files.path().into()],
+            ..Snapshot::default()
+        }
+    )
+    .is_some());
+
+    // 3. Chinese/English Uninstall registrations with Application subdir and icon-index quoting
+    let custom_root = tempfile::tempdir().unwrap();
+    let install_dir = custom_root.path().join("D_Install").join("DoubaoWork");
+    let app_dir = install_dir.join("Application");
+    let exe_path = app_dir.join("DoubaoWork.exe");
+    file(&exe_path);
+
+    for display_name in [
+        "豆包工作",
+        "豆包工作 2.39.13",
+        "豆包工作版",
+        "DoubaoWork",
+        "DoubaoWork 2.39.13 (User)",
+        "Doubao Work",
+        "Doubao-Work (x64)",
+    ] {
+        for record in [
+            Registration {
+                name: display_name.into(),
+                location: install_dir.to_string_lossy().into_owned(),
+                version: "2.39.13".into(),
+                ..Registration::default()
+            },
+            Registration {
+                name: display_name.into(),
+                icon: format!("\"{}\",0", exe_path.display()),
+                version: "2.39.13".into(),
+                ..Registration::default()
+            },
+            Registration {
+                name: display_name.into(),
+                icon: format!("\"{},0\"", exe_path.display()),
+                version: "2.39.13".into(),
+                ..Registration::default()
+            },
+            Registration {
+                name: display_name.into(),
+                icon: format!("{},0", exe_path.display()),
+                version: "2.39.13".into(),
+                ..Registration::default()
+            },
+            Registration {
+                name: display_name.into(),
+                uninstall: format!(
+                    "\"{}\" --command=run_uninstall",
+                    install_dir.join("uninstall.exe").display()
+                ),
+                version: "2.39.13".into(),
+                ..Registration::default()
+            },
+        ] {
+            let snapshot = Snapshot {
+                registrations: vec![record],
+                ..Snapshot::default()
+            };
+            let detected = detect("doubaowork", &snapshot)
+                .unwrap_or_else(|| panic!("doubaowork should match registration {display_name}"));
+            assert_eq!(detected.version.as_deref(), Some("2.39.13"));
+            assert_eq!(
+                registered_executables("doubaowork", &snapshot),
+                vec![exe_path.clone()],
+                "doubaowork registered_executables for {display_name}"
+            );
+        }
+    }
+
+    // 4. Reject standard consumer Doubao app and stale registrations
+    for invalid_name in [
+        "豆包",
+        "豆包 1.5.0",
+        "Doubao",
+        "Doubao 1.5.0",
+        "Doubao Chat",
+    ] {
+        assert!(
+            !registration_matches("doubaowork", invalid_name),
+            "doubaowork must reject consumer name {invalid_name}"
+        );
+    }
+
+    let consumer_root = tempfile::tempdir().unwrap();
+    let consumer_dir = consumer_root.path().join("Doubao").join("Application");
+    file(&consumer_dir.join("Doubao.exe"));
+    let consumer_snapshot = Snapshot {
+        local: Some(consumer_root.path().into()),
+        roots: vec![consumer_root.path().into()],
+        registrations: vec![Registration {
+            name: "豆包".into(),
+            location: consumer_dir.to_string_lossy().into_owned(),
+            icon: format!("\"{}\",0", consumer_dir.join("Doubao.exe").display()),
+            version: "1.5.0".into(),
+            ..Registration::default()
+        }],
+        ..Snapshot::default()
+    };
+    assert!(detect("doubaowork", &consumer_snapshot).is_none());
+    assert!(registered_executables("doubaowork", &consumer_snapshot).is_empty());
+
+    let missing_dir = tempfile::tempdir().unwrap();
+    let stale_snapshot = Snapshot {
+        registrations: vec![Registration {
+            name: "豆包工作".into(),
+            location: missing_dir.path().to_string_lossy().into_owned(),
+            version: "2.39.13".into(),
+            ..Registration::default()
+        }],
+        ..Snapshot::default()
+    };
+    assert!(detect("doubaowork", &stale_snapshot).is_none());
+}

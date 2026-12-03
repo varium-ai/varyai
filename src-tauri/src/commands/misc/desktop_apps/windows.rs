@@ -188,6 +188,16 @@ fn registration_matches(app: &str, name: &str) -> bool {
             ],
         ),
         "qoder" => matches_prefix_family(name, &["qoder cn", "qodercn", "qoder-cn"]),
+        "doubaowork" => matches_prefix_family(
+            name,
+            &[
+                "doubaowork",
+                "doubao work",
+                "doubao-work",
+                "豆包工作",
+                "豆包工作版",
+            ],
+        ),
         _ => layouts(app)
             .iter()
             .any(|(folder, _)| name.eq_ignore_ascii_case(folder)),
@@ -206,20 +216,30 @@ fn numeric_version(value: &str) -> Option<Vec<u32>> {
     parts.into_iter().map(|part| part.parse().ok()).collect()
 }
 
-// Handles a quoted executable, an icon index and uninstaller arguments without
-// passing any value through a shell. Paths with spaces may be unquoted.
+// Handles a quoted executable, an icon index (inside or outside quotes) and
+// uninstaller arguments without passing any value through a shell.
 fn registered_executable(value: &str) -> Option<PathBuf> {
     let value = value.trim();
-    let executable = if let Some(quoted) = value.strip_prefix('"') {
+    let inner = if let Some(quoted) = value.strip_prefix('"') {
         quoted.split_once('"')?.0
     } else {
-        let end = value.to_ascii_lowercase().rfind(".exe")? + 4;
-        &value[..end]
+        value
     };
-    executable
-        .to_ascii_lowercase()
-        .ends_with(".exe")
-        .then(|| PathBuf::from(executable))
+    let end = inner.to_ascii_lowercase().rfind(".exe")? + 4;
+    let rest = &inner[end..];
+    if !(rest.is_empty() || rest.starts_with([',', ' ', '\t'])) {
+        return None;
+    }
+    let executable = inner[..end].trim();
+    (!executable.is_empty()).then(|| PathBuf::from(executable))
+}
+
+fn candidate_executable_paths(app: &str, directory: &Path, executable: &str) -> Vec<PathBuf> {
+    let mut paths = vec![directory.join(executable)];
+    if app == "doubaowork" {
+        paths.push(directory.join("Application").join(executable));
+    }
+    paths
 }
 
 fn installed_file(path: &Path) -> bool {
@@ -250,9 +270,10 @@ fn registered_file(app: &str, record: &Registration) -> Option<PathBuf> {
     }
     for directory in registration_directories(record) {
         for (_, executable) in layouts(app) {
-            let path = directory.join(executable);
-            if installed_file(&path) {
-                return Some(path);
+            for path in candidate_executable_paths(app, &directory, executable) {
+                if installed_file(&path) {
+                    return Some(path);
+                }
             }
         }
     }
@@ -292,7 +313,9 @@ pub(crate) fn registered_executables(app: &str, snapshot: &Snapshot) -> Vec<Path
         }
         for directory in registration_directories(record) {
             for executable in &executables {
-                push_if_valid(directory.join(executable));
+                for path in candidate_executable_paths(app, &directory, executable) {
+                    push_if_valid(path);
+                }
             }
         }
     }
@@ -364,18 +387,24 @@ pub(crate) fn detect(app: &str, snapshot: &Snapshot) -> Option<Installation> {
     }
     for root in &snapshot.roots {
         for (folder, executable) in layouts(app) {
-            if installed_file(&root.join(folder).join(executable)) {
+            if candidate_executable_paths(app, &root.join(folder), executable)
+                .iter()
+                .any(|path| installed_file(path))
+            {
                 return Some(Installation { version: None });
             }
         }
     }
     if matches!(
         app,
-        "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder" | "qwen"
+        "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder" | "qwen" | "doubaowork"
     ) {
         if let Some(local) = &snapshot.local {
             for (folder, executable) in layouts(app) {
-                if installed_file(&local.join(folder).join(executable)) {
+                if candidate_executable_paths(app, &local.join(folder), executable)
+                    .iter()
+                    .any(|path| installed_file(path))
+                {
                     return Some(Installation { version: None });
                 }
             }

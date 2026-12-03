@@ -1,5 +1,43 @@
 # Agent feature coverage
 
+## Windows DoubaoWork installation detection
+
+Windows desktop presence and version detection (`desktop_apps::windows::detect` and `registered_executables`) now recognize the official ByteDance Saman installer layout (`%LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe`, `%ProgramFiles%\DoubaoWork\Application\DoubaoWork.exe`, custom `InstallLocation`/`UninstallString` directories containing `Application\DoubaoWork.exe`, localized `DisplayName` values such as `豆包工作` / `豆包工作版` / `DoubaoWork`, and quoted `DisplayIcon` paths containing `,0`), while still rejecting the consumer Doubao desktop client (`豆包` / `Doubao`). macOS already discovers DoubaoWork by bundle identifier `com.work.pc.doubao`.
+
+| Agent IDs | Entry point and runtime | Detection behavior | Verification |
+| --- | --- | --- | --- |
+| `doubaowork` | `get_agent_installations` / `get_agent_versions` via `desktop_apps::windows::detect` (Windows) and `desktop_apps::find` (macOS) | Detects `%LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe`, flat `DoubaoWork\DoubaoWork.exe`, and `豆包工作` / `DoubaoWork` Uninstall entries; rejects consumer `豆包` / `Doubao`. | Rust unit test `doubaowork_detects_application_subdir_local_appdata_and_chinese_registrations` on macOS. Live Windows host and Windows CI acceptance pending. |
+| `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Existing Windows and macOS discovery adapters | Unchanged; quoted `DisplayIcon` `,0` parsing also benefits all Windows desktop entries without weakening rejection of invalid paths. | Existing `desktop_apps::windows::tests` and `agent_versions::tests` suites on macOS; Windows CI pending. |
+
+## Desktop launch and restart diagnostic logging
+
+Desktop launch and restart operations (`restart_agent_connection`, `desktop::restart`, `desktop::restart_manual`) share structured, sanitized `[DesktopRestart]` logging across macOS and Windows and distinct `operation.rs::safe_reason` codes (`restart_failed`, `restart_changed`, `restart_blocked`, `restart_quit_failed`, `restart_open_failed`, `model_control_consent`, `model_control_unavailable`). Background polling (`state`, `launched_since`, `running_executable`) uses non-verbose discovery so routine checks do not emit probe failures. All logged fields omit file paths, command lines, usernames, window titles, and raw errors.
+
+| Agent IDs | Entry point and runtime | Diagnostic logging behavior | Verification |
+| --- | --- | --- | --- |
+| `claude-desktop`, `workbuddy`, `workbuddy-ai`, `codex`, `qoder`, `trae`, `trae-intl`, `doubaowork`, `kimi`, `zcode`, `deepseek-harness`, `t3code` | `desktop::restart` / `desktop::restart_manual` on macOS (`NSRunningApplication` / `/usr/bin/open`) and Windows (`windows::native` Win32/NTSTATUS probes and `ShellExecuteW`) | Emits phase-level `[DesktopRestart]` warnings (Win32 `GetLastError()`, `ShellExecuteW` return code, `NTSTATUS` hex, `CommandLineToArgvW`/token bounds, process/root counts, macOS `open`/AppKit exit status) only during explicit launch/restart/recovery runs, plus distinct `operation.rs` failure reasons. | Rust unit tests on macOS cover `safe_reason`, `main_process_failure_summary`, restart phase error mapping, and `supports_restart` parity. Windows native compilation/runtime verification and live macOS/Windows desktop execution remain pending Windows CI and native acceptance. |
+| `claude`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen`, historical `glm` | CLI/gateway Agents (`supports_restart == false`) | Rejected early with `agentConnections.restartUnsupported` (`reason=unsupported` in `operation.rs`). | Rust unit tests verify `supports_restart == false` and `restartUnsupported` on `restart_manual` / `restart`. |
+
+## Desktop launch model-control short-circuit (`launch_model_control`)
+
+`model_control::Manager::launch_model_control` checks `model_control::supports(app)` before calling `model_control_status(app)` so desktop cold launch (`open_installed`) and restart (`launch`) for non-model-control Agents proceed to native executable launch on Windows and macOS instead of failing with `agentConnections.failed` inside `control_dir`.
+
+| Agent IDs | Entry point and runtime | Behavior | Verification |
+| --- | --- | --- | --- |
+| `claude-desktop`, `codex` (classic and Store), `trae`, `trae-intl`, `doubaowork`, `kimi`, `zcode`, `deepseek-harness`, `t3code` | `model_control::launch` called from Windows `windows::native` (`open_installed`, `launch`) and macOS `desktop` (`open`) | `launch_model_control` returns `Ok(false)` before reading `control_dir`, letting native launch proceed (`ShellExecuteW` / `launch_package` on Windows, `/usr/bin/open` on macOS). | Rust unit test `launch_model_control_returns_false_for_all_non_model_control_agents` on macOS; Windows compilation/runtime and live Windows desktop launch verification pending Windows CI and native acceptance. |
+| `workbuddy`, `workbuddy-ai`, `qoder` | `model_control::launch` (`supports(app) == true`) | Unchanged: checks `status.authorized && status.pending` before spawning the model-control helper. | Existing `model_control` unit tests on macOS; Windows CI and live desktop acceptance pending. |
+| `claude`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen`, historical `glm` | CLI/gateway Agents (`supports(app) == false`, `supports_restart == false`) | `launch_model_control` returns `Ok(false)`; desktop restart remains unsupported. | Verified in `launch_model_control_returns_false_for_all_non_model_control_agents`. |
+
+## WorkBuddy edition names in the Agent list
+
+The tray and main Agent lists share localized names on macOS and Windows. Only display text changes; native adapters, connection IDs, routing and model summaries are unchanged.
+
+| Agent IDs | List label | Verification scope |
+| --- | --- | --- |
+| `workbuddy` (domestic) | WorkBuddy | Four runtime locales; native tray visuals unverified. |
+| `workbuddy-ai` (international) | WorkBuddy AI | Four runtime locales; native tray visuals unverified. |
+| `claude`, `claude-desktop`, `codex`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Unchanged | No new label or native verification required. |
+
 ## Conversation History trash and gateway identity (2026-12-03)
 
 This matrix covers the 20 managed Agent IDs and the separately supported oh-my-pi history ID. GLM is a legacy accounting identifier. Conversation History excludes it from source selection, grants, gateway observations and trash. The Agent dropdown and the local permission dialog share the same installed-client list, sorted by display name. The installation probe checks desktop applications and CLI executables, including the separate oh-my-pi CLI. Read permission, local directory presence and historical gateway traffic do not affect filter eligibility. The global permission switch applies to every entry below. Fresh devices automatically bind readable local stores when Conversation History opens. Turning off an Agent persists across a global pause or restart. Legacy installations keep their previously granted homes. A moved home requires a new binding. The permission panel reports observed page counts and marks incomplete counts with a plus sign. Native eligibility below follows Magpie's source and row guards. It describes the policy the native adapters must enforce. Each gateway entry requires an admitted observation with a client-supplied conversation ID. With a matching granted native row, the renderer can join its metadata using the device-scoped key. Without a match the row offers gateway metadata and gateway trash/restore. Missing or ambiguous IDs produce no gateway row. [Renderer inventory](../../src/config/appConfig.tsx) · [Backend IDs and gateway mapping](../../src-tauri/src/session_manager/access/mod.rs) · [Upstream trash decision and call path](../research/magpie-session-sources.md#trash-policy-at-magpie-main-2026-12-03)

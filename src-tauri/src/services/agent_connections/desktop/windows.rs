@@ -18,6 +18,7 @@ enum Closed {
 }
 
 trait Runtime {
+    fn app(&self) -> &str;
     fn processes(&self) -> Result<Vec<Process>, String>;
     fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String>;
     fn close(&self, processes: &[Process]) -> Result<(), String>;
@@ -291,6 +292,25 @@ fn runs_script(args: &[String]) -> bool {
         })
 }
 
+fn main_process_failure_summary(processes: &[Process]) -> (&'static str, usize, usize) {
+    if processes.is_empty() {
+        return ("empty", 0, 0);
+    }
+    if processes.iter().any(|process| process.created == 0) {
+        return ("zero_created", processes.len(), 0);
+    }
+    let roots = processes
+        .iter()
+        .filter(|process| !processes.iter().any(|parent| parent.pid == process.parent))
+        .count();
+    let reason = if roots != 1 {
+        "roots_count"
+    } else {
+        "image_mismatch"
+    };
+    (reason, processes.len(), roots)
+}
+
 fn main_process(processes: &[Process]) -> Result<&Process, String> {
     if processes.is_empty() || processes.iter().any(|process| process.created == 0) {
         return Err(CHANGED.into());
@@ -339,10 +359,14 @@ fn restart_with(
     applied_ms: Option<i64>,
     valid: impl Fn() -> bool,
 ) -> Result<(), String> {
+    let app = runtime.app();
     if !valid() {
+        log::warn!("[DesktopRestart] windows rejected app={app} phase=pre_probe_invalid");
         return Err(super::super::CONFLICT.into());
     }
-    let processes = runtime.processes()?;
+    let processes = runtime.processes().inspect_err(|error| {
+        log::warn!("[DesktopRestart] windows failed app={app} phase=initial_probe error={error}");
+    })?;
     restart_processes(runtime, processes, applied_ms, valid)
 }
 
@@ -368,10 +392,14 @@ fn launch_aumid<'a>(app: &str, process: &'a Process, programs: &str) -> Option<&
 }
 
 fn recover_with(runtime: &impl Runtime, valid: impl Fn() -> bool) -> Result<(), String> {
+    let app = runtime.app();
     if !valid() {
+        log::warn!("[DesktopRestart] windows rejected app={app} phase=recover_invalid");
         return Err(super::super::CONFLICT.into());
     }
-    let processes = runtime.processes()?;
+    let processes = runtime.processes().inspect_err(|error| {
+        log::warn!("[DesktopRestart] windows failed app={app} phase=recover_probe error={error}");
+    })?;
     if processes.is_empty() {
         return Ok(());
     }
@@ -463,82 +491,187 @@ fn restart_verified_processes(
     valid: impl Fn() -> bool,
     manual: bool,
 ) -> Result<(), String> {
+    let app = runtime.app();
+    log::info!(
+        "[DesktopRestart] windows action_start app={} manual={} initial_processes={}",
+        app,
+        manual,
+        processes.len()
+    );
     for attempt in 0..3 {
         if manual && processes.is_empty() {
-            return runtime.open_installed(valid);
+            log::info!("[DesktopRestart] windows cold_launch app={app}");
+            return runtime.open_installed(valid).inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows failed app={app} phase=open_installed error={error}"
+                );
+            });
         }
         let state = freshness(&processes, applied_ms);
         if !manual && state != State::RestartRequired {
+            log::warn!(
+                "[DesktopRestart] windows rejected app={} phase=freshness state={:?} processes={}",
+                app,
+                state,
+                processes.len()
+            );
             return Err(CHANGED.into());
         }
-        main_process(&processes)?;
+        if let Err(error) = main_process(&processes) {
+            let (reason, count, roots) = main_process_failure_summary(&processes);
+            log::warn!(
+                "[DesktopRestart] windows rejected app={app} phase=main_process reason={reason} processes={count} roots={roots}"
+            );
+            return Err(error);
+        }
         if !valid() {
+            log::warn!("[DesktopRestart] windows rejected app={app} phase=pre_close_invalid");
             return Err(CHANGED.into());
         }
-        let latest = runtime.processes()?;
+        let latest = runtime.processes().inspect_err(|error| {
+            log::warn!(
+                "[DesktopRestart] windows failed app={app} phase=resample_probe error={error}"
+            );
+        })?;
         if latest == processes {
             break;
         }
         if !manual || attempt == 2 {
+            log::warn!(
+                "[DesktopRestart] windows rejected app={} phase=resample_race attempt={} prev_count={} latest_count={}",
+                app,
+                attempt,
+                processes.len(),
+                latest.len()
+            );
             return Err(CHANGED.into());
         }
         processes = latest;
     }
     let main = main_process(&processes)?;
-    runtime
-        .close(&processes)
-        .map_err(|error| phase_error(error, QUIT_FAILED))?;
+    runtime.close(&processes).map_err(|error| {
+        let mapped = phase_error(error, QUIT_FAILED);
+        log::warn!("[DesktopRestart] windows failed app={app} phase=close error={mapped}");
+        mapped
+    })?;
     let closed = match runtime.wait_closed(&processes) {
         Ok(closed) => closed,
         Err(error) if manual && error == CHANGED => {
             if !valid() {
+                log::warn!("[DesktopRestart] windows rejected app={app} phase=wait_closed_invalid");
                 return Err(super::super::CONFLICT.into());
             }
-            let live = runtime.processes()?;
+            let live = runtime.processes().inspect_err(|probe_err| {
+                log::warn!(
+                    "[DesktopRestart] windows failed app={app} phase=wait_closed_recheck error={probe_err}"
+                );
+            })?;
             if live.is_empty() {
                 Closed::Exited
             } else if verified_replacement(&live, &processes)? {
+                log::info!(
+                    "[DesktopRestart] windows relaunched_during_close app={} live={}",
+                    app,
+                    live.len()
+                );
                 return Ok(());
             } else {
+                log::warn!(
+                    "[DesktopRestart] windows failed app={} phase=wait_closed error={} live={}",
+                    app,
+                    error,
+                    live.len()
+                );
                 return Err(error);
             }
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            log::warn!("[DesktopRestart] windows failed app={app} phase=wait_closed error={error}");
+            return Err(error);
+        }
     };
     if closed == Closed::Remains {
         if !valid() {
+            log::warn!("[DesktopRestart] windows rejected app={app} phase=post_close_invalid");
             return Err(super::super::CONFLICT.into());
         }
-        let remaining = runtime.processes()?;
+        let remaining = runtime.processes().inspect_err(|error| {
+            log::warn!(
+                "[DesktopRestart] windows failed app={app} phase=remains_probe error={error}"
+            );
+        })?;
         if remaining.is_empty() {
             // The app finished exiting right after wait_closed reported remains.
         } else if manual && verified_replacement(&remaining, &processes)? {
+            log::info!(
+                "[DesktopRestart] windows relaunched_after_close app={} live={}",
+                app,
+                remaining.len()
+            );
             return Ok(());
         } else if same_instance_remaining(&remaining, &processes, main) {
-            runtime.end_tree(main)?;
-            runtime.wait_gone()?;
+            runtime.end_tree(main).inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows failed app={app} phase=end_tree error={error}"
+                );
+            })?;
+            runtime.wait_gone().inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows failed app={app} phase=wait_gone error={error}"
+                );
+            })?;
         } else if remaining.iter().all(|process| processes.contains(process)) {
-            runtime.wait_gone()?;
+            runtime.wait_gone().inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows failed app={app} phase=wait_gone error={error}"
+                );
+            })?;
         } else {
+            log::warn!(
+                "[DesktopRestart] windows rejected app={} phase=remains_unexpected remaining={} initial={}",
+                app,
+                remaining.len(),
+                processes.len()
+            );
             return Err(CHANGED.into());
         }
     }
     if !valid() {
+        log::warn!("[DesktopRestart] windows rejected app={app} phase=pre_launch_invalid");
         return Err(super::super::CONFLICT.into());
     }
-    let live = runtime.processes()?;
+    let live = runtime.processes().inspect_err(|error| {
+        log::warn!(
+            "[DesktopRestart] windows failed app={app} phase=pre_launch_probe error={error}"
+        );
+    })?;
     if !live.is_empty() {
         if manual && verified_replacement(&live, &processes)? {
+            log::info!(
+                "[DesktopRestart] windows relaunched_before_launch app={} live={}",
+                app,
+                live.len()
+            );
             return Ok(());
         }
+        log::warn!(
+            "[DesktopRestart] windows rejected app={} phase=still_live live={} initial={}",
+            app,
+            live.len(),
+            processes.len()
+        );
         return Err(CHANGED.into());
     }
-    runtime
-        .launch(main)
-        .map_err(|error| phase_error(error, OPEN_FAILED))?;
-    runtime
-        .wait_back()
-        .map_err(|error| phase_error(error, OPEN_FAILED))
+    runtime.launch(main).map_err(|error| {
+        let mapped = phase_error(error, OPEN_FAILED);
+        log::warn!("[DesktopRestart] windows failed app={app} phase=launch error={mapped}");
+        mapped
+    })?;
+    runtime.wait_back().map_err(|error| {
+        let mapped = phase_error(error, OPEN_FAILED);
+        log::warn!("[DesktopRestart] windows failed app={app} phase=wait_back error={mapped}");
+        mapped
+    })
 }
 
 fn complete_tree<T>(
@@ -610,11 +743,14 @@ pub(super) fn restart_manual(app: &str) -> Result<(), String> {
     if !supported(app) {
         return Err("agentConnections.restartUnsupported".into());
     }
-    restart_manual_with(&native::Native::new(app))
+    restart_manual_with(&native::Native::for_restart(app))
 }
 
 fn restart_manual_with(runtime: &impl Runtime) -> Result<(), String> {
-    let processes = runtime.processes()?;
+    let app = runtime.app();
+    let processes = runtime.processes().inspect_err(|error| {
+        log::warn!("[DesktopRestart] windows failed app={app} phase=initial_probe error={error}");
+    })?;
     restart_verified_processes(runtime, processes, None, || true, true)
 }
 
@@ -630,9 +766,13 @@ pub(super) fn restart(
     if super::super::model_control::authorized(app) && state(app, applied_ms) == State::Stopped {
         return native::open_model_control(app, valid);
     }
-    let runtime = native::Native::new(app);
+    let runtime = native::Native::for_restart(app);
     if app == "codex" {
-        let processes = runtime.processes()?;
+        let processes = runtime.processes().inspect_err(|error| {
+            log::warn!(
+                "[DesktopRestart] windows failed app={app} phase=initial_probe error={error}"
+            );
+        })?;
         restart_verified_processes(&runtime, processes, applied_ms, valid, true)
     } else {
         restart_with(&runtime, applied_ms, valid)
@@ -1055,6 +1195,9 @@ mod tests {
         }
     }
     impl Runtime for Fake {
+        fn app(&self) -> &str {
+            "workbuddy"
+        }
         fn processes(&self) -> Result<Vec<Process>, String> {
             Ok(self
                 .snapshots
@@ -1708,6 +1851,46 @@ mod tests {
                 |_| true,
             ),
             None
+        );
+    }
+
+    #[test]
+    fn windows_main_process_failure_summary_classifies_reasons_without_paths() {
+        assert_eq!(main_process_failure_summary(&[]), ("empty", 0, 0));
+
+        let zero_created = vec![Process {
+            created: 0,
+            ..process()
+        }];
+        assert_eq!(
+            main_process_failure_summary(&zero_created),
+            ("zero_created", 1, 0)
+        );
+
+        let two_roots = vec![
+            process(),
+            Process {
+                pid: 20,
+                ..process()
+            },
+        ];
+        assert_eq!(
+            main_process_failure_summary(&two_roots),
+            ("roots_count", 2, 2)
+        );
+
+        let child_other_image = vec![
+            process(),
+            Process {
+                pid: 20,
+                parent: 10,
+                image: r"C:\Program Files\Other\Other.exe".into(),
+                ..process()
+            },
+        ];
+        assert_eq!(
+            main_process_failure_summary(&child_other_image),
+            ("image_mismatch", 2, 1)
         );
     }
 }
