@@ -451,11 +451,15 @@ fn validates_bounds_and_group_local_references() {
     invalid.members[0].model_id = "vary-auto/other".into();
     assert!(invalid.validate().is_err());
     invalid = fixture();
-    invalid.classification_budget_ms = 5001;
+    invalid.classification_budget_ms = 499;
+    assert!(invalid.validate().is_err());
+    invalid.classification_budget_ms = 500;
     assert!(invalid.validate().is_ok());
-    invalid.classification_budget_ms = 15000;
+    invalid.classification_budget_ms = 15_000;
     assert!(invalid.validate().is_ok());
-    invalid.classification_budget_ms = 15001;
+    invalid.classification_budget_ms = 60_000;
+    assert!(invalid.validate().is_ok());
+    invalid.classification_budget_ms = 60_001;
     assert!(invalid.validate().is_err());
     invalid = fixture();
     invalid.rules[0].description = "x".repeat(501);

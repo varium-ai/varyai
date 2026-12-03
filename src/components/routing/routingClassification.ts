@@ -86,7 +86,7 @@ export function resolveRoutingClassification(
   if (["no_user_text", "no_rules", "privacy"].includes(outcome)) {
     return {
       tone: "neutral",
-      badgeKey: "routingPage.classificationBadge.skipped",
+      badgeKey: `routingPage.classificationOutcome.${outcome}`,
       detailKey: `routingPage.classificationOutcome.${outcome}`,
     };
   }

@@ -898,6 +898,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extended_budget_accepts_a_reply_after_the_default_deadline() {
+        let mut group = group();
+        group.classification_budget_ms = 60_000;
+        assert!(group.validate().is_ok());
+        let (endpoint, received) = server(
+            "200 OK",
+            json!({"choices":[{"message":{"content":"{\"intentId\":\"debug\"}"}}]}).to_string(),
+            std::time::Duration::from_secs(16),
+        )
+        .await;
+        let result = test_trial(group, provider(&endpoint), "Synthetic task".into())
+            .await
+            .unwrap();
+        assert_eq!(result.outcome, "matched");
+        received.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn actual_trial_calls_only_classifier_and_preserves_candidate_models() {
         let (endpoint, task) = server(
             "200 OK",

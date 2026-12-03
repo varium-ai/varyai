@@ -39,7 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
+import { ProfileNameInput } from "./ProfileNameInput";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import type { AppId } from "@/lib/api/types";
@@ -62,11 +62,7 @@ import { MANAGED_APP_IDS } from "@/config/appConfig";
 import { profilesApi, type ProfileUndo } from "@/lib/api/profiles";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { toast } from "sonner";
-import {
-  isProfileNameTooLong,
-  MAX_PROFILE_NAME_LENGTH,
-  profileErrorMessage,
-} from "@/utils/profileErrors";
+import { profileErrorMessage } from "@/utils/profileErrors";
 
 const CURRENT_ID_KEY: Record<ProfileScope, keyof CurrentProfileIds> = {
   claude: "claude",
@@ -165,12 +161,7 @@ export function ProfileSwitcher({
     (data?.profiles ?? []).some(
       (profile) => profile.name.trim() === newName.trim(),
     );
-  const nameTooLong = isProfileNameTooLong(newName);
-  const nameError = nameTooLong
-    ? t("profiles.nameTooLong", { max: MAX_PROFILE_NAME_LENGTH })
-    : duplicateName
-      ? t("profiles.nameExists")
-      : null;
+  const nameError = duplicateName ? t("profiles.nameExists") : null;
 
   const undoLast = async () => {
     if (!pendingUndo || undoing) return;
@@ -211,7 +202,6 @@ export function ProfileSwitcher({
     const name = newName.trim();
     if (
       !name ||
-      nameTooLong ||
       duplicateName ||
       createMutation.isPending ||
       captureApps.length === 0
@@ -391,7 +381,7 @@ export function ProfileSwitcher({
             triggerRef.current?.focus();
           }}
         >
-          <DialogHeader>
+          <DialogHeader className="pb-3">
             <DialogTitle>{t("profiles.createFromCurrent")}</DialogTitle>
             <DialogDescription>
               {t(
@@ -402,13 +392,11 @@ export function ProfileSwitcher({
               )}
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-4 pb-5">
+          <DialogBody className="space-y-4 pb-5 pt-1">
             <div className="space-y-1.5">
-              <Input
+              <ProfileNameInput
                 value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder={t("profiles.namePlaceholder")}
-                aria-label={t("profiles.name")}
+                onValueChange={setNewName}
                 aria-invalid={Boolean(nameError) || undefined}
                 aria-describedby={nameError ? nameErrorId : undefined}
               />
@@ -566,7 +554,6 @@ export function ProfileSwitcher({
               onClick={handleCreate}
               disabled={
                 !newName.trim() ||
-                nameTooLong ||
                 duplicateName ||
                 createMutation.isPending ||
                 captureApps.length === 0

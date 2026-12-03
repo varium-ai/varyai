@@ -11,7 +11,7 @@ import { routingMemberKey } from "./routingMemberSelection";
 import { compareVersions } from "./version";
 
 export const MIN_CLASSIFICATION_BUDGET_MS = 500;
-export const MAX_CLASSIFICATION_BUDGET_MS = 15000;
+export const MAX_CLASSIFICATION_BUDGET_MS = 60_000;
 export const SMART_RULE_DESCRIPTIONS = {
   "Hard task":
     "A hard task: complex reasoning, architecture design, root-cause analysis, changes across several files, or a task whose difficulty is unclear.",

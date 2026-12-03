@@ -262,8 +262,15 @@ it("renders each concurrent response's localized title and measured rate on its 
       />
     </I18nextProvider>,
   );
-  const [first, second] = view.container.querySelectorAll(
-    ".rt-seat-status.has-response",
+  const statuses = [
+    ...view.container.querySelectorAll(".rt-seat-status.has-response"),
+  ];
+  expect(statuses).toHaveLength(2);
+  const first = statuses.find((status) =>
+    status.textContent?.includes(request.sessionTitle),
+  );
+  const second = statuses.find((status) =>
+    status.textContent?.includes(otherRequest.sessionTitle),
   );
   expect(first).toHaveTextContent(
     /正在回答.*会话名称：合成测试会话 · 42\.5 tok\/s/,
@@ -780,6 +787,60 @@ it("shows one node per shared destination without duplicating a concurrent branc
     3,
   );
   expect(document.querySelectorAll(".rt-packet")).toHaveLength(2);
+});
+
+it.each(APP_IDS)(
+  "shares group destinations with a concurrent %s request",
+  (agent) => {
+    const skipped = {
+      ...row,
+      agent: agent === "codex" ? "claude" : "codex",
+      classificationOutcome: "no_user_text",
+    };
+    const easy = {
+      ...row,
+      id: "peer",
+      agent,
+      steps: [attempt(0)],
+      classificationOutcome: "matched",
+      classificationResult: "easy",
+    };
+    const view = show({ row: easy, sources: [easy, skipped], animate: true });
+    expect(view.container.querySelectorAll(".rt-src")).toHaveLength(2);
+    expect(view.container.querySelectorAll("li[data-parent-sub]")).toHaveLength(
+      3,
+    );
+    expect(view.container.querySelectorAll("li.replying")).toHaveLength(2);
+    expect(view.container.querySelector(".rt-sub .rt-cls-badge")).toBeNull();
+    expect(
+      view.container.querySelectorAll("li.replying .rt-cls-badge"),
+    ).toHaveLength(2);
+    expect(
+      screen.getByTitle("routingPage.classificationOutcome.no_user_text"),
+    ).toBeVisible();
+  },
+);
+
+it("keeps both active outcomes when two agents select the same group destination", () => {
+  const easy = {
+    ...row,
+    classificationOutcome: "matched",
+    classificationResult: "easy",
+  };
+  const skipped = {
+    ...row,
+    id: "peer",
+    agent: "claude",
+    classificationOutcome: "privacy",
+  };
+  const view = show({ row: easy, sources: [easy, skipped], animate: true });
+  const active = view.container.querySelectorAll("li.replying");
+  expect(active).toHaveLength(1);
+  expect(active[0]).toHaveTextContent("routingPage.classificationBadge.easy");
+  expect(active[0]).toHaveTextContent(
+    "routingPage.classificationOutcome.privacy",
+  );
+  expect(view.container.querySelector(".rt-sub .rt-cls-badge")).toBeNull();
 });
 
 it("uses unnumbered key status without repeating credential ordinals", () => {

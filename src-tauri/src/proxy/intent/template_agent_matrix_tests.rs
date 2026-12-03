@@ -729,7 +729,7 @@ async fn smart_template_compaction_and_multimodal_classification_apply_across_al
         let group = Arc::make_mut(menu.groups.get_mut(&alias).ok_or("missing group")?);
         group.group.enabled = true;
         group.group.intent_recognition_enabled = true;
-        group.group.classification_budget_ms = 10_000;
+        group.group.classification_budget_ms = 60_000;
         group.group.classifier_target = Some(Target {
             provider_id: "classifier".into(),
             model_id: "cls-model".into(),

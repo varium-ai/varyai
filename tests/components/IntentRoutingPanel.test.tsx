@@ -4958,23 +4958,32 @@ describe("IntentRoutingPanel", () => {
       await screen.findByText("intentRouting.trialOutcome.timeout 5000"),
     ).toBeInTheDocument();
 
-    fireEvent.change(deadline, { target: { value: "15001" } });
+    const save = screen.getByRole("button", { name: "common.save" });
+    fireEvent.change(deadline, { target: { value: "60001" } });
     expect(deadline).toHaveAttribute("aria-invalid", "true");
     expect(deadline).toHaveAccessibleDescription("intentRouting.budgetRange");
     expect(run).toBeDisabled();
-    expect(deadline).toHaveAttribute("max", "15000");
-    fireEvent.change(deadline, { target: { value: "15000" } });
+    expect(save).toBeDisabled();
+    expect(deadline).toHaveAttribute("max", "60000");
+    fireEvent.change(deadline, { target: { value: "60000" } });
     expect(screen.queryByText("intentRouting.budgetRange")).toBeNull();
     fireEvent.click(consent);
     fireEvent.click(run);
     expect(intentRoutingApi.trial).toHaveBeenLastCalledWith(
-      expect.objectContaining({ classificationBudgetMs: 15000 }),
+      expect.objectContaining({ classificationBudgetMs: 60000 }),
       "Synthetic task",
       true,
     );
     expect(
-      await screen.findByText("intentRouting.trialOutcome.timeout 15000"),
+      await screen.findByText("intentRouting.trialOutcome.timeout 60000"),
     ).toBeInTheDocument();
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(intentRoutingApi.save).toHaveBeenCalledWith(
+        expect.objectContaining({ classificationBudgetMs: 60000 }),
+      ),
+    );
   });
 
   it("loads global resources without automatically publishing legacy groups", async () => {

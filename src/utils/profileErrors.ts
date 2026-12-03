@@ -3,8 +3,8 @@ import { extractErrorMessage } from "./errorUtils";
 
 export const MAX_PROFILE_NAME_LENGTH = 20;
 
-export function isProfileNameTooLong(name: string): boolean {
-  return Array.from(name.trim()).length > MAX_PROFILE_NAME_LENGTH;
+export function truncateProfileName(name: string): string {
+  return Array.from(name).slice(0, MAX_PROFILE_NAME_LENGTH).join("");
 }
 
 export function profileErrorMessage(

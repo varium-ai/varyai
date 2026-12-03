@@ -1,6 +1,20 @@
 # Agent feature coverage
 
+## Configuration profile name input
+
+The main-window and tray profile dialogs share the name field for single- and multi-Agent capture and for renaming saved profiles. Only committed renderer input and its counter change on macOS and Windows. The name is truncated to 20 Unicode code points; Agent selection, native adapters, requests, snapshot content, and backend validation are unchanged.
+
+| Agent IDs | Entry point and runtime | Verification |
+| --- | --- | --- |
+| `claude`, `claude-desktop`, `codex` (CLI and desktop), `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `workbuddy`, `workbuddy-ai`, `qoder`, `trae`, `trae-intl`, `kimi`, `qwen`, `zcode`, `deepseek-harness` | Shared create dialog; configured Agents can be captured alone or in a bundle. Rename applies to the saved profile entity, including legacy profiles. | Synthetic renderer cases check the name and unchanged capture target for each supported ID, plus main/tray, multi-Agent, and rename behavior. |
+| `doubaowork`, `t3code` | The common name field remains available, but existing restrictions prevent capturing these Agents. | Synthetic renderer cases verify overflow does not bypass capture eligibility. |
+| historical `glm` | Not managed and not offered as a capture target. No change to historical data. | Existing synthetic picker coverage checks that GLM is absent. |
+
+Native Agent clients and macOS/Windows WebViews are not exercised by these synthetic tests.
+
 ## Live routing stage: direct model rows
+
+The same inventory below covers concurrent requests to a routing group. The renderer must share candidate rows across source Agents, retain distinct credentials and effort variants, and avoid repeating a per-request classification on the group header. Verification is synthetic; native clients and Windows rendering are unverified. No platform adapter or forwarding behavior changes.
 
 | Trace agent IDs | Entry point and adapters | Renderer behavior on macOS and Windows | Verification scope |
 | --- | --- | --- | --- |
@@ -4843,9 +4857,15 @@ Scope: `proxy::intent::mod` (`per_turn_strip_opaque`, `ends_with_user_message`, 
 
 For the following managed entries on macOS and Windows, new groups start with a configurable 15-second classification budget. Live routing and trials prefer the eligible Hard task rule on timeout. The routing stage labels the original turn as timed out. The matrix below lists the synthetic loopback coverage targets. Native self-tests and platform CI are pending.
 
+The 60-second maximum applies to every executable entry below through the existing group validator and shared classifier timer. The shared editor and native Vary group import accept the same range on macOS and Windows; existing values, defaults, classifier-disabled behavior and native request/response adapters are unchanged. Synthetic verification covers the editor, import, and validation boundaries, a slow loopback trial, and live group routing with the new maximum through the listed protocol paths. Native client acceptance is tracked separately and remains unverified.
+
+Verification on the working tree over `a50babb7` (macOS 15.3.1 arm64, Node 24.11.0, pnpm 10.12.3, Rust 1.98.1): a synthetic classifier replied after 16 seconds and matched with the 60-second budget. The loopback Agent matrix and budget validation passed. The 5,181 renderer tests passed, including cross-Agent row deduplication and mixed classification badges. Typecheck, renderer build, formatting, Cargo check, strict Clippy, and the production audit passed. The Rust library suite had 8,099 passes, 21 ignored and one installed Qoder CN codec failure; the standalone Qoder helper also reported the codec unavailable. Full Rust integration and remote cross-platform acceptance are not established.
+
+Running every Rust integration target with `cargo test --no-fail-fast --test '*' --manifest-path src-tauri/Cargo.toml` on the same working tree yielded 164 passes and three failures in `profile_bundle`. The same three failed in a serial rerun: applying a Qwen profile rolled back, restoring its saved supplier selection failed, and applying a multi-Agent bundle failed. These assertions do not exercise the classifier deadline or the stage renderer; their underlying cause has not been established.
+
 | Agent ID | Routing entry / protocol |
 | --- | --- |
-| `codex` | Responses |
+| `codex` | Responses (CLI and desktop) |
 | `t3code` | Responses |
 | `claude` | Anthropic Messages |
 | `claude-desktop` | Anthropic Messages |
@@ -4864,5 +4884,5 @@ For the following managed entries on macOS and Windows, new groups start with a 
 | `kimi` | Chat |
 | `qwen` | Chat |
 | `zcode` | Chat |
-| `doubaowork` | No managed group classifier (official-session auditing / inactive identity respectively) |
-| `glm` | No managed group classifier (official-session auditing / inactive identity respectively) |
+| `doubaowork` | Official-session auditing only; no managed group classifier or deadline behavior to change |
+| `glm` | Inactive historical identity; no managed group classifier or deadline behavior to change |

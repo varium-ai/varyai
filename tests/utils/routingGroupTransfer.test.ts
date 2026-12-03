@@ -523,6 +523,7 @@ it("round trips an exported Vary group with fresh identities and intact referenc
   const original = fixtureGroup();
   original.name = "Synthetic transfer";
   original.revision = 7;
+  original.classificationBudgetMs = 60000;
   original.rules = [
     {
       id: "original-rule",
@@ -532,14 +533,16 @@ it("round trips an exported Vary group with fresh identities and intact referenc
       targetMemberId: original.members[1].id,
     },
   ];
-  const imported = importRoutingGroup(
-    JSON.stringify({
-      format: "vary-routing-group",
-      version: 1,
-      group: original,
-    }),
-    providers,
-  );
+  const importGroup = () =>
+    importRoutingGroup(
+      JSON.stringify({
+        format: "vary-routing-group",
+        version: 1,
+        group: original,
+      }),
+      providers,
+    );
+  const imported = importGroup();
   expect(imported.id).not.toBe(original.id);
   expect(imported.revision).toBe(0);
   expect(imported.members[0].id).not.toBe(original.members[0].id);
@@ -547,4 +550,8 @@ it("round trips an exported Vary group with fresh identities and intact referenc
   expect(imported.fallbackMemberIds).toEqual([imported.members[1].id]);
   expect(imported.rules[0].id).not.toBe("original-rule");
   expect(imported.rules[0].targetMemberId).toBe(imported.members[1].id);
+  expect(imported.classificationBudgetMs).toBe(60000);
+
+  original.classificationBudgetMs = 60001;
+  expect(importGroup).toThrow();
 });

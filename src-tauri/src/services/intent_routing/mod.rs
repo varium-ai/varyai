@@ -262,7 +262,7 @@ impl RoutingGroup {
                 .any(|pattern| membership::compile(pattern).is_err())
             || self.rules.len() > 16
             || self.fallback_member_ids.len() > 256
-            || !(500..=15_000).contains(&self.classification_budget_ms)
+            || !(500..=60_000).contains(&self.classification_budget_ms)
             || !context::Metadata::valid_group_window(self.context_window)
             || !matches!(
                 self.affinity.as_str(),
