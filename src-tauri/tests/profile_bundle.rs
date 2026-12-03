@@ -744,13 +744,8 @@ fn qwen_profiles_resolve_legacy_protocol_and_upstream_selection_during_takeover(
                     "openai"
                 }
             );
-            let routed = ProfileBundleService::capture(
-                &state,
-                &format!("Routed {route_id}"),
-                &["qwen".into()],
-                None,
-            )
-            .unwrap();
+            let routed =
+                ProfileBundleService::capture(&state, route_id, &["qwen".into()], None).unwrap();
             let saved: serde_json::Value = serde_json::from_str(&routed.payload).unwrap();
             assert_eq!(
                 saved["bundle"]["selections"][0]["nativeModels"]["baseUrl"],
@@ -1846,7 +1841,7 @@ fn skipped_agent_native_files_are_not_read_or_restored_by_profile_undo() {
     let _guard = test_guard();
     let state = seed();
     let mut profile =
-        ProfileBundleService::capture(&state, "Skip unavailable Gemini", &["claude".into()], None)
+        ProfileBundleService::capture(&state, "Skip missing Gemini", &["claude".into()], None)
             .unwrap();
     let mut payload: serde_json::Value = serde_json::from_str(&profile.payload).unwrap();
     payload["bundle"]["selections"]
@@ -1968,8 +1963,7 @@ fn profiles_with_no_remaining_suppliers_do_not_change_active_markers_or_undo() {
         ProfileBundleService::capture(&state, "Deleted supplier", &["claude".into()], None)
             .unwrap();
     let previous =
-        ProfileBundleService::capture(&state, "Previous valid bundle", &["codex".into()], None)
-            .unwrap();
+        ProfileBundleService::capture(&state, "Previous bundle", &["codex".into()], None).unwrap();
     let previous_preview = ProfileBundleService::preview(&state, &previous.id).unwrap();
     let previous_undo =
         ProfileBundleService::apply(&state, &previous.id, &previous_preview.revision)

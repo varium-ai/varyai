@@ -12,10 +12,15 @@ import type { ProfileScope } from "@/lib/api/profiles";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { app?: string; detail?: string }) =>
+    t: (
+      key: string,
+      options?: { app?: string; detail?: string; max?: number },
+    ) =>
       options?.app || options?.detail
         ? `${key}: ${options.app ?? options.detail}`
-        : key,
+        : options?.max !== undefined
+          ? `${key}:${options.max}`
+          : key,
   }),
 }));
 vi.mock("sonner", () => ({
@@ -58,6 +63,41 @@ it.each(["create", "update"] as const)(
     });
     expect(toast.error).toHaveBeenCalledWith(
       `profiles.${operation}Failed: profiles.nameExists`,
+      { closeButton: true },
+    );
+  },
+);
+
+it.each(["create", "update"] as const)(
+  "translates a backend name-too-long error during %s",
+  async (operation) => {
+    vi.mocked(profilesApi[operation]).mockRejectedValue(
+      new Error("profiles.nameTooLong"),
+    );
+    const { result } = renderHook(
+      () =>
+        operation === "create"
+          ? useCreateProfileMutation()
+          : useUpdateProfileMutation(),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={new QueryClient()}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({
+          id: "fixture",
+          name: "a".repeat(21),
+          scope: "claude",
+        }),
+      ).rejects.toThrow("profiles.nameTooLong");
+    });
+    expect(toast.error).toHaveBeenCalledWith(
+      `profiles.${operation}Failed: profiles.nameTooLong:20`,
       { closeButton: true },
     );
   },

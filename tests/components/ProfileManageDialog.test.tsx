@@ -299,3 +299,39 @@ it.each([zh.profiles.rename, zh.profiles.delete])(
     expect(profilesApi.captureBundle).not.toHaveBeenCalled();
   },
 );
+
+it("truncates renamed profile names without splitting supplementary characters", () => {
+  const mutate = vi.fn();
+  vi.mocked(useUpdateProfileMutation).mockReturnValue({
+    mutate,
+    isPending: false,
+  } as unknown as ReturnType<typeof useUpdateProfileMutation>);
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ProfileManageDialog
+        isOpen
+        onClose={vi.fn()}
+        selectedApps={["claude", "codex", "kimi"]}
+      />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: zh.profiles.rename }));
+  const input = screen.getByRole("textbox");
+  const confirm = screen.getByTitle("确定");
+
+  const exact = `${"a".repeat(19)}🧪`;
+  fireEvent.change(input, { target: { value: `${exact}x` } });
+  expect(input).toHaveValue(exact);
+  expect(input).toHaveAccessibleDescription("20/20");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(confirm).toBeEnabled();
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229, isComposing: true });
+  expect(mutate).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(mutate).toHaveBeenCalledWith(
+    { id: "work", name: exact },
+    expect.anything(),
+  );
+});

@@ -44,7 +44,7 @@ fn direct_group(provider: &Provider, model: &str) -> RoutingGroup {
         fallback_member_ids: vec![],
         intent_recognition_enabled: false,
         classifier_target: None,
-        classification_budget_ms: 2000,
+        classification_budget_ms: super::DEFAULT_CLASSIFICATION_BUDGET_MS,
         rules: vec![],
         retired_policy: None,
         auto_generated: false,

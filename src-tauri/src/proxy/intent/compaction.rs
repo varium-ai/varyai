@@ -1676,6 +1676,24 @@ mod tests {
         });
         assert!(is_anthropic_compaction(&anthropic_billing_compact));
 
+        let mut dsh_compact = axum::http::HeaderMap::new();
+        dsh_compact.insert(
+            "x-deepseek-harness-compact",
+            axum::http::HeaderValue::from_static("1"),
+        );
+        assert!(is_prompt_compaction(
+            &dsh_compact,
+            &json!({ "input": [{ "role": "user", "content": "Synthetic request" }] })
+        ));
+        dsh_compact.insert(
+            "x-deepseek-harness-compact",
+            axum::http::HeaderValue::from_static("false"),
+        );
+        assert!(!is_prompt_compaction(
+            &dsh_compact,
+            &json!({ "input": [{ "role": "user", "content": "Synthetic request" }] })
+        ));
+
         for negative in [
             json!({ "input": [{ "role": "user", "content": "Please summarize our conversation so far." }] }),
             json!({ "input": [{ "role": "user", "content": "Summarize this file and list Pending Tasks." }] }),

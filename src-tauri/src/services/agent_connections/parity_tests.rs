@@ -613,3 +613,96 @@ async fn qoder_refresh_ages_only_effective_startup_changes(
     })?;
     Ok(())
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+#[serial_test::serial]
+async fn claude_desktop_default_model_switch_advances_applied_at_and_marks_restart_required(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    struct Home(Option<std::ffi::OsString>);
+    impl Drop for Home {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+            let _ = crate::settings::reload_settings();
+        }
+    }
+    let _home = Home(std::env::var_os("CC_SWITCH_TEST_HOME"));
+    std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+    crate::settings::reload_settings()?;
+
+    let provider = crate::provider::Provider::with_id(
+        "desktop-switch-fixture".into(),
+        "Synthetic desktop".into(),
+        json!({
+            "auth":{"OPENAI_API_KEY":"synthetic-only"},
+            "apiFormat":"openai_chat",
+            "config":"model_provider='fixture'\n[model_providers.fixture]\nbase_url='https://synthetic.invalid/v1'\nwire_api='chat'",
+            "modelCatalog":{"models":[{"model":"alpha"},{"model":"beta"}]}
+        }),
+        None,
+    );
+    let menu = crate::services::intent_routing::menu::prepare(
+        Arc::new(
+            crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+                dir.path().join("accounts"),
+            ),
+        ),
+        vec![provider],
+        vec![],
+        None,
+    )
+    .await?;
+    let catalog = models(&menu);
+    let first_model = menu.default_model.clone().ok_or("first default")?;
+    let second_model = catalog
+        .iter()
+        .find(|m| m.id != first_model)
+        .ok_or("second model")?
+        .id
+        .clone();
+
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+    let mut receipt = manager.build("claude-desktop", &menu, "http://127.0.0.1:1", &first_model)?;
+    receipt.applied_at_ms = Some(1000);
+    manager.install(receipt)?;
+
+    let switched = manager
+        .update(
+            "claude-desktop",
+            &menu,
+            "http://127.0.0.1:1",
+            Some(&second_model),
+        )?
+        .ok_or(FAILED)?;
+    assert_eq!(switched.model, second_model);
+    assert!(
+        switched.applied_at_ms.is_some_and(|time| time > 1000),
+        "switching default model on claude-desktop must advance applied_at_ms"
+    );
+
+    let status = manager.status_with_desktop("claude-desktop", |_, applied_ms| {
+        assert_eq!(applied_ms, switched.applied_at_ms);
+        Some(desktop::State::RestartRequired)
+    })?;
+    assert!(status.restart_required);
+    assert_eq!(status.desktop_state, Some(desktop::State::RestartRequired));
+
+    // Subsequent presentation-only catalog refresh keeps the switched timestamp intact.
+    let mut relabeled = menu.clone();
+    for row in relabeled.models.values_mut() {
+        row.label = format!("Relabeled {}", row.label);
+    }
+    let refreshed = manager
+        .refresh("claude-desktop", &relabeled, "http://127.0.0.1:1")?
+        .ok_or(FAILED)?;
+    assert_eq!(refreshed.applied_at_ms, switched.applied_at_ms);
+
+    manager.disconnect("claude-desktop")?;
+    Ok(())
+}

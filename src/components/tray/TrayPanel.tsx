@@ -101,6 +101,12 @@ export function TrayPanel() {
     void refresh();
   });
   useTauriEvent<boolean>("tray-panel-active", (active) => setActive(active));
+  useTauriEvent("agent-connections-updated", () => {
+    void Promise.all([
+      client.invalidateQueries({ queryKey: ["agent-connections"] }),
+      client.invalidateQueries({ queryKey: ["proxyStatus"] }),
+    ]);
+  });
   useEffect(() => {
     frame.current?.focus({ preventScroll: true });
   }, []);

@@ -1135,7 +1135,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             <SelectItem value="claude">
                               <div className="flex items-center gap-2">
                                 <ProviderIcon
-                                  icon="claude"
+                                  icon="claude-code"
                                   name="claude"
                                   size={14}
                                 />

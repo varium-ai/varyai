@@ -729,7 +729,7 @@ async fn smart_template_compaction_and_multimodal_classification_apply_across_al
         let group = Arc::make_mut(menu.groups.get_mut(&alias).ok_or("missing group")?);
         group.group.enabled = true;
         group.group.intent_recognition_enabled = true;
-        group.group.classification_budget_ms = 10_000;
+        group.group.classification_budget_ms = 60_000;
         group.group.classifier_target = Some(Target {
             provider_id: "classifier".into(),
             model_id: "cls-model".into(),
@@ -1308,6 +1308,9 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
         group.group.enabled = true;
         group.group.intent_recognition_enabled = true;
         group.group.classification_budget_ms = 550;
+        // A default-route pass must not masquerade as a successful hard fallback.
+        group.group.default_member_id = "backup".into();
+        group.group.fallback_member_ids = vec!["primary".into()];
         group.group.classifier_target = Some(Target {
             provider_id: "classifier-provider".into(),
             model_id: "cls-model".into(),
@@ -1535,23 +1538,35 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
 
     // 3. Classifier timeout records 504 error stats and timeout outcome.
     *cls_mode.lock().unwrap_or_else(|e| e.into_inner()) = "timeout";
-    let resp = send_agent_prompt("codex", Protocol::Responses, "easy timeout check").await?;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let _ = resp.bytes().await?;
-    let timeout_trace = runtime
-        .traces
-        .snapshot()
-        .into_iter()
-        .next()
-        .ok_or("missing timeout trace")?;
-    assert_eq!(
-        timeout_trace.classification_outcome.as_deref(),
-        Some("timeout")
-    );
-    assert_eq!(timeout_trace.classification_result, None);
-    let timeout_row = wait_for_classifier_row(timeout_trace.id.clone()).await??;
-    assert_eq!(timeout_row.8, 504);
-    assert_eq!(timeout_row.9.as_deref(), Some("classification_timeout"));
+    for (agent, protocol) in all_executable_agent_protocols() {
+        let resp = send_agent_prompt(agent, protocol, "easy timeout check").await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = resp.bytes().await?;
+        let timeout_trace = runtime
+            .traces
+            .snapshot()
+            .into_iter()
+            .next()
+            .ok_or("missing timeout trace")?;
+        assert_eq!(
+            timeout_trace.classification_outcome.as_deref(),
+            Some("timeout")
+        );
+        assert_eq!(timeout_trace.classification_result, None);
+        let attempted = timeout_trace
+            .steps
+            .iter()
+            .find(|step| step.kind == trace::Kind::Attempt)
+            .and_then(|step| step.candidate)
+            .ok_or("missing attempted seat")?;
+        assert_eq!(
+            timeout_trace.candidates[attempted].model, "strong-model",
+            "{agent} {protocol:?}"
+        );
+        let timeout_row = wait_for_classifier_row(timeout_trace.id.clone()).await??;
+        assert_eq!(timeout_row.8, 504);
+        assert_eq!(timeout_row.9.as_deref(), Some("classification_timeout"));
+    }
 
     // 4. Compaction skips classification and writes NO classifier row.
     *cls_mode.lock().unwrap_or_else(|e| e.into_inner()) = "normal";

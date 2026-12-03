@@ -2873,6 +2873,7 @@
     "applyWarnings": "Profile applied with {{warningCount}} warning(s):\n{{details}}",
     "clearSuccess": "Switched to no profile",
     "nameExists": "A profile with this name already exists. Choose another name.",
+    "nameTooLong": "Profile name must be at most {{max}} characters.",
     "legacyDescription": "Review the saved provider, MCP, Skills and prompt references for this client. Single-client profiles save automatically when switching; they use the provider’s current model settings.",
     "legacyProvider": "Provider",
     "noneSelected": "None selected",
@@ -4699,6 +4700,7 @@
     "reveal": "View secret",
     "legacySecret": "No secret copy is saved on this device. Legacy hash-only keys cannot be recovered; create another key for external clients if needed. Existing local agent bindings still work.",
     "dismiss": "Hide secret",
+    "showSecret": "Show secret",
     "revoked": "Revoked",
     "usage": "{{used}} / {{limit}} tokens",
     "reset": "Resets: {{time}}",
@@ -4833,8 +4835,7 @@
       "invalid_output": "Classifier output rejected; default candidate order.",
       "request_failed": "Classifier request failed; default candidate order.",
       "unavailable": "Classifier unavailable; default candidate order.",
-      "timeout": "Classification did not finish within {{budgetMs}} ms. The default candidate order is shown below. Increase the classification budget or select a faster intent model.",
-      "timeoutAtLimit": "Classification did not finish within {{budgetMs}} ms. The default candidate order is shown below. The deadline is already at its maximum. Select a faster intent model."
+      "timeout": "Classification timed out after {{budgetMs}} ms. The plan prefers the hard-task model when an eligible hard-task rule exists."
     },
     "filter": "Filter groups, models or upstreams",
     "noMatches": "No matching routing groups",
@@ -5785,6 +5786,7 @@
       "no_user_text": "No user text available for classification"
     },
     "classificationBadge": {
+      "timeout": "Classification timed out",
       "skipped": "Classification skipped",
       "easy": "Easy task",
       "hard": "Hard task",
@@ -5796,6 +5798,8 @@
       "easy": "Classified as easy task",
       "hard": "Classified as hard task"
     },
+    "compactionActive": "Compacting conversation context",
+    "compactionRuleMatched": "Context compaction matched the compaction rule and prioritized its target model.",
     "templateSmart": "Strong models for hard tasks, cheaper models for easy tasks",
     "templateSmartHint": "Compaction and hard tasks use a strong model. Easy tasks prefer a cheaper model. Models are also drawn when prices are unknown or equal. You can change the selections before saving.",
     "templateCapability": "Most capable first",

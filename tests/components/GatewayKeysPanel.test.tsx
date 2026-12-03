@@ -124,6 +124,7 @@ function mount(
   );
 }
 beforeEach(() => {
+  localStorage.removeItem("vary.gatewayKeySecretHidden");
   HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.clearAllMocks();
   vi.mocked(agentConnectionsApi.list).mockResolvedValue([]);
@@ -322,7 +323,12 @@ it("updates budgets without replacing a credential and revokes by ID", async () 
   );
 });
 
-it("reveals a saved key on demand and can show it again after hiding", async () => {
+it("reveals a saved key on demand and remembers per-key masking across reopen and remount", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
   vi.mocked(gatewayApi.list).mockResolvedValue([
     {
       id: "fixture",
@@ -332,22 +338,111 @@ it("reveals a saved key on demand and can show it again after hiding", async () 
       resetsAt: null,
       secretAvailable: true,
     },
+    {
+      id: "second",
+      policy: { ...policy, name: "Second fixture" },
+      revoked: false,
+      usedTokens: 0,
+      resetsAt: null,
+      secretAvailable: true,
+    },
   ]);
-  vi.mocked(gatewayApi.reveal).mockResolvedValue("synthetic-saved-secret");
-  mount();
-  const reveal = await screen.findByRole("button", {
+  vi.mocked(gatewayApi.reveal).mockImplementation(async (id) =>
+    id === "fixture" ? "synthetic-saved-secret" : "synthetic-second-secret",
+  );
+  const view = mount();
+  const firstCard = (await screen.findByText(policy.name)).closest("article")!;
+  const secondCard = screen.getByText("Second fixture").closest("article")!;
+  const revealFirst = within(firstCard).getByRole("button", {
+    name: "gatewayKeys.reveal",
+  });
+  const revealSecond = within(secondCard).getByRole("button", {
     name: "gatewayKeys.reveal",
   });
   expect(gatewayApi.reveal).not.toHaveBeenCalled();
   expect(screen.queryByText("synthetic-saved-secret")).not.toBeInTheDocument();
-  fireEvent.click(reveal);
-  await screen.findByText("synthetic-saved-secret");
+
+  // 1. Opening "fixture" shows plaintext.
+  fireEvent.click(revealFirst);
+  let dialog = await screen.findByRole("dialog");
+  await within(dialog).findByText("synthetic-saved-secret");
   expect(gatewayApi.reveal).toHaveBeenCalledWith("fixture");
-  fireEvent.click(screen.getByRole("button", { name: "gatewayKeys.dismiss" }));
+
+  // 2. Clicking Hide secret masks it in place and keeps the dialog open.
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "gatewayKeys.dismiss" }),
+  );
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(screen.queryByText("synthetic-saved-secret")).not.toBeInTheDocument();
-  fireEvent.click(reveal);
-  await screen.findByText("synthetic-saved-secret");
-  expect(gatewayApi.reveal).toHaveBeenCalledTimes(2);
+  expect(within(dialog).getByText("•".repeat(24))).toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("button", { name: "gatewayKeys.showSecret" }),
+  ).toBeInTheDocument();
+
+  // 3. Copying while hidden still copies the real secret.
+  fireEvent.click(within(dialog).getByRole("button", { name: "common.copy" }));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("synthetic-saved-secret"),
+  );
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith("gatewayKeys.copied"),
+  );
+
+  // 4. Closing and reopening "fixture" keeps it masked.
+  fireEvent.click(within(dialog).getByRole("button", { name: "common.close" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.click(revealFirst);
+  dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(gatewayApi.reveal).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText("synthetic-saved-secret")).not.toBeInTheDocument();
+  expect(within(dialog).getByText("•".repeat(24))).toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("button", { name: "gatewayKeys.showSecret" }),
+  ).toBeInTheDocument();
+
+  // 5. Opening "second" shows its plaintext (per-key isolation).
+  fireEvent.click(within(dialog).getByRole("button", { name: "common.close" }));
+  fireEvent.click(revealSecond);
+  dialog = await screen.findByRole("dialog");
+  await within(dialog).findByText("synthetic-second-secret");
+  fireEvent.click(within(dialog).getByRole("button", { name: "common.close" }));
+
+  // 6. Remounting still remembers that "fixture" is hidden.
+  view.unmount();
+  mount();
+  const remountedFirstCard = (await screen.findByText(policy.name)).closest(
+    "article",
+  )!;
+  const remountedRevealFirst = within(remountedFirstCard).getByRole("button", {
+    name: "gatewayKeys.reveal",
+  });
+  fireEvent.click(remountedRevealFirst);
+  dialog = await screen.findByRole("dialog");
+  await within(dialog).findByText("•".repeat(24));
+  expect(screen.queryByText("synthetic-saved-secret")).not.toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("button", { name: "gatewayKeys.showSecret" }),
+  ).toBeInTheDocument();
+  expect(gatewayApi.reveal).toHaveBeenCalledTimes(4);
+
+  // 7. Clicking Show secret reveals plaintext without re-fetching.
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "gatewayKeys.showSecret" }),
+  );
+  expect(
+    within(dialog).getByText("synthetic-saved-secret"),
+  ).toBeInTheDocument();
+  expect(
+    within(dialog).getByRole("button", { name: "gatewayKeys.dismiss" }),
+  ).toBeInTheDocument();
+  expect(gatewayApi.reveal).toHaveBeenCalledTimes(4);
+
+  // 8. Closing and reopening "fixture" now remembers the unhidden state.
+  fireEvent.click(within(dialog).getByRole("button", { name: "common.close" }));
+  fireEvent.click(remountedRevealFirst);
+  dialog = await screen.findByRole("dialog");
+  await within(dialog).findByText("synthetic-saved-secret");
+  expect(gatewayApi.reveal).toHaveBeenCalledTimes(5);
 });
 
 it("explains that legacy hash-only credentials cannot be recovered", async () => {

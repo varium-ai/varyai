@@ -2800,6 +2800,7 @@
     "applyWarnings": "設定方案已套用，{{warningCount}} 條警告：\n{{details}}",
     "clearSuccess": "已切換為不使用設定方案",
     "nameExists": "設定方案名稱已存在，請使用其他名稱。",
+    "nameTooLong": "設定方案名稱不能超過 {{max}} 個字元。",
     "legacyDescription": "查看此用戶端已儲存的供應商、MCP、Skills 和提示詞引用。單用戶端方案會在切換時自動儲存，模型使用該供應商目前的設定。",
     "legacyProvider": "供應商",
     "noneSelected": "未選擇",
@@ -4626,6 +4627,7 @@
     "reveal": "查看金鑰",
     "legacySecret": "本機未儲存此金鑰原文。舊版僅存摘要的金鑰無法還原；外部用戶端需要時請新增金鑰，既有本機 Agent 綁定仍可使用。",
     "dismiss": "隱藏金鑰",
+    "showSecret": "顯示金鑰",
     "revoked": "已撤銷",
     "usage": "{{used}} / {{limit}} token",
     "reset": "重設時間：{{time}}",
@@ -4760,8 +4762,7 @@
       "invalid_output": "分類器輸出不符合約定，使用預設候選順序。",
       "request_failed": "分類器請求失敗，使用預設候選順序。",
       "unavailable": "分類器無法使用，使用預設候選順序。",
-      "timeout": "分類在 {{budgetMs}} 毫秒內未完成，已使用預設候選順序。請提高分類時限或選擇更快的意圖判斷模型。",
-      "timeoutAtLimit": "分類在 {{budgetMs}} 毫秒內未完成，已使用預設候選順序。分類時限已達上限，請改用回應較快的意圖判斷模型。"
+      "timeout": "分類在 {{budgetMs}} 毫秒內未回應。有可用的難題規則時，優先使用該規則設定的模型。"
     },
     "filter": "篩選路由群組、模型或上游",
     "noMatches": "沒有符合的路由群組",
@@ -5708,6 +5709,7 @@
       "no_user_text": "沒有可用於分類的使用者文字"
     },
     "classificationBadge": {
+      "timeout": "分類逾時",
       "skipped": "已略過分類",
       "easy": "簡單任務",
       "hard": "複雜任務",
@@ -5719,6 +5721,8 @@
       "easy": "已分類為簡單任務",
       "hard": "已分類為複雜任務"
     },
+    "compactionActive": "正在壓縮上下文",
+    "compactionRuleMatched": "上下文壓縮已符合壓縮規則，已將壓縮目標模型優先排列。",
     "templateSmart": "難題給強模型，簡單任務給便宜模型",
     "templateSmartHint": "壓縮和難題優先使用強模型，簡單任務優先使用低價模型。價格未知或相同時也會隨機預選模型，儲存前可以更換。",
     "templateCapability": "能力強的優先使用",

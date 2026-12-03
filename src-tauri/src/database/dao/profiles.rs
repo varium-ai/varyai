@@ -11,6 +11,9 @@ use rusqlite::params;
 /// 每个 scope 的 current 标记 key = 前缀 + scope（如 current_profile_id_claude）
 const CURRENT_PROFILE_ID_KEY_PREFIX: &str = "current_profile_id_";
 
+/// Maximum number of characters allowed in a profile name on create or rename.
+pub const MAX_PROFILE_NAME_LEN: usize = 20;
+
 fn current_profile_key(scope: &str) -> String {
     format!("{CURRENT_PROFILE_ID_KEY_PREFIX}{scope}")
 }
@@ -87,15 +90,26 @@ impl Database {
 
     /// 保存项目（插入或整行替换）
     pub fn save_profile(&self, profile: &Profile) -> Result<(), AppError> {
+        let trimmed = profile.name.trim();
         let conn = lock_conn!(self.conn);
-        let duplicate: bool = conn
+        let unchanged_name: bool = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM profiles WHERE name = ?1 AND id <> ?2)
-                 AND NOT EXISTS(SELECT 1 FROM profiles WHERE id = ?2 AND name = ?1)",
-                params![profile.name.trim(), profile.id],
+                "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 AND name = ?2)",
+                params![profile.id, trimmed],
                 |row| row.get(0),
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
+        if !unchanged_name && trimmed.chars().count() > MAX_PROFILE_NAME_LEN {
+            return Err(AppError::Message("profiles.nameTooLong".into()));
+        }
+        let duplicate: bool = !unchanged_name
+            && conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM profiles WHERE name = ?1 AND id <> ?2)",
+                    params![trimmed, profile.id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
         if duplicate {
             return Err(AppError::Message("profiles.nameExists".into()));
         }
@@ -105,7 +119,7 @@ impl Database {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 profile.id,
-                profile.name.trim(),
+                trimmed,
                 profile.payload,
                 profile.sort_order,
                 profile.created_at,
@@ -254,6 +268,72 @@ mod tests {
         // 重复清除应幂等
         db.set_current_profile_id("claude", None)?;
         assert_eq!(db.get_current_profile_id("claude")?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_profile_name_length_limit_enforced_and_legacy_refresh_preserved() -> Result<(), AppError>
+    {
+        let db = Database::memory()?;
+
+        let exact_ascii = "a".repeat(20);
+        let exact_cjk = "配置方案".repeat(5);
+        assert_eq!(exact_cjk.chars().count(), 20);
+        db.save_profile(&sample("ascii-20", &format!("  {exact_ascii}  "), None))?;
+        db.save_profile(&sample("cjk-20", &exact_cjk, None))?;
+        assert_eq!(
+            db.get_profile("ascii-20")?.map(|p| p.name),
+            Some(exact_ascii)
+        );
+        assert_eq!(db.get_profile("cjk-20")?.map(|p| p.name), Some(exact_cjk));
+
+        let too_long_ascii = "a".repeat(21);
+        let too_long_cjk = format!("{}案", "配置方案".repeat(5));
+        assert_eq!(too_long_cjk.chars().count(), 21);
+        assert!(matches!(
+            db.save_profile(&sample("ascii-21", &too_long_ascii, None)),
+            Err(AppError::Message(ref key)) if key == "profiles.nameTooLong"
+        ));
+        assert!(matches!(
+            db.save_profile(&sample("cjk-21", &too_long_cjk, None)),
+            Err(AppError::Message(ref key)) if key == "profiles.nameTooLong"
+        ));
+        assert!(db.get_profile("ascii-21")?.is_none());
+        assert!(matches!(
+            db.save_profile(&sample("ascii-20", &too_long_cjk, None)),
+            Err(AppError::Message(ref key)) if key == "profiles.nameTooLong"
+        ));
+
+        // Legacy >20-char profile can still be refreshed in place without renaming.
+        let legacy_long = "legacy-profile-name-25chr";
+        assert_eq!(legacy_long.chars().count(), 25);
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO profiles (id, name, payload, sort_order, created_at, updated_at)
+                 VALUES (?1, ?2, '{}', NULL, 1000, 1000)",
+                params!["legacy", legacy_long],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        let mut refreshed = sample("legacy", legacy_long, None);
+        refreshed.payload = r#"{"bundle":null}"#.into();
+        db.save_profile(&refreshed)?;
+        assert_eq!(
+            db.get_profile("legacy")?.map(|p| p.payload),
+            Some(r#"{"bundle":null}"#.into())
+        );
+
+        let another_long = "another-long-profile-name";
+        assert!(matches!(
+            db.save_profile(&sample("legacy", another_long, None)),
+            Err(AppError::Message(ref key)) if key == "profiles.nameTooLong"
+        ));
+        db.save_profile(&sample("legacy", "Legacy Short", None))?;
+        assert_eq!(
+            db.get_profile("legacy")?.map(|p| p.name),
+            Some("Legacy Short".into())
+        );
         Ok(())
     }
 }

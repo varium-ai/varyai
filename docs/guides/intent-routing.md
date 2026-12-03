@@ -188,7 +188,7 @@ one model per supplier.
   draft shows a prompt and leaves intent recognition off.
   Automatic suggestions skip the Codex automatic approval review model.
   Set the classification deadline and test the selected intent model in
-  the same editor. New drafts use a 10,000 ms deadline.
+  the same editor. New drafts use a 15,000 ms deadline; the maximum is 60,000 ms.
   The built-in hard and easy rule descriptions follow the interface language.
   The classifier uses the saved rule descriptions, including any custom text.
   Each intent-classification attempt emits a privacy-safe structured runtime
@@ -197,7 +197,7 @@ one model per supplier.
   and records dispatched classifier usage and failure status into Statistics
   (`proxy_request_logs`) without blocking request forwarding. The live route
   graph displays the classification difficulty or failure badge directly on the
-  stage and in the footer.
+  stage and in the footer. Concurrent Agents using the same group share destination rows. When their outcomes differ, the stage shows badges on the corresponding destinations instead of repeating one request's result on the group header. A skipped classification shows its recorded reason, not a timeout.
 - **Most capable first.** The initial list follows the template's recommendation.
   Replacing a model keeps its position. Select **Apply recommended order** to
   rank the current members again.
@@ -386,15 +386,15 @@ This operation makes no network calls. It does not classify arbitrary user messa
 
 Open **Live classification trial** under the intent model in the hard/easy template, or under **Advanced settings** in a Custom group. Select an API-key classifier or a model from a bound WorkBuddy account, enter synthetic task text, review the displayed provider/model and check outbound consent before running. The call may incur charges. Saving never sends text. Editing group fields or test text revokes consent and invalidates late results.
 
-The trial and live routing use the group's **Classification budget (ms)**. New hard/easy drafts start at 10,000 ms and new Custom drafts start at 2,000 ms. Saved groups keep their configured deadline. If a trial times out, raise the deadline up to 15,000 ms or select a faster classifier. An invalid deadline displays the allowed range beside the input and disables the trial until corrected. Chat classifiers request reasoning off when the configured provider supports that option. Gemini 3 classifiers use their lowest declared native thinking level to reduce classification latency. During live routing, the stage displays whether classification matched, timed out, or produced another outcome. The routing trace records the fixed outcome without storing task text or model output.
+Live routing and the trial use the group's configurable classification deadline. New groups start at 15 seconds. On timeout the stage displays **Classification timed out** and routing prefers the eligible Hard task rule's target and fallbacks. Groups without such a rule use their normal candidate order. Saved deadlines are preserved. Chat classifiers request reasoning off when the configured provider supports that option. Gemini 3 classifiers use their lowest declared native thinking level to reduce classification latency. The routing trace records the outcome without storing task text or model output.
 
 VaryAI requests an output budget of 4,096 tokens for classifier calls over OpenAI Chat, OpenAI Responses, Anthropic Messages, and Gemini.
 
 Only test text and enabled rule descriptions are sent with the classifier's own credentials. The trial never reads conversation history, activates routing, switches accounts, changes client files or forwards tasks. Official/OAuth task members may appear in the proposed plan: this is not transport readiness validation. The offline validator remains unchanged.
 
-Independent privacy inspection runs even if business auditing is disabled. Enabled audit/allow rules become redaction rules; block rules remain blocking. Both text and descriptions are inspected. Redaction precedes Unicode-safe truncation to 4,000 scalar values (first 3,000 and last 1,000). Limits: 32 KiB payload, 64 KiB response, 4 KiB classification content, four concurrent trials and the configured 500–15,000 ms deadline including preparation. No redirects or retries. Detection cannot guarantee finding every secret; use synthetic examples.
+Independent privacy inspection runs even if business auditing is disabled. Enabled audit/allow rules become redaction rules; block rules remain blocking. Both text and descriptions are inspected. Redaction precedes Unicode-safe truncation to 4,000 scalar values (first 3,000 and last 1,000). Limits: 32 KiB payload, 64 KiB response, 4 KiB classification content, four concurrent trials and the configured 500–60,000 ms deadline including preparation. No redirects or retries. Detection cannot guarantee finding every secret; use synthetic examples.
 
-The network classifier accepts a single `{ "intentId": "enabled-rule-id" }` or `{ "intentId": null }` object, with optional surrounding Markdown code fences. Unknown IDs, extra fields, explanatory prose, tool calls, refusals and truncated responses are rejected. Errors, timeout and privacy rejection return the default candidate order and a fixed reason, never raw responses. VaryAI does not persist trial text or results.
+The network classifier accepts a single `{ "intentId": "enabled-rule-id" }` or `{ "intentId": null }` object, with optional surrounding Markdown code fences. Unknown IDs, extra fields, explanatory prose, tool calls, refusals and truncated responses are rejected. Other errors and privacy rejection return the default candidate order and a fixed reason, never raw responses. VaryAI does not persist trial text or results.
 
 For eligible new turns, live classification sends the latest user text and
 the eligible rule descriptions. Completed, visible Responses reasoning

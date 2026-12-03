@@ -806,3 +806,56 @@ fn unknown_startup_route_offers_manual_refresh_without_ending_any_server() {
     monitor.observe_catalog(Some([2; 32]), Some(13_000_000));
     assert_eq!(monitor.snapshot(), ReloadState::Current);
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+async fn worker_signals_first_sample_and_stops_without_sampling_subsequent_restore(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("config.toml");
+    let catalog = dir.path().join("models.json");
+    fs::write(&catalog, r#"{"models":[{"slug":"synthetic-model"}]}"#)?;
+    fs::write(
+        &config,
+        "model='synthetic-model'\nmodel_catalog_json='models.json'\n",
+    )?;
+    let runtime = std::sync::Arc::new(crate::proxy::intent::Runtime::default());
+    let client = std::sync::Arc::new(crate::services::intent_routing::client::Manager::new(
+        config.clone(),
+        dir.path().join("receipt.json"),
+        runtime.clone(),
+    ));
+    let connections = std::sync::Arc::new(crate::services::agent_connections::Manager {
+        root: dir.path().join("agent-connections"),
+    });
+    let locks = crate::proxy::switch_lock::SwitchLockManager::new();
+    let worker = start(
+        std::sync::Arc::downgrade(&client),
+        locks,
+        runtime.codex_activity.clone(),
+        connections,
+    );
+    let mut ready = worker.first_sample_receiver();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ready.wait_for(|done| *done),
+    )
+    .await??;
+    let freshness_path = dir
+        .path()
+        .join("agent-connections")
+        .join("codex-startup-freshness.json");
+    let before = freshness::load(&freshness_path)
+        .map_err(|_| "load freshness")?
+        .ok_or("missing freshness snapshot after first sample")?;
+
+    worker.stop().await;
+
+    fs::write(&config, "model='synthetic-restored'\n")?;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let after = freshness::load(&freshness_path)
+        .map_err(|_| "load freshness")?
+        .ok_or("missing freshness snapshot after stop")?;
+    assert_eq!(after, before);
+    Ok(())
+}

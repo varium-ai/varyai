@@ -102,6 +102,9 @@ export function RoutingPage({
   );
   const sources = liveRoutingSources(stageRows, trace.dataUpdatedAt);
   const shown = sources[0];
+  const isCompact = shown?.kind === "compact";
+  const isPinned = shown?.steps.some(({ kind }) => kind === "pinned") ?? false;
+  const ruleMatched = shown?.steps.some(({ kind }) => kind === "rule") ?? false;
   const continuation = shown?.steps.find(
     ({ kind }) => kind === "pinned" || kind === "affinity",
   );
@@ -190,13 +193,17 @@ export function RoutingPage({
                       ? "routingPage.planningCandidates"
                       : "routingPage.noCandidatesRecorded",
                   )
-                : continuation
-                  ? t(`routingPage.step.${continuation.kind}`)
-                  : shown?.candidates.length === 1
-                    ? t("routingPage.singleSeat")
-                    : shown
-                      ? t("routingPage.candidateSeats")
-                      : t("routingPage.emptyStage")}
+                : isCompact && ruleMatched && !isPinned
+                  ? t("routingPage.compactionRuleMatched")
+                  : continuation
+                    ? t(`routingPage.step.${continuation.kind}`)
+                    : isCompact
+                      ? t("routingPage.compactionActive")
+                      : shown?.candidates.length === 1
+                        ? t("routingPage.singleSeat")
+                        : shown
+                          ? t("routingPage.candidateSeats")
+                          : t("routingPage.emptyStage")}
             </p>
           )}
         </div>
@@ -242,6 +249,7 @@ export function RoutingPage({
           createRequest={createRequest}
           showCreateButton={false}
           maskAccounts={masked}
+          requestCounts={trace.data?.groupRequestCounts}
           toolbarActions={
             <Button
               variant="ghost"

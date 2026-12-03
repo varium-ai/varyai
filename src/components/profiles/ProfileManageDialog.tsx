@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { ProfileNameInput } from "./ProfileNameInput";
 import type { AppId } from "@/lib/api/types";
 import {
   Tooltip,
@@ -29,6 +29,7 @@ import {
   useProfilesQuery,
   useUpdateProfileMutation,
 } from "@/lib/query/profiles";
+import { truncateProfileName } from "@/utils/profileErrors";
 
 interface ProfileManageDialogProps {
   isOpen: boolean;
@@ -91,10 +92,11 @@ export function ProfileManageDialog({
     (profile) =>
       profile.id !== editingId && profile.name.trim() === editingName.trim(),
   );
+  const renameError = duplicateName ? t("profiles.nameExists") : null;
 
   const startRename = (id: string, name: string) => {
     setEditingId(id);
-    setEditingName(name);
+    setEditingName(truncateProfileName(name));
   };
 
   const cancelRename = () => {
@@ -154,15 +156,19 @@ export function ProfileManageDialog({
               >
                 {editingId === profile.id ? (
                   <>
-                    <Input
-                      placeholder={t("profiles.namePlaceholder")}
+                    <ProfileNameInput
                       value={editingName}
-                      onChange={(e) => setEditingName(e.target.value)}
-                      className="h-[var(--control-height)] min-w-0 flex-1"
+                      onValueChange={setEditingName}
+                      aria-invalid={Boolean(renameError) || undefined}
                       autoFocus
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") saveRename();
-                        if (e.key === "Escape") cancelRename();
+                      onKeyDown={(event) => {
+                        if (
+                          event.nativeEvent.isComposing ||
+                          event.keyCode === 229
+                        )
+                          return;
+                        if (event.key === "Enter") saveRename();
+                        if (event.key === "Escape") cancelRename();
                       }}
                     />
                     <Button
@@ -262,9 +268,9 @@ export function ProfileManageDialog({
                 )}
               </div>
             ))}
-            {editingId && duplicateName && (
+            {editingId && renameError && (
               <p role="alert" className="text-sm text-destructive">
-                {t("profiles.nameExists")}
+                {renameError}
               </p>
             )}
           </div>

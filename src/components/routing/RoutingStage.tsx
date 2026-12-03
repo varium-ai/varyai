@@ -96,9 +96,16 @@ const seat = (c: RoutingCandidate) =>
   c.account?.id
     ? `${c.account.id}\0${c.model}\0${c.fixedEffort ?? ""}`
     : undefined;
+const isRoutingGroup = (trace: RoutingTrace) => {
+  const name = trace.groupName?.trim();
+  return Boolean(
+    name && name !== "Direct model" && trace.strategy !== "direct",
+  );
+};
 const candidateKey = (trace: RoutingTrace, candidate: RoutingCandidate) =>
   JSON.stringify([
-    trace.agent,
+    isRoutingGroup(trace) ? null : trace.agent,
+    trace.groupName?.trim(),
     trace.model,
     candidate.account?.kind === "provider"
       ? (candidate.sourceProviderId ?? candidate.providerId)
@@ -241,12 +248,6 @@ export function RoutingStage({
   const candidates = [...seats.values()];
   const routeKeyOf = (trace: RoutingTrace) =>
     trace.groupName?.trim() || modelLabel?.(trace) || trace.model;
-  const isRoutingGroup = (trace: RoutingTrace) => {
-    const name = trace.groupName?.trim();
-    return Boolean(
-      name && name !== "Direct model" && trace.strategy !== "direct",
-    );
-  };
   const routeGroups: Array<{
     key: string;
     label: string;
@@ -285,7 +286,7 @@ export function RoutingStage({
     group.items.push(entry);
   }
   const hasGroupHeaders = (group: (typeof routeGroups)[number]) =>
-    stageLayout !== "compact" && (group.isGroup || routeGroups.length > 1);
+    stageLayout !== "compact" && group.isGroup;
   const [collapsedSubs, setCollapsedSubs] = useState<Record<string, boolean>>(
     {},
   );
@@ -638,14 +639,31 @@ export function RoutingStage({
               : (sourceRows.find(
                   (source) => routeKeyOf(source) === group.key,
                 ) ?? group.items[0]?.trace);
-          const groupBadge = resolveRoutingClassification(groupTrace);
+          const activeClassifications = traces.flatMap((trace) => {
+            if (routeKeyOf(trace) !== group.key || !isAnswering(trace))
+              return [];
+            const chosen = chosenCandidate(trace);
+            const badge = resolveRoutingClassification(trace);
+            return chosen != null && badge
+              ? [{ key: candidateKey(trace, trace.candidates[chosen]), badge }]
+              : [];
+          });
+          const activeTones = new Set(
+            activeClassifications.map(({ badge }) => badge.detailKey),
+          );
+          const groupBadge =
+            resolveRoutingClassification(groupTrace) ??
+            (activeTones.size === 1
+              ? activeClassifications[0].badge
+              : undefined);
           const groupTones = new Set(
             group.items
               .map(({ trace }) => resolveRoutingClassification(trace))
               .filter(Boolean)
               .map((item) => `${item!.tone}:${item!.detailKey}`),
           );
-          const showSeatClassification = !showSub || groupTones.size > 1;
+          const showSeatClassification =
+            !showSub || activeTones.size > 1 || groupTones.size > 1;
           return (
             <Fragment key={group.key}>
               {showSub && (
@@ -678,7 +696,7 @@ export function RoutingStage({
                     !group.modelRef.startsWith("vary-auto/") && (
                       <code className="mdl">{group.modelRef}</code>
                     )}
-                  {groupBadge && (
+                  {groupBadge && !showSeatClassification && (
                     <span
                       className={`rt-cls-badge ${groupBadge.tone}`}
                       data-classification-tone={groupBadge.tone}
@@ -857,7 +875,10 @@ export function RoutingStage({
                     quota && !resting ? remaining(quota.resetsAt) : undefined;
                   const status = [
                     baseStatus,
-                    sourceRows.length > 1 ? modelLabel?.(trace) : undefined,
+                    sourceRows.length > 1 &&
+                    (!showSub || routeGroups.length > 1)
+                      ? modelLabel?.(trace)
+                      : undefined,
                     sessionLabel,
                     rateLabel,
                     renewal && !baseStatus.includes(renewal)
@@ -866,16 +887,34 @@ export function RoutingStage({
                   ]
                     .filter(Boolean)
                     .join(" · ");
-                  const seatClassification =
-                    showSeatClassification &&
-                    (answering ||
+                  const key = candidateKey(trace, candidate);
+                  const seatClassifications = new Map<
+                    string,
+                    NonNullable<ReturnType<typeof resolveRoutingClassification>>
+                  >();
+                  if (showSeatClassification) {
+                    if (answering) {
+                      for (const entry of activeClassifications) {
+                        if (entry.key === key)
+                          seatClassifications.set(
+                            entry.badge.detailKey,
+                            entry.badge,
+                          );
+                      }
+                    } else if (
                       answered ||
-                      (chosen === index && trace.state === "failed"))
-                      ? resolveRoutingClassification(trace)
-                      : undefined;
+                      (chosen === index &&
+                        (trace.state === "failed" ||
+                          trace.state === "cancelled"))
+                    ) {
+                      const badge = resolveRoutingClassification(trace);
+                      if (badge)
+                        seatClassifications.set(badge.detailKey, badge);
+                    }
+                  }
                   return (
                     <li
-                      key={candidateKey(trace, candidate)}
+                      key={key}
                       data-parent-sub={showSub ? group.key : undefined}
                       style={
                         {
@@ -910,14 +949,17 @@ export function RoutingStage({
                             ? ` :${candidate.fixedEffort}`
                             : ""}
                         </code>
-                        {seatClassification && (
-                          <span
-                            className={`rt-cls-badge ${seatClassification.tone}`}
-                            data-classification-tone={seatClassification.tone}
-                            title={t(seatClassification.detailKey)}
-                          >
-                            {t(seatClassification.badgeKey)}
-                          </span>
+                        {[...seatClassifications.values()].map(
+                          (seatClassification) => (
+                            <span
+                              key={seatClassification.detailKey}
+                              className={`rt-cls-badge ${seatClassification.tone}`}
+                              data-classification-tone={seatClassification.tone}
+                              title={t(seatClassification.detailKey)}
+                            >
+                              {t(seatClassification.badgeKey)}
+                            </span>
+                          ),
                         )}
                       </b>
                       <em

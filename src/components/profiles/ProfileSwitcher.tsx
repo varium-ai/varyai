@@ -39,7 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
+import { ProfileNameInput } from "./ProfileNameInput";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import type { AppId } from "@/lib/api/types";
@@ -161,6 +161,7 @@ export function ProfileSwitcher({
     (data?.profiles ?? []).some(
       (profile) => profile.name.trim() === newName.trim(),
     );
+  const nameError = duplicateName ? t("profiles.nameExists") : null;
 
   const undoLast = async () => {
     if (!pendingUndo || undoing) return;
@@ -380,7 +381,7 @@ export function ProfileSwitcher({
             triggerRef.current?.focus();
           }}
         >
-          <DialogHeader>
+          <DialogHeader className="pb-3">
             <DialogTitle>{t("profiles.createFromCurrent")}</DialogTitle>
             <DialogDescription>
               {t(
@@ -391,23 +392,21 @@ export function ProfileSwitcher({
               )}
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-4 pb-5">
+          <DialogBody className="space-y-4 pb-5 pt-1">
             <div className="space-y-1.5">
-              <Input
+              <ProfileNameInput
                 value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder={t("profiles.namePlaceholder")}
-                aria-label={t("profiles.name")}
-                aria-invalid={duplicateName || undefined}
-                aria-describedby={duplicateName ? nameErrorId : undefined}
+                onValueChange={setNewName}
+                aria-invalid={Boolean(nameError) || undefined}
+                aria-describedby={nameError ? nameErrorId : undefined}
               />
-              {duplicateName && (
+              {nameError && (
                 <p
                   id={nameErrorId}
                   role="alert"
                   className="text-xs text-destructive"
                 >
-                  {t("profiles.nameExists")}
+                  {nameError}
                 </p>
               )}
             </div>

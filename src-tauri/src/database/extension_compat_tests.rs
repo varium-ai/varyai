@@ -57,6 +57,78 @@ fn v7_tool_session_migration_preserves_both_storage_layouts_and_old_events(
     Ok(())
 }
 
+#[test]
+fn v8_routing_group_stats_migration_preserves_both_storage_layouts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for native in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let path = directory
+            .path()
+            .join(if native { "varyai.db" } else { "cc-switch.db" });
+        let open = || {
+            if native {
+                Database::init_native_at(&path)
+            } else {
+                Database::init_at(&path)
+            }
+        };
+        let db = open()?;
+        db.set_setting("synthetic-group-stats-migration", "preserved")?;
+        {
+            let conn = lock_conn!(db.extension_connection());
+            conn.execute(
+                "INSERT INTO intent_routing_preferences VALUES ('synthetic-group-stats-migration','preserved')",
+                [],
+            )?;
+            let group = serde_json::json!({
+                "id":"synthetic-group", "name":"Synthetic group", "revision":1,
+                "client":"codex", "enabled":false,
+                "members":[{"id":"member","providerId":"synthetic-provider","modelId":"synthetic-model"}],
+                "defaultMemberId":"member", "fallbackMemberIds":[],
+                "intentRecognitionEnabled":false, "classifierTarget":null,
+                "classificationBudgetMs":2000, "rules":[]
+            });
+            conn.execute(
+                "INSERT INTO intent_routing_groups VALUES ('synthetic-group',1,?1)",
+                [group.to_string()],
+            )?;
+        }
+        drop(db);
+        let extension_path = Database::extension_path(&path);
+        let extension = Connection::open(&extension_path)?;
+        extension.execute_batch(
+            "DROP TABLE IF EXISTS intent_routing_group_stats; PRAGMA user_version=8;",
+        )?;
+        drop(extension);
+        let db = open()?;
+        assert_eq!(
+            db.get_setting("synthetic-group-stats-migration")?
+                .as_deref(),
+            Some("preserved")
+        );
+        {
+            let conn = lock_conn!(db.extension_connection());
+            assert_eq!(Database::get_user_version(&conn)?, EXTENSION_SCHEMA_VERSION);
+            assert!(Database::table_exists(&conn, "intent_routing_group_stats")?);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT value FROM intent_routing_preferences WHERE key='synthetic-group-stats-migration'",
+                    [],
+                    |row| row.get::<_, String>(0)
+                )?,
+                "preserved"
+            );
+        }
+        assert_eq!(db.list_intent_routing_groups()?.len(), 1);
+        db.record_routing_group_request("synthetic-group")?;
+        assert_eq!(
+            db.routing_group_request_counts()?.get("synthetic-group"),
+            Some(&1)
+        );
+    }
+    Ok(())
+}
+
 fn intent_extension(path: &Path, version: i32) -> Result<(), AppError> {
     let db = Database::init_at(path)?;
     drop(db);
@@ -67,6 +139,7 @@ fn intent_extension(path: &Path, version: i32) -> Result<(), AppError> {
          DROP TABLE gateway_usage_models;
          DROP TABLE routing_upstreams;
          DROP TABLE IF EXISTS routing_upstream_origins;
+         DROP TABLE IF EXISTS intent_routing_group_stats;
          DROP TABLE IF EXISTS intent_routing_groups;
          DROP TABLE IF EXISTS intent_routing_preferences;
          CREATE TABLE intent_routing_groups (

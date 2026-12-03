@@ -39,7 +39,7 @@ vi.mock("@/lib/api/providers", () => ({
   },
 }));
 const availableApps: AppId[] = APP_IDS.filter(
-  (app) => app !== "doubaowork" && app !== "glm",
+  (app) => app !== "doubaowork" && app !== "t3code" && app !== "glm",
 );
 
 function mount(app: AppId, selectedApps: AppId[] = APP_IDS, compact = false) {
@@ -73,7 +73,7 @@ beforeEach(() => {
       skills: false,
       instructions: false,
       reason:
-        app === "doubaowork"
+        app === "doubaowork" || app === "t3code"
           ? "profiles.bundle.nativeLoginOnly"
           : app === "glm"
             ? "profiles.bundle.nativeConfigUnsupported"
@@ -97,6 +97,7 @@ it("focuses the profile name on create and returns focus to the switcher on canc
 
   const name = await screen.findByRole("textbox", { name: zh.profiles.name });
   await waitFor(() => expect(name).toHaveFocus());
+  expect(name.closest(".vary-dialog-body")).toHaveClass("pt-1");
   fireEvent.click(screen.getByRole("button", { name: zh.common.cancel }));
   await waitFor(() => expect(switcher).toHaveFocus());
 });
@@ -338,8 +339,8 @@ describe("Profile entry for added agents", () => {
       expect(screen.getByLabelText("Qoder CN", { exact: false })).toBeEnabled();
       expect(screen.getByLabelText("TRAE CN", { exact: false })).toBeEnabled();
       expect(
-        screen.getByText(zh.profiles.bundle.nativeLoginOnly),
-      ).toBeInTheDocument();
+        screen.getAllByText(zh.profiles.bundle.nativeLoginOnly),
+      ).toHaveLength(2);
     },
   );
 });
@@ -355,15 +356,15 @@ it.each(availableApps)(
     });
     expect(multiAgent).toBeEnabled();
     expect(multiAgent).not.toBeChecked();
-    fireEvent.change(screen.getByPlaceholderText(zh.profiles.namePlaceholder), {
-      target: { value: "Current agent fixture" },
-    });
+    const input = screen.getByPlaceholderText(zh.profiles.namePlaceholder);
+    const name = "配置方案".repeat(5);
+    fireEvent.change(input, { target: { value: `${name}案` } });
+    expect(input).toHaveValue(name);
+    expect(screen.getByText("20/20")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: zh.common.confirm }));
     await waitFor(() =>
-      expect(profilesApi.captureBundle).toHaveBeenCalledWith(
-        "Current agent fixture",
-        [app],
-      ),
+      expect(profilesApi.captureBundle).toHaveBeenCalledWith(name, [app]),
     );
     expect(profilesApi.create).not.toHaveBeenCalled();
   },
@@ -387,15 +388,16 @@ it("includes only selected, available agents when multi-agent capture is enabled
   expect(screen.getByRole("checkbox", { name: /Codex/ })).toBeChecked();
   expect(screen.getByRole("checkbox", { name: /Gemini/ })).not.toBeChecked();
   expect(screen.getByRole("checkbox", { name: /Qoder CN/ })).not.toBeChecked();
+  const name = "选".repeat(20);
   fireEvent.change(screen.getByPlaceholderText(zh.profiles.namePlaceholder), {
-    target: { value: "Selected agents fixture" },
+    target: { value: `${name}择` },
   });
   fireEvent.click(screen.getByRole("button", { name: zh.common.confirm }));
   await waitFor(() =>
-    expect(profilesApi.captureBundle).toHaveBeenCalledWith(
-      "Selected agents fixture",
-      ["codex", "kimi"],
-    ),
+    expect(profilesApi.captureBundle).toHaveBeenCalledWith(name, [
+      "codex",
+      "kimi",
+    ]),
   );
 });
 
@@ -644,3 +646,45 @@ it("does not flash duplicate-name error after saving a new profile while post-cr
     ).toBeNull(),
   );
 });
+
+it.each([false, true])(
+  "counts committed characters and preserves IME composition (compact=%s)",
+  async (compact) => {
+    mount("claude", ["claude"], compact);
+    fireEvent.click(await screen.findByRole("combobox"));
+    fireEvent.click(await screen.findByText(zh.profiles.createFromCurrent));
+
+    const input = screen.getByRole("textbox", { name: zh.profiles.name });
+    expect(screen.getByText("0/20")).toBeVisible();
+    const prefix = "配".repeat(19);
+    fireEvent.change(input, { target: { value: prefix } });
+    expect(input).toHaveAccessibleDescription("19/20");
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: `${prefix}fangan` } });
+    expect(input).toHaveValue(`${prefix}fangan`);
+    fireEvent.change(input, { target: { value: `${prefix}方案` } });
+    fireEvent.compositionEnd(input, { data: "方案" });
+    expect(input).toHaveValue(`${prefix}方`);
+    expect(input).toHaveAccessibleDescription("20/20");
+    expect(input).not.toHaveAttribute("aria-invalid");
+
+    fireEvent.change(input, { target: { value: "方" } });
+    expect(screen.getByText("1/20")).toBeVisible();
+  },
+);
+
+it.each(["doubaowork", "t3code"] as const)(
+  "does not enable unsupported capture for %s after truncation",
+  async (app) => {
+    mount(app, [app]);
+    fireEvent.click(await screen.findByRole("combobox"));
+    fireEvent.click(await screen.findByText(zh.profiles.createFromCurrent));
+    const input = screen.getByRole("textbox", { name: zh.profiles.name });
+    fireEvent.change(input, { target: { value: "配".repeat(21) } });
+    expect(input).toHaveValue("配".repeat(20));
+    expect(
+      screen.getByRole("button", { name: zh.common.confirm }),
+    ).toBeDisabled();
+    expect(profilesApi.captureBundle).not.toHaveBeenCalled();
+  },
+);

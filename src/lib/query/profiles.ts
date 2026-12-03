@@ -5,7 +5,10 @@ import { profilesApi, providersApi } from "@/lib/api";
 import type { AppId } from "@/lib/api/types";
 import type { ProfileScope } from "@/lib/api/profiles";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { profileErrorMessage } from "@/utils/profileErrors";
+import {
+  MAX_PROFILE_NAME_LENGTH,
+  profileErrorMessage,
+} from "@/utils/profileErrors";
 
 const updateTrayMenuSafely = async () => {
   try {
@@ -46,11 +49,10 @@ export const useCreateProfileMutation = () => {
     },
     onError: (error: Error, { apps }) => {
       const message = extractErrorMessage(error);
-      const duplicate = message === "profiles.nameExists";
-      if (duplicate && apps) return;
-      const detail = duplicate
-        ? t("profiles.nameExists")
-        : profileErrorMessage(error, t);
+      const inline =
+        message === "profiles.nameExists" || message === "profiles.nameTooLong";
+      if (inline && apps) return;
+      const detail = profileErrorMessage(error, t);
       toast.error(t("profiles.createFailed", { detail }), {
         closeButton: true,
       });
@@ -83,7 +85,9 @@ export const useUpdateProfileMutation = () => {
       const message = extractErrorMessage(error);
       const detail = message?.includes("profiles.nameExists")
         ? t("profiles.nameExists")
-        : message || t("common.unknown");
+        : message?.includes("profiles.nameTooLong")
+          ? t("profiles.nameTooLong", { max: MAX_PROFILE_NAME_LENGTH })
+          : message || t("common.unknown");
       toast.error(t("profiles.updateFailed", { detail }), {
         closeButton: true,
       });
