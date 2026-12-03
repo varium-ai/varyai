@@ -86,8 +86,15 @@ function transcript(agent: HistoryAgent) {
   );
 }
 const btn = (name: string) => screen.getByRole("button", { name });
-const selectAgent = (value: HistoryAgent | "") =>
-  fireEvent.change(screen.getByRole("combobox"), { target: { value } });
+function inventoryLabel(id: HistoryAgent) {
+  if (id === "claude") return "Claude Code";
+  if (id === "omp") return "oh-my-pi";
+  return getAppLabel(id === "grok" ? "grokbuild" : id);
+}
+function selectAgent(name: string) {
+  fireEvent.click(screen.getByRole("combobox"));
+  fireEvent.click(screen.getByRole("option", { name }));
+}
 const browse = (stores: HistoryAccess[]) =>
   mount(<NativeHistoryBrowser stores={stores} />);
 beforeEach(() => {
@@ -271,42 +278,55 @@ it("merges native pages and observation-only agents, namespaces equal keys, and 
   );
   fireEvent.click(btn("sessionHistory.cleanup.exit"));
   fireEvent.click(screen.getByTitle("sessionHistory.allProjects"));
-  selectAgent("claude-desktop");
+  selectAgent("Claude Desktop");
   const pane = within(
     screen.getByRole("region", { name: "sessionHistory.details" }),
   );
   expect(pane.getByRole("heading", { name: "Desktop model" })).toBeVisible();
   expect(pane.getByText("sessionHistory.metadataOnly")).toBeVisible();
   expect(pane.queryByRole("button")).toBeNull();
-  selectAgent("qwen");
+  selectAgent("Qwen Code");
   expect(pane.getByRole("heading", { name: "Qwen model" })).toBeVisible();
 });
 it("offers the full Agent inventory in one collapsed filter and can clear a selection", async () => {
   browse(inventory.map((agent) => access(agent, false)));
-  await screen.findByRole("option", { name: "Pi" });
-  const filter = screen.getByRole("combobox", {
+  const projects = screen.getByRole("region", {
+    name: "sessionHistory.projects",
+  });
+  const filter = within(projects).getByRole("combobox", {
     name: "sessionHistory.filterAgents",
   });
-  expect(filter).toHaveValue("");
-  expect(
-    within(filter)
-      .getAllByRole("option")
-      .map((option) => (option as HTMLOptionElement).value),
-  ).toHaveLength(inventory.length + 1);
-  const names = within(filter)
-    .getAllByRole("option")
-    .slice(1)
-    .map((o) => o.textContent!);
-  expect(names).toEqual(
-    [...names].sort((a, b) =>
-      a.localeCompare(b, "zh", { sensitivity: "base", numeric: true }),
-    ),
-  );
-  expect(screen.queryByRole("button", { name: "Pi" })).toBeNull();
-  selectAgent("pi");
-  expect(filter).toHaveDisplayValue("Pi");
-  selectAgent("");
-  expect(filter).toHaveDisplayValue("sessionHistory.allAgents");
+  expect(filter).toHaveTextContent("sessionHistory.allAgents");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await waitFor(() => expect(filter).toBeEnabled());
+  fireEvent.keyDown(filter, { key: "ArrowDown" });
+  await screen.findByRole("option", { name: "Pi" });
+  const options = within(screen.getByRole("listbox")).getAllByRole("option");
+  expect(options).toHaveLength(inventory.length + 1);
+  const names = [
+    "sessionHistory.allAgents",
+    ...inventory
+      .map(inventoryLabel)
+      .sort((a, b) =>
+        a.localeCompare(b, "zh", { sensitivity: "base", numeric: true }),
+      ),
+  ];
+  for (const [index, option] of options.entries()) {
+    expect(option).toHaveAccessibleName(names[index]);
+    expect(
+      option.querySelector(
+        ".history-agent-label svg, .history-agent-label img",
+      ),
+    ).toBeTruthy();
+  }
+  const omp = screen.getByRole("option", { name: "oh-my-pi" });
+  const icon = omp.querySelector("img")?.getAttribute("src");
+  expect(icon).toBeTruthy();
+  fireEvent.click(omp);
+  expect(filter).toHaveTextContent("oh-my-pi");
+  expect(filter.querySelector("img")).toHaveAttribute("src", icon);
+  selectAgent("sessionHistory.allAgents");
+  expect(filter).toHaveTextContent("sessionHistory.allAgents");
 });
 it("uses only installation status even when history or native folders disagree", async () => {
   vi.mocked(proxyApi.getHistoryAgentInstallations).mockResolvedValue({
@@ -323,14 +343,15 @@ it("uses only installation status even when history or native folders disagree",
     access("doubaowork"),
   ]);
   mount(<HistoryAccessPage />);
+  await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+  fireEvent.click(screen.getByRole("combobox"));
   await screen.findByRole("option", { name: "Pi" });
-  const filter = screen.getByRole("combobox");
-  expect(
-    within(filter)
-      .getAllByRole("option")
-      .map((o) => (o as HTMLOptionElement).value)
-      .sort(),
-  ).toEqual(["", "doubaowork", "pi"]);
+  const options = within(screen.getByRole("listbox")).getAllByRole("option");
+  expect(options).toHaveLength(3);
+  for (const name of ["sessionHistory.allAgents", "Pi", "豆包工作"]) {
+    expect(screen.getByRole("option", { name })).toBeVisible();
+  }
+  fireEvent.click(options[0]);
   fireEvent.click(btn("sessionHistory.permissions"));
   const dialog = within(await screen.findByRole("dialog"));
   await dialog.findByRole("group", { name: "Pi" });
@@ -355,13 +376,9 @@ it("lists the returned read permissions under each distinct inventory name", asy
     ),
   );
   for (const id of inventory) {
-    const name =
-      id === "claude"
-        ? "Claude Code"
-        : id === "omp"
-          ? "oh-my-pi"
-          : getAppLabel(id === "grok" ? "grokbuild" : id);
-    expect(await menu.findByRole("group", { name })).toBeVisible();
+    expect(
+      await menu.findByRole("group", { name: inventoryLabel(id) }),
+    ).toBeVisible();
   }
 });
 
@@ -381,7 +398,7 @@ it("refreshes changed cursors without displaying detached pages, and counts only
   );
   browse([access("pi"), access("omp")]);
   await screen.findByRole("button", { name: /pi page 0/ });
-  selectAgent("pi");
+  selectAgent("Pi");
   fireEvent.click(btn("sessionHistory.more"));
   await screen.findByRole("button", { name: /pi page 5/ });
   expect(nativeHistoryApi.list).not.toHaveBeenCalledWith("omp", 8);
@@ -408,7 +425,7 @@ it("switches away from a project the selected Agent does not have", async () => 
   }));
   browse([access("pi"), access("codex")]);
   fireEvent.click(await screen.findByRole("button", { name: /pi-project/ }));
-  selectAgent("codex");
+  selectAgent("Codex");
   expect(await screen.findByRole("heading", { name: "codex" })).toBeVisible();
 });
 it("keeps a failed reader separate from working readers and an unavailable native home", async () => {
@@ -427,7 +444,7 @@ it("keeps a failed reader separate from working readers and an unavailable nativ
   ]);
   await screen.findByRole("heading", { name: "Readable OpenCode" });
   expect(screen.getByRole("alert")).toHaveTextContent("sessionHistory.denied");
-  selectAgent("grok");
+  selectAgent("Grok Build");
   const pane = within(
     screen.getByRole("region", { name: "sessionHistory.details" }),
   );
@@ -517,7 +534,7 @@ it("counts native and unmatched gateway sessions once and marks incomplete count
   expect(
     await screen.findByText("By project · 1+ projects, 3+ conversations"),
   ).toBeVisible();
-  selectAgent("pi");
+  selectAgent("Pi");
   expect(
     screen.getByRole("heading", { name: "All projects · 1+ chats" }),
   ).toBeVisible();

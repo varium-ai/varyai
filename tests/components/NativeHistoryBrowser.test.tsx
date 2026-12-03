@@ -319,9 +319,13 @@ it.each(["codex", "claude"] as const)(
         await screen.findByRole("button", { name: /A fixture conversation/ }),
       ).toHaveAttribute("aria-pressed", "true");
       expect(await screen.findByText("latest fixture")).toBeVisible();
-      fireEvent.change(
+      fireEvent.click(
         screen.getByRole("combobox", { name: "sessionHistory.filterAgents" }),
-        { target: { value: agent } },
+      );
+      fireEvent.click(
+        await screen.findByRole("option", {
+          name: agent === "codex" ? "Codex" : "Claude Code",
+        }),
       );
       expect(screen.queryByText("early fixture")).toBeNull();
       fireEvent.click(
