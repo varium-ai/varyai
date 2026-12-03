@@ -50,58 +50,29 @@ fn publish(root: &Dir, stage: &str, project: &Dir, id: &str) -> Result<()> {
 
 #[cfg(windows)]
 fn publish(root: &Dir, stage: &str, project: &Dir, id: &str) -> Result<()> {
-    use cap_std::fs::{OpenOptions, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{
-            FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_BACKUP_SEMANTICS,
-            FILE_READ_ATTRIBUTES,
-        },
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    // cap-std pins each parent without delete sharing. Resolve the generated
+    // child names under those handles, including the extended Windows prefix.
+    let child_path = |parent: &Dir, name: &str| -> Result<Vec<u16>> {
+        let handle = parent.try_clone().map_err(|_| FAILED)?.into_std_file();
+        let path = winx::file::get_file_path(&handle).map_err(|_| FAILED)?;
+        Ok(path
+            .join(name)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect())
     };
-    // FILE_RENAME_INFO's trailing UTF-16 FileName has variable length.
-    // Here the validated UUID always occupies exactly 36 code units.
-    #[repr(C)]
-    struct Rename {
-        replace: u32,
-        root: HANDLE,
-        bytes: u32,
-        name: [u16; 36],
-    }
-    let name: [u16; 36] = id
-        .encode_utf16()
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| FAILED)?;
-    let rename = Rename {
-        replace: 0,
-        root: project.as_raw_handle(),
-        bytes: 72,
-        name,
-    };
-    let source = root
-        .open_with(
-            stage,
-            OpenOptions::new()
-                .read(true)
-                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS),
-        )
-        .map_err(|_| FAILED)?;
-    // Resolve the target name against the pinned project handle. A zero
-    // ReplaceIfExists makes a racing file or empty directory a collision.
-    let result = unsafe {
-        SetFileInformationByHandle(
-            source.as_raw_handle(),
-            FileRenameInfo,
-            std::ptr::from_ref(&rename).cast(),
-            std::mem::size_of_val(&rename) as u32,
-        )
-    };
-    if result != 0 {
-        Ok(())
-    } else {
+    let from = child_path(root, stage)?;
+    let to = child_path(project, id)?;
+    // Both names are on the same volume. Zero flags prohibit replacement and
+    // copying, so a collision leaves the existing session intact.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
         Err(FAILED)
+    } else {
+        Ok(())
     }
 }
 

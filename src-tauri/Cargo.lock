@@ -6862,6 +6862,7 @@ dependencies = [
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
  "winreg 0.52.0",
+ "winx",
  "wry",
  "zip 2.4.2",
  "zstd",

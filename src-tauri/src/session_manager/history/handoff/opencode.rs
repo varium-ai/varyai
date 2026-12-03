@@ -927,7 +927,7 @@ mod tests {
         let cwd = r"C:\projects\space & %PATH% (literal)";
         cmd.args(["session", "import", "--standalone", "--directory", cwd]);
         assert_eq!(cmd.get_program(), node.as_os_str());
-        assert_eq!(cmd.get_args().next(), Some(js.as_os_str()));
+        assert_eq!(cmd.get_args().next().map(Path::new), Some(js.as_path()));
         assert_eq!(cmd.get_args().last(), Some(OsStr::new(cwd)));
         assert!(executable(&prefix.join("unexpected.bat")).is_err());
     }
