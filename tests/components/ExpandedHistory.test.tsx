@@ -328,6 +328,48 @@ it("offers the full Agent inventory in one collapsed filter and can clear a sele
   selectAgent("sessionHistory.allAgents");
   expect(filter).toHaveTextContent("sessionHistory.allAgents");
 });
+it("uses the filter logo on native and gateway-only cards for each history agent", async () => {
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [row(agent, `Native fixture ${agent}`)],
+    next: null,
+    partial: false,
+  }));
+  vi.mocked(nativeHistoryApi.observations).mockResolvedValue(
+    inventory.map((agent) => ({
+      agent,
+      key: "gateway",
+      model: `Gateway fixture ${agent}`,
+      updated: 1700000000000,
+    })),
+  );
+  browse(inventory.map((agent) => access(agent)));
+  await screen.findByText("Native fixture omp");
+  const cards = inventory.map((agent) => {
+    const native = screen
+      .getByText(`Native fixture ${agent}`)
+      .closest("button")!;
+    const gateway = screen
+      .getByText(`${inventoryLabel(agent)} · Gateway fixture ${agent}`)
+      .closest("button")!;
+    expect(native).toHaveAccessibleName(/sessionHistory.local/);
+    return { agent, native, gateway };
+  });
+  fireEvent.click(screen.getByRole("combobox"));
+  for (const { agent, native, gateway } of cards) {
+    const option = screen.getByRole("option", { name: inventoryLabel(agent) });
+    const logo = option.querySelector(
+      ".history-agent-label img, .history-agent-label svg",
+    );
+    expect(logo).toBeTruthy();
+    for (const card of [native, gateway]) {
+      const displayed = card.querySelector(
+        ".history-card-top img, .history-card-top svg",
+      );
+      expect(displayed?.isEqualNode(logo)).toBe(true);
+      expect(displayed?.closest('[aria-hidden="true"]')).toBeTruthy();
+    }
+  }
+});
 it("uses only installation status even when history or native folders disagree", async () => {
   vi.mocked(proxyApi.getHistoryAgentInstallations).mockResolvedValue({
     pi: true,

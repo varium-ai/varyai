@@ -240,20 +240,12 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.history-card-top i {
-  display: grid;
-  place-items: center;
+.history-card-top .history-agent-icon {
   width: 18px;
   height: 18px;
-  flex: none;
-  border-radius: 5px;
-  background: var(--warning-surface);
-  color: var(--warning);
-  font: 600 10px/1 var(--mp-font);
 }
-.history-card-top i[data-agent="codex"] {
-  background: var(--history-selected);
-  color: var(--mp-link);
+.history-card-top .history-agent-icon > * {
+  pointer-events: none;
 }
 .history-card-top time {
   margin-left: auto;

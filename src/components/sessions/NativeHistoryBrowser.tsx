@@ -21,6 +21,7 @@ import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
 import { useInstalledHistoryAgents } from "./useInstalledHistoryAgents";
 import { isMac } from "@/lib/platform";
 import { byAgent, useHistoryTrash, HistoryTrashView } from "./HistoryTrash";
+import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistoryTranscript } from "./HistoryTranscript";
 
@@ -714,12 +715,11 @@ function HistoryBrowserContent({
                   onClick={() => setKey(historyKey(r.reference))}
                 >
                   <span className="history-card-top">
-                    <i data-agent={r.reference.agent} title={source}>
-                      <span className="sr-only">{source}</span>
-                      {r.reference.agent === "codex"
-                        ? "X"
-                        : agentName(t, r.reference.agent).charAt(0)}
-                    </i>
+                    <HistoryAgentIcon
+                      agent={r.reference.agent}
+                      title={source}
+                    />
+                    <span className="sr-only">{source}</span>
                     <strong>{historyTitle(t, r)}</strong>
                     <time dateTime={new Date(r.updated * 1000).toISOString()}>
                       {relativeTime(r.updated, i18n.language || "en")}
@@ -766,6 +766,7 @@ function HistoryBrowserContent({
                 aria-pressed={currentGateway === o}
               >
                 <span className="history-card-top">
+                  <HistoryAgentIcon agent={o.agent} />
                   <strong>{t("sessionHistory.metadataOnly")}</strong>
                   <time
                     dateTime={new Date(o.updated).toISOString()}

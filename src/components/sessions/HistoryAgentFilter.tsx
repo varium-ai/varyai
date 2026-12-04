@@ -1,7 +1,4 @@
-import { LayoutGrid } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import ompLogo from "@/assets/agents/oh-my-pi.svg";
-import { APP_ICON_MAP } from "@/config/appConfig";
 import {
   Select,
   SelectContent,
@@ -10,6 +7,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { HistoryAgent } from "@/lib/api/sessions";
+import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { agentName } from "./historyDisplay";
 
 export function HistoryAgentFilter({
@@ -43,13 +41,6 @@ export function HistoryAgentFilter({
           const label = agent
             ? agentName(t, agent)
             : t("sessionHistory.allAgents");
-          const icon = !agent ? (
-            <LayoutGrid size={14} />
-          ) : agent === "omp" ? (
-            <img src={ompLogo} width={14} height={14} alt="" />
-          ) : (
-            APP_ICON_MAP[agent === "grok" ? "grokbuild" : agent].icon
-          );
           return (
             <SelectItem
               key={agent ?? "all"}
@@ -57,9 +48,7 @@ export function HistoryAgentFilter({
               textValue={label}
             >
               <span className="history-agent-label inline-flex max-w-full items-center gap-2 align-middle">
-                <span aria-hidden="true" className="inline-flex shrink-0">
-                  {icon}
-                </span>
+                <HistoryAgentIcon agent={agent} />
                 <span className="truncate">{label}</span>
               </span>
             </SelectItem>
