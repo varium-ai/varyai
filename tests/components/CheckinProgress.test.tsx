@@ -1,6 +1,8 @@
+import userEvent from "@testing-library/user-event";
 import { render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import {
+  CheckinAccountTools,
   CheckinProgress,
   WorkBuddyCheckinProgress,
   QoderCheckinProgress,
@@ -12,6 +14,28 @@ vi.mock("react-i18next", () => ({
       options?.count == null ? key : `${key} ${options.count}`,
   }),
 }));
+
+it("dismisses account tools on outside clicks but not on inside actions", async () => {
+  const user = userEvent.setup();
+  const reload = vi.fn();
+  render(
+    <CheckinAccountTools>
+      <button onClick={reload}>Reload</button>
+    </CheckinAccountTools>,
+  );
+  const manage = screen.getByRole("button", { name: "dailyCheckin.manage" });
+  const details = manage.closest("details");
+  await user.click(manage);
+  await user.click(screen.getByRole("button", { name: "Reload" }));
+  expect(reload).toHaveBeenCalledOnce();
+  expect(details).toHaveAttribute("open");
+  await user.click(document.body);
+  expect(details).not.toHaveAttribute("open");
+  await user.click(manage);
+  expect(details).toHaveAttribute("open");
+  await user.click(manage);
+  expect(details).not.toHaveAttribute("open");
+});
 
 it("shows only the consecutive days reported by the service as complete", () => {
   render(<CheckinProgress streak={3} />);

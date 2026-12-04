@@ -225,6 +225,12 @@ the last cell reflects the confirmed current day or reward window. ZCode uses
 that cell for the current gift offer. The renderer consumes the existing
 account-scoped responses on macOS and Windows.
 
+WorkBuddy China, Qoder CN, Doubao Work, TRAE China and ZCode use the same
+Manage accounts disclosure on their existing reward cards. Clicking outside
+closes it; interacting inside leaves it open. The shared renderer regression
+covers dismissal without invoking native adapters. Installed macOS and Windows
+interaction remains unverified. Rows without a reward card have no disclosure.
+
 | Agent ID           | Entry point and adapter                                         | Runtime and UI coverage                                                                                   | Verification plan                                                        |
 | ------------------ | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `claude`           | Claude Code CLI                                                 | Daily check-in unavailable                                                                                | Inventory review                                                         |
