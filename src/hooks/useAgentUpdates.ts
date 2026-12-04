@@ -5,7 +5,12 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { settingsApi, type AgentVersion } from "@/lib/api/settings";
+import {
+  settingsApi,
+  type AgentVersion,
+  type DesktopAgentInstallerInfo,
+  type DesktopInstallProgress,
+} from "@/lib/api/settings";
 import { compareVersions, isUpdateAvailable } from "@/lib/version";
 import type { AppId } from "@/lib/api";
 import { proxyApi } from "@/lib/api/proxy";
@@ -46,9 +51,43 @@ export type AgentUpdateResult = {
 };
 const cliKey = (tool: string) => ["agent-cli-version", tool];
 const desktopKey = ["agent-desktop-versions"];
+const desktopInstallerKey = ["agent-desktop-installers"];
+const desktopInstallFailures = new Map([
+  ["unavailable", "download"],
+  ["download", "download"],
+  ["checksum", "verification"],
+  ["identity", "verification"],
+  ["signature", "verification"],
+  ["architecture", "verification"],
+  ["archive", "archive"],
+  ["alreadyInstalled", "alreadyInstalled"],
+  ["install", "install"],
+  ["unsupported", "unsupported"],
+  ["failed", "install"],
+]);
 
+type InstallResult = {
+  app: AppId;
+  outcome:
+    | "installed"
+    | "desktopInstalled"
+    | "cancelled"
+    | "repaired"
+    | "repairFailed"
+    | "failed"
+    | "missingNode"
+    | "unverified"
+    | "checkFailed"
+    | "alreadyInstalled"
+    | "websiteOpened";
+  failureReason?: string;
+};
+type InstallTask = {
+  attempt: symbol;
+  progress: DesktopInstallProgress | null;
+  stopping: boolean;
+};
 type LifecycleState = {
-  busy: boolean;
   reserved: AppId[];
   active: AppId[];
   progress: { index: number; total: number };
@@ -64,24 +103,18 @@ type LifecycleState = {
     website: string;
     repair: boolean;
   } | null;
-  installing: AppId | null;
-  installResult: {
-    app: AppId;
-    outcome:
-      | "installed"
-      | "repaired"
-      | "repairFailed"
-      | "failed"
-      | "missingNode"
-      | "unverified"
-      | "checkFailed"
-      | "alreadyInstalled"
-      | "websiteOpened";
-  } | null;
+  installTasks: Partial<Record<AppId, InstallTask>>;
+  installResults: InstallResult[];
 };
+function aggregateBusy(state: LifecycleState) {
+  return (
+    state.reserved.length > 0 ||
+    !!state.installTarget ||
+    Object.keys(state.installTasks).length > 0
+  );
+}
 function createLifecycleStore() {
   let state: LifecycleState = {
-    busy: false,
     reserved: [],
     active: [],
     progress: { index: 0, total: 0 },
@@ -90,13 +123,16 @@ function createLifecycleStore() {
     deferred: [],
     barShown: false,
     installTarget: null,
-    installing: null,
-    installResult: null,
+    installTasks: {},
+    installResults: [],
   };
   const listeners = new Set<() => void>();
+  function patch(changes: Partial<LifecycleState>) {
+    state = { ...state, ...changes };
+    listeners.forEach((listener) => listener());
+  }
   return {
-    locked: { current: false },
-    executing: { current: false },
+    patch,
     snapshot: () => state,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -105,8 +141,7 @@ function createLifecycleStore() {
       };
     },
     set: <K extends keyof LifecycleState>(key: K, value: LifecycleState[K]) => {
-      state = { ...state, [key]: value };
-      listeners.forEach((listener) => listener());
+      patch({ [key]: value });
     },
   };
 }
@@ -116,7 +151,10 @@ const lifecycleStores = new WeakMap<
   ReturnType<typeof createLifecycleStore>
 >();
 
-export function useAgentUpdates(installed: AppId[]) {
+export function useAgentUpdates(
+  installed: AppId[],
+  onDownloadStopped: (app: AppId) => void,
+) {
   const client = useQueryClient();
   let existingStore = lifecycleStores.get(client);
   if (!existingStore) {
@@ -125,9 +163,7 @@ export function useAgentUpdates(installed: AppId[]) {
   }
   const store = existingStore;
   const state = useSyncExternalStore(store.subscribe, store.snapshot);
-  const { locked, executing } = store;
   const {
-    busy,
     active,
     progress,
     pending,
@@ -135,10 +171,18 @@ export function useAgentUpdates(installed: AppId[]) {
     deferred,
     barShown,
     installTarget,
-    installing,
-    installResult,
+    installTasks,
+    installResults,
   } = state;
-  const setBusy = (value: LifecycleState["busy"]) => store.set("busy", value);
+  function isBusy(app: AppId | null) {
+    const current = store.snapshot();
+    return (
+      app !== null &&
+      (current.reserved.includes(app) ||
+        current.installTarget?.app === app ||
+        !!current.installTasks[app])
+    );
+  }
   const setActive = (value: LifecycleState["active"]) =>
     store.set("active", value);
   const setProgress = (value: LifecycleState["progress"]) =>
@@ -151,10 +195,6 @@ export function useAgentUpdates(installed: AppId[]) {
     store.set("barShown", value);
   const setInstallTarget = (value: LifecycleState["installTarget"]) =>
     store.set("installTarget", value);
-  const setInstalling = (value: LifecycleState["installing"]) =>
-    store.set("installing", value);
-  const setInstallResult = (value: LifecycleState["installResult"]) =>
-    store.set("installResult", value);
   const apps = installed.filter((app) => !!cliTools[app]);
   // WSL and the desktop app have separate presence signals from the Codex CLI.
   if (!apps.includes("codex")) apps.push("codex");
@@ -178,6 +218,14 @@ export function useAgentUpdates(installed: AppId[]) {
     retry: false,
     refetchOnWindowFocus: false,
   });
+  const desktopInstallers = useQuery({
+    queryKey: desktopInstallerKey,
+    queryFn: async () =>
+      (await settingsApi.getDesktopAgentInstallers?.()) ?? {},
+    staleTime: 300_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
   const updatable = installed.filter((app) => {
     const info = desktop.data?.[app];
     return cliTools[app]
@@ -194,16 +242,6 @@ export function useAgentUpdates(installed: AppId[]) {
       store.snapshot().reserved.filter((app) => !selected.includes(app)),
     );
     setActive(store.snapshot().active.filter((app) => !selected.includes(app)));
-    const current = store.snapshot();
-    setBusy(
-      current.reserved.length > 0 ||
-        !!current.installTarget ||
-        !!current.installing,
-    );
-  }
-  function unlock() {
-    locked.current = false;
-    release([]);
   }
   function record(completed: AgentUpdateResult[]) {
     const waiting = new Set(store.snapshot().deferred);
@@ -257,15 +295,7 @@ export function useAgentUpdates(installed: AppId[]) {
       } catch {
         // A failed post-update probe must clear the selected app's stale snapshot.
       }
-      client.setQueryData<Record<string, AgentVersion>>(
-        desktopKey,
-        (current) => {
-          const next = { ...current };
-          if (fresh) next[app] = fresh;
-          else delete next[app];
-          return next;
-        },
-      );
+      mergeObservation<AgentVersion>(desktopKey, app, fresh);
     }
 
     return to;
@@ -327,14 +357,13 @@ export function useAgentUpdates(installed: AppId[]) {
     }
   }
   async function recheck() {
-    if (locked.current || store.snapshot().busy) return;
+    if (aggregateBusy(store.snapshot())) return;
     const pending = store
       .snapshot()
       .results.filter((result) => result.outcome === "unverified");
     if (!pending.length) return;
     const selected = pending.map((result) => result.app);
     store.set("reserved", [...store.snapshot().reserved, ...selected]);
-    setBusy(true);
     try {
       const observed = await Promise.all(
         pending.map(async (result) => {
@@ -364,7 +393,7 @@ export function useAgentUpdates(installed: AppId[]) {
   }
 
   useEffect(() => {
-    if (store.snapshot().busy) return;
+    if (store.snapshot().reserved.length) return;
     let changed = false;
     const next = store.snapshot().results.map((result) => {
       if (result.outcome !== "unverified" || !result.from) return result;
@@ -385,10 +414,9 @@ export function useAgentUpdates(installed: AppId[]) {
   });
 
   async function start(requested: AppId[]) {
-    if (locked.current) return;
+    if (requested.length > 1 && aggregateBusy(store.snapshot())) return;
     const selected = [...new Set(requested)].filter(
-      (app) =>
-        updatable.includes(app) && !store.snapshot().reserved.includes(app),
+      (app) => updatable.includes(app) && !isBusy(app),
     );
     if (!selected.length) return;
     // Reserve synchronously so duplicate clicks cannot race preflight or execution.
@@ -398,7 +426,6 @@ export function useAgentUpdates(installed: AppId[]) {
       previous.deferred.filter((app) => !selected.includes(app)),
     );
     store.set("reserved", [...previous.reserved, ...selected]);
-    setBusy(true);
     setBarShown(true);
     if (!previous.reserved.length) setResults([]);
     setProgress({
@@ -434,22 +461,110 @@ export function useAgentUpdates(installed: AppId[]) {
     await execute(selected);
   }
   function requestInstall(app: AppId, website: string, repair = false) {
-    if (store.snapshot().busy) return;
-    locked.current = true;
-    setBusy(true);
-    setInstallResult(null);
-    setInstallTarget({ app, website, repair });
+    const current = store.snapshot();
+    if (current.installTarget || isBusy(app)) return;
+    store.patch({
+      installTarget: { app, website, repair },
+      installResults: current.installResults.filter(
+        (result) => result.app !== app,
+      ),
+    });
+  }
+  function takeInstallTarget() {
+    const { installTarget: target, installTasks } = store.snapshot();
+    // Do not let a late event from a dismissed dialog confirm a new target.
+    if (!target || target !== installTarget) return null;
+    const attempt = Symbol(target.app);
+    store.patch({
+      installTarget: null,
+      installTasks: {
+        ...installTasks,
+        [target.app]: { attempt, progress: null, stopping: false },
+      },
+    });
+    return { ...target, attempt };
+  }
+  function updateTask(
+    app: AppId,
+    attempt: symbol,
+    changes: Partial<Pick<InstallTask, "progress" | "stopping">>,
+  ) {
+    const tasks = store.snapshot().installTasks;
+    const task = tasks[app];
+    if (task?.attempt === attempt)
+      store.set("installTasks", { ...tasks, [app]: { ...task, ...changes } });
+  }
+  async function stopDownload(app: AppId) {
+    const task = store.snapshot().installTasks[app];
+    if (
+      !task ||
+      task.attempt !== installTasks[app]?.attempt ||
+      task.stopping ||
+      task.progress?.stage !== "downloading"
+    )
+      return;
+    updateTask(app, task.attempt, { stopping: true });
+    try {
+      if (await settingsApi.cancelDesktopAgentInstall(app)) return;
+    } catch {
+      // A rejected IPC request does not mean the download was cancelled.
+    }
+    updateTask(app, task.attempt, { stopping: false });
+  }
+  function finishInstall(attempt: symbol, result: InstallResult) {
+    const { installTasks, installResults } = store.snapshot();
+    if (installTasks[result.app]?.attempt !== attempt) return;
+    const tasks = { ...installTasks };
+    delete tasks[result.app];
+    store.patch({
+      installTasks: tasks,
+      installResults:
+        result.outcome === "cancelled"
+          ? installResults
+          : [...installResults, result],
+    });
+    if (result.outcome === "cancelled") onDownloadStopped(result.app);
   }
   const canInstallCli = (app: AppId) => !!cliTools[app] && app !== "codex";
-  async function confirmInstall() {
-    if (!installTarget || executing.current) return;
-    executing.current = true;
-    const { app, website, repair } = installTarget;
-    const tool = cliTools[app];
-    setInstallTarget(null);
-    setInstalling(app);
+  const desktopInstaller = (app: AppId): DesktopAgentInstallerInfo | null =>
+    desktopInstallers.data?.[app] ?? null;
+  const canInstallDesktop = (app: AppId) =>
+    !canInstallCli(app) && !!desktopInstaller(app);
+  // Native probes return all apps. Concurrent rows may have newer observations
+  // in the cache, so publish only the entry this operation is verifying.
+  function mergeObservation<T>(
+    key: string[],
+    app: AppId,
+    entry: T | undefined,
+  ) {
+    client.setQueryData<Record<string, T>>(key, (current) => {
+      const next = { ...current };
+      if (entry !== undefined) next[app] = entry;
+      else delete next[app];
+      return next;
+    });
+  }
+  async function openInstallWebsite() {
+    const target = takeInstallTarget();
+    if (!target) return;
+    const { app, website, attempt } = target;
     try {
-      if (!tool || (!repair && !canInstallCli(app))) {
+      await settingsApi.openExternal(website);
+      finishInstall(attempt, { app, outcome: "websiteOpened" });
+    } catch {
+      finishInstall(attempt, { app, outcome: "failed" });
+    }
+  }
+  async function confirmInstall() {
+    const target = takeInstallTarget();
+    if (!target) return;
+    const { app, website, repair, attempt } = target;
+    const tool = cliTools[app];
+    const desktopInstall = !repair && canInstallDesktop(app);
+    const setInstallResult = (result: InstallResult) =>
+      finishInstall(attempt, result);
+    try {
+      if ((!tool || (!repair && !canInstallCli(app))) && !desktopInstall) {
         try {
           await settingsApi.openExternal(website);
           setInstallResult({ app, outcome: "websiteOpened" });
@@ -461,7 +576,7 @@ export function useAgentUpdates(installed: AppId[]) {
       let present: Record<string, boolean>;
       try {
         present = await proxyApi.getAgentInstallations();
-        client.setQueryData(["agent-installations"], present);
+        mergeObservation(["agent-installations"], app, present[app]);
         if (typeof present[app] !== "boolean")
           throw new Error("Unknown installation state");
       } catch {
@@ -472,11 +587,58 @@ export function useAgentUpdates(installed: AppId[]) {
         setInstallResult({ app, outcome: "alreadyInstalled" });
         return;
       }
+      if (desktopInstall) {
+        let failed = false;
+        let failureReason: string | undefined;
+        let alreadyInstalled = false;
+        let receivingProgress = true;
+        try {
+          await settingsApi.installDesktopAgent(app, (progress) => {
+            if (receivingProgress) updateTask(app, attempt, { progress });
+          });
+        } catch (cause) {
+          if (cause === "cancelled") {
+            setInstallResult({ app, outcome: "cancelled" });
+            return;
+          }
+          if (cause === "alreadyInstalled") {
+            alreadyInstalled = true;
+          } else {
+            failed = true;
+            if (typeof cause === "string") {
+              failureReason = desktopInstallFailures.get(cause);
+            }
+          }
+        } finally {
+          receivingProgress = false;
+          updateTask(app, attempt, { progress: null, stopping: false });
+        }
+        const [presence, desktopVersions] = await Promise.allSettled([
+          proxyApi.getAgentInstallations(),
+          settingsApi.getAgentVersions(),
+        ]);
+        if (presence.status === "fulfilled")
+          mergeObservation(["agent-installations"], app, presence.value[app]);
+        if (desktopVersions.status === "fulfilled")
+          mergeObservation(desktopKey, app, desktopVersions.value[app]);
+        setInstallResult({
+          app,
+          outcome: alreadyInstalled
+            ? "alreadyInstalled"
+            : failed
+              ? "failed"
+              : presence.status === "fulfilled" && presence.value[app]
+                ? "desktopInstalled"
+                : "unverified",
+          failureReason,
+        });
+        return;
+      }
       let failed = false;
       let missingNode = false;
       try {
         await settingsApi.runToolLifecycleAction(
-          [tool],
+          [tool!],
           repair ? "repair" : "install",
         );
       } catch (cause) {
@@ -494,15 +656,15 @@ export function useAgentUpdates(installed: AppId[]) {
       // An exit code alone is not evidence that the selected CLI is usable.
       const [presence, versions] = await Promise.allSettled([
         proxyApi.getAgentInstallations(),
-        settingsApi.getToolVersions([tool]),
+        settingsApi.getToolVersions([tool!]),
       ]);
       if (presence.status === "fulfilled")
-        client.setQueryData(["agent-installations"], presence.value);
+        mergeObservation(["agent-installations"], app, presence.value[app]);
       const version =
         versions.status === "fulfilled"
           ? versions.value.find((v) => v.name === tool)
           : null;
-      client.setQueryData(cliKey(tool), version ?? null);
+      client.setQueryData(cliKey(tool!), version ?? null);
       const verified =
         presence.status === "fulfilled" &&
         presence.value[app] &&
@@ -524,26 +686,17 @@ export function useAgentUpdates(installed: AppId[]) {
                 ? "installed"
                 : "unverified",
       });
-    } finally {
-      executing.current = false;
-      setInstalling(null);
-      unlock();
+    } catch {
+      setInstallResult({ app, outcome: "failed" });
     }
   }
   return {
     cli,
     desktop: desktop.data,
     updatable,
-    busy,
-    isBusy: (app: AppId | null) => {
-      const state = store.snapshot();
-      return (
-        app !== null &&
-        (state.reserved.includes(app) ||
-          state.installTarget?.app === app ||
-          state.installing === app)
-      );
-    },
+    busy: aggregateBusy(state),
+    updateBusy: state.reserved.length > 0,
+    isBusy,
     active,
     progress,
     pending,
@@ -555,15 +708,18 @@ export function useAgentUpdates(installed: AppId[]) {
     start,
     recheck,
     installTarget,
-    installing,
-    installResult,
+    installTasks,
+    installResults,
+    stopDownload,
     requestInstall,
     confirmInstall,
+    openInstallWebsite,
     canInstallCli,
+    canInstallDesktop,
+    desktopInstaller,
     cancelInstall: () => {
-      if (executing.current) return;
-      setInstallTarget(null);
-      unlock();
+      if (store.snapshot().installTarget === installTarget)
+        setInstallTarget(null);
     },
     confirm: () => {
       const waiting = store.snapshot().pending;

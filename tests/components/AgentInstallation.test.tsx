@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -50,6 +51,8 @@ vi.mock("@/lib/api/settings", () => ({
   settingsApi: {
     getToolVersions: vi.fn(),
     getAgentVersions: vi.fn(),
+    getDesktopAgentInstallers: vi.fn(async () => ({})),
+    installDesktopAgent: vi.fn(),
     runToolLifecycleAction: vi.fn(),
     probeToolInstallations: vi.fn(),
     openExternal: vi.fn(),
@@ -289,6 +292,65 @@ describe("Agent installation shortcuts", () => {
     }
     expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
   });
+  it.each([false, true])(
+    "keeps every other install shortcut available during a desktop download (compact: %s)",
+    async (compact) => {
+      vi.mocked(settingsApi.getDesktopAgentInstallers).mockResolvedValueOnce({
+        "claude-desktop": {
+          app: "claude-desktop",
+          version: "1.2.3",
+          sizeBytes: 256,
+          format: "dmg",
+        },
+      });
+      let finish!: () => void;
+      vi.mocked(settingsApi.installDesktopAgent).mockImplementationOnce(
+        async (_app, onProgress) => {
+          onProgress({
+            stage: "downloading",
+            downloadedBytes: 0,
+            totalBytes: 256,
+          });
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+        },
+      );
+      mount(compact);
+      await openInstallations(compact);
+      const desktop = await screen.findByRole("group", {
+        name: "apps.claude-desktop",
+      });
+      fireEvent.click(
+        await within(desktop).findByRole("button", {
+          name: "agentInstall.install",
+        }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "agentInstall.installDesktop",
+        }),
+      );
+      await waitFor(() =>
+        expect(settingsApi.installDesktopAgent).toHaveBeenCalledOnce(),
+      );
+      try {
+        for (const app of MANAGED_APP_IDS.filter(
+          (id) => id !== "claude-desktop",
+        )) {
+          const other = screen.getByRole("group", {
+            name: app === "claude" ? "Claude Code" : `apps.${app}`,
+          });
+          expect(
+            within(other).getByRole("button", { name: "agentInstall.install" }),
+          ).toBeEnabled();
+        }
+      } finally {
+        await act(async () => finish());
+      }
+      await screen.findByText(/agentInstall.unverified/);
+    },
+  );
   it("requires install consent, guards duplicate clicks, refreshes detection and version, and never connects automatically", async () => {
     detected.claude = true;
     let finish!: () => void;

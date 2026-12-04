@@ -6039,7 +6039,25 @@
     "unverified": "{{app}} installation finished, but a working installed CLI could not be verified. Check installations or use the official website.",
     "checkFailed": "{{app}} installation could not be checked. Nothing was installed; check installations and try again.",
     "alreadyInstalled": "{{app}} is already installed. No installation was run.",
-    "websiteOpened": "{{app}} installation website opened. Finish installation there, then check installations again."
+    "websiteOpened": "{{app}} installation website opened. Finish installation there, then check installations again.",
+    "desktopHint": "Download the verified official desktop package and install it on this computer.",
+    "desktopConsent": "Download the official {{app}} package (v{{version}}, {{size}}), verify its SHA-256 and publisher signature locally, and install it. After installation, connect {{app}} in Vary before opening it so it uses your configured providers directly.",
+    "installDesktop": "Download & install",
+    "downloading": "Downloading",
+    "stopDownload": "Stop download",
+    "stopping": "Stopping…",
+    "cancelled": "Download stopped for {{app}}.",
+    "verifying": "Verifying…",
+    "desktopInstalled": "{{app}} is installed and its publisher signature was verified. Enable its connection in Vary before launching it.",
+    "desktopFailedReason": "{{app}} could not be installed: {{reason}}.",
+    "failureReasons": {
+      "download": "could not download the package",
+      "verification": "package signature or checksum verification failed",
+      "archive": "could not unpack the installer package",
+      "alreadyInstalled": "the application is already installed",
+      "install": "could not install the application",
+      "unsupported": "desktop installation is not supported on this platform"
+    }
   },
   "subscriptionLogin": {
     "title": "Finish signing in to {{name}} in your browser",

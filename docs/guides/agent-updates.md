@@ -95,3 +95,30 @@ unknown process-state results retain the waiting state. It does not force-quit
 an application or replace it while a captured process is still present. Existing
 Windows/Linux desktop-updater limitations remain unchanged; the deferred-result
 presentation is shared renderer code on every supported platform.
+
+## Managed desktop installation and mirrored release manifests
+
+When configured (`VARYAI_AGENT_PACKAGES_BASE_URL`, defaulting to
+`https://www.varyai.net`), the desktop installer and updater query
+`/api/v1/agent-packages/latest` for `claude-desktop` and `codex` on both macOS
+and Windows. Downloads use `GET` with browser `User-Agent`, `Range` resume, and
+mandatory SHA-256 verification against the manifest. Before installation or
+replacement, macOS verifies `.dmg`/`.app` bundles with `hdiutil verify`,
+`codesign --verify --deep --strict`, `CFBundleIdentifier`, and official
+`TeamIdentifier` (`2DC432GLL2` for Codex, `Q6L2SF6YDW` for Claude Desktop);
+Windows verifies the MSIX archive (`AppxManifest.xml` identity, `AppxSignature.p7x`,
+and computed `PublisherId`: `2p2nqsd0c76g0` for Codex, `pzs8sxrjxfjjc` for
+Claude Desktop) and PowerShell `Get-AuthenticodeSignature` before running
+`Add-AppxPackage`. Installed desktop apps are not auto-launched so users can
+enable Vary AI routing before first launch. When the backend manifest is
+unavailable, installation falls back to opening the official vendor download
+website.
+
+In **Tools/Agent → Not installed**, Claude Desktop and Codex can download at
+the same time. Use **Stop download** on the corresponding row, including while
+it shows 0%. The row becomes available for a new install once the installer
+acknowledges the stop. A brief toast names the stopped download without moving
+the list. Stopping a download discards its temporary files; the
+next click starts a new download, not a resume of the cancelled task. The
+other row keeps its own progress. Stop is not offered during final installation
+or for downloads opened in a browser.

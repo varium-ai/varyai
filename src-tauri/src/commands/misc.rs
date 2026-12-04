@@ -12,6 +12,7 @@ use tauri::AppHandle;
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
+mod agent_packages;
 mod agent_updates;
 mod agent_versions;
 mod codex_cli;
@@ -19,6 +20,23 @@ mod desktop_apps;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
 mod tool_lifecycle;
+pub use agent_packages::{DesktopAgentInstallerInfo, DesktopInstallProgress};
+#[tauri::command]
+pub async fn get_desktop_agent_installers() -> HashMap<String, DesktopAgentInstallerInfo> {
+    let client = crate::proxy::http_client::get();
+    agent_packages::installers_for_current_platform(&client).await
+}
+#[tauri::command]
+pub async fn install_desktop_agent(
+    app: String,
+    onProgress: tauri::ipc::Channel<DesktopInstallProgress>,
+) -> Result<(), String> {
+    agent_updates::install_desktop_agent(app, onProgress).await
+}
+#[tauri::command]
+pub async fn cancel_desktop_agent_install(app: String) -> Result<bool, String> {
+    agent_updates::cancel_desktop_agent_install(app)
+}
 #[tauri::command]
 pub async fn update_desktop_agent(app: String) -> Result<(), String> {
     agent_updates::update_desktop_agent(app).await
@@ -1022,7 +1040,7 @@ fn npm_prerelease_tags(tool: &str) -> &'static [&'static str] {
 /// 解析 "2.1.156" / "2.1.156-beta.1" → (主版本三段, 预发布段)。无法解析返回 None。
 /// 与前端 `src/lib/version.ts` 的 parseVersion 语义对称(跨语言各实现一份)。
 /// patch 用 u64 以容纳 codex 的 `0.1.2505172116` 时间戳式版本而不溢出。
-fn parse_semver(v: &str) -> Option<([u64; 3], Vec<String>)> {
+fn parse_semver(v: &str) -> Option<([u64; 4], Vec<String>)> {
     // 忽略 `+build` 元数据,再以首个 `-` 切出预发布段。
     let core_and_pre = v.trim().split('+').next().unwrap_or("");
     let (core, pre) = match core_and_pre.split_once('-') {
@@ -1033,23 +1051,27 @@ fn parse_semver(v: &str) -> Option<([u64; 3], Vec<String>)> {
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
     let patch = parts.next()?.parse::<u64>().ok()?;
+    let revision = match parts.next() {
+        Some(part) => part.parse::<u64>().ok()?,
+        None => 0,
+    };
     if parts.next().is_some() {
-        return None; // 多于三段,非法
+        return None; // 多于四段,非法
     }
     let pre_segments = pre
         .map(|p| p.split('.').map(|s| s.to_string()).collect())
         .unwrap_or_default();
-    Some(([major, minor, patch], pre_segments))
+    Some(([major, minor, patch, revision], pre_segments))
 }
 
-/// 比较两个版本号(遵循 semver:主版本三段优先;core 相等时有预发布 < 无预发布;
+/// 比较两个版本号(遵循 semver:主版本三段优先,可选第四段用于 Windows MSIX 修订号;core 相等时有预发布 < 无预发布;
 /// 预发布段逐段比 —— 数字段按数值、数字段 < 非数字段、非数字段按 ASCII、前缀相同
 /// 则段更多者更大)。任一无法解析返回 None,调用方据此保守处理。
 fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
     let (ac, ap) = parse_semver(a)?;
     let (bc, bp) = parse_semver(b)?;
-    for i in 0..3 {
+    for i in 0..4 {
         match ac[i].cmp(&bc[i]) {
             Ordering::Equal => continue,
             other => return Some(other),
@@ -4151,11 +4173,21 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
 
 fn agent_cli_tool(app: &str) -> Option<&str> {
     match app {
-        "claude" | "codex" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi"
-        | "openclaw" | "hermes" | "omp" => Some(app),
+        "claude" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi" | "openclaw"
+        | "hermes" | "omp" => Some(app),
         "grokbuild" => Some("grok"),
         "qoder" => Some("qoderclicn"),
         _ => None,
+    }
+}
+
+/// Conversation History still probes the standalone `codex` CLI executable even
+/// though the Tools/Agent directory and startup checks require Codex Desktop.
+fn history_cli_tool(app: &str) -> Option<&str> {
+    if app == "codex" {
+        Some("codex")
+    } else {
+        agent_cli_tool(app)
     }
 }
 
@@ -4290,13 +4322,6 @@ fn cli_config_installed_with_env(
             }
             paths
         }
-        "codex" => {
-            let mut paths = vec![home.join(".codex/config.toml")];
-            if let Some(dir) = env_dir("CODEX_HOME") {
-                paths.insert(0, dir.join("config.toml"));
-            }
-            paths
-        }
         "gemini" => vec![
             home.join(".gemini/settings.json"),
             home.join(".gemini/.env"),
@@ -4409,14 +4434,17 @@ pub async fn get_agent_installations(
                 let desktop = desktop_apps::windows::detect(&id, &snapshot).is_some();
                 #[cfg(not(windows))]
                 let desktop = desktop_apps::find(&id).is_some();
-                let installed = desktop
-                    || agent_cli_tool(&id).is_some_and(|tool| {
-                        let dirs = build_tool_search_paths(tool);
-                        if !executable_only {
-                            return agent_installed_in(&id, &[], &dirs);
-                        }
-                        history_cli_installed(tool, &dirs)
+                let cli = if executable_only {
+                    history_cli_tool(&id).is_some_and(|tool| {
+                        history_cli_installed(tool, &build_tool_search_paths(tool))
                     })
+                } else {
+                    agent_cli_tool(&id).is_some_and(|tool| {
+                        agent_installed_in(&id, &[], &build_tool_search_paths(tool))
+                    })
+                };
+                let installed = desktop
+                    || cli
                     || (!executable_only
                         && home
                             .as_deref()
@@ -4476,7 +4504,6 @@ mod agent_installation_tests {
         let root = tempfile::tempdir().unwrap();
         for (app, tool) in [
             ("claude", "claude"),
-            ("codex", "codex"),
             ("gemini", "gemini"),
             ("workbuddy", "workbuddy"),
             ("kimi", "kimi"),
@@ -4597,17 +4624,39 @@ mod agent_installation_tests {
             b"fixture",
         )
         .expect("exe");
-        assert!(agent_installed_in("codex", &[], &[bin]));
+        assert!(!agent_installed_in(
+            "codex",
+            &[],
+            std::slice::from_ref(&bin)
+        ));
+        std::fs::write(
+            bin.join(if cfg!(windows) {
+                "claude.exe"
+            } else {
+                "claude"
+            }),
+            b"fixture",
+        )
+        .expect("claude exe");
+        assert!(agent_installed_in("claude", &[], &[bin]));
     }
 
     #[test]
     fn cli_config_presence_detects_cli_agents_without_polluting_desktop_apps() {
         let home = tempfile::tempdir().expect("home");
-        assert!(!cli_config_installed_in("codex", home.path()));
+        assert!(!cli_config_installed_in("claude", home.path()));
+        std::fs::create_dir_all(home.path().join(".claude")).expect("claude dir");
+        assert!(!cli_config_installed_in("claude", home.path()));
+        std::fs::write(
+            home.path().join(".claude/settings.json"),
+            "{\"model\":\"sonnet\"}",
+        )
+        .expect("cfg");
+        assert!(cli_config_installed_in("claude", home.path()));
+
         std::fs::create_dir_all(home.path().join(".codex")).expect("codex dir");
-        assert!(!cli_config_installed_in("codex", home.path()));
         std::fs::write(home.path().join(".codex/config.toml"), "model = \"gpt-5\"").expect("cfg");
-        assert!(cli_config_installed_in("codex", home.path()));
+        assert!(!cli_config_installed_in("codex", home.path()));
 
         std::fs::create_dir_all(home.path().join(".qoder-cn")).expect("qoder dir");
         assert!(!cli_config_installed_in("qoder", home.path()));
@@ -4625,7 +4674,12 @@ mod agent_installation_tests {
         );
 
         std::fs::write(codex.join("config.toml"), "model = 'synthetic'").expect("cfg");
-        assert!(cli_config_installed_in("codex", home.path()));
+        assert!(!cli_config_installed_in("codex", home.path()));
+
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).expect("claude dir");
+        std::fs::write(claude.join("settings.json"), "{}").expect("claude cfg");
+        assert!(cli_config_installed_in("claude", home.path()));
     }
 
     #[test]
@@ -4633,7 +4687,6 @@ mod agent_installation_tests {
         for (app, relative) in [
             ("claude", ".claude/settings.json"),
             ("claude", ".claude.json"),
-            ("codex", ".codex/config.toml"),
             ("gemini", ".gemini/settings.json"),
             ("gemini", ".gemini/.env"),
             ("opencode", ".config/opencode/opencode.json"),
@@ -4657,6 +4710,65 @@ mod agent_installation_tests {
                 "{app} config at {relative} must still be detected"
             );
         }
+    }
+
+    #[test]
+    fn codex_installation_checks_desktop_only_while_history_keeps_cli_executable() {
+        let root = tempfile::tempdir().expect("temp");
+        let apps = root.path().join("Applications");
+        let bin = root.path().join("bin");
+        let home = root.path().join("home");
+        let custom_codex_home = root.path().join("custom-codex-home");
+        std::fs::create_dir_all(&apps).expect("apps");
+        std::fs::create_dir_all(&bin).expect("bin");
+        std::fs::create_dir_all(home.join(".codex")).expect("home codex");
+        std::fs::create_dir_all(&custom_codex_home).expect("custom codex home");
+
+        std::fs::write(home.join(".codex/config.toml"), "model = \"gpt-5\"").expect("home cfg");
+        std::fs::write(custom_codex_home.join("config.toml"), "model = \"gpt-5\"")
+            .expect("custom cfg");
+
+        let cli_bin = bin.join(if cfg!(windows) { "codex.exe" } else { "codex" });
+        std::fs::write(&cli_bin, b"#!/bin/sh\n").expect("cli bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli_bin, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+        }
+
+        let env =
+            |var: &str| (var == "CODEX_HOME").then(|| custom_codex_home.as_os_str().to_os_string());
+        assert!(!agent_installed_in(
+            "codex",
+            std::slice::from_ref(&apps),
+            std::slice::from_ref(&bin)
+        ));
+        assert!(!cli_config_installed_with_env("codex", &home, &env));
+        assert_eq!(history_cli_tool("codex"), Some("codex"));
+        assert!(history_cli_installed("codex", &[bin]));
+
+        let chatgpt_contents = apps.join("ChatGPT.app/Contents");
+        std::fs::create_dir_all(&chatgpt_contents).expect("chatgpt");
+        std::fs::write(
+            chatgpt_contents.join("Info.plist"),
+            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.openai.chat</string></dict></plist>"#,
+        )
+        .expect("chatgpt plist");
+        assert!(!agent_installed_in(
+            "codex",
+            std::slice::from_ref(&apps),
+            &[]
+        ));
+
+        let codex_contents = apps.join("Codex.app/Contents");
+        std::fs::create_dir_all(&codex_contents).expect("codex app");
+        std::fs::write(
+            codex_contents.join("Info.plist"),
+            r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.openai.codex</string></dict></plist>"#,
+        )
+        .expect("codex plist");
+        assert!(agent_installed_in("codex", &[apps], &[]));
     }
 
     #[test]
@@ -6529,6 +6641,15 @@ mod tests {
         );
         // 无法解析返回 None（gemini 的 `false` 脏 tag）
         assert_eq!(compare_semver("false", "1.0.0"), None);
+        // Four-part Windows MSIX versions compare across the revision segment.
+        assert_eq!(
+            compare_semver("26.1123.13983.1", "26.1123.13983.0"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_semver("18.19841.1.0", "18.19841.1"),
+            Some(Ordering::Equal)
+        );
     }
 
     #[test]

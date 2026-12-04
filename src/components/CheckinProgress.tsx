@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Check, Info, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -213,8 +213,21 @@ export function CheckinNotice() {
 
 export function CheckinAccountTools({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const details = detailsRef.current;
+    if (!details) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (details.open && !event.composedPath().includes(details)) {
+        details.open = false;
+      }
+    };
+    const doc = details.ownerDocument;
+    doc.addEventListener("click", closeOnOutsideClick, true);
+    return () => doc.removeEventListener("click", closeOnOutsideClick, true);
+  }, []);
   return (
-    <details className="mp-checkin-manage">
+    <details ref={detailsRef} className="mp-checkin-manage">
       <summary role="button">
         {t("dailyCheckin.manage")}
         <Settings2 size={13} aria-hidden="true" />
