@@ -6,6 +6,7 @@ mod handoff;
 mod metadata_db;
 mod native;
 mod publish;
+pub(crate) mod redactions;
 mod shell;
 mod sources;
 #[cfg(test)]

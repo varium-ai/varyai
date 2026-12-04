@@ -300,6 +300,15 @@ impl Scan {
 }
 
 pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
+    recent_entries(agent, root, home, 0)
+}
+
+pub(in crate::session_manager::history) fn recent_entries(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    since: u64,
+) -> Result<(Vec<FileEntry>, bool)> {
     let mut scan = Scan {
         visited: 0,
         remaining: MAX_DISCOVERY_BYTES,
@@ -335,6 +344,7 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
         }
     }
     let mut paths = std::mem::take(&mut scan.paths);
+    paths.retain(|(_, modified)| *modified >= since);
     if agent == Agent::DeepseekHarness {
         files::latest_versions(&mut paths);
     }

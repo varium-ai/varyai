@@ -191,10 +191,11 @@ fn text_envelope(native: &Value) -> (Value, Vec<String>) {
                     .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
         })
         .map(|id| format!("doubaowork_{id}"));
-    (
-        json!({"messages":texts,"metadata":{"session_id":session}}),
-        paths,
-    )
+    let mut envelope = json!({"messages": texts});
+    if let Some(id) = session {
+        envelope["metadata"] = json!({"session_id": id});
+    }
+    (envelope, paths)
 }
 fn apply_texts(native: &mut Value, envelope: &Value, paths: &[String]) {
     for (i, path) in paths.iter().enumerate() {

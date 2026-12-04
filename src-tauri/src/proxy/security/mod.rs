@@ -18,7 +18,7 @@ pub mod engine;
 pub mod extractor;
 pub(crate) mod history_provenance;
 pub(crate) mod http_restoration;
-mod identity;
+pub(crate) mod identity;
 mod output_text_matching;
 mod payload_budget;
 mod payload_buffer;
@@ -213,7 +213,7 @@ pub(crate) fn inspect_with_context(
     body: &mut Value,
     headers: &HeaderMap,
 ) -> Result<Option<Response>, ProxyError> {
-    let session_id = audit_session_id(app_type, headers, body);
+    let session_id = history_audit_session(app_type, headers, body);
     inspect_as(
         app_type.as_str(),
         wire,
@@ -232,7 +232,7 @@ pub(crate) fn inspect_external(
     headers: &HeaderMap,
 ) -> Result<Option<Response>, ProxyError> {
     let session = external_session_id(wire, consumer, headers, body);
-    inspect_as("external", wire, "", None, session, body)
+    inspect_as("external", wire, "", None, Ok(session), body)
 }
 
 fn external_session_id(
@@ -256,7 +256,7 @@ fn inspect_as(
     wire: &AppType,
     provider_id: &str,
     request_id: Option<&str>,
-    session_id: Option<String>,
+    attribution: Result<Option<String>, ()>,
     body: &mut Value,
 ) -> Result<Option<Response>, ProxyError> {
     if body.is_null() || !body.is_object() {
@@ -269,6 +269,16 @@ fn inspect_as(
     let runtime = admission.runtime;
     let detected_at = std::time::Instant::now();
     let now = chrono::Utc::now().timestamp_millis();
+    let history_turn = if runtime.enabled
+        && actor != "external"
+        && attribution.is_ok()
+        && (matches!(attribution, Ok(None)) || actor == "pi")
+    {
+        crate::session_manager::history::redactions::request_turn(body)
+    } else {
+        None
+    };
+    let session_id = attribution.ok().flatten();
     let current_turn = extractor::CurrentTurn::new(body);
     let inspection = SecurityAuditEngine::inspect_and_redact_with_runtime(body, &runtime);
     for finding in &inspection.findings {
@@ -276,6 +286,7 @@ fn inspect_as(
             continue;
         }
         emit_audit_event(aggregation::PendingAuditEvent {
+            history_turn,
             log: crate::database::AuditLogEvent {
                 timestamp: now,
                 request_id: request_id.map(str::to_owned),
@@ -359,6 +370,7 @@ pub fn inspect_and_intercept(
             continue;
         }
         emit_audit_event(aggregation::PendingAuditEvent {
+            history_turn: None,
             log: crate::database::AuditLogEvent {
                 timestamp: now,
                 request_id: None,
@@ -412,6 +424,26 @@ pub fn inspect_and_intercept(
     );
 
     Ok(None)
+}
+
+/// Audit attribution never grants a client routing or reversible-redaction authority.
+pub(super) fn history_audit_session(
+    app: &AppType,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Result<Option<String>, ()> {
+    let actor = app.as_str();
+    if let Some(id) = crate::proxy::intent::trace::history_client_id(actor, headers, body)? {
+        if let Some(agent) = crate::session_manager::access::Agent::ALL
+            .into_iter()
+            .find(|a| a.gateway_id() == actor)
+        {
+            return crate::session_manager::history::redactions::session_id(agent, id)
+                .map(Some)
+                .ok_or(());
+        }
+    }
+    Ok(audit_session_id(app, headers, body))
 }
 
 /// Only client-provided identities can correlate requests. Generated UUIDs are request-scoped.

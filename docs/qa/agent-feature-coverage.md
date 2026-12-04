@@ -113,6 +113,20 @@ Before the legacy GLM entry was removed from Conversation History, the macOS arm
 
 These are synthetic request and storage checks. This gateway review collected no native-client traffic from installed apps, and Windows runtime verification remains pending. Gateway attribution for oh-my-pi requires a separately identified request. GLM requests remain available to historical usage accounting and produce no history row. [Gateway observation rules](../../src-tauri/src/proxy/intent/trace/session_history.rs)
 
+### Session attribution of gateway redactions
+
+All 21 entries in the history inventory above use the same per-session count on cards and in the detail header. A committed `redact` or `redact_restore` finding contributes once to each identified conversation in which it occurred. A repeat notification can therefore stay aggregated while two separate conversations each show one redaction. The query also reads older audit rows that already have a session ID.
+
+| Ingress | Session evidence and verification |
+| --- | --- |
+| 20 managed Agent identities in the matrix above | The forwarding adapter supplies the Agent identity. Explicit session metadata and native headers use that Agent's namespace, including both WorkBuddy editions, both TRAE editions and Doubao Work. Gateway tests exercise two sessions per managed Agent and restart the database before checking the counts. |
+| Gemini CLI API-key mode and other requests without a session ID | After commit, a bounded worker compares a process-keyed fingerprint of the submitted user turn with recent messages in the Agent's granted native histories. Gemini's separately journaled setup and hook blocks are excluded from its multipart prompt. Ambiguous matches stay unassigned. With no message timestamp, only a user turn at the end of a JSONL journal is eligible using its modification time. |
+| Pi and oh-my-pi | Requests on the Pi endpoint can match a unique native turn in the granted Pi or oh-my-pi journal. A cross-Agent association requires both journals to be available for comparison or an explicit matching oh-my-pi session ID. Competing native matches stay unassigned. |
+
+The worker checks local reading permission and uses the existing native decoders on both platforms. The queue retains a keyed fingerprint only in memory. The extension database stores the audit row and session association. Closing native access, an unavailable journal, an incomplete candidate search or multiple matching sessions can leave a gateway finding unassigned. Historical events lacking session evidence have no retrospective count.
+
+On macOS, an isolated Gemini CLI 0.71 API-key session sent a synthetic phone number to a loopback endpoint. Its model request included CLI context and the user prompt together, without a conversation ID. The native journal supplied the session ID and stored the two messages separately. Replaying that captured request and journal through the redaction engine and native matcher returned the CLI-created session ID. The cross-Agent regression uses a temporary database and disposable native homes. On the working tree based on `16d3fbe5`, macOS 26.6.2 arm64 with Rust 1.98.1 passed Cargo check, formatting, Clippy, the full Rust suite (8,230 library tests passed, 32 opt-in tests skipped) and integration tests. The capture replay also passed separately. Renderer type checking, build, formatting and 5,321 unit tests passed. Native desktop/CLI verification for the other clients and Windows is pending. [Gateway and native journal regression](../../src-tauri/src/session_manager/history/redaction_tests.rs) · [Aggregation regression](../../src-tauri/src/session_manager/history/tests.rs)
+
 ### Model and recorded cost on session cards
 
 The history list uses the recorded model label with its original punctuation and provider suffix. The same card presents each native and gateway source across platforms. Native metadata takes precedence over an attributable gateway record; without either source the card shows an unknown model. The following matrix tracks model sources for this change.

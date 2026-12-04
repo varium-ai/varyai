@@ -28,6 +28,8 @@ shared client settings, security policy and observations remain intact.
 
 Extension version 8 adds an optional client session ID to tool-risk events and a session/time index. Both native pairs and internal staging pairs upgrade version 7 transactionally after backup. Existing events retain a null session ID; no historical identity is inferred. Interrupted version 7 native transactions remain recoverable before migration. Shared schema versions and pair identity are unchanged.
 
+Extension version 10 stores the session IDs associated with each aggregated gateway redaction. The foreign key removes those associations when the audit event expires or is deleted. Existing audit rows retain their original session ID. The migration adds no transcript text or content fingerprints.
+
 The serialized Skills option `cc_switch` still means private application storage and now follows the VaryAI root. Client configuration remains in native client directories. Independent storage does not coordinate two managers concurrently controlling the same client.
 
 ## Format boundaries
@@ -43,8 +45,8 @@ not prevent allowance reads. See [tray allowance behavior](tray-panel.md).
 
 | Format                      | Main                         | Extension             | Use                                             |
 | --------------------------- | ---------------------------- | --------------------- | ----------------------------------------------- |
-| Native VaryAI               | 24                           | 8                     | Live independent storage                        |
-| Internal staging layout     | 23                           | 8                     | Backup normalization and compatibility fixtures |
+| Native VaryAI               | 24                           | 10                    | Live independent storage                        |
+| Internal staging layout     | 23                           | 10                    | Backup normalization and compatibility fixtures |
 | Portable database transport | Combined monolithic snapshot | Included in transport | Current VaryAI database backup/restore          |
 
 Native extension v6 pairs created by the independent-storage implementation are

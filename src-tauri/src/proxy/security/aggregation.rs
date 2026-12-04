@@ -11,6 +11,7 @@ pub const IDLE_WINDOW: Duration = Duration::from_secs(60);
 pub struct PendingAuditEvent {
     pub log: AuditLogEvent,
     pub identity: Option<ContentFingerprint>,
+    pub history_turn: Option<ContentFingerprint>,
     pub detected_at: Instant,
     pub risk_epoch: u64,
     pub config_revision: u64,
@@ -190,6 +191,7 @@ mod restore_action_tests {
         let events: Vec<_> = actions
             .iter()
             .map(|action| PendingAuditEvent {
+                history_turn: None,
                 log: AuditLogEvent {
                     timestamp: 1000,
                     request_id: None,

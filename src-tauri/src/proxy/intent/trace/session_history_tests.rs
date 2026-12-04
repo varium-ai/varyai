@@ -344,3 +344,28 @@ fn gateway_cards_resolve_only_admitted_usage_across_agents() {
     assert_eq!(row.cost_usd.as_deref(), Some("0.008"));
     assert_eq!(row.model, "direct-model");
 }
+
+#[test]
+fn redaction_identity_rejects_conflicts_and_accepts_the_two_trae_bridge_spellings() {
+    use super::session_history::checked_client_id;
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-session-id", "one".parse().unwrap());
+    for agent in crate::session_manager::access::Agent::ALL {
+        assert!(checked_client_id(
+            agent.gateway_id(),
+            &headers,
+            &serde_json::json!({"metadata":{"session_id":"two"}})
+        )
+        .is_err());
+    }
+    let headers = http::HeaderMap::new();
+    for (agent, id) in [("trae", "trae_cn_one"), ("trae-intl", "trae_one")] {
+        let body = serde_json::json!({"metadata":{"session_id":id},"chat_session_id":"one"});
+        assert_eq!(checked_client_id(agent, &headers, &body), Ok(Some("one")));
+    }
+    let body = serde_json::json!({"request":{"session_id":"oauth-session"}});
+    assert_eq!(
+        checked_client_id("gemini", &headers, &body),
+        Ok(Some("oauth-session"))
+    );
+}

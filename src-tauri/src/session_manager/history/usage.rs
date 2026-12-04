@@ -96,7 +96,7 @@ struct SessionUsage {
 }
 
 // Audit storage uses the Agent identity established by the forwarding adapter.
-fn audit_prefix(agent: Agent) -> &'static str {
+pub(crate) fn audit_prefix(agent: Agent) -> &'static str {
     match agent {
         Agent::Codex => "codex_",
         Agent::Grok => "grokbuild_",
@@ -109,6 +109,7 @@ fn audit_prefix(agent: Agent) -> &'static str {
         Agent::Hermes => "hermes_",
         Agent::Kimi => "kimi_",
         Agent::Qwen => "qwen_",
+        Agent::DoubaoWork => "doubaowork_",
         Agent::Zcode => "zcode_",
         Agent::Trae => "trae_cn_",
         Agent::TraeIntl => "trae_",
@@ -118,21 +119,17 @@ fn audit_prefix(agent: Agent) -> &'static str {
 
 // Count attributable findings, not repeat triggers that older audit rows can
 // aggregate across sessions. No matched text is needed for this projection.
-const REDACTIONS: &str = "SELECT session_id,COUNT(*) FROM security_audit_logs
-    WHERE app_type=?1 AND action_taken IN ('redact','redact_restore') AND session_id IS NOT NULL";
+pub(super) const REDACTIONS: &str = "SELECT session_id,COUNT(*) FROM (
+    SELECT id,session_id FROM security_audit_logs WHERE app_type=?1
+      AND action_taken IN ('redact','redact_restore') AND session_id IS NOT NULL
+    UNION SELECT audit_id,session_id FROM security_history_redactions WHERE app_type=?1
+) WHERE 1=1";
 
 fn native_redactions(conn: &Connection, agent: Agent, rows: &mut [Row]) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare_cached(&format!("{REDACTIONS} AND session_id=?2"))?;
     for row in rows {
-        let id = if let Some(edition) =
-            crate::services::trae_bridge::shared::Edition::parse(agent.gateway_id())
-        {
-            let Some(id) = edition.session_id(&row.native_id) else {
-                continue;
-            };
-            id
-        } else {
-            format!("{}{}", audit_prefix(agent), row.native_id)
+        let Some(id) = super::redactions::session_id(agent, &row.native_id) else {
+            continue;
         };
         row.metrics.redactions = stmt.query_row(params![agent.gateway_id(), id], |r| r.get(1))?;
     }
@@ -163,7 +160,13 @@ fn gateway_redactions(
                 continue;
             };
             let key = store.history_match_key(agent.gateway_id(), raw);
-            if let Some(metrics) = visible.get_mut(key.as_str()) {
+            // Some native bridges send the already-namespaced ID on the wire.
+            let wire_key = (raw != id).then(|| store.history_match_key(agent.gateway_id(), &id));
+            let exact_wire = wire_key.as_deref().filter(|key| visible.contains_key(*key));
+            if exact_wire.is_some() && visible.contains_key(key.as_str()) {
+                continue;
+            }
+            if let Some(metrics) = visible.get_mut(exact_wire.unwrap_or(&key)) {
                 metrics.redactions = finding.get(1)?;
             }
         }

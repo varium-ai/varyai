@@ -25,11 +25,15 @@ pub(crate) struct HistoryObservation {
     pub(super) updated: i64,
 }
 
-fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option<&'a str> {
+pub(crate) fn checked_client_id<'a>(
+    agent: &str,
+    headers: &'a HeaderMap,
+    body: &'a Value,
+) -> Result<Option<&'a str>, ()> {
     if matches!(agent, "claude" | "claude-desktop")
         && headers.contains_key("x-claude-code-agent-id")
     {
-        return None;
+        return Err(());
     }
     let specific: &[&str] = match agent {
         "claude" => &["x-claude-code-session-id", "claude-code-session-id"],
@@ -45,6 +49,7 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
         "deepseek-harness" => &["x-deepseek-harness-session-id"],
         _ => &[],
     };
+    let edition = crate::services::trae_bridge::shared::Edition::parse(agent);
     let mut id = None;
     let mut accept = |raw: &'a str| {
         let value = raw.trim();
@@ -53,12 +58,18 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
             || value
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch.is_control())
-            || id.is_some_and(|previous| previous != value)
+            || id.is_some_and(|previous| {
+                previous != value
+                    && !edition.is_some_and(|e| {
+                        e.session_id(previous)
+                            .is_some_and(|id| e.session_id(value).as_ref() == Some(&id))
+                    })
+            })
         {
-            return None;
+            return Err(());
         }
         id = Some(value);
-        Some(())
+        Ok(())
     };
     for header in specific.iter().copied().chain([
         "x-session-id",
@@ -69,9 +80,9 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
         let mut values = headers.get_all(header).iter();
         if let Some(value) = values.next() {
             if values.next().is_some() {
-                return None;
+                return Err(());
             }
-            accept(value.to_str().ok()?)?;
+            accept(value.to_str().map_err(|_| ())?)?;
         }
     }
     for path in [
@@ -81,12 +92,17 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
         "/metadata/conversation_id",
     ] {
         if let Some(value) = body.pointer(path) {
-            accept(value.as_str()?)?;
+            accept(value.as_str().ok_or(())?)?;
+        }
+    }
+    if agent == "gemini" {
+        if let Some(value) = body.pointer("/request/session_id") {
+            accept(value.as_str().ok_or(())?)?;
         }
     }
     if matches!(agent, "trae" | "trae-intl") {
         if let Some(value) = body.get("chat_session_id") {
-            accept(value.as_str()?)?;
+            accept(value.as_str().ok_or(())?)?;
         }
     }
     if matches!(agent, "claude" | "claude-desktop") {
@@ -98,7 +114,11 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
             accept(session)?;
         }
     }
-    id
+    Ok(id)
+}
+
+fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option<&'a str> {
+    checked_client_id(agent, headers, body).ok().flatten()
 }
 
 impl Request {

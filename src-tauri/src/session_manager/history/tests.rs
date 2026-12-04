@@ -838,3 +838,54 @@ fn searches_visible_user_and_assistant_turns_beyond_the_first_detail_page() {
             .is_empty());
     }
 }
+
+#[test]
+fn aggregate_redactions_reach_each_session_for_every_history_agent() {
+    use crate::database::{AuditBatchOutcome, AuditLogEvent, AuditRowTarget, AuditWrite, Database};
+    for action in ["redact", "redact_restore"] {
+        let db = Database::memory().unwrap();
+        for agent in Agent::ALL {
+            let logs = ["first", "second", "second"].map(|session| AuditLogEvent {
+                timestamp: 42,
+                request_id: None,
+                session_id: Some(format!("{}{session}", usage::audit_prefix(agent))),
+                app_type: agent.gateway_id().into(),
+                provider_id: String::new(),
+                rule_id: "chinese_phone_number".into(),
+                rule_name: "phone".into(),
+                rule_category: "pii".into(),
+                risk_level: "MEDIUM".into(),
+                action_taken: action.into(),
+                matched_snippet_masked: "[masked]".into(),
+                location: None,
+            });
+            let writes: Vec<_> = logs
+                .into_iter()
+                .enumerate()
+                .map(|(i, log)| AuditWrite {
+                    target: if i == 0 {
+                        AuditRowTarget::New
+                    } else {
+                        AuditRowTarget::Earlier(0)
+                    },
+                    log,
+                })
+                .collect();
+            assert!(matches!(
+                db.apply_audit_batch(&writes),
+                AuditBatchOutcome::Committed(_)
+            ));
+            let conn = db.extension_connection().lock().unwrap();
+            let sql = format!("{} AND session_id=?2", usage::REDACTIONS);
+            for (session, n) in [("first", 1), ("second", 1), ("other", 0)] {
+                let id = format!("{}{session}", usage::audit_prefix(agent));
+                let count: i64 = conn
+                    .query_row(&sql, rusqlite::params![agent.gateway_id(), id], |r| {
+                        r.get(1)
+                    })
+                    .unwrap();
+                assert_eq!(count, n, "{agent:?} {session}");
+            }
+        }
+    }
+}
