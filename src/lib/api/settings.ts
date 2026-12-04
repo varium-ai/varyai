@@ -16,6 +16,19 @@ export interface AgentVersion {
   source: "desktop" | "cli" | null;
 }
 
+export interface DesktopAgentInstallerInfo {
+  app: string;
+  version: string;
+  sizeBytes: number;
+  format: string;
+}
+
+export interface DesktopInstallProgress {
+  stage: "downloading" | "verifying" | "installing";
+  downloadedBytes: number;
+  totalBytes: number | null;
+}
+
 export interface ConfigTransferResult {
   success: boolean;
   message: string;
@@ -294,6 +307,25 @@ export const settingsApi = {
 
   async getAgentVersions(): Promise<Record<string, AgentVersion>> {
     return await invoke("get_agent_versions");
+  },
+
+  async getDesktopAgentInstallers(): Promise<
+    Record<string, DesktopAgentInstallerInfo>
+  > {
+    return await invoke("get_desktop_agent_installers");
+  },
+
+  async installDesktopAgent(
+    app: AppId,
+    onProgress: (progress: DesktopInstallProgress) => void,
+  ): Promise<void> {
+    const channel = new Channel<DesktopInstallProgress>();
+    channel.onmessage = onProgress;
+    await invoke("install_desktop_agent", { app, onProgress: channel });
+  },
+
+  async cancelDesktopAgentInstall(app: AppId): Promise<boolean> {
+    return await invoke("cancel_desktop_agent_install", { app });
   },
 
   async runToolLifecycleAction(

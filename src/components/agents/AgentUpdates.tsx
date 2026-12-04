@@ -21,7 +21,45 @@ export function AgentInstallButton({
   repair?: boolean;
 }) {
   const { t } = useTranslation();
-  const installing = updates.installing === app;
+  const task = updates.installTasks[app];
+  const installing = !!task;
+  const desktop = updates.canInstallDesktop(app);
+  const progress = task?.progress;
+  const installPercent =
+    progress?.stage === "downloading" &&
+    progress.totalBytes &&
+    progress.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round((progress.downloadedBytes / progress.totalBytes) * 100),
+        )
+      : null;
+  if (task && progress?.stage === "downloading") {
+    return (
+      <>
+        <span className="mp-agent-update" aria-busy="true">
+          <Loader2
+            size={11}
+            className="animate-spin motion-reduce:animate-none"
+          />
+          {t("agentInstall.downloading")}
+          {installPercent !== null && ` ${installPercent}%`}
+        </span>
+        <button
+          type="button"
+          className="mp-agent-update"
+          disabled={task.stopping}
+          onClick={() => void updates.stopDownload(app)}
+        >
+          {t(
+            task.stopping
+              ? "agentInstall.stopping"
+              : "agentInstall.stopDownload",
+          )}
+        </button>
+      </>
+    );
+  }
   return (
     <button
       type="button"
@@ -31,9 +69,11 @@ export function AgentInstallButton({
           ? "agentInstall.repairConsent"
           : updates.canInstallCli(app)
             ? "agentInstall.cliHint"
-            : "agentInstall.websiteHint",
+            : desktop
+              ? "agentInstall.desktopHint"
+              : "agentInstall.websiteHint",
       )}
-      disabled={disabled || updates.busy}
+      disabled={disabled || installing}
       aria-busy={installing}
       onClick={onSelect}
     >
@@ -51,9 +91,11 @@ export function AgentInstallButton({
             ? installing
               ? "agentInstall.repairing"
               : "agentInstall.repair"
-            : installing
-              ? "agentInstall.installing"
-              : "agentInstall.install",
+            : !installing
+              ? "agentInstall.install"
+              : progress?.stage === "verifying"
+                ? "agentInstall.verifying"
+                : "agentInstall.installing",
         )}
       </span>
     </button>
@@ -110,12 +152,7 @@ export function AgentVersionTag({
           type="button"
           className="mp-agent-update mp-agent-version-update"
           title={appHint}
-          disabled={
-            disabled ||
-            updates.isBusy(app) ||
-            !!updates.installTarget ||
-            !!updates.installing
-          }
+          disabled={disabled || updates.isBusy(app)}
           aria-busy={updating}
           onClick={() => void updates.start([app])}
         >
@@ -186,8 +223,7 @@ export function AgentUpdatesBar({
   const failed = results.some(
     (r) => r.outcome === "failed" || r.outcome === "preflightFailed",
   );
-  const updateBusy =
-    updates.busy && !updates.installTarget && !updates.installing;
+  const { updateBusy } = updates;
   const message = updateBusy
     ? active.length
       ? t("agentUpdates.parallelProgress", {
@@ -288,18 +324,31 @@ export function AgentInstallDialog({
   const { t } = useTranslation();
   const target = updates.installTarget;
   const cli = target && updates.canInstallCli(target.app);
+  const installer =
+    target && !target.repair && !cli
+      ? updates.desktopInstaller(target.app)
+      : null;
+  const sizeMb = installer
+    ? `${Math.max(1, Math.round(installer.sizeBytes / (1024 * 1024)))} MB`
+    : "";
   return (
     <>
-      {updates.installResult && (
+      {updates.installResults.map((result) => (
         <p
-          className={`mp-agent-install-result${["failed", "missingNode", "checkFailed", "unverified", "repairFailed"].includes(updates.installResult.outcome) ? " failed" : ""}`}
+          key={result.app}
+          className={`mp-agent-install-result${["failed", "missingNode", "checkFailed", "unverified", "repairFailed"].includes(result.outcome) ? " failed" : ""}`}
           role="status"
         >
-          {t(`agentInstall.${updates.installResult.outcome}`, {
-            app: name(updates.installResult.app),
-          })}
+          {result.outcome === "failed" && result.failureReason
+            ? t("agentInstall.desktopFailedReason", {
+                app: name(result.app),
+                reason: t(
+                  `agentInstall.failureReasons.${result.failureReason}`,
+                ),
+              })
+            : t(`agentInstall.${result.outcome}`, { app: name(result.app) })}
         </p>
-      )}
+      ))}
       <AppDialog
         open={!!target}
         onOpenChange={(open) => {
@@ -309,25 +358,41 @@ export function AgentInstallDialog({
           target?.repair ? "agentInstall.repairTitle" : "agentInstall.title",
           { app: target ? name(target.app) : "" },
         )}
-        description={t(
+        description={
           target?.repair
-            ? "agentInstall.repairConsent"
+            ? t("agentInstall.repairConsent")
             : cli
-              ? "agentInstall.consent"
-              : "agentInstall.websiteHint",
-        )}
+              ? t("agentInstall.consent")
+              : installer && target
+                ? t("agentInstall.desktopConsent", {
+                    app: name(target.app),
+                    version: installer.version,
+                    size: sizeMb,
+                  })
+                : t("agentInstall.websiteHint")
+        }
         footer={
           <>
             <Button variant="outline" onClick={updates.cancelInstall}>
               {t("common.cancel")}
             </Button>
+            {installer && (
+              <Button
+                variant="outline"
+                onClick={() => void updates.openInstallWebsite()}
+              >
+                {t("agentInstall.openWebsite")}
+              </Button>
+            )}
             <Button onClick={() => void updates.confirmInstall()}>
               {t(
                 target?.repair
                   ? "agentInstall.repairNow"
                   : cli
                     ? "agentInstall.confirm"
-                    : "agentInstall.openWebsite",
+                    : installer
+                      ? "agentInstall.installDesktop"
+                      : "agentInstall.openWebsite",
               )}
             </Button>
           </>

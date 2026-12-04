@@ -6035,7 +6035,25 @@
     "unverified": "{{app}} 安装命令已结束，但未能确认 CLI 可用。请重新检测或前往官网检查安装。",
     "checkFailed": "无法检查 {{app}} 的安装状态，未执行安装。请重新检测后重试。",
     "alreadyInstalled": "{{app}} 已安装，未重复执行安装。",
-    "websiteOpened": "已打开 {{app}} 的安装官网。请完成安装后重新检测。"
+    "websiteOpened": "已打开 {{app}} 的安装官网。请完成安装后重新检测。",
+    "desktopHint": "下载并校验证书签名后，在本机安装官方桌面应用。",
+    "desktopConsent": "将下载 {{app}} 官方安装包（v{{version}}，{{size}}），在本地校验 SHA-256 与官方发布者数字签名后安装。安装完成后，请先在 Vary 中开启 {{app}} 连接再启动应用，即可直接使用已配置的供应商。",
+    "installDesktop": "下载并安装",
+    "downloading": "下载中",
+    "stopDownload": "停止下载",
+    "stopping": "正在停止…",
+    "cancelled": "已停止下载 {{app}}。",
+    "verifying": "验签中…",
+    "desktopInstalled": "{{app}} 已完成安装并已通过官方签名校验。请先在 Vary 中启用连接，再打开应用。",
+    "desktopFailedReason": "{{app}} 安装失败：{{reason}}。",
+    "failureReasons": {
+      "download": "下载安装包失败",
+      "verification": "安装包哈希或官方签名校验失败",
+      "archive": "安装包解包失败",
+      "alreadyInstalled": "应用已安装",
+      "install": "安装应用失败",
+      "unsupported": "当前平台不支持此桌面安装"
+    }
   },
   "subscriptionLogin": {
     "title": "请在浏览器中完成 {{name}} 登录",

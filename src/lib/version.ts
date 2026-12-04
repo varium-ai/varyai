@@ -8,19 +8,21 @@
  */
 
 interface ParsedVersion {
-  /** 主版本三段 [major, minor, patch] */
-  core: [number, number, number];
+  /** 主版本段 [major, minor, patch, revision] */
+  core: [number, number, number, number];
   /** 预发布标识符段,如 "2.1.156-beta.1" → ["beta", "1"];正式版为空数组 */
   pre: string[];
 }
 
-/** 解析 "2.1.156" / "2.1.156-beta.1";无法解析返回 null。 */
+/** 解析 "2.1.156" / "26.1123.13983.0" / "2.1.156-beta.1";无法解析返回 null。 */
 function parseVersion(v: string): ParsedVersion | null {
-  const m = v.trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  const m = v
+    .trim()
+    .match(/^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?/);
   if (!m) return null;
   return {
-    core: [Number(m[1]), Number(m[2]), Number(m[3])],
-    pre: m[4] ? m[4].split(".") : [],
+    core: [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? Number(m[4]) : 0],
+    pre: m[5] ? m[5].split(".") : [],
   };
 }
 
@@ -65,7 +67,7 @@ export function compareVersions(a: string, b: string): number {
   const pa = parseVersion(a);
   const pb = parseVersion(b);
   if (!pa || !pb) return 0;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     const d = pa.core[i] - pb.core[i];
     if (d !== 0) return d < 0 ? -1 : 1;
   }
