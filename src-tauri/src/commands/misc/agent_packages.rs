@@ -91,8 +91,6 @@ pub struct DesktopInstallProgress {
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedPlatformPackages {
     pub main: AgentPackageEntry,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub license: Option<AgentPackageEntry>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -319,21 +317,7 @@ pub(super) fn select_for_platform(
             .clone(),
         _ => return None,
     };
-    let license = if platform == "windows" && app == "codex" {
-        manifest
-            .packages
-            .iter()
-            .find(|pkg| {
-                pkg.app == "codex"
-                    && pkg.platform == "windows"
-                    && pkg.architecture == "license"
-                    && pkg.format == "xml"
-            })
-            .cloned()
-    } else {
-        None
-    };
-    Some(ResolvedPlatformPackages { main, license })
+    Some(ResolvedPlatformPackages { main })
 }
 
 async fn fetch_manifest_from(
@@ -460,6 +444,7 @@ enum DownloadState {
 pub(super) struct CancelToken(watch::Sender<DownloadState>);
 
 impl CancelToken {
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     pub(super) fn new() -> Self {
         Self(watch::channel(DownloadState::Downloading).0)
     }
@@ -493,6 +478,7 @@ impl CancelToken {
         *self.0.borrow() == DownloadState::Cancelled
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     pub(super) fn ptr_eq(&self, other: &Self) -> bool {
         self.0.same_channel(&other.0)
     }
@@ -829,11 +815,15 @@ mod tests {
         let manifest = parse_and_validate_manifest(&valid_bytes).expect("valid manifest");
         let codex_win = select_for_platform(&manifest, "codex", "windows", "x64").unwrap();
         assert_eq!(codex_win.main.version, "26.1123.13983.0");
-        assert!(codex_win.license.is_some());
+        assert!(manifest.packages.iter().any(|p| p.app == "codex"
+            && p.platform == "windows"
+            && p.architecture == "license"
+            && p.format == "xml"));
+        assert_eq!(codex_win.main.format, "msix");
         let claude_mac =
             select_for_platform(&manifest, "claude-desktop", "macos", "arm64").unwrap();
         assert_eq!(claude_mac.main.version, "18.19841.1");
-        assert!(claude_mac.license.is_none());
+        assert_eq!(claude_mac.main.format, "dmg");
 
         let mut wrong_team = valid_manifest_json();
         wrong_team["packages"][0]["team_id"] = serde_json::json!("BADTEAM123");

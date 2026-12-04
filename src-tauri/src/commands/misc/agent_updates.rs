@@ -8,10 +8,13 @@ use sha2::{Digest, Sha256, Sha512};
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(super) struct Release {
     pub version: String,
+    #[cfg(any(target_os = "macos", test))]
     pub url: reqwest::Url,
     sha512: Option<String>,
     sha256: Option<String>,
+    #[cfg(any(target_os = "macos", test))]
     allowed_host: Option<String>,
+    #[cfg(any(target_os = "macos", test))]
     size_bytes: Option<u64>,
 }
 
@@ -47,10 +50,13 @@ fn release(app: &str, version: &str, url: &str) -> Option<Release> {
     let url = trusted_url(app, url)?;
     (url.path().ends_with(".zip") || url.path().ends_with(".dmg")).then_some(Release {
         version,
+        #[cfg(any(target_os = "macos", test))]
         url,
         sha512: None,
         sha256: None,
+        #[cfg(any(target_os = "macos", test))]
         allowed_host: None,
+        #[cfg(any(target_os = "macos", test))]
         size_bytes: None,
     })
 }
@@ -172,13 +178,18 @@ pub(super) async fn latest(client: &reqwest::Client, app: &str, arch: &str) -> O
                     agent_packages::select_for_platform(&manifest, app, platform, arch)
                 {
                     if let Ok(url) = reqwest::Url::parse(&resolved.main.url) {
-                        let allowed_host = url.host_str().map(str::to_owned);
+                        if !url.has_host() {
+                            return None;
+                        }
                         return Some(Release {
                             version: resolved.main.version,
+                            #[cfg(any(target_os = "macos", test))]
+                            allowed_host: url.host_str().map(str::to_owned),
+                            #[cfg(any(target_os = "macos", test))]
                             url,
                             sha512: None,
                             sha256: Some(resolved.main.sha256),
-                            allowed_host,
+                            #[cfg(any(target_os = "macos", test))]
                             size_bytes: Some(resolved.main.size_bytes),
                         });
                     }
@@ -301,20 +312,14 @@ static ACTIVE_DESKTOP_INSTALLS: Lazy<
     std::sync::Mutex<HashMap<String, agent_packages::CancelToken>>,
 > = Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
-#[cfg_attr(
-    not(any(target_os = "macos", target_os = "windows", test)),
-    allow(dead_code)
-)]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 struct DesktopInstallCancelGuard {
     app: String,
     token: agent_packages::CancelToken,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl DesktopInstallCancelGuard {
-    #[cfg_attr(
-        not(any(target_os = "macos", target_os = "windows", test)),
-        allow(dead_code)
-    )]
     fn register(app: &str) -> Self {
         let token = agent_packages::CancelToken::new();
         let mut guard = match ACTIVE_DESKTOP_INSTALLS.lock() {
@@ -328,15 +333,12 @@ impl DesktopInstallCancelGuard {
         }
     }
 
-    #[cfg_attr(
-        not(any(target_os = "macos", target_os = "windows", test)),
-        allow(dead_code)
-    )]
     fn token(&self) -> &agent_packages::CancelToken {
         &self.token
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl Drop for DesktopInstallCancelGuard {
     fn drop(&mut self) {
         let mut guard = match ACTIVE_DESKTOP_INSTALLS.lock() {
