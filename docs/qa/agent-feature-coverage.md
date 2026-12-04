@@ -1,5 +1,28 @@
 # Agent feature coverage
 
+## Local daily check-in history
+
+Inventory cross-checked against `APP_IDS`, the backend connection registry, and the history-only IDs. The date window and named account come from each reward adapter. The timestamp records when Vary AI confirmed the check-in on this device.
+
+| Agent | Entry point and native adapter | Runtime and Agent UI | Verification scope |
+| --- | --- | --- | --- |
+| WorkBuddy China | WorkBuddy reward card, native desktop login and independent browser grants, official status and claim endpoints | Save validated daily confirmations by account. Render local dates alongside any official calendar. Keep UTC+8 dates and the official campaign total. | Loopback claims and refresh, legacy receipt, rollover, account changes and missing official dates. |
+| Doubao Work | Doubao reward card, official desktop SDK through the connected bridge and its native account selector | Save confirmations for the selected account. Render seven UTC+8 dates and retain the official continuous-day summary. | Synthetic native bridge, account switching and automatic claims, legacy receipt, reopen and calendar rendering. |
+| Qoder CN | Qoder reward card, macOS native login or independent browser grant, official daily benefit window | Keep locally confirmed 10:00 UTC+8 window dates and add observation timestamps. Retain earlier date-only records. | Synthetic window and identity tests, persistence and renderer regressions. |
+| TRAE CN | TRAE reward card and connected native credits IPC | Keep local date history and add observation timestamps for explicit UTC+8 daily confirmations. Retain earlier date-only records. | Synthetic IPC and day-boundary tests, persistence and renderer regressions. |
+| ZCode | Native login and marketing gift-plan claim | Existing receipt stores claim or confirmation time for a specific offer. A gift plan has no daily date contract. | Reward offer and receipt regressions. |
+| WorkBuddy AI, TRAE International | Separate desktop editions | No daily reward adapter is registered for either edition. Each has its own account and connection. | Registry audit. |
+| Claude Desktop, Claude Code CLI, Codex desktop and CLI, Gemini CLI, Grok Build, OpenCode, OpenClaw, Hermes, Pi, Kimi Code, Qwen Code, DeepSeek Harness, T3 Code, legacy GLM, history-only oh-my-pi | Registered desktop, CLI or history entry points | No claim-based daily reward adapter is registered. | Registry audit. |
+
+The same persistence and calendar code is used on macOS and Windows. The existing native connection and authorization requirements apply to each adapter. Native claim verification and Windows execution are tracked separately from synthetic tests.
+
+Verification on macOS 26.6.2 arm64 used the working tree based on `7ae4f7c8`, Node 20.20.2, pnpm 10.12.3, and Rust and Cargo 1.98.1.
+
+- The 75 focused renderer tests, type check, renderer build, formatting checks, helper suites, and production dependency audit passed. The two full renderer runs each had a different packaging-test failure. The macOS notarization and Windows cross-release test files passed separately.
+- Cargo check, Clippy, and the full Cargo test command passed. The Rust library suite passed 8,242 tests with 33 ignored. The integration suite passed 167 tests and both macOS harness checks.
+- A native WorkBuddy status query verified that a confirmation with a missing official calendar writes the date into an isolated local store. The existing local Vary AI store also contained the current day's confirmation. Native claims, other Agents' native sessions, Windows execution, and remote CI remain unverified.
+
+
 ## Managed desktop package installation and updates (`agent_packages` / `install_desktop_agent`)
 
 The desktop installer and updater (`get_desktop_agent_installers`, `install_desktop_agent`, `update_desktop_agent`, `get_agent_versions`) query `/api/v1/agent-packages/latest` on `VARYAI_AGENT_PACKAGES_BASE_URL` (default `https://www.varyai.net`), verify SHA-256 over `Range`-resumed `GET` downloads, enforce hardcoded official publisher identities (`TeamIdentifier` / `CFBundleIdentifier` on macOS, `AppxManifest.xml` `PublisherId` + `Get-AuthenticodeSignature` on Windows), and install without auto-launching so Vary AI routing can be enabled before first launch. Four-segment Windows MSIX versions (`A.B.C.D`) are supported in both `compare_semver` (Rust) and `compareVersions` (TypeScript). When the backend manifest is unavailable, installation retains official website fallback.
@@ -164,6 +187,16 @@ The follow-up on the working tree based on `bcaf8269` used macOS 26.6.2 arm64, R
 The toolbar searches titles, project paths and readable user or assistant messages for each granted reader in the 21-Agent matrix above, including additional granted roots. Gateway-only records have searchable Agent/model metadata. On macOS, Claude Code and Codex fixtures exercise messages beyond the first detail page, and Hermes and T3 Code SQLite fixtures check thread isolation. Renderer tests cover later result pages, project and Agent filters, disabled access, and a delayed response to an earlier query. Both platforms share the search implementation. Native-client acceptance is pending.
 
 DeepSeek Harness CLI and desktop share the native journal reader on macOS and Windows. List and trash cards read saved titles beyond the discovery header. The latest nonempty title in the scanned records wins, followed by the first visible user prompt. Runtime context and assistant output cannot supply a fallback title. Plain and compressed journal fixtures cover renames, missing usage, empty sessions and exhausted page usage budgets. A read-only macOS check matched the card reader against the latest native title in all 47 local journals, including with the usage budget exhausted. The first title in each journal followed the 48 KiB discovery header. Windows native validation is pending.
+
+For handoff selection and partial consent the coverage matrix below applies to Codex (CLI and desktop rollouts), Claude Code, OpenCode, Grok Build, Pi and oh-my-pi on macOS and Windows. The six sources share target selection, revision-bound explicit opt-in and publication checks. Codex, Claude Code, Pi, oh-my-pi and Grok Build read complete JSONL streams; OpenCode streams SQLite rows and checks session identity. Codex additionally checks interruption, compaction and the native projection cursor. Read-only Agents keep their existing browsing and export paths. Native Windows verification is pending.
+
+All six continuation sources in the matrix use the same reviewed history for terminal launch and command copy. Acceptance covers append-only activity, replacement or removal of reviewed messages, scope changes and reuse of the same target ID. Partial consent remains bound to the exact source revision. Read-only sources do not issue continuation revisions.
+
+The six continuation-capable Agents use the same conversion clipboard action. The renderer requests clipboard access on the click and supplies the verified target command when the adapter finishes. A failed write can be retried from the receipt. OpenCode 1.x preserves configured model IDs containing spaces and middle dots.
+
+DeepSeek Harness can match a model label carrying a supplier suffix against its base price. Codex prices unsynced, bounded standalone rollouts using the same token deltas as the usage importer. Forks rely on the replay-aware importer. Imported events with a missing historical cost can use the available model price. WorkBuddy CN and international journals can supply credits or USD ticks per provider request and step. The native SQLite credit summary takes precedence over journal credits. [USD tick definition](https://docs.x.ai/developers/cost-tracking)
+
+Cleanup uses the current project and Agent filters for every native and gateway-only row in the matrix above. Clearing the selection leaves the filters and trash contents intact, including when a short-conversation scan is pending.
 
 The history review covers the following paths on macOS and Windows. Native desktop acceptance is pending on both platforms.
 

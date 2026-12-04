@@ -1,5 +1,5 @@
 //! Grok Build stores the model transcript and the UI update stream separately.
-use super::super::{canonical_id, shell, Result, Turn, FAILED, MAX_BYTES, UNSUPPORTED};
+use super::super::{canonical_id, shell, Result, Turn, FAILED, UNSUPPORTED};
 use super::pi::{
     child, command, create_directory, image_parts, line, new_file, sessions_root, timestamp,
 };
@@ -167,7 +167,7 @@ pub(super) fn write(
             }
         }
     }
-    if messages == 0 || chat.len() + updates.len() > MAX_BYTES {
+    if messages == 0 {
         return Err(UNSUPPORTED);
     }
     let title = title.trim();

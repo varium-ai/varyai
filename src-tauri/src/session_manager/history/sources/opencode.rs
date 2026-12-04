@@ -218,7 +218,6 @@ struct Snapshot {
     parsed: native::Parsed,
     export: Option<bool>,
     hash: Sha256,
-    remaining: usize,
     revert: Option<Value>,
     past_revert: bool,
     // v1 compaction markers refer back to native message IDs.
@@ -228,16 +227,15 @@ struct Snapshot {
 
 impl Snapshot {
     fn feed(&mut self, b: &[u8]) -> Result<()> {
-        self.remaining = self.remaining.checked_sub(b.len()).ok_or(LIMIT)?;
+        if b.len() > MAX_BYTES {
+            return Err(LIMIT);
+        }
         self.hash.update((b.len() as u64).to_be_bytes());
         self.hash.update(b);
         Ok(())
     }
     fn record(&mut self, id: &str, raw: &[u8]) -> Result<Value> {
         self.parsed.records += 1;
-        if self.parsed.records > MAX_ROWS {
-            return Err(LIMIT);
-        }
         self.feed(id.as_bytes())?;
         self.feed(raw)?;
         let v: Value = serde_json::from_slice(raw).map_err(|_| UNSUPPORTED)?;
@@ -297,7 +295,6 @@ pub(super) fn load(
         parsed: native::Parsed::empty(true, export),
         export,
         hash: Sha256::new(),
-        remaining: MAX_BYTES,
         revert: None,
         past_revert: false,
         starts: HashMap::new(),
@@ -397,24 +394,22 @@ fn check_id(v: &Value, key: &str, expected: &str) -> Result<()> {
 }
 
 fn db_v1(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
-    let limit = MAX_ROWS + 1;
-    let count_sql =
-        format!("SELECT count(*) FROM (SELECT 1 FROM part WHERE session_id=? LIMIT {limit})");
     let count: usize = db
-        .query_row(&count_sql, [sid], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM part WHERE session_id=?1",
+            [sid],
+            |r| r.get(0),
+        )
         .map_err(db_error)?;
-    if count > MAX_ROWS {
-        return Err(LIMIT);
-    }
     // The native indexes order the messages by (session_id,time_created,id)
     // and their parts by (message_id,id), including uncheckpointed WAL rows.
     let message_sql = format!(
         "SELECT id,time_created,{DATA} FROM message
-        WHERE session_id=?1 ORDER BY time_created,id LIMIT {limit}"
+        WHERE session_id=?1 ORDER BY time_created,id"
     );
     let part_sql = format!(
         "SELECT id,{DATA} FROM part
-        WHERE message_id=?1 AND session_id=?3 ORDER BY id LIMIT {limit}"
+        WHERE message_id=?1 AND session_id=?3 ORDER BY id"
     );
     let mut messages = db.prepare(&message_sql).map_err(db_error)?;
     let mut query_parts = db.prepare(&part_sql).map_err(db_error)?;
@@ -452,10 +447,9 @@ fn db_v1(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
 }
 
 fn db_v2(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
-    let limit = MAX_ROWS + 1;
     let sql = format!(
         "SELECT id,type,seq,time_created,{DATA} FROM session_message
-        WHERE session_id=?1 ORDER BY seq LIMIT {limit}"
+        WHERE session_id=?1 ORDER BY seq"
     );
     let mut q = db.prepare(&sql).map_err(db_error)?;
     let mut rows = q
@@ -947,7 +941,7 @@ impl Legacy<'_> {
     fn doc(&mut self, dir: &Dir, path: &Path, id: &str, s: &mut Snapshot) -> Result<Value> {
         self.watch(path)?;
         let name = path.file_name().and_then(|n| n.to_str()).ok_or(STALE)?;
-        let v = s.record(id, &read_json(dir, name, s.remaining)?)?;
+        let v = s.record(id, &read_json(dir, name, MAX_BYTES)?)?;
         if v["id"] != id {
             return Err(STALE);
         }
@@ -1077,6 +1071,42 @@ mod tests {
             .unwrap()
             .success());
         false
+    }
+
+    #[test]
+    fn selected_long_sqlite_session_reads_all_parts() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let db = Connection::open(dir.path().join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        db.execute(
+            "INSERT INTO session VALUES(?,'title','/project',1,2,NULL)",
+            [A],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO message VALUES('msg_a',?,1,?)",
+            params![A, json!({"role":"user"}).to_string()],
+        )
+        .unwrap();
+        let padding = "x".repeat(1024 * 1024);
+        for i in 0..25 {
+            db.execute(
+                "INSERT INTO part VALUES(?,'msg_a',?,?)",
+                params![
+                    format!("prt_{i:02}"),
+                    A,
+                    json!({"type":"text","text":format!("fact {i}"),"padding":padding}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+        let file = list(dir.path(), &home).pop().unwrap();
+        let (p, _) = load(Agent::Opencode, dir.path(), &home, &file, None).unwrap();
+        assert!(p.complete);
+        assert!(p.turns.last().unwrap().text.contains("fact 24"));
     }
 
     #[test]

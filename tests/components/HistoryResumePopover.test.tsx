@@ -46,12 +46,14 @@ it("offers copy and a confirmed handoff when no terminal is installed", async ()
   ).toBeVisible();
   expect(resume).not.toHaveBeenCalled();
   fireEvent.click(panel.getByRole("button", { name: "common.back" }));
-  fireEvent.click(panel.getByRole("button", { name: "sessionHistory.copyCommand" }));
+  fireEvent.click(
+    panel.getByRole("button", { name: "sessionHistory.copyCommand" }),
+  );
   expect(resume).toHaveBeenCalledWith("copy");
   expect(screen.getByRole("dialog")).toBeVisible();
 });
 
-it("explains the blocked handoff on the fourth item", async () => {
+it("opens the fourth item to explain a missing prerequisite without publishing", async () => {
   render(
     <HistoryResumePopover
       agent="Codex"
@@ -61,7 +63,7 @@ it("explains the blocked handoff on the fourth item", async () => {
       terminals={["terminal"]}
       terminal="terminal"
       disabled={false}
-      switchUnavailable="sessionHistory.incomplete"
+      switchUnavailable="sessionHistory.projectMissing"
       canResume
       desktopAvailable={false}
       onTerminalChange={vi.fn()}
@@ -75,8 +77,11 @@ it("explains the blocked handoff on the fourth item", async () => {
   const fourth = within(
     within(await screen.findByRole("dialog")).getAllByRole("listitem")[3],
   );
-  expect(fourth.getByRole("button")).toBeDisabled();
-  expect(fourth.getByText("sessionHistory.incomplete")).toBeVisible();
+  fireEvent.click(fourth.getByRole("button"));
+  expect(
+    await screen.findByText("sessionHistory.projectMissing"),
+  ).toBeVisible();
+  expect(screen.queryByText("sessionHistory.methods.convertCopy")).toBeNull();
 });
 
 it("lets a directory-only target copy a command without launching an absent CLI", async () => {

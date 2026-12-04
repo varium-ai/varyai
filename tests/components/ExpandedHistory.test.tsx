@@ -242,6 +242,164 @@ it.each(launchers)(
   },
 );
 
+it.each(launchers)(
+  "requires explicit partial-copy consent for %s and clears it on Back",
+  async (agent) => {
+    const other = agent === "opencode" ? "claude" : "opencode";
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      complete: false,
+      messages: [{ role: "user", text: "Recoverable turn", images: 0 }],
+      targets: [
+        { agent: other, scope: "target", home: "/target", cliAvailable: true },
+      ],
+    });
+    transcript(agent);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "sessionHistory.continue" }),
+    );
+    const enter = () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: /sessionHistory.switchAgent/ }),
+      );
+    enter();
+    expect(btn("sessionHistory.methods.convertCopy")).toBeDisabled();
+    expect(btn("sessionHistory.methods.convertOpen")).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(btn("common.back"));
+    expect(nativeHistoryApi.act).not.toHaveBeenCalled();
+    enter();
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(btn("sessionHistory.methods.convertOpen"));
+    await waitFor(() =>
+      expect(nativeHistoryApi.act).toHaveBeenCalledWith(
+        expect.objectContaining({
+          allowPartial: true,
+          target: other,
+          revision: "r",
+          open: true,
+        }),
+      ),
+    );
+  },
+);
+
+it.each(["convertOpen", "convertCopy"] as const)(
+  "uses the same reviewed history for %s",
+  async (method) => {
+    vi.spyOn(clipboard, "copyPendingText").mockImplementation(
+      async (command) => {
+        await command;
+      },
+    );
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      continuationRevision: "reviewed-history",
+      targets: [
+        {
+          agent: "opencode",
+          scope: "target",
+          home: "/target",
+          cliAvailable: true,
+        },
+      ],
+    });
+    transcript("codex");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "sessionHistory.continue" }),
+    );
+    fireEvent.click(btn("sessionHistory.switchAgent"));
+    fireEvent.click(btn("sessionHistory.methods." + method));
+    await waitFor(() =>
+      expect(nativeHistoryApi.act).toHaveBeenCalledWith(
+        expect.objectContaining({
+          revision: "reviewed-history",
+          target: "opencode",
+          open: method === "convertOpen",
+        }),
+      ),
+    );
+  },
+);
+it("keeps a reviewed handoff available when another detail page was read after an append", async () => {
+  vi.mocked(nativeHistoryApi.read).mockImplementation(async (_ref, offset) => ({
+    ...detail,
+    continuationRevision: offset ? undefined : "reviewed-history",
+    revision: offset ? "newer" : "original",
+    next: offset ? null : 40,
+    targets: [
+      {
+        agent: "opencode",
+        scope: "target",
+        home: "/target",
+        cliAvailable: true,
+      },
+    ],
+    messages: [
+      {
+        role: "user",
+        text: offset ? "Later page" : "Reviewed page",
+        images: 0,
+      },
+    ],
+  }));
+  transcript("codex");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sessionHistory.more" }),
+  );
+  await screen.findByText("sessionHistory.newerMessages");
+  expect(screen.queryByText("Later page")).toBeNull();
+  fireEvent.click(btn("sessionHistory.continue"));
+  fireEvent.click(btn("sessionHistory.switchAgent"));
+  fireEvent.click(btn("sessionHistory.methods.convertOpen"));
+  await waitFor(() =>
+    expect(nativeHistoryApi.act).toHaveBeenCalledWith(
+      expect.objectContaining({
+        revision: "reviewed-history",
+        target: "opencode",
+      }),
+    ),
+  );
+});
+it("retries the converted command from its receipt without creating another session", async () => {
+  const write = vi
+    .spyOn(clipboard, "copyPendingText")
+    .mockRejectedValueOnce(new Error("clipboard unavailable"))
+    .mockResolvedValueOnce(undefined);
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    targets: [
+      {
+        agent: "opencode",
+        scope: "target",
+        home: "/target",
+        cliAvailable: true,
+      },
+    ],
+  });
+  vi.mocked(nativeHistoryApi.act).mockResolvedValue({
+    command: "opencode --session fixture",
+    id: "fixture",
+    opened: false,
+  });
+  transcript("codex");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sessionHistory.continue" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: /sessionHistory.switchAgent/ }),
+  );
+  fireEvent.click(btn("sessionHistory.methods.convertCopy"));
+  expect(await screen.findByText("opencode --session fixture")).toBeVisible();
+  fireEvent.click(btn("sessionHistory.copyCommand"));
+  expect(await screen.findByText("sessionHistory.copied")).toBeVisible();
+  await expect(write.mock.calls[1][0]).resolves.toBe(
+    "opencode --session fixture",
+  );
+  expect(nativeHistoryApi.act).toHaveBeenCalledTimes(1);
+});
+
 it("does not copy an old command after its source revision becomes stale", async () => {
   const write = vi.spyOn(clipboard, "copyText").mockResolvedValue(undefined);
   vi.mocked(nativeHistoryApi.resumeCommand).mockResolvedValueOnce(
@@ -452,7 +610,16 @@ it("merges native pages and observation-only agents, namespaces equal keys, and 
   expect(screen.getByRole("button", { name: /pi 7/ })).toBeVisible();
   expect(nativeHistoryApi.list).not.toHaveBeenCalledWith("codex", 0);
   fireEvent.click(btn("sessionHistory.cleanup.start"));
-  expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+  const native = screen.getByRole("checkbox", { name: "pi 0" });
+  const gateway = screen.getAllByRole("checkbox", {
+    name: "sessionHistory.cleanup.gatewayRecord",
+  });
+  expect(gateway).toHaveLength(2);
+  fireEvent.click(native);
+  fireEvent.click(gateway[0]);
+  fireEvent.click(btn("sessionHistory.cleanup.clearSelection"));
+  expect(native).not.toBeChecked();
+  expect(gateway[0]).not.toBeChecked();
   fireEvent.click(btn("sessionHistory.cleanup.short"));
   await waitFor(() =>
     expect(historyTrashApi.short).toHaveBeenCalledWith("pi", [
@@ -460,7 +627,6 @@ it("merges native pages and observation-only agents, namespaces equal keys, and 
     ]),
   );
   fireEvent.click(btn("sessionHistory.cleanup.exit"));
-  fireEvent.click(screen.getByTitle("sessionHistory.allProjects"));
   selectAgent("Claude Desktop");
   const pane = within(
     screen.getByRole("region", { name: "sessionHistory.details" }),

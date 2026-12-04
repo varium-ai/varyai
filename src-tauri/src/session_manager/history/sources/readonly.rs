@@ -14,6 +14,8 @@ mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
 pub(in crate::session_manager::history) use indexes::workbuddy_credits;
 mod indexes;
+mod workbuddy_usage;
+pub(in crate::session_manager::history) use workbuddy_usage::journal_cost as workbuddy_cost;
 #[cfg(test)]
 mod tests;
 

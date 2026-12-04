@@ -49,10 +49,7 @@ pub(super) fn label(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn header<'a>(rows: &mut impl Iterator<Item = &'a [u8]>, agent: Agent) -> Result<(Value, bool)> {
-    let mut next = || {
-        serde_json::from_slice::<Value>(rows.next().ok_or(UNSUPPORTED)?).map_err(|_| UNSUPPORTED)
-    };
+fn header(mut next: impl FnMut() -> Result<Value>, agent: Agent) -> Result<(Value, bool)> {
     let mut h = next()?;
     let slot = agent == Agent::Omp && h["type"] == "title";
     if slot {
@@ -87,7 +84,11 @@ fn index_file(
         reader.read_until(b'\n', &mut lines).map_err(|_| FAILED)?;
     }
     *remaining -= lines.len();
-    let (h, _) = header(&mut lines.split(|b| *b == b'\n'), agent)?;
+    let mut rows = lines.split(|b| *b == b'\n');
+    let (h, _) = header(
+        || serde_json::from_slice(rows.next().ok_or(UNSUPPORTED)?).map_err(|_| UNSUPPORTED),
+        agent,
+    )?;
     let id = field(&h, "id");
     if path
         .file_stem()
@@ -378,7 +379,13 @@ pub(in crate::session_manager::history) fn card_usage(
         .read_to_end(&mut head)
         .map_err(|_| FAILED)?;
     let mut rows = head.split(|b| *b == b'\n');
-    if header(&mut rows, agent)?.0["id"] != file.id {
+    if header(
+        || serde_json::from_slice(rows.next().ok_or(UNSUPPORTED)?).map_err(|_| UNSUPPORTED),
+        agent,
+    )?
+    .0["id"]
+        != file.id
+    {
         return Err(STALE);
     }
     let mut tail = Vec::new();
@@ -437,19 +444,9 @@ pub(super) fn load(
     export: Option<bool>,
 ) -> Result<(native::Parsed, String)> {
     let f = session_file(home, file)?;
-    let mut bytes = Vec::new();
-    f.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| FAILED)?;
-    // A prefix cannot identify the active leaf or subsequent context edits.
-    if bytes.len() > MAX_BYTES {
-        return Err(UNSUPPORTED);
-    }
-    let rev = digest(&bytes);
-    let mut rows = bytes
-        .split(|b| *b == b'\n')
-        .filter(|l| !l.iter().all(u8::is_ascii_whitespace));
-    let (h, slot) = header(&mut rows, agent)?;
+    let mut journal = journal::Journal::open(f)?;
+    let mut rows = journal.by_ref().map(journal::require_record);
+    let (h, slot) = header(|| rows.next().ok_or(UNSUPPORTED)?, agent)?;
     if h["id"] != file.id {
         return Err(STALE);
     }
@@ -460,18 +457,15 @@ pub(super) fn load(
     if !(1..=3).contains(&version) {
         return Err(UNSUPPORTED);
     }
-    let mut out = native::Parsed::empty(bytes.ends_with(b"\n"), export);
+    let mut out = native::Parsed::empty(true, export);
     out.cwd = label(&h["cwd"]);
     out.title = label(&h["title"]);
     let mut entries = Vec::new();
     let mut parents = Vec::new();
     let mut ids = HashMap::new();
     let mut linear = version == 1;
-    for line in rows {
-        if entries.len() >= 60_000 {
-            return Err(UNSUPPORTED);
-        }
-        let row: Value = serde_json::from_slice(line).map_err(|_| UNSUPPORTED)?;
+    for row in rows {
+        let row = row?;
         if !row.is_object() || row["type"] == "session" || row["type"] == "title" {
             return Err(UNSUPPORTED);
         }
@@ -641,6 +635,11 @@ pub(super) fn load(
             .find(|t| t.role == "user" && !t.text.is_empty())
             .map(|t| t.text.chars().take(96).collect());
     }
+    let (rev, size, whole, after) = journal.finish()?;
+    if size as u64 != after {
+        return Err(STALE);
+    }
+    out.complete &= whole;
     Ok((out, rev))
 }
 

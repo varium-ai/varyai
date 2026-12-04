@@ -1,5 +1,5 @@
 //! Pi v3 JSONL and oh-my-pi's fixed-width title prefix.
-use super::super::{canonical_id, shell, Result, Turn, FAILED, MAX_BYTES, UNSUPPORTED};
+use super::super::{canonical_id, shell, Result, Turn, FAILED, UNSUPPORTED};
 use crate::pi_config::PiNativeDefaults;
 use cap_std::fs::{Dir, File, OpenOptions};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -33,9 +33,6 @@ pub(super) fn image_parts(url: &str) -> Result<(&str, &str)> {
 pub(super) fn line(bytes: &mut Vec<u8>, value: Value) -> Result<()> {
     serde_json::to_writer(&mut *bytes, &value).map_err(|_| FAILED)?;
     bytes.push(b'\n');
-    if bytes.len() > MAX_BYTES {
-        return Err(UNSUPPORTED);
-    }
     Ok(())
 }
 

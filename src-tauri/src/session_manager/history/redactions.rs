@@ -169,7 +169,12 @@ fn scan(
             .remaining
             .checked_sub(1)
             .ok_or(super::UNSUPPORTED)?;
-        let parsed = load_snapshot(agent, root, dir, file, None)?.0;
+        let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
+            let (bytes, whole) = super::read(dir, &file.path, super::MAX_BYTES)?;
+            super::native::decode(agent, &file.id, &bytes, whole)?
+        } else {
+            load_snapshot(agent, root, dir, file, None)?.0
+        };
         match_turns(file, &parsed.turns, findings, candidates);
     }
     Ok(())

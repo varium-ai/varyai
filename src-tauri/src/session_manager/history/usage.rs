@@ -45,6 +45,37 @@ pub(crate) fn provider_name(value: &str) -> Option<String> {
 
 pub(super) type NativeUsage = HashMap<String, crate::proxy::usage::TokenUsage>;
 
+pub(super) fn codex_journal(
+    home: &cap_std::fs::Dir,
+    file: &super::FileEntry,
+    prefix: &[u8],
+    whole: bool,
+    budget: &mut usize,
+) -> Option<NativeUsage> {
+    use crate::services::session_usage_codex::history_usage;
+    if whole {
+        return history_usage(&file.path, &file.id, prefix);
+    }
+    let len = usize::try_from(home.symlink_metadata(&file.path).ok()?.len()).ok()?;
+    if len > super::MAX_BYTES.min(*budget) {
+        return None;
+    }
+    *budget -= len;
+    let (bytes, complete) = super::read(home, &file.path, len).ok()?;
+    if !complete {
+        return None;
+    }
+    history_usage(&file.path, &file.id, &bytes)
+}
+
+fn history_pricing(conn: &Connection, model: &str) -> Option<crate::proxy::usage::ModelPricing> {
+    use crate::services::usage_stats::find_model_pricing;
+    find_model_pricing(conn, model).or_else(|| {
+        let (model_id, _) = model.split_once(" · ")?;
+        find_model_pricing(conn, model_id)
+    })
+}
+
 pub(super) fn estimate(conn: &Connection, usage: &NativeUsage) -> Option<String> {
     use crate::proxy::usage::CostCalculator;
     if usage.is_empty() {
@@ -53,7 +84,7 @@ pub(super) fn estimate(conn: &Connection, usage: &NativeUsage) -> Option<String>
     usage
         .iter()
         .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
-            let pricing = crate::services::usage_stats::find_model_pricing(conn, model)?;
+            let pricing = history_pricing(conn, model)?;
             sum.checked_add(CostCalculator::calculate(tokens, &pricing, Decimal::ONE).total_cost)
         })
         .map(|sum| sum.normalize().to_string())
@@ -200,7 +231,7 @@ fn lookup(
            AND (COALESCE(l.data_source,'proxy')='proxy' OR l.session_id=?5)
            ) SELECT l.model,l.total_cost_usd,l.pricing_model,{fresh},l.cache_read_tokens,l.cache_creation_tokens,
                     l.cost_multiplier,l.input_cost_usd,l.cache_read_cost_usd,l.provider_id,
-                    (SELECT p.name FROM providers p WHERE p.id=l.provider_id AND p.app_type=l.app_type) FROM proxy_request_logs l
+                    (SELECT p.name FROM providers p WHERE p.id=l.provider_id AND p.app_type=l.app_type),l.output_tokens,l.data_source FROM proxy_request_logs l
          WHERE {dedup} ORDER BY l.created_at DESC,l.log_order DESC"
     ))?;
     let mut records = stmt.query(params![
@@ -254,9 +285,7 @@ fn lookup(
                 let name = price_model.unwrap_or(record.get(0)?);
                 rates
                     .entry(name.clone())
-                    .or_insert_with(|| {
-                        crate::services::usage_stats::find_model_pricing(conn, &name)
-                    })
+                    .or_insert_with(|| history_pricing(conn, &name))
                     .as_ref()
                     .and_then(|p| {
                         p.input_cost_per_million
@@ -279,6 +308,37 @@ fn lookup(
         let amount = record.get::<_, String>(1)?.parse::<Decimal>().ok();
         let priced = match amount {
             Some(v) if v > Decimal::ZERO => Some(v),
+            Some(v)
+                if v.is_zero()
+                    && record.get::<_, Option<String>>(12)?.as_deref() == Some("codex_session") =>
+            {
+                let name = record
+                    .get::<_, Option<String>>(2)?
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(record.get(0)?);
+                let tokens = crate::proxy::usage::TokenUsage {
+                    input_tokens: record.get(3)?,
+                    output_tokens: record.get(11)?,
+                    cache_read_tokens: record.get(4)?,
+                    cache_creation_tokens: record.get(5)?,
+                    ..Default::default()
+                };
+                rates
+                    .entry(name.clone())
+                    .or_insert_with(|| history_pricing(conn, &name))
+                    .as_ref()
+                    .zip(
+                        record
+                            .get::<_, String>(6)?
+                            .parse::<Decimal>()
+                            .ok()
+                            .filter(|m| *m >= Decimal::ZERO),
+                    )
+                    .map(|(p, multiplier)| {
+                        crate::proxy::usage::CostCalculator::calculate(&tokens, p, multiplier)
+                            .total_cost
+                    })
+            }
             Some(v) if v.is_zero() => {
                 let name: Option<String> = record.get(2)?;
                 name.filter(|n| !n.is_empty())
@@ -539,6 +599,25 @@ mod tests {
         let unknown = lookup(&conn, Agent::Codex, "key", Some("elsewhere"), &[], false).unwrap();
         assert_eq!(unknown.metrics.cache_hit_rate, Some(1.0));
         assert_eq!(unknown.metrics.cache_saved_usd, None);
+    }
+
+    #[test]
+    fn native_usage_prices_display_labels_and_codex_imports_without_a_pricing_id() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute("INSERT INTO model_pricing(model_id,display_name,input_cost_per_million,output_cost_per_million,cache_read_cost_per_million,cache_creation_cost_per_million) VALUES('fixture-price','Fixture','1','2','0.5','3')", []).unwrap();
+        let usage = NativeUsage::from([(
+            "fixture-price · Supplier".into(),
+            crate::proxy::usage::TokenUsage {
+                input_tokens: 100,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(estimate(&conn, &usage).as_deref(), Some("0.0001"));
+        conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,output_tokens,cache_read_tokens,cost_multiplier,latency_ms,status_code,created_at,data_source)
+            VALUES('fixture','_codex_session','codex','thread','fixture-price · Supplier',100,10,20,'1',0,200,1,'codex_session')", []).unwrap();
+        let row = lookup(&conn, Agent::Codex, "key", Some("thread"), &[], true).unwrap();
+        assert_eq!(row.cost.as_deref(), Some("0.00011"));
     }
 
     #[test]

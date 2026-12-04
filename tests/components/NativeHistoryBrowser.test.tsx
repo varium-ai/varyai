@@ -1,4 +1,4 @@
-import { copyText } from "@/lib/clipboard";
+import { copyPendingText, copyText } from "@/lib/clipboard";
 import { proxyApi } from "@/lib/api/proxy";
 import {
   act as renderAct,
@@ -16,6 +16,9 @@ import { historyTrashApi, nativeHistoryApi } from "@/lib/api/sessions";
 
 vi.mock("@/lib/clipboard", () => ({
   copyText: vi.fn().mockResolvedValue(undefined),
+  copyPendingText: vi.fn(async (command: Promise<string>) => {
+    await command;
+  }),
 }));
 
 afterEach(() => {
@@ -314,7 +317,7 @@ it.each(["codex", "claude"] as const)(
       "fixture command",
     );
     const act = vi.spyOn(nativeHistoryApi, "act").mockResolvedValue({
-      command: "fixture command",
+      command: "converted target command",
       id: "target",
       opened: false,
     });
@@ -421,6 +424,11 @@ it.each(["codex", "claude"] as const)(
           }),
         );
         await waitFor(() => expect(header).toBeEnabled());
+        if (!open) {
+          const pending = vi.mocked(copyPendingText).mock.lastCall?.[0];
+          await expect(pending).resolves.toBe("converted target command");
+          expect(screen.getByText("sessionHistory.copied")).toBeVisible();
+        }
       }
       fireEvent.click(
         screen.getByRole("button", { name: /Second conversation/ }),
@@ -532,12 +540,7 @@ it.each([
     );
     expect(
       panel.getByRole("button", { name: /sessionHistory.switchOther/ }),
-    ).toBeDisabled();
-    expect(
-      within(panel.getAllByRole("listitem")[3]).getByText(
-        "sessionHistory.incomplete",
-      ),
-    ).toBeVisible();
+    ).toBeEnabled();
     fireEvent.click(
       panel.getByRole("button", { name: "sessionHistory.copyCommand" }),
     );

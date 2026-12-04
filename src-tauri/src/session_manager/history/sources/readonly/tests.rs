@@ -508,7 +508,7 @@ fn openclaw_index_fills_only_the_owned_session_model() {
 #[test]
 fn t3_modern_and_older_thread_models_are_scoped_to_the_listed_session() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    let root = &tmp.path().canonicalize().unwrap();
     let db = rusqlite::Connection::open(root.join("statev2.sqlite")).unwrap();
     db.execute_batch(r#"CREATE TABLE orchestration_v2_projection_threads(thread_id,title,updated_at,deleted_at,payload_json);
         INSERT INTO orchestration_v2_projection_threads VALUES('one','Modern',1,NULL,'{"modelSelection":{"model":"Model · Modern"}}');
@@ -583,7 +583,7 @@ fn deepseek_usage_requires_complete_nonduplicated_steps_and_uses_cache_dimension
 fn workbuddy_credits_use_only_the_listed_session_in_the_current_edition() {
     for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
+        let root = &tmp.path().canonicalize().unwrap();
         let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
         db.execute_batch(r#"CREATE TABLE sessions(id,title,custom_title,deleted_at);
             INSERT INTO sessions VALUES ('a','File',NULL,NULL),('b','Index',NULL,NULL),('c','Invalid',NULL,NULL);
@@ -614,6 +614,39 @@ fn workbuddy_credits_use_only_the_listed_session_in_the_current_edition() {
                 credits
             );
         }
+    }
+}
+
+#[test]
+fn workbuddy_journal_billing_counts_each_provider_step_once_in_both_editions() {
+    use serde_json::json;
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let message = json!({"type":"message","role":"assistant","sessionId":"session-a","content":"Reply",
+            "providerData":{"conversationRequestId":"req","stepSeq":1,"rawUsage":{"cost_in_usd_ticks":123000000}}});
+        let mut tool = message.clone();
+        tool["type"] = json!("function_call");
+        let mut credits = message.clone();
+        credits["providerData"]["stepSeq"] = json!(2);
+        credits["providerData"]["rawUsage"] = json!({"credit":0.75});
+        let mut user = message.clone();
+        user["role"] = json!("user");
+        user["providerData"]["stepSeq"] = json!(3);
+        let lines = [user, message, tool, credits]
+            .map(|r| r.to_string())
+            .join("\n");
+        fixture(root, "projects/work/session-a.jsonl", lines);
+        let page = list_page(
+            agent,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.rows[0].cost_usd.as_deref(), Some("0.0123"));
+        assert_eq!(page.rows[0].cost_credits.as_deref(), Some("0.75"));
     }
 }
 

@@ -453,6 +453,20 @@ it("anchors the calendar to the official UTC+8 service day", async () => {
   expect(days[6]).toHaveAttribute("aria-current", "date");
 });
 
+it("marks locally confirmed dates when WorkBuddy returns no official calendar", async () => {
+  vi.mocked(workbuddyCheckinApi.status).mockResolvedValue({
+    ...initial,
+    checkinDates: null,
+    confirmedDates: ["2026-10-31"],
+  });
+  mount();
+  await screen.findByText(initial.day);
+  const days = screen.getAllByRole("listitem");
+  expect(days[4]).toHaveAttribute("data-date", "2026-10-31");
+  expect(days[4]).toHaveAttribute("data-state", "complete");
+  expect(days[5]).toHaveAttribute("data-state", "unknown");
+});
+
 it("shows progress while saving the automatic check-in preference and restores it on failure", async () => {
   let fail!: (reason: Error) => void;
   vi.mocked(workbuddyCheckinApi.setAutoEnabled).mockImplementationOnce(

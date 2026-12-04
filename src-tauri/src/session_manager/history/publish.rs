@@ -17,6 +17,8 @@ pub struct Action {
     pub(super) open: bool,
     #[serde(default)]
     pub(super) desktop: bool,
+    #[serde(default)]
+    pub(super) allow_partial: bool,
     pub(super) terminal: Option<String>,
 }
 #[derive(Serialize)]
@@ -119,7 +121,13 @@ impl<'a> Verification<'a> {
             .optional()
             .map_err(|_| UNSUPPORTED)
     }
-    pub fn verified(&self, id: &str, parsed: &native::Parsed, size: usize) -> bool {
+    pub fn verified(
+        &self,
+        id: &str,
+        parsed: &native::Parsed,
+        size: usize,
+        current_size: u64,
+    ) -> bool {
         match self.thread_state(id) {
             Ok(Some((m, _))) if m == "paginated" && parsed.paginated && parsed.complete => {
                 let projection = self.projection.get_or_init(|| {
@@ -132,7 +140,12 @@ impl<'a> Verification<'a> {
                     .query_row(sql, [id], |r| {
                         Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
                     })
-                    .is_ok_and(|end| end == (parsed.records, size))
+                    .is_ok_and(|(count, end)| {
+                        // The reader pins EOF on open. A live Codex process may already
+                        // have projected later, appended ordinals by the time it finishes.
+                        (count, end) == (parsed.records, size)
+                            || (count > parsed.records && end > size && end as u64 <= current_size)
+                    })
             }
             Ok(Some((m, _))) => m == "legacy" && !parsed.paginated,
             Ok(None) => !parsed.paginated,
@@ -142,15 +155,6 @@ impl<'a> Verification<'a> {
 }
 pub(super) fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {
     Verification::new(root).thread_state(id)
-}
-
-pub(super) fn verified_history(
-    root: &Path,
-    id: &str,
-    parsed: &native::Parsed,
-    size: usize,
-) -> bool {
-    Verification::new(root).verified(id, parsed, size)
 }
 
 pub(super) fn command(
@@ -388,7 +392,7 @@ struct Publication {
     id: String,
     artifact: Option<PathBuf>,
 }
-type Published = HashMap<(String, String, Target, String, String), Publication>;
+type Published = HashMap<(String, String, Target, String, String, bool), Publication>;
 static PUBLISHED: LazyLock<Mutex<Published>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn action(a: Action) -> Result<Receipt> {
@@ -402,10 +406,9 @@ pub fn action(a: Action) -> Result<Receipt> {
     let source_target = Target::for_source(agent).ok_or(UNSUPPORTED)?;
     let grant = Grant::acquire(agent)?;
     let home = store(&grant.root)?;
-    let s = snapshot(&home, &grant, &a.reference)?;
-    if s.revision != a.revision {
-        return Err(STALE);
-    }
+    let mut s = snapshot(&home, &grant, &a.reference)?;
+    let reviewed = s.verify_continuation(&a.revision)?;
+    s.parsed.turns.truncate(reviewed);
     if a.desktop {
         if !a.open
             || a.target.native() != Some(agent)
@@ -436,7 +439,9 @@ pub fn action(a: Action) -> Result<Receipt> {
     let original = a.target == source_target;
     let detected = crate::commands::session_cli(a.target.tool()).ok();
     if !original {
-        if !s.parsed.complete || !s.parsed.turns.iter().any(|t| t.role == "user") {
+        if (!s.parsed.complete && !a.allow_partial)
+            || !s.parsed.turns.iter().any(|t| t.role == "user")
+        {
             return Err(UNSUPPORTED);
         }
         if !loc.available(a.target, detected.is_some()) {
@@ -473,10 +478,11 @@ pub fn action(a: Action) -> Result<Receipt> {
     } else {
         let key = (
             a.reference.key.clone(),
-            s.revision.clone(),
+            a.revision.clone(),
             a.target,
             a.target_scope.clone(),
             prof.clone(),
+            s.parsed.complete,
         );
         let mut published = PUBLISHED.lock().map_err(|_| FAILED)?;
         // Reserve one ID across retries, including an importer that may have
@@ -511,8 +517,11 @@ pub fn action(a: Action) -> Result<Receipt> {
                 })
                 .transpose()?;
             let latest = snapshot(&home, &grant, &a.reference)?;
-            if latest.revision != s.revision || !latest.parsed.complete {
+            if latest.parsed.complete != s.parsed.complete {
                 return Err(STALE);
+            }
+            if latest.revision != s.revision {
+                latest.verify_continuation(&a.revision)?;
             }
             let path = grant.finish(|| {
                 trash::ensure_visible(&grant, &s.file.id)?;

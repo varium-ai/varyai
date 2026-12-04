@@ -57,32 +57,40 @@ export function CheckinProgress({
   );
 }
 
-function CalendarCheckinProgress({
+export function CalendarCheckinProgress({
   totalDays,
   day,
   checkinDates,
+  confirmedDates = [],
   todayConfirmed = false,
-  localHistory = false,
+  countRecent = false,
+  summaryLabel = countRecent
+    ? "agentRewards.confirmedLastSevenDays"
+    : "dailyCheckin.campaignTotal",
+  summaryDate = day,
   hint = "dailyCheckin.calendarHint",
   currentLabel = "dailyCheckin.today",
 }: {
   totalDays?: number | null;
   day?: string;
   checkinDates?: string[] | null;
+  confirmedDates?: string[];
   todayConfirmed?: boolean;
-  localHistory?: boolean;
+  countRecent?: boolean;
+  summaryLabel?: string;
+  summaryDate?: string;
   hint?: string;
   currentLabel?: string;
 }) {
   const { t, i18n } = useTranslation();
   const today = day ? new Date(`${day}T00:00:00Z`) : null;
   const known = checkinDates != null;
-  const dates = new Set(checkinDates);
+  const dates = new Set([...(checkinDates ?? []), ...confirmedDates]);
   const displayedDates = Array.from(
     { length: 7 },
     (_, index) => today && new Date(today.getTime() - (6 - index) * 86400000),
   );
-  const total = localHistory
+  const total = countRecent
     ? displayedDates.filter(
         (date) => date && dates.has(date.toISOString().slice(0, 10)),
       ).length || undefined
@@ -90,19 +98,13 @@ function CalendarCheckinProgress({
   return (
     <div className="mp-checkin-progress">
       <div className="mp-checkin-streak">
-        <h4>
-          {t(
-            localHistory
-              ? "agentRewards.confirmedLastSevenDays"
-              : "dailyCheckin.campaignTotal",
-          )}
-        </h4>
+        <h4>{t(summaryLabel)}</h4>
         <p className="mp-checkin-streak-value" data-known={total != null}>
           {total != null
             ? t("dailyCheckin.days", { count: total })
             : t("dailyCheckin.noData")}
         </p>
-        <p className="mp-checkin-muted">{day}</p>
+        <p className="mp-checkin-muted">{summaryDate}</p>
       </div>
       <div className="mp-checkin-week">
         <h4>
@@ -118,7 +120,7 @@ function CalendarCheckinProgress({
               iso && (dates.has(iso) || (index === 6 && todayConfirmed));
             const state = complete
               ? "complete"
-              : known && iso && !localHistory
+              : known && iso
                 ? "pending"
                 : "unknown";
             return (
@@ -155,6 +157,7 @@ export function WorkBuddyCheckinProgress(props: {
   totalDays?: number | null;
   day?: string;
   checkinDates?: string[] | null;
+  confirmedDates?: string[];
   todayConfirmed?: boolean;
 }) {
   return <CalendarCheckinProgress {...props} />;
@@ -173,8 +176,8 @@ export function QoderCheckinProgress({
   return (
     <CalendarCheckinProgress
       day={current}
-      checkinDates={confirmedDates}
-      localHistory
+      confirmedDates={confirmedDates}
+      countRecent
       hint="agentRewards.qoderCalendarHint"
       currentLabel="agentRewards.currentWindow"
     />
@@ -197,10 +200,10 @@ export function TraeCheckinProgress({
   return (
     <CalendarCheckinProgress
       day={day}
-      checkinDates={
+      confirmedDates={
         confirmedUntil === nextReset ? [...confirmedDates, day] : confirmedDates
       }
-      localHistory
+      countRecent
     />
   );
 }

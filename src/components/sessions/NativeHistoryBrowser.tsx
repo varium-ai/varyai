@@ -398,17 +398,6 @@ function HistoryBrowserContent({
       endCleanup();
       return;
     }
-    const anchor =
-      current && current.trashable !== false ? current : trashable[0];
-    if (project.kind === "all" && (currentGateway || (!anchor && via.length))) {
-      setProject({ kind: "gateway" });
-    } else if (project.kind === "all" && anchor) {
-      setProject(
-        anchor.project
-          ? { kind: "project", path: anchor.project }
-          : { kind: "unfiled" },
-      );
-    }
     resetSelection();
     setCleaning(true);
   }
@@ -711,6 +700,13 @@ function HistoryBrowserContent({
                   {t("sessionHistory.cleanup.moveCount", {
                     number: selectedCount,
                   })}
+                </button>
+                <button
+                  className="history-control"
+                  disabled={busy || (!scanning && !selectedCount)}
+                  onClick={resetSelection}
+                >
+                  {t("sessionHistory.cleanup.clearSelection")}
                 </button>
                 {trashable.length > 0 && (
                   <button

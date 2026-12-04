@@ -1,4 +1,5 @@
 //! Optional vendor rewards, isolated from routing and synchronized configuration.
+use super::checkin_history::CheckinHistory;
 #[cfg(target_os = "macos")]
 mod qoder_native;
 use serde::{Deserialize, Serialize};
@@ -129,6 +130,8 @@ struct Store {
     qoder_dates: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     trae_dates: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    confirmed_checkins: CheckinHistory,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,26 +234,15 @@ fn remember_reward_dates(app: &str, store: &mut Store, native: &Observation, now
         return false;
     };
     let id = key(app, account);
-    let previous = store
-        .records
-        .get(&id)
-        .and_then(|r| trae_confirmed_day(r.outcome, r.checked_at, Some(r.until)));
-    let current = trae_confirmed_day(native.outcome, now, native.until);
-    let Some(today) = trae_day_start(now).and_then(chrono::DateTime::from_timestamp_millis) else {
-        return false;
-    };
-    let last = today.date_naive().to_string();
-    let first = (today - chrono::Duration::days(6)).date_naive().to_string();
-    let dates = store.trae_dates.entry(id).or_default();
-    let before = dates.len();
-    dates.retain(|d| d >= &first && d <= &last);
-    let mut changed = dates.len() != before;
-    for day in previous
-        .into_iter()
-        .chain(current)
-        .filter(|d| d >= &first && d <= &last)
-    {
-        changed |= dates.insert(day);
+    let mut changed = false;
+    if let Some((day, checked_at)) = store.records.get(&id).and_then(|record| {
+        trae_confirmed_day(record.outcome, record.checked_at, Some(record.until))
+            .map(|day| (day, record.checked_at))
+    }) {
+        changed |= store.confirmed_checkins.remember(&id, &day, checked_at);
+    }
+    if let Some(day) = trae_confirmed_day(native.outcome, now, native.until) {
+        changed |= store.confirmed_checkins.remember(&id, &day, now);
     }
     changed
 }
@@ -265,11 +257,9 @@ fn remember_qoder_date(app: &str, store: &mut Store, native: &Observation, now: 
     if day != &qoder_reward_day(now) {
         return false;
     }
-    let dates = store.qoder_dates.entry(key(app, account)).or_default();
-    let changed = dates.insert(day.clone());
-    let first = qoder_reward_day(now - 6 * 86_400_000);
-    dates.retain(|date| date >= &first && date <= day);
-    changed
+    store
+        .confirmed_checkins
+        .remember(&key(app, account), day, now)
 }
 
 #[cfg(target_os = "windows")]
@@ -481,6 +471,39 @@ impl Manager {
                         .is_none_or(|window| r.window.as_ref() == Some(window))
             });
         let reward = confirmed.or(saved);
+        let reward_day = (app == "qoder").then(|| qoder_reward_day(now));
+        let confirmed_dates = id
+            .as_ref()
+            .map(|id| match app {
+                "trae" => {
+                    let today = trae_day_start(now)
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|day| day.date_naive().to_string())
+                        .unwrap_or_default();
+                    store.confirmed_checkins.recent_dates(
+                        id,
+                        &today,
+                        store
+                            .trae_dates
+                            .get(id)
+                            .into_iter()
+                            .flatten()
+                            .map(String::as_str),
+                    )
+                }
+                "qoder" => store.confirmed_checkins.recent_dates(
+                    id,
+                    reward_day.as_deref().unwrap_or_default(),
+                    store
+                        .qoder_dates
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                ),
+                _ => Vec::new(),
+            })
+            .unwrap_or_default();
         Status {
             browser_account_id: native.browser_account_id.clone(),
             source: native.source,
@@ -502,22 +525,8 @@ impl Manager {
             credit: native.credit.or_else(|| reward.and_then(|r| r.credit)),
             checked_at: record.or(saved).map(|r| r.checked_at),
             next_check_at: native.until.or_else(|| record.or(saved).map(|r| r.until)),
-            reward_day: (app == "qoder").then(|| qoder_reward_day(now)),
-            confirmed_dates: if app == "trae" {
-                id.as_ref()
-                    .and_then(|id| store.trae_dates.get(id))
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .collect()
-            } else if app == "qoder" {
-                id.as_ref()
-                    .and_then(|id| store.qoder_dates.get(id))
-                    .map(|dates| dates.iter().cloned().collect())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            },
+            reward_day,
+            confirmed_dates,
         }
     }
     async fn remember_confirmed(
@@ -875,6 +884,43 @@ mod tests {
             .is_empty());
     }
 
+    #[test]
+    fn daily_rewards_merge_date_only_history_without_creating_timestamps_for_it() {
+        let now = chrono::Utc::now().timestamp_millis();
+        for (app, day) in [
+            ("qoder", qoder_reward_day(now)),
+            (
+                "trae",
+                chrono::DateTime::from_timestamp_millis(trae_day_start(now).unwrap())
+                    .unwrap()
+                    .date_naive()
+                    .to_string(),
+            ),
+        ] {
+            let mut native = Observation::outcome(Outcome::NotChecked);
+            native.account_id = Some("a".repeat(64));
+            let id = key(app, native.account_id.as_deref().unwrap());
+            let mut store = Store::default();
+            let legacy = if app == "qoder" {
+                &mut store.qoder_dates
+            } else {
+                &mut store.trae_dates
+            };
+            legacy.insert(id.clone(), BTreeSet::from([day.clone()]));
+            assert_eq!(
+                Manager::snapshot(app, &store, &native).confirmed_dates,
+                [day]
+            );
+            assert_eq!(store.confirmed_checkins, CheckinHistory::default());
+        }
+        let mut native = Observation::outcome(Outcome::Claimed);
+        native.account_id = Some("a".repeat(64));
+        native.reward_day = Some(qoder_reward_day(now));
+        let mut store = Store::default();
+        assert!(!remember_reward_dates("zcode", &mut store, &native, now));
+        assert_eq!(store.confirmed_checkins, CheckinHistory::default());
+    }
+
     #[tokio::test]
     async fn qoder_claim_paths_remember_confirmed_dates_without_cross_account_writes() {
         let dir = tempfile::tempdir().unwrap();
@@ -893,7 +939,7 @@ mod tests {
             .claim_locked("qoder", "other-account", &mut store, native.clone())
             .await
             .is_err());
-        assert!(store.qoder_dates.is_empty());
+        assert_eq!(store.confirmed_checkins, CheckinHistory::default());
         let status = manager
             .claim_locked("qoder", &account, &mut store, native.clone())
             .await
@@ -902,13 +948,16 @@ mod tests {
             status.confirmed_dates,
             vec![native.reward_day.clone().unwrap()]
         );
-        store.qoder_dates.clear();
+        store.confirmed_checkins = CheckinHistory::default();
         let status = manager
             .claim_locked("qoder", &account, &mut store, native.clone())
             .await
             .unwrap();
         assert_eq!(status.confirmed_dates, vec![native.reward_day.unwrap()]);
-        assert_eq!(manager.read().await.unwrap().qoder_dates, store.qoder_dates);
+        assert_eq!(
+            manager.read().await.unwrap().confirmed_checkins,
+            store.confirmed_checkins
+        );
     }
 
     #[test]
@@ -923,27 +972,49 @@ mod tests {
         native.account_id = Some("a".into());
         native.until = Some(now + DAY_MS);
         assert!(remember_reward_dates("trae", &mut store, &native, now));
-        assert_eq!(store.trae_dates["trae|a"].len(), 1);
-        assert!(store.trae_dates["trae|a"].contains("2026-11-30"));
+        let saved = serde_json::to_value(&store).unwrap();
+        assert_eq!(
+            saved["confirmed_checkins"]["trae|a"],
+            json!({"2026-11-30":now-1})
+        );
         native.outcome = Outcome::Claimed;
         assert!(remember_reward_dates("trae", &mut store, &native, now));
         let mut reopened: Store =
             serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
-        assert!(reopened.trae_dates["trae|a"].contains("2026-12-01"));
+        let saved = serde_json::to_value(&reopened).unwrap();
+        assert_eq!(saved["confirmed_checkins"]["trae|a"]["2026-12-01"], now);
         native.account_id = Some("b".into());
         assert!(remember_reward_dates("trae", &mut reopened, &native, now));
-        assert_eq!(reopened.trae_dates["trae|b"].len(), 1);
+        let saved = serde_json::to_value(&reopened).unwrap();
+        assert_eq!(
+            saved["confirmed_checkins"]["trae|b"],
+            json!({"2026-12-01":now})
+        );
         native.account_id = Some("a".into());
+        assert!(!remember_reward_dates(
+            "trae",
+            &mut reopened,
+            &native,
+            now + 6 * DAY_MS
+        ));
+        native.until = Some(now + 7 * DAY_MS);
         assert!(remember_reward_dates(
             "trae",
             &mut reopened,
             &native,
             now + 6 * DAY_MS
         ));
-        assert!(!reopened.trae_dates["trae|a"].contains("2026-11-30"));
-        assert!(reopened.trae_dates["trae|a"].contains("2026-12-01"));
+        assert_eq!(
+            reopened
+                .confirmed_checkins
+                .recent_dates("trae|a", "2026-12-07", []),
+            ["2026-12-01", "2026-12-07"]
+        );
+        assert_eq!(
+            serde_json::to_value(&reopened).unwrap()["confirmed_checkins"]["trae|a"]["2026-11-30"],
+            now - 1
+        );
         native.outcome = Outcome::OwnAppRequired;
-        native.until = Some(now + 7 * DAY_MS);
         assert!(!remember_reward_dates(
             "trae",
             &mut reopened,
@@ -965,7 +1036,7 @@ mod tests {
         native.account_id = Some("a".repeat(64));
         native.reward_day = Some("2026-11-16".into());
         assert!(remember_qoder_date("qoder", &mut store, &native, now));
-        assert!(!remember_qoder_date("qoder", &mut store, &native, now));
+        assert!(!remember_qoder_date("qoder", &mut store, &native, now + 1));
         native.outcome = Outcome::Failed;
         assert!(!remember_qoder_date("qoder", &mut store, &native, now));
         native.outcome = Outcome::AlreadyChecked;
@@ -979,7 +1050,16 @@ mod tests {
             native.reward_day = Some(qoder_reward_day(time));
             assert!(remember_qoder_date("qoder", &mut store, &native, time));
         }
-        assert_eq!(store.qoder_dates[&key("qoder", &"a".repeat(64))].len(), 7);
+        let id = key("qoder", &"a".repeat(64));
+        assert_eq!(
+            store
+                .confirmed_checkins
+                .recent_dates(&id, "2026-11-24", [])
+                .len(),
+            7
+        );
+        let saved = serde_json::to_value(&store).unwrap();
+        assert_eq!(saved["confirmed_checkins"][&id]["2026-11-16"], now);
     }
 
     #[tokio::test]

@@ -127,11 +127,11 @@ fn t3_threads(conn: &Connection) -> Result<String> {
     Ok(queries.join(" UNION ALL "))
 }
 
-pub(in crate::session_manager::history) fn workbuddy_credits(
+pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
     agent: Agent,
     root: &Path,
     home: &Dir,
-    rows: &mut [Row],
+    rows: impl Iterator<Item = &'a mut Row>,
 ) {
     use rust_decimal::Decimal;
     let Some(path) = paths(agent).first() else {
@@ -160,7 +160,9 @@ pub(in crate::session_manager::history) fn workbuddy_credits(
             }
             sum.checked_add(value)
         });
-        row.cost_credits = total.map(|n| n.normalize().to_string());
+        if let Some(n) = total {
+            row.cost_credits = Some(n.normalize().to_string());
+        }
     }
 }
 

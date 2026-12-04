@@ -1,5 +1,6 @@
 pub(crate) mod agent_rewards;
 pub mod balance;
+mod checkin_history;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod codex_app_server;
 pub mod codex_oauth_models;

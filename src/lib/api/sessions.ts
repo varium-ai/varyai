@@ -132,6 +132,8 @@ export type HistoryDetail = {
   messages: { role: string; text: string; images: number }[];
   next: number | null;
   complete: boolean;
+  handoffUnavailable?: string | null;
+  continuationRevision?: string;
   turnCount?: number | null;
   revision: string;
   project: string | null;
@@ -180,6 +182,7 @@ async function continueHistory(action: {
   open: boolean;
   terminal?: string;
   desktop?: boolean;
+  allowPartial?: boolean;
 }) {
   if (
     !canContinueHistory(action.reference.agent) ||

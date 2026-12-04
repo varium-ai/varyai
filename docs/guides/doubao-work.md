@@ -37,6 +37,8 @@ The integration was developed against Doubao Work 2.32.14. Client updates requir
 
 ## Daily check-in and accounts
 
+The calendar shows the selected account's confirmed dates for the last seven UTC+8 days. Vary AI writes the first confirmation time for each service date to its private local `doubao-checkin.json` store after a successful manual or automatic claim or a status response confirming the daily reward. Its summary displays the continuous-day count supplied by Doubao Work. Unconfirmed calendar dates remain unknown.
+
 The home page lists accounts already signed in through the official client. Add further accounts there, then choose **Refresh accounts** in VaryAI. Select an account to view its result and automatic check-in preference. **Switch and check in** calls the official client's account-switch flow, waits for that account to become current, and then claims its reward. The selected account stays active afterward; VaryAI does not restore the previous login.
 
 The check-in helper uses the connected client's own account stores, campaign configuration and initialized API service. It queries `GetLandingPage` before calling `DailyCheckIn`, using the campaign scene supplied by the client. It checks the current account again after the status query and before accepting the claim result. Cookies, signing and login tokens remain inside the official runtime. The full official switch flow can reload the client page; VaryAI reconnects and verifies the selected identity before claiming. A refused or unconfirmed switch produces a failure for the selected account, without claiming for the previous login.

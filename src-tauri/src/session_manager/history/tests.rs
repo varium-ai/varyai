@@ -237,12 +237,13 @@ fn native_smoke_publish() {
             .is_some_and(|cmd| cmd.contains(id)));
         let original = action(Action {
             reference: r.clone(),
-            revision: d.revision.clone(),
+            revision: d.continuation_revision.clone().unwrap(),
             target: handoff::Target::for_source(agent).unwrap(),
             target_scope: digest(home.to_str().unwrap().as_bytes()),
             open: false,
             terminal: None,
             desktop: false,
+            allow_partial: false,
         })
         .unwrap();
         assert_eq!(original.id, id);
@@ -252,12 +253,13 @@ fn native_smoke_publish() {
         let commit = || {
             action(Action {
                 reference: r.clone(),
-                revision: d.revision.clone(),
+                revision: d.continuation_revision.clone().unwrap(),
                 target: handoff::Target::for_source(other).unwrap(),
                 target_scope: digest(target.to_str().unwrap().as_bytes()),
                 open: false,
                 terminal: None,
                 desktop: false,
+                allow_partial: false,
             })
         };
         let receipt = commit().unwrap();
@@ -282,12 +284,13 @@ fn native_smoke_publish() {
                 let publish_extra = |scope: String| {
                     action(Action {
                         reference: r.clone(),
-                        revision: d.revision.clone(),
+                        revision: d.continuation_revision.clone().unwrap(),
                         target: extra,
                         target_scope: scope,
                         open: false,
                         terminal: None,
                         desktop: false,
+                        allow_partial: false,
                     })
                 };
                 assert!(publish_extra("stale-scope".to_owned()).is_err());
@@ -380,11 +383,12 @@ fn verify_other_sources(root: &Path, copies: &mut serde_json::Map<String, serde_
         for dest in &details.targets {
             let request = || Action {
                 reference: row.reference.clone(),
-                revision: details.revision.clone(),
+                revision: details.continuation_revision.clone().unwrap(),
                 target: dest.agent,
                 target_scope: dest.scope.clone(),
                 open: false,
                 desktop: false,
+                allow_partial: false,
                 terminal: None,
             };
             let result = action(request())
@@ -493,6 +497,361 @@ fn codex_tool_discovery_and_configuration_allow_handoff_without_copying_schemas(
             .unwrap()
             .complete
     );
+}
+
+#[test]
+fn partial_handoff_needs_current_revision_and_explicit_consent() {
+    use std::{fs, io::Write, process::Command};
+    let fixture = "VARY_PARTIAL_HANDOFF_FIXTURE";
+    let Some(root) = std::env::var_os(fixture) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("partial.marker"), []).unwrap();
+        assert!(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(fixture, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .env_remove("CODEX_SQLITE_HOME")
+            .status()
+            .unwrap()
+            .success());
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(
+        root.starts_with(std::env::temp_dir().canonicalize().unwrap())
+            && root.join("partial.marker").is_file()
+    );
+    let source = root.join("codex");
+    let dest = root.join("claude");
+    fs::create_dir_all(source.join("sessions")).unwrap();
+    fs::create_dir(&dest).unwrap();
+    let cwd = root.to_str().unwrap();
+    let id = Uuid::new_v4().to_string();
+    let path = source.join(format!("sessions/rollout-{id}.jsonl"));
+    let mut data = native::encode(
+        Agent::Codex,
+        &id,
+        cwd,
+        "fixture",
+        &[Turn::text("user", "withdrawn turn", "")],
+    )
+    .unwrap();
+    for row in [
+        json!({"type":"event_msg","payload":{"type":"thread_rolled_back"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":"retained turn"}}),
+    ] {
+        writeln!(&mut data, "{row}").unwrap();
+    }
+    fs::write(&path, &data).unwrap();
+    crate::session_manager::access::update(
+        Agent::Codex,
+        Some(&digest(source.to_str().unwrap().as_bytes())),
+    )
+    .unwrap();
+    let reference = list(Agent::Codex, 0, None)
+        .unwrap()
+        .rows
+        .pop()
+        .unwrap()
+        .reference;
+    let d = detail(reference.clone(), 0).unwrap();
+    assert!(!d.complete);
+    let target = handoff::Target::Claude;
+    assert!(d.targets.iter().any(|opt| opt.agent == target));
+    let scope = handoff::Location::resolve(target, cwd)
+        .unwrap()
+        .scope()
+        .unwrap();
+    let request = |allow_partial: bool| Action {
+        reference: reference.clone(),
+        revision: d.revision.clone(),
+        target,
+        target_scope: scope.clone(),
+        open: false,
+        desktop: false,
+        terminal: None,
+        allow_partial,
+    };
+    assert!(matches!(action(request(false)), Err(UNSUPPORTED)));
+    assert!(!dest.join("projects").exists());
+    let receipt = action(request(true)).unwrap();
+    let copy = fs::read(dest.join(publish::destination(Agent::Claude, cwd, &receipt.id).unwrap()))
+        .unwrap();
+    let parsed = native::decode(Agent::Claude, &receipt.id, &copy, true).unwrap();
+    assert_eq!(parsed.turns.len(), 1);
+    assert_eq!(parsed.turns[0].text, "retained turn");
+    assert_eq!(action(request(true)).unwrap().id, receipt.id);
+    assert!(matches!(action(request(false)), Err(UNSUPPORTED)));
+    assert_eq!(fs::read(&path).unwrap(), data);
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&path).unwrap(),
+        "{{}}"
+    )
+    .unwrap();
+    assert!(matches!(action(request(true)), Err(STALE)));
+
+    // A complete reviewed conversation remains available while the CLI appends
+    // both bookkeeping and later messages to its rollout.
+    let initial = native::encode(
+        Agent::Codex,
+        &id,
+        cwd,
+        "fixture",
+        &[Turn::text("user", "approved", "")],
+    )
+    .unwrap();
+    fs::write(&path, &initial).unwrap();
+    let viewed = detail(reference.clone(), 0).unwrap();
+    let revision = viewed.continuation_revision.unwrap();
+    let reviewed = || Action {
+        revision: revision.clone(),
+        ..request(false)
+    };
+    let append = |row: serde_json::Value| {
+        writeln!(
+            fs::OpenOptions::new().append(true).open(&path).unwrap(),
+            "{row}"
+        )
+        .unwrap();
+    };
+    append(json!({"type":"event_msg","payload":{"type":"token_count"}}));
+    assert_eq!(
+        detail(reference.clone(), 0)
+            .unwrap()
+            .continuation_revision
+            .as_ref(),
+        Some(&revision)
+    );
+    append(
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":"after selection"}}),
+    );
+    let receipt = action(reviewed()).unwrap();
+    let copy = fs::read(dest.join(publish::destination(Agent::Claude, cwd, &receipt.id).unwrap()))
+        .unwrap();
+    let result = native::decode(Agent::Claude, &receipt.id, &copy, true).unwrap();
+    assert_eq!(result.turns.len(), 1);
+    assert_eq!(result.turns[0].text, "approved");
+    assert_eq!(action(reviewed()).unwrap().id, receipt.id);
+    assert!(matches!(
+        action(Action {
+            target_scope: "changed-directory".into(),
+            ..reviewed()
+        }),
+        Err(STALE)
+    ));
+    fs::write(
+        &path,
+        String::from_utf8(initial)
+            .unwrap()
+            .replace("approved", "rewritten"),
+    )
+    .unwrap();
+    assert!(matches!(action(reviewed()), Err(STALE)));
+}
+
+#[test]
+fn selected_long_native_journals_keep_the_last_message_for_each_file_adapter() {
+    use std::{fs, io::Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let padding = "x".repeat(1024 * 1024);
+    for agent in [Agent::Claude, Agent::Pi, Agent::Omp, Agent::Grok] {
+        let root = tmp.path().join(agent.gateway_id());
+        fs::create_dir_all(&root).unwrap();
+        let home = store(&root).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let (path, head, noise, last) = match agent {
+            Agent::Claude => (
+                PathBuf::from("projects/p").join(format!("{id}.jsonl")),
+                json!({"type":"user","sessionId":id,"uuid":"a","cwd":root,"message":{"role":"user","content":"first fact"}}),
+                json!({"type":"progress","sessionId":id,"padding":padding}),
+                json!({"type":"assistant","sessionId":id,"uuid":"b","parentUuid":"a","message":{"role":"assistant","content":"last fact"}}),
+            ),
+            Agent::Pi | Agent::Omp => (
+                PathBuf::from(format!("{id}.jsonl")),
+                json!({"type":"session","version":1,"cwd":root,"id":id}),
+                json!({"type":"model_change","padding":padding}),
+                json!({"type":"message","message":{"role":"user","content":"last fact"}}),
+            ),
+            Agent::Grok => {
+                let dir = PathBuf::from("project").join(&id);
+                fs::create_dir_all(root.join(&dir)).unwrap();
+                fs::write(
+                    root.join(&dir).join("summary.json"),
+                    json!({"info":{"id":id,"cwd":root}}).to_string(),
+                )
+                .unwrap();
+                let event = |u: serde_json::Value| json!({"method":"session/update","params":{"sessionId":id,"update":u}});
+                (
+                    dir.join("updates.jsonl"),
+                    event(json!({"sessionUpdate":"turn_completed"})),
+                    event(json!({"sessionUpdate":"usage_update","padding":padding})),
+                    event(
+                        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"last fact"}}),
+                    ),
+                )
+            }
+            _ => unreachable!(),
+        };
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut f = std::io::BufWriter::new(fs::File::create(path).unwrap());
+        writeln!(f, "{head}").unwrap();
+        let noise = noise.to_string();
+        for _ in 0..25 {
+            writeln!(f, "{noise}").unwrap();
+        }
+        writeln!(f, "{last}").unwrap();
+        if agent == Agent::Grok {
+            writeln!(f,"{}",json!({"method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"turn_completed"}}})).unwrap();
+        }
+        drop(f);
+        let file = walk(&home, agent, &root).unwrap().0.pop().unwrap();
+        let (parsed, _) = load_snapshot(agent, &root, &home, &file, None).unwrap();
+        assert!(parsed.complete, "{agent:?}");
+        assert_eq!(parsed.turns.last().unwrap().text, "last fact", "{agent:?}");
+    }
+}
+
+// Explicit read-only acceptance check. Never publish or print the sampled conversation.
+#[test]
+#[ignore = "requires an explicitly selected local Codex home"]
+fn inspect_latest_codex_handoff_readiness() {
+    let root = PathBuf::from(std::env::var_os("VARY_CHECK_CODEX_HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    let home = store(&root).unwrap();
+    let selected = std::env::var("VARY_CHECK_CODEX_ID").ok();
+    let file = walk(&home, Agent::Codex, &root)
+        .unwrap()
+        .0
+        .into_iter()
+        .filter(|file| !file.archived && selected.as_ref().is_none_or(|id| id == &file.id))
+        .max_by_key(|file| file.modified)
+        .unwrap();
+    let (parsed, revision) = load_snapshot(Agent::Codex, &root, &home, &file, None).unwrap();
+    let reviewed = Snapshot {
+        parsed,
+        revision,
+        file,
+    };
+    let count = reviewed.parsed.turns.len();
+    let users = reviewed
+        .parsed
+        .turns
+        .iter()
+        .filter(|turn| turn.role == "user")
+        .count();
+    assert!(reviewed.parsed.complete && users > 0);
+    let token = reviewed.continuation_revision(count).unwrap();
+    let (parsed, revision) =
+        load_snapshot(Agent::Codex, &root, &home, &reviewed.file, None).unwrap();
+    let file_changed = revision != reviewed.revision;
+    let current = Snapshot {
+        parsed,
+        revision,
+        file: reviewed.file,
+    };
+    assert_eq!(current.verify_continuation(&token).unwrap(), count);
+    eprintln!(
+        "Codex continuation verified: records={} users={users} raw_revision_changed={file_changed}",
+        reviewed.parsed.records
+    );
+}
+
+#[test]
+fn live_codex_reader_pins_eof_and_checks_projection_growth() {
+    use std::{fs, io::Write};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let initial = format!(
+        "{}\n",
+        json!({"ordinal":0,"type":"session_meta","payload":{"id":id,"history_mode":"paginated"}})
+    );
+    let next = format!(
+        "{}\n",
+        json!({"ordinal":1,"type":"event_msg","payload":{"type":"turn_aborted"}})
+    );
+    let path = root.join("rollout.jsonl");
+    fs::write(&path, &initial).unwrap();
+    let mut reader = journal::Journal::open(home.open("rollout.jsonl").unwrap()).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(next.as_bytes())
+        .unwrap();
+    assert!(reader.next().unwrap().unwrap().is_some());
+    assert!(reader.next().is_none());
+    let (revision, size, whole, after) = reader.finish().unwrap();
+    assert!(whole);
+    assert_eq!(revision, digest(initial.as_bytes()));
+    let parsed = native::decode(Agent::Codex, &id, initial.as_bytes(), true).unwrap();
+    let state =
+        rusqlite::Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME))
+            .unwrap();
+    state
+        .execute_batch("CREATE TABLE threads(id TEXT,history_mode TEXT,model_provider TEXT)")
+        .unwrap();
+    state
+        .execute("INSERT INTO threads VALUES(?,'paginated','fixture')", [&id])
+        .unwrap();
+    let db = rusqlite::Connection::open(root.join("thread_history_1.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE thread_history_projection_state(thread_id TEXT,next_rollout_ordinal INTEGER,next_rollout_byte_offset INTEGER)").unwrap();
+    db.execute(
+        "INSERT INTO thread_history_projection_state VALUES(?,2,?)",
+        rusqlite::params![&id, after],
+    )
+    .unwrap();
+    let check = publish::Verification::new(&root);
+    assert!(check.verified(&id, &parsed, size, after));
+    assert!(!check.verified(&id, &parsed, size, size as u64));
+}
+
+#[test]
+fn full_snapshot_streams_past_preview_and_keeps_interrupted_and_compacted_turns() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let id = Uuid::new_v4().to_string();
+    std::fs::create_dir(root.join("sessions")).unwrap();
+    let path = root.join(format!("sessions/rollout-{id}.jsonl"));
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let first = native::encode(
+        Agent::Codex,
+        &id,
+        root.to_str().unwrap(),
+        "fixture",
+        &[Turn::text("user", "first fact", "")],
+    )
+    .unwrap();
+    f.write_all(&first).unwrap();
+    let noise = json!({"type":"world_state","payload":{"fixture":"x".repeat(64 * 1024)}});
+    for _ in 0..385 {
+        writeln!(f, "{noise}").unwrap();
+    }
+    for row in [
+        json!({"type":"event_msg","payload":{"type":"turn_aborted"}}),
+        json!({"type":"compacted","payload":{"replacement_history":[{"type":"compaction"}]}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"last fact"}]}}),
+    ] {
+        writeln!(f, "{row}").unwrap();
+    }
+    drop(f);
+    let file = walk(&home, Agent::Codex, &root).unwrap().0.pop().unwrap();
+    let (p, rev) = load_snapshot(Agent::Codex, &root, &home, &file, None).unwrap();
+    assert!(p.complete);
+    assert_eq!(
+        p.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+        ["first fact", "last fact"]
+    );
+    assert_eq!(rev, digest(&std::fs::read(path).unwrap()));
 }
 
 #[test]

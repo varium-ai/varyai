@@ -213,6 +213,7 @@ struct ParsedCodexFile {
     /// UUID 一致，revert/resume 的双段文件名对应前置 UUID。
     meta_thread_id: Option<String>,
     root_meta_seen: bool,
+    standalone_history: bool,
     root_timestamp: Option<DateTime<Utc>>,
     parent: ParentResolution,
     token_events: Vec<ParsedTokenEvent>,
@@ -796,7 +797,45 @@ fn parse_codex_file(
 ) -> Result<ParsedCodexFile, AppError> {
     let file =
         fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
-    let mut reader = BufReader::new(file);
+    parse_codex_reader(BufReader::new(file), file_path, root_thread_id)
+}
+
+// Imported and unsynced history must agree on model switches, cumulative snapshots and cache reads.
+pub(crate) fn history_usage(
+    file_path: &Path,
+    id: &str,
+    bytes: &[u8],
+) -> Option<HashMap<String, TokenUsage>> {
+    let parsed = parse_codex_reader(bytes, file_path, Some(id.to_owned())).ok()?;
+    if parsed.meta_thread_id.as_deref() != Some(id)
+        || !matches!(parsed.parent, ParentResolution::None)
+        || !parsed.standalone_history
+    {
+        return None;
+    }
+    let mut totals = HashMap::<String, TokenUsage>::new();
+    for event in parsed
+        .token_events
+        .into_iter()
+        .filter(|e| !e.delta.is_zero())
+    {
+        let delta = event.delta;
+        let total = totals.entry(event.model).or_default();
+        total.input_tokens = total
+            .input_tokens
+            .checked_add(delta.input.checked_sub(delta.cached_input)?)?;
+        total.cache_read_tokens = total.cache_read_tokens.checked_add(delta.cached_input)?;
+        total.output_tokens = total.output_tokens.checked_add(delta.output)?;
+    }
+    Some(totals)
+}
+
+fn parse_codex_reader(
+    mut reader: impl BufRead,
+    file_path: &Path,
+    root_thread_id: Option<String>,
+) -> Result<ParsedCodexFile, AppError> {
+    let mut standalone_history = true;
     let mut root_meta_seen = false;
     let mut root_timestamp = None;
     let mut meta_thread_id = None;
@@ -869,6 +908,7 @@ fn parse_codex_file(
                 root_timestamp = parse_timestamp(value.get("timestamp"));
                 let payload = value.get("payload").unwrap_or(&serde_json::Value::Null);
                 parent = explicit_parent_from_meta(payload);
+                standalone_history = payload["history_base"].is_null();
 
                 meta_thread_id = non_empty_string(
                     payload
@@ -911,6 +951,7 @@ fn parse_codex_file(
                     );
                 }
             }
+            "session_meta" => standalone_history = false,
             "turn_context" => {
                 if let Some(payload) = value.get("payload") {
                     if let Some(model) = payload
@@ -1023,6 +1064,7 @@ fn parse_codex_file(
         root_thread_id,
         meta_thread_id,
         root_meta_seen,
+        standalone_history,
         root_timestamp,
         parent,
         token_events,
@@ -2032,6 +2074,36 @@ mod tests {
         let parsed = parse_codex_file(&file, thread_id_from_filename(&file))?;
         assert!(matches!(parsed.parent, ParentResolution::Deferred(_)));
         Ok(())
+    }
+
+    #[test]
+    fn history_cost_reads_unsynced_usage_once_and_excludes_fork_replay() {
+        let path = Path::new("rollout-fixture.jsonl");
+        let make = |meta: serde_json::Value| {
+            [
+                meta,
+                turn_context(),
+                token_count(100, 20, 10),
+                token_count(100, 20, 10),
+            ]
+            .map(|v| v.to_string())
+            .join("\n")
+        };
+        let data = make(session_meta(CHILD_A_ID));
+        let usage = history_usage(path, CHILD_A_ID, data.as_bytes()).unwrap();
+        let total = &usage["gpt-5.6-sol"];
+        assert_eq!(
+            (
+                total.input_tokens,
+                total.cache_read_tokens,
+                total.output_tokens
+            ),
+            (80, 20, 10)
+        );
+        let mut meta = session_meta(CHILD_A_ID);
+        meta["payload"]["forked_from_id"] = serde_json::json!(PARENT_ID);
+        assert!(history_usage(path, CHILD_A_ID, make(meta).as_bytes()).is_none());
+        assert!(history_usage(path, PARENT_ID, data.as_bytes()).is_none());
     }
 
     #[test]

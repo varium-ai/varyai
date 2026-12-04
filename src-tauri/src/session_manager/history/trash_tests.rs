@@ -195,6 +195,7 @@ fn recycle_bin_with_disposable_grants() {
                 target_scope: scope.clone(),
                 open: false,
                 desktop: false,
+                allow_partial: false,
                 terminal: None
             }),
             Err(STALE)

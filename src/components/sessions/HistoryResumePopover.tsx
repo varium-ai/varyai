@@ -33,9 +33,10 @@ interface Props {
   desktopAvailable: boolean;
   disabled: boolean;
   switchUnavailable?: string;
+  partial?: boolean;
   canResume: boolean;
   onTerminalChange: (id: string) => void;
-  onAction: (action: ResumeAction) => void;
+  onAction: (action: ResumeAction, allowPartial?: boolean) => void;
   onInspect: () => void;
 }
 
@@ -98,6 +99,7 @@ export function HistoryResumePopover({
   desktopAvailable,
   disabled,
   switchUnavailable,
+  partial = false,
   canResume,
   onTerminalChange,
   onAction,
@@ -106,10 +108,17 @@ export function HistoryResumePopover({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
+  const [partialConsent, setPartialConsent] = useState(false);
   function run(action: ResumeAction) {
     setHandoff(null);
     setOpen(false);
-    onAction(action);
+    if (
+      partial &&
+      partialConsent &&
+      (action === "handoffTerminal" || action === "handoffCopy")
+    )
+      onAction(action, true);
+    else onAction(action);
   }
   const options = getTerminalOptions();
   function terminalLabel(id: string) {
@@ -121,7 +130,7 @@ export function HistoryResumePopover({
         ? t("sessionHistory.methods.system")
         : id;
   }
-  const confirming = handoff === confirmationKey && !switchUnavailable;
+  const confirming = handoff === confirmationKey;
   return (
     <Popover
       open={open && !disabled}
@@ -148,33 +157,59 @@ export function HistoryResumePopover({
       >
         {confirming ? (
           <section className="history-handoff-actions">
-            <h3>{t("sessionHistory.switchAgent", { agent: other })}</h3>
-            <p>
-              {t("sessionHistory.disclosure", {
-                agent: other,
-                home: targetHome,
-              })}
-            </p>
-            {!targetCliAvailable && <p>{t("sessionHistory.targetCopyOnly")}</p>}
-            {terminal && targetCliAvailable && (
-              <button
-                type="button"
-                className="history-primary"
-                onClick={() => run("handoffTerminal")}
-              >
-                {t("sessionHistory.methods.convertOpen", {
-                  agent: other,
-                  terminal: terminalLabel(terminal),
-                })}
-              </button>
+            <h3>
+              {other
+                ? t("sessionHistory.switchAgent", { agent: other })
+                : t("sessionHistory.switchOther")}
+            </h3>
+            {switchUnavailable ? (
+              <p role="status">{switchUnavailable}</p>
+            ) : (
+              <>
+                <p>
+                  {t("sessionHistory.disclosure", {
+                    agent: other,
+                    home: targetHome,
+                  })}
+                </p>
+                {partial && (
+                  <label className="history-partial-consent">
+                    <input
+                      type="checkbox"
+                      checked={partialConsent}
+                      onChange={(event) =>
+                        setPartialConsent(event.target.checked)
+                      }
+                    />
+                    {t("sessionHistory.partialCopyConsent")}
+                  </label>
+                )}
+                {!targetCliAvailable && (
+                  <p>{t("sessionHistory.targetCopyOnly")}</p>
+                )}
+                {terminal && targetCliAvailable && (
+                  <button
+                    type="button"
+                    className="history-primary"
+                    disabled={partial && !partialConsent}
+                    onClick={() => run("handoffTerminal")}
+                  >
+                    {t("sessionHistory.methods.convertOpen", {
+                      agent: other,
+                      terminal: terminalLabel(terminal),
+                    })}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="history-control history-copy-command"
+                  disabled={partial && !partialConsent}
+                  onClick={() => run("handoffCopy")}
+                >
+                  {t("sessionHistory.methods.convertCopy")}
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              className="history-control history-copy-command"
-              onClick={() => run("handoffCopy")}
-            >
-              {t("sessionHistory.methods.convertCopy")}
-            </button>
             <button
               autoFocus
               type="button"
@@ -284,8 +319,11 @@ export function HistoryResumePopover({
                 hint={
                   switchUnavailable ?? t("sessionHistory.methods.switchHint")
                 }
-                disabled={!!switchUnavailable}
-                onClick={() => setHandoff(confirmationKey)}
+                disabled={false}
+                onClick={() => {
+                  setPartialConsent(false);
+                  setHandoff(confirmationKey);
+                }}
               />
             </ol>
           </>

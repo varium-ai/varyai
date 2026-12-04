@@ -826,3 +826,11 @@
   background: var(--warning-surface);
   color: var(--warning);
 }
+
+.history-partial-consent {
+  flex-basis: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  color: var(--mp-fg);
+}
