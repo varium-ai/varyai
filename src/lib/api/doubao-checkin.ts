@@ -21,6 +21,7 @@ export interface DoubaoCheckinAccount {
   credit: number | null;
   streak: number | null;
   totalDays: number | null;
+  confirmedDates?: string[];
 }
 
 export interface DoubaoCheckinStatus {

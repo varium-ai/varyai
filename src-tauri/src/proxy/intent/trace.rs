@@ -6,7 +6,9 @@ mod gateway_trash;
 mod history;
 pub(crate) use gateway_trash::{GatewayBin, GatewayRef};
 mod session_history;
-pub(crate) use session_history::{public_model, HistoryObservation};
+pub(crate) use session_history::{
+    checked_client_id as history_client_id, public_model, HistoryObservation,
+};
 #[cfg(test)]
 mod session_history_tests;
 pub(crate) use history::Page as HistoryPage;

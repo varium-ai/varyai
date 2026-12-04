@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 fn event(at: Instant, wall: i64, epoch: u64, risk: &str) -> PendingAuditEvent {
     PendingAuditEvent {
+        history_turn: None,
         log: AuditLogEvent {
             timestamp: wall,
             request_id: None,

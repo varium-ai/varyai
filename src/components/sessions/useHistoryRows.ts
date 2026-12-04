@@ -5,21 +5,38 @@ import {
   type HistoryAccess,
   type HistoryAgent,
   type HistoryRow,
+  type HistorySearch,
 } from "@/lib/api/sessions";
 
-export function useHistoryRows(stores: HistoryAccess[]) {
+export function useHistoryRows(
+  stores: HistoryAccess[],
+  search?: HistorySearch,
+) {
+  const searchKey = JSON.stringify(search ?? null);
   const granted = stores.filter((s) => s.granted);
-  const [extra, setExtra] = useState<
-    { agent: HistoryAgent; scope: string | null; offset: number }[]
-  >([]);
+  type Cursor = { agent: HistoryAgent; scope: string | null; offset: number };
+  const [extra, setExtra] = useState<{ key: string; pages: Cursor[] }>({
+    key: searchKey,
+    pages: [],
+  });
+  const cursors = extra.key === searchKey ? extra.pages : [];
   const requests = granted.flatMap(({ agent, scope }) => [
     { agent, scope, offset: 0 },
-    ...extra.filter((p) => p.agent === agent && p.scope === scope),
+    ...cursors.filter((p) => p.agent === agent && p.scope === scope),
   ]);
   const queries = useQueries({
     queries: requests.map(({ agent, scope, offset }) => ({
-      queryKey: ["native-history", agent, scope, offset],
-      queryFn: () => nativeHistoryApi.list(agent, offset),
+      queryKey: [
+        "native-history",
+        agent,
+        scope,
+        offset,
+        ...(search ? [search] : []),
+      ],
+      queryFn: () =>
+        search
+          ? nativeHistoryApi.list(agent, offset, search)
+          : nativeHistoryApi.list(agent, offset),
       retry: false,
       gcTime: 0,
     })),
@@ -69,14 +86,20 @@ export function useHistoryRows(stores: HistoryAccess[]) {
       next,
       loadMore() {
         if (offset !== null)
-          setExtra((prev) =>
-            prev.some(
-              (p) =>
-                p.agent === agent && p.scope === scope && p.offset === offset,
+          setExtra((prev) => {
+            const pages = prev.key === searchKey ? prev.pages : [];
+            if (
+              pages.some(
+                (p) =>
+                  p.agent === agent && p.scope === scope && p.offset === offset,
+              )
             )
-              ? prev
-              : [...prev, { agent, scope, offset }],
-          );
+              return prev;
+            return {
+              key: searchKey,
+              pages: [...pages, { agent, scope, offset }],
+            };
+          });
       },
     };
   });

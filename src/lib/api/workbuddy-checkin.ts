@@ -22,6 +22,7 @@ export interface WorkBuddyCheckinStatus {
   credit: number | null;
   streak: number | null;
   checkinDates?: string[] | null;
+  confirmedDates?: string[];
   creditDelayed: boolean;
 }
 

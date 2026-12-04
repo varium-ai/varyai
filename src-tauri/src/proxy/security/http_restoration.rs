@@ -1676,12 +1676,19 @@ fn admit_http_request_for_actor(
             };
         }
 
+        let audit_session = super::history_audit_session(app_type, headers, body);
         let audit_state = match RequestAuditState::new(
             app_type,
-            extract_codex_restoration_session_id(headers, body),
+            audit_session.as_ref().ok().and_then(|id| id.as_deref()),
             budget.clone(),
         ) {
-            Ok(state) => std::sync::Arc::new(state),
+            Ok(mut state) => {
+                if matches!(audit_session, Ok(None)) {
+                    state.history_turn =
+                        crate::session_manager::history::redactions::request_turn(body);
+                }
+                std::sync::Arc::new(state)
+            }
             Err(err) => {
                 return Ok(RestorationAdmission::Intercepted(
                     DlpForwardError::from_token_error(err).into_app_response(app_type),

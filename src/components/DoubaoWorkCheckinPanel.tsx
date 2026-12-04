@@ -12,7 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   CheckinAccountTools,
   CheckinNotice,
-  CheckinProgress,
+  CalendarCheckinProgress,
 } from "./CheckinProgress";
 import "./daily-checkin.css";
 
@@ -214,9 +214,13 @@ export function DoubaoWorkCheckinPanel({
             {t("common.loading")}
           </p>
         )}
-        <CheckinProgress
-          streak={selected?.streak}
-          current={{ complete: !!hasReward, label: "dailyCheckin.today" }}
+        <CalendarCheckinProgress
+          day={query.data?.day}
+          totalDays={selected?.streak}
+          confirmedDates={selected?.confirmedDates}
+          todayConfirmed={!!hasReward}
+          summaryLabel="dailyCheckin.streak"
+          summaryDate={new Date().toLocaleDateString()}
         />
         <div className="mp-checkin-auto">
           <div>

@@ -1,4 +1,5 @@
 //! Daily rewards through the connected official client's SDK and native accounts.
+use super::checkin_history::CheckinHistory;
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,6 +24,12 @@ pub(crate) enum Outcome {
     ConnectionRequired,
     Unsupported,
     Failed,
+}
+
+impl Outcome {
+    fn confirmed(self) -> bool {
+        matches!(self, Self::Claimed | Self::AlreadyChecked)
+    }
 }
 
 #[derive(Deserialize)]
@@ -55,6 +62,21 @@ struct Record {
 struct Store {
     enabled: BTreeMap<String, bool>,
     records: BTreeMap<String, Record>,
+    #[serde(default)]
+    confirmed_checkins: CheckinHistory,
+}
+
+impl Store {
+    fn dates(&self, id: &str, today: &str) -> Vec<String> {
+        self.confirmed_checkins.recent_dates(
+            id,
+            today,
+            self.records
+                .get(id)
+                .filter(|r| r.outcome.confirmed())
+                .map(|r| r.day.as_str()),
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -69,6 +91,7 @@ pub(crate) struct AccountStatus {
     credit: Option<f64>,
     streak: Option<u32>,
     total_days: Option<u32>,
+    confirmed_dates: Vec<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,11 +210,7 @@ impl Manager {
                         let record = store.records.get(&id).filter(|r| r.day == today);
                         let current = native.current_account_id.as_deref() == Some(&account.id);
                         let observed = current.then_some(native);
-                        let confirmed = record
-                            .filter(|r| {
-                                matches!(r.outcome, Outcome::Claimed | Outcome::AlreadyChecked)
-                            })
-                            .map(|r| r.outcome);
+                        let confirmed = record.filter(|r| r.outcome.confirmed()).map(|r| r.outcome);
                         AccountStatus {
                             auto_enabled: store.enabled.get(&id).copied().unwrap_or(false),
                             outcome: confirmed
@@ -208,6 +227,7 @@ impl Manager {
                             total_days: observed
                                 .and_then(|s| s.total_days)
                                 .or_else(|| record.and_then(|r| r.total_days)),
+                            confirmed_dates: store.dates(&id, &today),
                             id,
                             label: account.label.chars().take(256).collect(),
                             current,
@@ -219,10 +239,7 @@ impl Manager {
                 store
                     .records
                     .iter()
-                    .filter(|(_, r)| {
-                        r.day == today
-                            && matches!(r.outcome, Outcome::Claimed | Outcome::AlreadyChecked)
-                    })
+                    .filter(|(_, r)| r.day == today && r.outcome.confirmed())
                     .map(|(id, r)| AccountStatus {
                         id: id.clone(),
                         label: format!("Doubao Work · {}", id.chars().take(6).collect::<String>()),
@@ -233,6 +250,7 @@ impl Manager {
                         credit: r.credit,
                         streak: r.streak,
                         total_days: r.total_days,
+                        confirmed_dates: store.dates(id, &today),
                     })
                     .collect()
             });
@@ -298,7 +316,7 @@ impl Manager {
         let now = chrono::Utc::now().timestamp();
         store.records.get(id).is_none_or(|record| {
             record.day != day(now)
-                || (!matches!(record.outcome, Outcome::Claimed | Outcome::AlreadyChecked)
+                || (!record.outcome.confirmed()
                     && now >= record.checked_at
                     && (manual || now - record.checked_at >= 30 * 60))
         })
@@ -359,17 +377,24 @@ impl Manager {
         result: NativeSnapshot,
     ) -> Result<(), String> {
         let now = chrono::Utc::now().timestamp();
-        store.records.insert(
-            id.into(),
-            Record {
-                day: day(now),
-                checked_at: now,
-                outcome: result.outcome.unwrap_or(Outcome::Failed),
-                credit: result.credit,
-                streak: result.streak,
-                total_days: result.total_days,
-            },
-        );
+        let record = Record {
+            day: day(now),
+            checked_at: now,
+            outcome: result.outcome.unwrap_or(Outcome::Failed),
+            credit: result.credit,
+            streak: result.streak,
+            total_days: result.total_days,
+        };
+        for confirmed in store.records.get(id).into_iter().chain([&record]) {
+            if confirmed.outcome.confirmed() {
+                store.confirmed_checkins.remember(
+                    id,
+                    &confirmed.day,
+                    confirmed.checked_at.saturating_mul(1000),
+                );
+            }
+        }
+        store.records.insert(id.into(), record);
         self.write_store(store).await
     }
 

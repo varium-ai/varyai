@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Play } from "lucide-react";
+import { Check, ChevronDown, Play } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -25,14 +25,18 @@ interface Props {
   targetHome?: string | null;
   project: string | null;
   command: string;
+  copied?: boolean;
+  copyPending?: boolean;
+  copyError?: string;
   terminals: string[];
   terminal: string;
   desktopAvailable: boolean;
   disabled: boolean;
   switchUnavailable?: string;
+  partial?: boolean;
   canResume: boolean;
   onTerminalChange: (id: string) => void;
-  onAction: (action: ResumeAction) => void;
+  onAction: (action: ResumeAction, allowPartial?: boolean) => void;
   onInspect: () => void;
 }
 
@@ -87,11 +91,15 @@ export function HistoryResumePopover({
   targetHome,
   project,
   command,
+  copied,
+  copyPending,
+  copyError,
   terminals,
   terminal,
   desktopAvailable,
   disabled,
   switchUnavailable,
+  partial = false,
   canResume,
   onTerminalChange,
   onAction,
@@ -100,10 +108,17 @@ export function HistoryResumePopover({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
+  const [partialConsent, setPartialConsent] = useState(false);
   function run(action: ResumeAction) {
     setHandoff(null);
     setOpen(false);
-    onAction(action);
+    if (
+      partial &&
+      partialConsent &&
+      (action === "handoffTerminal" || action === "handoffCopy")
+    )
+      onAction(action, true);
+    else onAction(action);
   }
   const options = getTerminalOptions();
   function terminalLabel(id: string) {
@@ -115,7 +130,7 @@ export function HistoryResumePopover({
         ? t("sessionHistory.methods.system")
         : id;
   }
-  const confirming = handoff === confirmationKey && !switchUnavailable;
+  const confirming = handoff === confirmationKey;
   return (
     <Popover
       open={open && !disabled}
@@ -142,33 +157,59 @@ export function HistoryResumePopover({
       >
         {confirming ? (
           <section className="history-handoff-actions">
-            <h3>{t("sessionHistory.switchAgent", { agent: other })}</h3>
-            <p>
-              {t("sessionHistory.disclosure", {
-                agent: other,
-                home: targetHome,
-              })}
-            </p>
-            {!targetCliAvailable && <p>{t("sessionHistory.targetCopyOnly")}</p>}
-            {terminal && targetCliAvailable && (
-              <button
-                type="button"
-                className="history-primary"
-                onClick={() => run("handoffTerminal")}
-              >
-                {t("sessionHistory.methods.convertOpen", {
-                  agent: other,
-                  terminal: terminalLabel(terminal),
-                })}
-              </button>
+            <h3>
+              {other
+                ? t("sessionHistory.switchAgent", { agent: other })
+                : t("sessionHistory.switchOther")}
+            </h3>
+            {switchUnavailable ? (
+              <p role="status">{switchUnavailable}</p>
+            ) : (
+              <>
+                <p>
+                  {t("sessionHistory.disclosure", {
+                    agent: other,
+                    home: targetHome,
+                  })}
+                </p>
+                {partial && (
+                  <label className="history-partial-consent">
+                    <input
+                      type="checkbox"
+                      checked={partialConsent}
+                      onChange={(event) =>
+                        setPartialConsent(event.target.checked)
+                      }
+                    />
+                    {t("sessionHistory.partialCopyConsent")}
+                  </label>
+                )}
+                {!targetCliAvailable && (
+                  <p>{t("sessionHistory.targetCopyOnly")}</p>
+                )}
+                {terminal && targetCliAvailable && (
+                  <button
+                    type="button"
+                    className="history-primary"
+                    disabled={partial && !partialConsent}
+                    onClick={() => run("handoffTerminal")}
+                  >
+                    {t("sessionHistory.methods.convertOpen", {
+                      agent: other,
+                      terminal: terminalLabel(terminal),
+                    })}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="history-control history-copy-command"
+                  disabled={partial && !partialConsent}
+                  onClick={() => run("handoffCopy")}
+                >
+                  {t("sessionHistory.methods.convertCopy")}
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              className="history-control history-copy-command"
-              onClick={() => run("handoffCopy")}
-            >
-              {t("sessionHistory.methods.convertCopy")}
-            </button>
             <button
               autoFocus
               type="button"
@@ -240,15 +281,33 @@ export function HistoryResumePopover({
                 disabled={!desktopAvailable && (!terminal || !canResume)}
                 onClick={() => run("original")}
               />
-              <ActionItem
-                number={3}
-                title={t("sessionHistory.methods.copy")}
-                hint={t("sessionHistory.methods.copyHint")}
-                disabled={!canResume}
-                onClick={() => run("copy")}
-              >
+              <li className="history-resume-card">
+                <div className="history-resume-row">
+                  <h4>3. {t("sessionHistory.methods.copy")}</h4>
+                  <button
+                    type="button"
+                    className="history-control history-copy-command"
+                    disabled={!canResume || copyPending}
+                    data-copied={copied}
+                    aria-live="polite"
+                    onClick={() => onAction("copy")}
+                  >
+                    {copied && <Check size={14} aria-hidden />}
+                    {t(
+                      copied
+                        ? "sessionHistory.copied"
+                        : "sessionHistory.copyCommand",
+                    )}
+                  </button>
+                </div>
                 <code>{command}</code>
-              </ActionItem>
+                <p>{t("sessionHistory.methods.copyHint")}</p>
+                {copyError && (
+                  <p role="alert" className="history-notice" data-tone="error">
+                    {copyError}
+                  </p>
+                )}
+              </li>
               <ActionItem
                 number={4}
                 control={targetPicker}
@@ -258,21 +317,14 @@ export function HistoryResumePopover({
                     : t("sessionHistory.switchOther")
                 }
                 hint={
-                  switchUnavailable ??
-                  t("sessionHistory.methods.switchHint", { agent: other })
+                  switchUnavailable ?? t("sessionHistory.methods.switchHint")
                 }
-                disabled={!!switchUnavailable}
-                onClick={() => setHandoff(confirmationKey)}
+                disabled={false}
+                onClick={() => {
+                  setPartialConsent(false);
+                  setHandoff(confirmationKey);
+                }}
               />
-              <li className="history-resume-card history-resume-fallback">
-                <div className="history-resume-row">
-                  <h4>5. {t("sessionHistory.methods.fallback")}</h4>
-                  <span className="history-resume-label">
-                    {t("sessionHistory.methods.manual")}
-                  </span>
-                </div>
-                <p>{t("sessionHistory.methods.fallbackHint")}</p>
-              </li>
             </ol>
           </>
         )}

@@ -483,6 +483,14 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS security_history_redactions (
+                audit_id INTEGER NOT NULL REFERENCES security_audit_logs(id) ON DELETE CASCADE,
+                app_type TEXT NOT NULL, session_id TEXT NOT NULL,
+                PRIMARY KEY (app_type, session_id, audit_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS idx_history_redaction_audit ON security_history_redactions(audit_id);",
+        )?;
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_security_audit_timestamp ON security_audit_logs(timestamp)",
             [],

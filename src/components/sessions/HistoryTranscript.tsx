@@ -1,8 +1,10 @@
+import { copyPendingText, copyText } from "@/lib/clipboard";
+import { HistorySource } from "./HistorySource";
 import { HistoryExport } from "./HistoryExport";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Ellipsis, Terminal, Zap } from "lucide-react";
+import { ChevronDown, Ellipsis } from "lucide-react";
 import {
   HistoryResumePopover,
   type ResumeAction,
@@ -20,6 +22,7 @@ import {
   type HistoryTargetAgent,
   type HistoryDetail,
   type HistoryRow,
+  type HistoryRoute,
 } from "@/lib/api/sessions";
 import {
   agentName,
@@ -114,7 +117,7 @@ interface TranscriptProps {
   onRefresh: () => void;
   trashBusy: boolean;
   row: HistoryRow;
-  route?: { model: string };
+  route?: HistoryRoute;
 }
 
 export function HistoryTranscript({
@@ -153,7 +156,10 @@ function GrantedTranscript({
   const [selectedTerminal, setTerminal] = useState<string>();
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const convertedCopy = useMutation({
+    mutationFn: (write: Promise<void>) => write,
+  });
+  const copyFailed = convertedCopy.isError;
   const detail = useInfiniteQuery({
     queryKey: [
       "native-history-detail",
@@ -169,6 +175,8 @@ function GrantedTranscript({
   });
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
+  const staleSelection = !!changed && !first?.continuationRevision;
+  const continuationRevision = first?.continuationRevision ?? first?.revision;
   const agent = row.reference.agent;
   const launchable = canContinueHistory(agent);
   const legacyNative = agent === "codex" || agent === "claude";
@@ -186,13 +194,13 @@ function GrantedTranscript({
       "native-history-command",
       agent,
       row.reference.key,
-      first?.revision,
+      continuationRevision,
       sourceScope,
     ],
     queryFn: () =>
       nativeHistoryApi.resumeCommand(
         row.reference,
-        first!.revision,
+        continuationRevision!,
         sourceScope!,
       ),
     enabled:
@@ -200,7 +208,7 @@ function GrantedTranscript({
       inspect &&
       !!first?.commandPreview &&
       !!sourceScope &&
-      !changed,
+      !staleSelection,
     retry: false,
     staleTime: Infinity,
     gcTime: 0,
@@ -209,28 +217,51 @@ function GrantedTranscript({
     selectedTerminal && first?.terminals.includes(selectedTerminal)
       ? selectedTerminal
       : first?.terminals[0];
+  const copy = useMutation({
+    mutationFn: async () => {
+      const { data: command } = await preview.refetch({
+        throwOnError: true,
+        cancelRefetch: false,
+      });
+      if (!command) throw "sessionHistory.originalCommandUnavailable";
+      try {
+        await copyText(command);
+      } catch {
+        throw "sessionHistory.copyCommandFailed";
+      }
+    },
+  });
+  const { isSuccess: copied, reset: resetCopy, submittedAt } = copy;
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(resetCopy, 3000);
+    return () => window.clearTimeout(timeout);
+  }, [copied, submittedAt, resetCopy]);
   const action = useMutation({
     mutationFn: async ({
       to,
       open,
       launcher,
       desktop,
+      allowPartial,
     }: {
       to: HistoryTargetAgent;
       open: boolean;
       launcher?: string;
       desktop?: boolean;
+      allowPartial?: boolean;
     }) => {
       const scope =
         to === agent ? sourceScope : targets.find((s) => s.agent === to)?.scope;
-      if (!launchable || !scope || !first || changed)
+      if (!launchable || !scope || !first || staleSelection)
         throw "sessionHistory.changed";
       return nativeHistoryApi.act({
         reference: row.reference,
         target: to,
-        revision: first.revision,
+        revision: continuationRevision ?? first.revision,
         targetScope: scope,
         open,
+        ...(allowPartial ? { allowPartial: true } : {}),
         ...(launcher ? { terminal: launcher } : {}),
         ...(desktop ? { desktop: true } : {}),
       });
@@ -238,16 +269,8 @@ function GrantedTranscript({
     onError: (_error, input) => {
       if (input.desktop) void detail.refetch();
     },
-    onSuccess: async (r, input) => {
-      setCopyFailed(false);
+    onSuccess: (r, input) => {
       if (input.open && !r.opened) void detail.refetch();
-      if (!input.open) {
-        try {
-          await navigator.clipboard.writeText(r.command);
-        } catch {
-          setCopyFailed(true);
-        }
-      }
     },
   });
   if (detail.isError)
@@ -268,7 +291,8 @@ function GrantedTranscript({
         {t("common.loading")}
       </p>
     );
-  const disabled = action.isPending || !!changed;
+  const disabled =
+    action.isPending || convertedCopy.isPending || staleSelection;
   const turns = timeline(
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
@@ -278,8 +302,8 @@ function GrantedTranscript({
   const receipt = action.data;
   const openFailed = action.variables?.open && receipt?.opened === false;
   const command =
-    (action.variables?.to === agent && receipt?.command) ||
     preview.data ||
+    (action.variables?.to === agent && receipt?.command) ||
     (preview.isError
       ? t(historyError(preview.error))
       : (first.commandPreview ??
@@ -289,20 +313,20 @@ function GrantedTranscript({
             : "sessionHistory.projectMissing",
         )));
   const canResume = !!first.commandPreview && !!sourceScope && !preview.isError;
-  const switchUnavailable = !first.project
-    ? t("sessionHistory.projectMissing")
-    : !first.complete
-      ? t("sessionHistory.incomplete")
+  const unavailable =
+    first.handoffUnavailable ??
+    (!first.project
+      ? "sessionHistory.projectMissing"
       : !target
-        ? t("sessionHistory.noTargets")
-        : undefined;
+        ? "sessionHistory.noTargets"
+        : undefined);
   const popover = {
     agent: agentName(t, agent),
     other: target ? agentName(t, target.agent) : "",
     targetHome: target?.home,
     confirmationKey: [
       row.reference.key,
-      first.revision,
+      continuationRevision,
       target?.agent,
       target?.scope,
     ].join("/"),
@@ -331,19 +355,37 @@ function GrantedTranscript({
     desktopAvailable,
     disabled,
     canResume,
-    switchUnavailable,
+    copied,
+    copyPending: copy.isPending,
+    copyError: copy.isError ? t(historyError(copy.error)) : undefined,
+    switchUnavailable: unavailable ? t(unavailable) : undefined,
+    partial: !first.complete,
     onTerminalChange: setTerminal,
-    onAction: (method: ResumeAction) => {
+    onAction: (method: ResumeAction, allowPartial?: boolean) => {
+      if (method === "copy") {
+        if (canResume && !disabled && !copy.isPending) copy.mutate();
+        return;
+      }
       const handoff = method === "handoffCopy" || method === "handoffTerminal";
       const openTerminal =
         method === "terminal" || method === "handoffTerminal";
-      if (!launchable || (handoff && !target)) return;
-      action.mutate({
+      if (disabled || !launchable || (handoff && !target)) return;
+      const input = {
         to: handoff && target ? target.agent : agent,
+        allowPartial: handoff && allowPartial,
         open: openTerminal || method === "original",
         launcher: openTerminal ? terminal : undefined,
         desktop: method === "original" && desktopAvailable,
-      });
+      };
+      if (method === "handoffCopy") {
+        const command = action
+          .mutateAsync(input)
+          .then((receipt) => receipt.command);
+        convertedCopy.mutate(copyPendingText(command));
+      } else {
+        convertedCopy.reset();
+        action.mutate(input);
+      }
     },
     onInspect: () => {
       setInspect(true);
@@ -363,8 +405,10 @@ function GrantedTranscript({
                 {" "}
                 ·{" "}
                 {t("sessionHistory.turnCount", {
-                  count: turns.length,
-                  number: `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
+                  count: first.turnCount ?? turns.length,
+                  number:
+                    first.turnCount ??
+                    `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
                 })}
               </>
             )}
@@ -396,7 +440,7 @@ function GrantedTranscript({
               </DropdownMenuItem>
               {row.trashable !== false && (
                 <DropdownMenuItem
-                  disabled={disabled || trashBusy}
+                  disabled={disabled || !!changed || trashBusy}
                   onSelect={onTrash}
                 >
                   {t("sessionHistory.cleanup.moveOne")}
@@ -413,7 +457,7 @@ function GrantedTranscript({
           })}
         </p>
       )}
-      {receipt && (
+      {receipt && !convertedCopy.isPending && (
         <div
           role="status"
           className="history-notice"
@@ -430,6 +474,18 @@ function GrantedTranscript({
                 ? "sessionHistory.manual"
                 : "sessionHistory.copied",
           )}
+          {copyFailed && (
+            <button
+              className="history-control"
+              onClick={() =>
+                convertedCopy.mutate(
+                  copyPendingText(Promise.resolve(receipt.command)),
+                )
+              }
+            >
+              {t("sessionHistory.copyCommand")}
+            </button>
+          )}
           {(action.variables?.to !== agent || copyFailed || openFailed) && (
             <pre>{receipt.command}</pre>
           )}
@@ -440,21 +496,16 @@ function GrantedTranscript({
           {t(historyError(action.error))}
         </p>
       )}
-      <div className="history-source">
-        {route ? <Zap size={14} /> : <Terminal size={14} />}
-        <span>
-          {t(route ? "sessionHistory.observed" : "sessionHistory.local")}
-          {route?.model && ` · ${route.model}`}
-          {first.project && ` · ${first.project}`}
-        </span>
-      </div>
+      <HistorySource row={row} route={route} project={first.project} />
       {((!first.complete && turns.length > 0) ||
         agent === "doubaowork" ||
         changed) && (
         <p className="history-notice" data-tone="warning">
           {t(
             changed
-              ? "sessionHistory.changed"
+              ? staleSelection
+                ? "sessionHistory.changed"
+                : "sessionHistory.newerMessages"
               : agent === "doubaowork"
                 ? "sessionHistory.doubaoTaskHistory"
                 : "sessionHistory.partialTranscript",

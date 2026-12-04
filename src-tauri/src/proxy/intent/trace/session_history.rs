@@ -10,6 +10,14 @@ pub(crate) struct HistoryObservation {
     pub(crate) key: String,
     pub(crate) agent: Agent,
     pub(crate) model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<String>,
+    #[serde(skip)]
+    pub(crate) model_alias: Option<String>,
+    #[serde(
+        skip_serializing_if = "crate::session_manager::history::usage::HistoryMetrics::is_empty"
+    )]
+    pub(crate) metrics: crate::session_manager::history::usage::HistoryMetrics,
     #[serde(rename = "costUsd", skip_serializing_if = "Option::is_none")]
     pub(crate) cost_usd: Option<String>,
     #[serde(skip)]
@@ -17,11 +25,15 @@ pub(crate) struct HistoryObservation {
     pub(super) updated: i64,
 }
 
-fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option<&'a str> {
+pub(crate) fn checked_client_id<'a>(
+    agent: &str,
+    headers: &'a HeaderMap,
+    body: &'a Value,
+) -> Result<Option<&'a str>, ()> {
     if matches!(agent, "claude" | "claude-desktop")
         && headers.contains_key("x-claude-code-agent-id")
     {
-        return None;
+        return Err(());
     }
     let specific: &[&str] = match agent {
         "claude" => &["x-claude-code-session-id", "claude-code-session-id"],
@@ -37,6 +49,7 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
         "deepseek-harness" => &["x-deepseek-harness-session-id"],
         _ => &[],
     };
+    let edition = crate::services::trae_bridge::shared::Edition::parse(agent);
     let mut id = None;
     let mut accept = |raw: &'a str| {
         let value = raw.trim();
@@ -45,12 +58,18 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
             || value
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch.is_control())
-            || id.is_some_and(|previous| previous != value)
+            || id.is_some_and(|previous| {
+                previous != value
+                    && !edition.is_some_and(|e| {
+                        e.session_id(previous)
+                            .is_some_and(|id| e.session_id(value).as_ref() == Some(&id))
+                    })
+            })
         {
-            return None;
+            return Err(());
         }
         id = Some(value);
-        Some(())
+        Ok(())
     };
     for header in specific.iter().copied().chain([
         "x-session-id",
@@ -61,9 +80,9 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
         let mut values = headers.get_all(header).iter();
         if let Some(value) = values.next() {
             if values.next().is_some() {
-                return None;
+                return Err(());
             }
-            accept(value.to_str().ok()?)?;
+            accept(value.to_str().map_err(|_| ())?)?;
         }
     }
     for path in [
@@ -73,12 +92,17 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
         "/metadata/conversation_id",
     ] {
         if let Some(value) = body.pointer(path) {
-            accept(value.as_str()?)?;
+            accept(value.as_str().ok_or(())?)?;
+        }
+    }
+    if agent == "gemini" {
+        if let Some(value) = body.pointer("/request/session_id") {
+            accept(value.as_str().ok_or(())?)?;
         }
     }
     if matches!(agent, "trae" | "trae-intl") {
         if let Some(value) = body.get("chat_session_id") {
-            accept(value.as_str()?)?;
+            accept(value.as_str().ok_or(())?)?;
         }
     }
     if matches!(agent, "claude" | "claude-desktop") {
@@ -90,7 +114,11 @@ fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option
             accept(session)?;
         }
     }
-    id
+    Ok(id)
+}
+
+fn client_id<'a>(agent: &str, headers: &'a HeaderMap, body: &'a Value) -> Option<&'a str> {
+    checked_client_id(agent, headers, body).ok().flatten()
 }
 
 impl Request {
@@ -140,8 +168,11 @@ impl Store {
                 key,
                 updated: chrono::Utc::now().timestamp_millis(),
                 model: String::new(),
+                provider: None,
+                model_alias: None,
                 live: true,
                 cost_usd: None,
+                metrics: Default::default(),
             });
             rows.truncate(CAPACITY);
         }
@@ -222,20 +253,22 @@ impl Store {
                 if row.kind.is_some() {
                     return None;
                 }
-                let model = row
+                let connected = row
                     .steps
                     .iter()
                     .rev()
                     .find(|s| s.kind == Kind::Connected)
-                    .and_then(|s| row.candidates.get(s.candidate?))
-                    .map(|c| c.model.as_str())
-                    .unwrap_or_default();
+                    .and_then(|s| row.candidates.get(s.candidate?));
+                let model = connected.map(|c| c.model.as_str()).unwrap_or_default();
                 Some(HistoryObservation {
                     live: true,
                     cost_usd: None,
+                    metrics: Default::default(),
                     key: URL_SAFE_NO_PAD.encode(digest),
                     agent,
-                    model: if model.len() <= 128 {
+                    provider: connected.map(|c| c.provider_name.clone()),
+                    model_alias: None,
+                    model: if model.len() <= 4096 {
                         model.to_owned()
                     } else {
                         String::new()
@@ -258,7 +291,12 @@ impl Store {
         recent.truncate(CAPACITY);
         let policy = crate::proxy::security::get_security_runtime();
         for row in &mut recent {
+            row.provider = row
+                .provider
+                .as_deref()
+                .and_then(crate::session_manager::history::usage::provider_name);
             if !row.model.is_empty() {
+                row.model_alias = crate::services::usage_model_labels::history_alias(&row.model);
                 row.model = public_model(&row.model, &policy);
             }
         }
@@ -266,33 +304,40 @@ impl Store {
     }
 }
 
-pub(crate) fn public_model(
-    model: &str,
-    policy: &crate::proxy::security::SecurityRuntimeConfig,
-) -> String {
-    if model == "carried"
+fn is_hidden_history_model(model: &str) -> bool {
+    matches!(model, "carried" | "<synthetic>" | "[REDACTED]")
         || crate::services::usage_stats::is_placeholder_pricing_model(model)
         || crate::services::usage_model_labels::canonical_id(model).is_some()
         || uuid::Uuid::try_parse(model).is_ok()
         || (model.len() >= 32 && model.bytes().all(|b| b.is_ascii_hexdigit()))
-        || model.len() > 128
-        || !model.as_bytes()[0].is_ascii_alphanumeric()
-        || model.contains("..")
-        || model.contains("//")
-        || model.contains(":/")
         || ["vary-auto/", "vary-provider/", "auto/"]
             .iter()
             .any(|prefix| model.starts_with(prefix))
-        || !model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
+}
+
+pub(crate) fn public_model(
+    model: &str,
+    policy: &crate::proxy::security::SecurityRuntimeConfig,
+) -> String {
+    let trimmed = model.trim();
+    if is_hidden_history_model(trimmed)
+        || model.len() > 4096
+        || model.chars().any(char::is_control)
+        || trimmed.starts_with(['/', '~', '\\'])
+        || trimmed.split('/').any(|part| matches!(part, "." | ".."))
+        || model.contains("//")
+        || model.contains(":/")
+        || model.contains('\\')
+        || (model.bytes().any(|b| b.is_ascii_graphic())
+            && crate::proxy::request_diagnostics::sanitize_identifier(model).is_none())
     {
         return String::new();
     }
-    let safe = crate::proxy::request_diagnostics::sanitize_identifier(model);
-    safe.filter(|id| {
-        crate::services::tool_risk::sanitize::transcript::redact_transcript_text(id, policy)
-            .is_some_and(|(_, count)| count == 0)
-    })
-    .unwrap_or_default()
+    if crate::services::tool_risk::sanitize::transcript::redact_transcript_text(model, policy)
+        .is_some_and(|(_, count)| count == 0)
+    {
+        model.to_owned()
+    } else {
+        String::new()
+    }
 }

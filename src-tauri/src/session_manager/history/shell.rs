@@ -6,13 +6,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct Record {
     pub id: String,
     pub part: Option<Part>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(super) enum Part {
     Call { command: String, workdir: String },
     Output { text: String, failed: bool },

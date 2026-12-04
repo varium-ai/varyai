@@ -158,7 +158,6 @@ impl Manager {
         let mut store = self.read_store().await?;
         let managed = self.read_managed().await?;
         let native = self.account().await;
-        let now = Utc::now().timestamp();
         let mut observed_store = store.clone();
         for account in native
             .iter()
@@ -169,35 +168,36 @@ impl Manager {
             if let Ok((outcome, credit, streak, credit_delayed, checkin_dates)) =
                 self.request_reward(&account, false).await
             {
-                let current = store
-                    .records
-                    .get(&account.key())
-                    .filter(|r| r.day == beijing_day(now));
+                let now = Utc::now().timestamp();
+                let day = beijing_day(now);
+                let id = account.key();
+                let current = store.records.get(&id).filter(|r| r.day == day);
                 // A delayed status must not erase today's confirmed claim or its receipt.
-                if current.is_some_and(|r| {
-                    matches!(r.outcome, Outcome::Claimed | Outcome::AlreadyChecked)
-                }) && outcome != Outcome::AlreadyChecked
+                if current.is_some_and(|r| r.outcome.confirmed())
+                    && outcome != Outcome::AlreadyChecked
                 {
                     continue;
                 }
                 let credit = credit.or_else(|| current.and_then(|r| r.credit));
                 let credit_delayed = credit_delayed || current.is_some_and(|r| r.credit_delayed);
                 let record = Record {
-                    day: beijing_day(now),
+                    day,
                     checked_at: now,
                     outcome,
                     credit,
                     streak,
                     credit_delayed,
-                    checkin_dates,
+                    checkin_dates: checkin_dates
+                        .or_else(|| current.and_then(|r| r.checkin_dates.clone())),
                 };
                 if outcome == Outcome::AlreadyChecked {
-                    store.records.insert(account.key(), record.clone());
+                    store.save_record(id.clone(), record.clone());
                     self.write_store(&store).await?;
                 }
-                observed_store.records.insert(account.key(), record);
+                observed_store.save_record(id, record);
             }
         }
+        let now = Utc::now().timestamp();
         let mut accounts = Vec::new();
         let mut append = |account: Account, source| {
             let id = account.key();
@@ -323,7 +323,7 @@ impl Manager {
             },
             Err(error) => return Err(error),
         };
-        store.records.insert(id.into(), record);
+        store.save_record(id.into(), record);
         self.write_store(store).await?;
         Ok(Self::snapshot(store, &Ok(account), Utc::now().timestamp()))
     }

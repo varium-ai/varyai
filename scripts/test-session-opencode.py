@@ -74,7 +74,7 @@ def fixture(work, binary, repo, configured):
         config_file.write_text(json.dumps(config))
 
     if configured:
-        install_transport("fixture", "offline")
+        install_transport("fixture", "offline · QA")
     test_env = {k: v for k, v in os.environ.items()
                 if not k.startswith(("OPENCODE_", "XDG_"))}
     test_env.update({k: v for k, v in env.items() if k not in ("HOME", "TMPDIR")})
@@ -95,7 +95,7 @@ def fixture(work, binary, repo, configured):
     selected = exported["messages"][0]["info"]["model"]
     pid, mid = selected["providerID"], selected["modelID"]
     if configured:
-        assert (pid, mid) == ("fixture", "offline")
+        assert (pid, mid) == ("fixture", "offline · QA")
     else:
         # At carry time the target was empty. Replace only the transport for
         # its discovered model, leaving the native default selection unset.

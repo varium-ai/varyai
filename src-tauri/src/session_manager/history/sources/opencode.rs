@@ -96,10 +96,12 @@ fn layouts(db: &Connection) -> Result<Vec<&'static str>> {
 
 pub(in crate::session_manager::history) fn card_usage(
     root: &Path,
+    home: &Dir,
     f: &FileEntry,
 ) -> Result<(Option<String>, Option<String>)> {
     let Store::Database(path, _) = selected(root)? else {
-        return Ok((None, None));
+        let (parsed, _) = load(Agent::Opencode, root, home, f, None)?;
+        return Ok((parsed.model, None));
     };
     let v2 = f.path == path.join("session_v2").join(&f.id);
     if !v2 && f.path != path.join("session").join(&f.id) {
@@ -124,7 +126,7 @@ pub(in crate::session_manager::history) fn card_usage(
         // Read only structured fields for this session. Exclude large blobs and malformed records.
         let sql = format!("WITH messages AS (SELECT *, CASE WHEN length(data)<=?2 AND json_valid(CAST(data AS TEXT))
             THEN CAST(data AS TEXT) END AS doc FROM {table} WHERE session_id=?1)
-            SELECT substr(json_extract(doc,'{model}'),1,129), CASE WHEN json_type(doc,'$.cost') IN ('real','integer')
+            SELECT json_extract(doc,'{model}'), CASE WHEN json_type(doc,'$.cost') IN ('real','integer')
             THEN CAST(json_extract(doc,'$.cost') AS TEXT) END FROM messages WHERE {condition} ORDER BY {order} DESC LIMIT ?3");
         let mut stmt = db.prepare(&sql).map_err(db_error)?;
         let mut rows = stmt
@@ -140,7 +142,7 @@ pub(in crate::session_manager::history) fn card_usage(
             }
             if model.is_none() {
                 let name: Option<String> = row.get(0).map_err(db_error)?;
-                model = name.as_deref().and_then(usage::model_name);
+                model = name.as_deref().and_then(usage::recorded_model);
             }
             let cost: Option<String> = row.get(1).map_err(db_error)?;
             if let Some(value) = cost
@@ -216,7 +218,6 @@ struct Snapshot {
     parsed: native::Parsed,
     export: Option<bool>,
     hash: Sha256,
-    remaining: usize,
     revert: Option<Value>,
     past_revert: bool,
     // v1 compaction markers refer back to native message IDs.
@@ -226,16 +227,15 @@ struct Snapshot {
 
 impl Snapshot {
     fn feed(&mut self, b: &[u8]) -> Result<()> {
-        self.remaining = self.remaining.checked_sub(b.len()).ok_or(LIMIT)?;
+        if b.len() > MAX_BYTES {
+            return Err(LIMIT);
+        }
         self.hash.update((b.len() as u64).to_be_bytes());
         self.hash.update(b);
         Ok(())
     }
     fn record(&mut self, id: &str, raw: &[u8]) -> Result<Value> {
         self.parsed.records += 1;
-        if self.parsed.records > MAX_ROWS {
-            return Err(LIMIT);
-        }
         self.feed(id.as_bytes())?;
         self.feed(raw)?;
         let v: Value = serde_json::from_slice(raw).map_err(|_| UNSUPPORTED)?;
@@ -295,7 +295,6 @@ pub(super) fn load(
         parsed: native::Parsed::empty(true, export),
         export,
         hash: Sha256::new(),
-        remaining: MAX_BYTES,
         revert: None,
         past_revert: false,
         starts: HashMap::new(),
@@ -395,24 +394,22 @@ fn check_id(v: &Value, key: &str, expected: &str) -> Result<()> {
 }
 
 fn db_v1(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
-    let limit = MAX_ROWS + 1;
-    let count_sql =
-        format!("SELECT count(*) FROM (SELECT 1 FROM part WHERE session_id=? LIMIT {limit})");
     let count: usize = db
-        .query_row(&count_sql, [sid], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM part WHERE session_id=?1",
+            [sid],
+            |r| r.get(0),
+        )
         .map_err(db_error)?;
-    if count > MAX_ROWS {
-        return Err(LIMIT);
-    }
     // The native indexes order the messages by (session_id,time_created,id)
     // and their parts by (message_id,id), including uncheckpointed WAL rows.
     let message_sql = format!(
         "SELECT id,time_created,{DATA} FROM message
-        WHERE session_id=?1 ORDER BY time_created,id LIMIT {limit}"
+        WHERE session_id=?1 ORDER BY time_created,id"
     );
     let part_sql = format!(
         "SELECT id,{DATA} FROM part
-        WHERE message_id=?1 AND session_id=?3 ORDER BY id LIMIT {limit}"
+        WHERE message_id=?1 AND session_id=?3 ORDER BY id"
     );
     let mut messages = db.prepare(&message_sql).map_err(db_error)?;
     let mut query_parts = db.prepare(&part_sql).map_err(db_error)?;
@@ -450,10 +447,9 @@ fn db_v1(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
 }
 
 fn db_v2(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
-    let limit = MAX_ROWS + 1;
     let sql = format!(
         "SELECT id,type,seq,time_created,{DATA} FROM session_message
-        WHERE session_id=?1 ORDER BY seq LIMIT {limit}"
+        WHERE session_id=?1 ORDER BY seq"
     );
     let mut q = db.prepare(&sql).map_err(db_error)?;
     let mut rows = q
@@ -538,6 +534,11 @@ fn v1_message(
     }
     let at = at(v, created);
     if role == "assistant" {
+        if v["summary"] != true {
+            if let Some(model) = v["modelID"].as_str().and_then(usage::recorded_model) {
+                s.parsed.model = Some(model);
+            }
+        }
         if let Some(p) = v["providerID"].as_str() {
             s.parsed.provider = Some(p.to_owned());
         }
@@ -940,7 +941,7 @@ impl Legacy<'_> {
     fn doc(&mut self, dir: &Dir, path: &Path, id: &str, s: &mut Snapshot) -> Result<Value> {
         self.watch(path)?;
         let name = path.file_name().and_then(|n| n.to_str()).ok_or(STALE)?;
-        let v = s.record(id, &read_json(dir, name, s.remaining)?)?;
+        let v = s.record(id, &read_json(dir, name, MAX_BYTES)?)?;
         if v["id"] != id {
             return Err(STALE);
         }
@@ -1073,6 +1074,42 @@ mod tests {
     }
 
     #[test]
+    fn selected_long_sqlite_session_reads_all_parts() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let db = Connection::open(dir.path().join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        db.execute(
+            "INSERT INTO session VALUES(?,'title','/project',1,2,NULL)",
+            [A],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO message VALUES('msg_a',?,1,?)",
+            params![A, json!({"role":"user"}).to_string()],
+        )
+        .unwrap();
+        let padding = "x".repeat(1024 * 1024);
+        for i in 0..25 {
+            db.execute(
+                "INSERT INTO part VALUES(?,'msg_a',?,?)",
+                params![
+                    format!("prt_{i:02}"),
+                    A,
+                    json!({"type":"text","text":format!("fact {i}"),"padding":padding}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+        let file = list(dir.path(), &home).pop().unwrap();
+        let (p, _) = load(Agent::Opencode, dir.path(), &home, &file, None).unwrap();
+        assert!(p.complete);
+        assert!(p.turns.last().unwrap().text.contains("fact 24"));
+    }
+
+    #[test]
     fn card_usage_reads_authoritative_sqlite_layout() {
         if !isolated() {
             return;
@@ -1085,7 +1122,10 @@ mod tests {
             [A],
         )
         .unwrap();
-        for (id, model, cost) in [("one", "model-one", "0.01"), ("two", "model-two", "0.12")] {
+        for (id, model, cost) in [
+            ("one", "model-one", "0.01"),
+            ("two", "model-two · Fixture", "0.12"),
+        ] {
             db.execute(
                 "INSERT INTO message VALUES(?,?,?,?)",
                 params![
@@ -1099,8 +1139,8 @@ mod tests {
         }
         let f = list(dir.path(), &home).pop().unwrap();
         assert_eq!(
-            card_usage(dir.path(), &f).unwrap(),
-            (Some("model-two".into()), Some("0.13".into()))
+            card_usage(dir.path(), &home, &f).unwrap(),
+            (Some("model-two · Fixture".into()), Some("0.13".into()))
         );
         db.execute_batch(V2).unwrap();
         db.execute(
@@ -1112,7 +1152,7 @@ mod tests {
             params![A,r#"{"model":{"modelID":"model-v2"}}"#]).unwrap();
         let f = list(dir.path(), &home).pop().unwrap();
         assert_eq!(
-            card_usage(dir.path(), &f).unwrap(),
+            card_usage(dir.path(), &home, &f).unwrap(),
             (Some("model-v2".into()), None)
         );
     }
@@ -1284,8 +1324,13 @@ mod tests {
             json!({"id":"prt_a","messageID":"msg_a","sessionID":id,"type":"text","text":"legacy question"}).to_string()
         };
         fs::write(&part, body(A)).unwrap();
+        fs::write(messages.join("msg_b.json"), json!({"id":"msg_b","sessionID":A,"role":"assistant","time":{"created":3000},"modelID":"Legacy · Provider"}).to_string()).unwrap();
         let f = list(root, &home).pop().unwrap();
         assert_eq!(f.modified, 5);
+        assert_eq!(
+            card_usage(root, &home, &f).unwrap().0.as_deref(),
+            Some("Legacy · Provider")
+        );
         let read = || load(Agent::Opencode, root, &home, &f, None);
         assert_eq!(read().unwrap().0.turns[0].text, "legacy question");
         fs::write(&part, body(B)).unwrap();

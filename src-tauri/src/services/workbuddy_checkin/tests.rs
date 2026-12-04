@@ -197,6 +197,10 @@ async fn official_calendar_survives_claim_and_refresh_without_inventing_consecut
         value["accounts"][0]["status"]["checkinDates"],
         data["checkin_dates"]
     );
+    assert_eq!(
+        value["accounts"][0]["status"]["confirmedDates"],
+        json!([value["accounts"][0]["status"]["day"]])
+    );
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     let saved = f.manager.status().await.expect("saved status");
     assert_eq!(
@@ -210,7 +214,54 @@ async fn a_claim_refetches_calendar_instead_of_reusing_the_preclaim_history() {
     let f = fixture(active(), reward(), 200, 200).await;
     let result = f.manager.check_in(true).await.expect("claim");
     assert!(result.checkin_dates.is_none());
+    assert_eq!(result.confirmed_dates, [result.day.clone()]);
     assert_eq!(f.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn calendar_keeps_local_confirmations_across_days_and_restart() {
+    let f = fixture(active(), reward(), 200, 200).await;
+    let now = Utc::now().timestamp();
+    let yesterday = beijing_day(now - 86400);
+    let id = f.manager.account().await.expect("account").key();
+    let legacy = json!({
+        "autoEnabled": false,
+        "records": { &id: {
+            "day": yesterday, "checkedAt": now - 86400, "outcome": "claimed",
+            "credit": 30, "streak": 3, "creditDelayed": false
+        }}
+    });
+    tokio::fs::write(&f.manager.path, legacy.to_string())
+        .await
+        .expect("legacy record");
+    let claimed = f.manager.check_in_for(&id).await.expect("claim");
+    assert_eq!(
+        claimed.confirmed_dates,
+        [yesterday.clone(), claimed.day.clone()]
+    );
+    let reopened = Manager::with_paths(f.manager.path.clone(), f.manager.auth_path.clone());
+    assert_eq!(
+        reopened
+            .status()
+            .await
+            .expect("saved status")
+            .confirmed_dates,
+        claimed.confirmed_dates
+    );
+    let saved: Value =
+        serde_json::from_slice(&tokio::fs::read(&f.manager.path).await.unwrap()).unwrap();
+    assert_eq!(
+        saved["confirmedCheckins"][&id][&yesterday],
+        (now - 86400) * 1000
+    );
+    assert_eq!(
+        saved["confirmedCheckins"][&id][&claimed.day],
+        claimed.checked_at.unwrap() * 1000
+    );
+    tokio::fs::write(&f.manager.auth_path, session("another-account").to_string())
+        .await
+        .unwrap();
+    assert!(reopened.status().await.unwrap().confirmed_dates.is_empty());
 }
 
 #[tokio::test]
@@ -620,10 +671,29 @@ async fn live_native_workbuddy_checkin_status() {
         .map_err(|_| "Official check-in status unavailable")
         .expect("campaign status");
     assert!(status.get("active").is_some_and(Value::is_boolean));
-    if status.get("checkin_dates").is_some() {
+    if status
+        .get("checkin_dates")
+        .is_some_and(|dates| !dates.is_null())
+    {
         assert!(checkin_dates(&status).is_some());
     }
     assert!(!manager.path.exists());
+    if status.get("today_checked_in").and_then(Value::as_bool) == Some(true) {
+        let list = manager.accounts().await.expect("read-only account refresh");
+        let value = serde_json::to_value(list).expect("account snapshot");
+        let current = &value["nativeStatus"];
+        assert_eq!(current["outcome"], "already_checked");
+        assert_eq!(current["confirmedDates"], json!([current["day"]]));
+        let store = manager.read_store().await.expect("temporary state");
+        assert_eq!(
+            store.confirmed_checkins.recent_dates(
+                &account.key(),
+                current["day"].as_str().expect("service date"),
+                []
+            ),
+            [current["day"].as_str().expect("service date")]
+        );
+    }
 }
 
 #[tokio::test]

@@ -447,6 +447,7 @@ fn safe_metadata(value: &str) -> bool {
 }
 
 pub(super) struct RequestAuditState {
+    pub(super) history_turn: Option<super::identity::ContentFingerprint>,
     app: PayloadText,
     session: Option<PayloadText>,
     seen: Mutex<PayloadVec<FindingKey>>,
@@ -476,6 +477,7 @@ impl RequestAuditState {
         let app = PayloadText::try_from_str(app_type.as_str(), budget.clone(), MAX_METADATA)?;
         Ok(Self {
             app,
+            history_turn: None,
             session,
             seen: Mutex::new(PayloadVec::new(budget)?),
             _allocation: allocation,
@@ -536,6 +538,7 @@ impl RequestAuditState {
             }
             drop(seen);
             let event = PendingAuditEvent {
+                history_turn: self.history_turn,
                 log: AuditLogEvent {
                     timestamp: chrono::Utc::now().timestamp_millis(),
                     request_id: request_id.filter(|id| safe_metadata(id)).map(str::to_owned),

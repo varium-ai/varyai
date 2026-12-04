@@ -45,3 +45,24 @@ it("keeps Agent status text from pushing its action to the far edge", () => {
   expect(declarations.get("flex")).toBe("0 1 auto");
   expect(declarations.get("white-space")).toBe("normal");
 });
+
+it("contains absolute screen-reader labels in each history scroll pane", () => {
+  const history = postcss.parse(
+    readFileSync("src/components/sessions/native-history.css", "utf8"),
+  );
+  const positioned = new Set<string>();
+  history.walkRules((rule) => {
+    rule.walkDecls("position", ({ value }) => {
+      if (value === "relative") {
+        rule.selectors.forEach((selector) => positioned.add(selector));
+      }
+    });
+  });
+  for (const pane of [
+    ".history-projects",
+    ".history-list",
+    ".history-detail",
+  ]) {
+    expect(positioned.has(pane)).toBe(true);
+  }
+});

@@ -122,6 +122,7 @@ fn header(agent: Agent, path: &Path, v: &Value) -> Result<Summary> {
                     kind,
                     Some(
                         "message"
+                            | "session-meta"
                             | "custom-title"
                             | "ai-title"
                             | "function_call"
@@ -142,7 +143,8 @@ fn header(agent: Agent, path: &Path, v: &Value) -> Result<Summary> {
             stem(path)?
         }
         Agent::Qoder
-            if kind == Some("session_meta") && field(v, "sessionId") == Some(stem(path)?) =>
+            if matches!(kind, Some("session_meta" | "runtime-config"))
+                && field(v, "sessionId") == Some(stem(path)?) =>
         {
             stem(path)?
         }
@@ -208,6 +210,29 @@ fn identity(agent: Agent, path: &Path, buf: &[u8], whole: bool) -> Result<Summar
     header(agent, path, &first(buf, whole)?)
 }
 
+pub(super) fn gemini_metadata(
+    buf: &[u8],
+    id: &str,
+    journal: bool,
+    parsed: &mut native::Parsed,
+) -> Result<Option<String>> {
+    if journal {
+        if gemini::journal_id(buf, true)? != id {
+            return Err(STALE);
+        }
+        gemini::read_journal(buf, id, parsed)
+    } else {
+        let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
+        if field(&doc, "sessionId") != Some(id) {
+            return Err(STALE);
+        }
+        parsed.title = label(field(&doc, "summary"));
+        let rows = doc["messages"].as_array().ok_or(UNSUPPORTED)?;
+        parsed.countable_history &= rows.len() <= MAX_RECORDS;
+        Ok(gemini::messages(rows.iter(), parsed))
+    }
+}
+
 pub(super) fn summary(
     agent: Agent,
     home: &Dir,
@@ -220,10 +245,21 @@ pub(super) fn summary(
     let (buf, whole) = scan.prefix(home, path, HEAD)?;
     if agent == Agent::Gemini {
         let journal = path.extension().is_some_and(|ext| ext == "jsonl");
-        let id = if journal {
-            gemini::journal_id(&buf, whole)?
+        let identify = if journal {
+            gemini::journal_id
         } else {
-            gemini_id(&buf, whole)?
+            gemini_id
+        };
+        let (buf, whole, id) = match identify(&buf, whole) {
+            Ok(id) => (buf, whole, id),
+            Err(_)
+                if !whole && checked(home, path)?.len() <= MAX_BYTES.min(scan.remaining) as u64 =>
+            {
+                let (full, whole) = scan.prefix(home, path, MAX_BYTES)?;
+                let id = identify(&full, whole)?;
+                (full, whole, id)
+            }
+            Err(e) => return Err(e),
         };
         let cwd = path
             .parent()
@@ -233,14 +269,8 @@ pub(super) fn summary(
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
         let mut parsed = native::Parsed::empty(false, None);
-        let model = if journal && whole {
-            gemini::read_journal(&buf, &id, &mut parsed)?
-        } else if whole {
-            let doc: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
-            gemini::messages(
-                doc["messages"].as_array().into_iter().flatten(),
-                &mut parsed,
-            )
+        let model = if whole {
+            gemini_metadata(&buf, &id, journal, &mut parsed)?
         } else {
             None
         };
@@ -265,6 +295,7 @@ pub(super) fn summary(
             }
         }
     }
+    let mut index_model = None;
     if agent == Agent::ClaudeDesktop {
         let container = path.ancestors().nth(4).ok_or(STALE)?;
         let meta = container.with_extension("json");
@@ -274,6 +305,7 @@ pub(super) fn summary(
                     && field(&v, "cliSessionId") == Some(&id)
                 {
                     title = label(field(&v, "title")).or(title);
+                    index_model = field(&v, "model").and_then(usage::recorded_model);
                 }
             }
         }
@@ -288,48 +320,160 @@ pub(super) fn summary(
                 .and_then(|(b, _)| {
                     serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok()
                 })
-                .map(crate::session_manager::providers::openclaw::display_names)
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .filter_map(|(_, v)| {
+                            let card: OpenclawSession = serde_json::from_value(v).ok()?;
+                            Some((card.session_id.clone(), card))
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
             scan.names.insert(index.clone(), names);
         }
-        title = label(
-            scan.names
-                .get(&index)
-                .and_then(|m| m.get(&id))
-                .map(String::as_str),
-        );
+        if let Some(card) = scan.names.get(&index).and_then(|m| m.get(&id)) {
+            title = label(card.display_name.as_deref()).or(title);
+            index_model = card.model.as_deref().and_then(usage::recorded_model);
+        }
     }
     if agent == Agent::DeepseekHarness {
         for line in buf.split(|b| *b == b'\n') {
             if let Ok(record) = serde_json::from_slice::<Value>(line) {
-                if field(&record, "type") == Some("session/title") {
-                    title = label(record.pointer("/data/title").and_then(Value::as_str));
-                }
+                update_deepseek_title(&mut title, &id, &record);
             }
         }
     }
-    let model = match agent {
-        Agent::ClaudeDesktop
-        | Agent::Qoder
-        | Agent::Workbuddy
-        | Agent::WorkbuddyAi
-        | Agent::Qwen => titles::model(Agent::Claude, &id, &buf, &[]),
-        Agent::Openclaw => buf
-            .split(|b| *b == b'\n')
-            .rev()
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .filter(|v| v["type"] == "message" && v["message"]["role"] == "assistant")
-            .find_map(|v| field(&v["message"], "model").map(str::to_owned)),
+    let model = if agent == Agent::DeepseekHarness {
+        None // Its card reader handles both plain and compressed step journals.
+    } else if agent == Agent::Kimi {
+        let wire = path.parent().ok_or(STALE)?.join("agents/main/wire.jsonl");
+        scan.prefix(home, &wire, HEAD)
+            .ok()
+            .and_then(|(buf, whole)| journal_model(agent, &id, home, &wire, &buf, whole, scan))
+    } else {
+        journal_model(agent, &id, home, path, &buf, whole, scan)
+    };
+    Ok(Some(((id, title, dir), model.or(index_model))))
+}
+
+pub(super) fn journal_model(
+    agent: Agent,
+    id: &str,
+    home: &Dir,
+    path: &Path,
+    head: &[u8],
+    whole: bool,
+    scan: &mut Scan,
+) -> Option<String> {
+    let limit = HEAD.min(scan.remaining);
+    let tail = if !whole && limit > 0 {
+        scan.remaining -= limit;
+        titles::tail(home, path, limit).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut selection = None;
+    for line in tail
+        .split(|b| *b == b'\n')
+        .rev()
+        .chain(head.split(|b| *b == b'\n').rev())
+    {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let msg = &row["message"];
+        let kind = field(&row, "type");
+        if field(&row, "sessionId").is_some_and(|s| s != id)
+            || row["isSidechain"] == true
+            || row["isMeta"] == true
+            || (agent == Agent::Qwen
+                && (!row["agentId"].is_null() || !row["backgroundTurn"].is_null()))
+            || (agent == Agent::Kimi && field(&row, "agentId").is_some_and(|s| s != "main"))
+        {
+            continue;
+        }
+        let (reply, configured) = match agent {
+            Agent::Workbuddy | Agent::WorkbuddyAi
+                if kind == Some("message") && row["role"] == "assistant" =>
+            {
+                (
+                    field(&row["providerData"], "model"),
+                    field(&row["providerData"], "requestModelName")
+                        .or(field(&row["providerData"], "requestModelId")),
+                )
+            }
+            Agent::Qwen | Agent::Qoder | Agent::ClaudeDesktop
+                if kind == Some("assistant")
+                    && field(msg, "role").is_none_or(|r| {
+                        r == "assistant" || (agent == Agent::Qwen && r == "model")
+                    }) =>
+            {
+                (field(msg, "model").or(field(&row, "model")), None)
+            }
+            Agent::Qwen if kind == Some("user") => {
+                (None, field(&row["executionContext"], "modelId"))
+            }
+            Agent::Qoder if matches!(kind, Some("runtime-config" | "session_meta")) => {
+                (None, field(&row, "model"))
+            }
+            Agent::Openclaw | Agent::Hermes
+                if kind == Some("message") && msg["role"] == "assistant" =>
+            {
+                (field(msg, "model"), None)
+            }
+            Agent::Openclaw if kind == Some("model_change") => (None, field(&row, "modelId")),
+            Agent::Hermes | Agent::DoubaoWork if row["role"] == "assistant" => {
+                (field(&row, "model"), None)
+            }
+            Agent::Hermes if matches!(kind, Some("session" | "init")) => {
+                (None, field(&row, "model"))
+            }
+            Agent::Kimi if kind == Some("usage.record") => (field(&row, "model"), None),
+            Agent::Kimi if kind == Some("llm.request") => (None, field(&row, "model")),
+            Agent::Kimi if matches!(kind, Some("profile.bind" | "config.update")) => {
+                (None, field(&row, "modelAlias"))
+            }
+            _ => continue,
+        };
+        if let Some(name) = reply.and_then(usage::recorded_model) {
+            return Some(name);
+        }
+        if selection.is_none() {
+            selection = configured.and_then(usage::recorded_model);
+        }
+    }
+    selection
+}
+
+pub(super) fn update_deepseek_title(title: &mut Option<String>, id: &str, record: &Value) {
+    let candidate = match field(record, "type") {
+        Some("session/title") => record
+            .pointer("/data/title")
+            .and_then(Value::as_str)
+            .and_then(|s| titles::label(s, id)),
+        Some("user/message") if title.is_none() && deepseek_harness::is_user_prompt(record) => {
+            record
+                .pointer("/data/content")
+                .or_else(|| record.pointer("/data/message/content"))
+                .and_then(|content| titles::label(&visible_text(content), id))
+        }
         _ => None,
     };
-    Ok(Some(((id, title, dir), model)))
+    if let Some(candidate) = candidate {
+        *title = Some(candidate);
+    }
 }
 
 fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at: Option<&str>) {
     let Some(role @ ("user" | "assistant")) = role else {
         return;
     };
-    let text = match content {
+    push_text(parsed, role, &visible_text(content), at);
+}
+
+fn visible_text(content: &Value) -> String {
+    match content {
         Value::String(s) => s.clone(),
         Value::Array(items) => items
             .iter()
@@ -343,15 +487,18 @@ fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at:
             .filter_map(|p| field(p, "text"))
             .collect::<Vec<_>>()
             .join("\n"),
-        _ => return,
-    };
+        _ => String::new(),
+    }
+}
+
+fn push_text(parsed: &mut native::Parsed, role: &str, text: &str, at: Option<&str>) {
     if !text.trim().is_empty() {
         if role == "user" && parsed.title.is_none() {
-            parsed.title = label(Some(&text));
+            parsed.title = label(Some(text));
         }
         parsed
             .turns
-            .push(Turn::text(role, &text, at.unwrap_or_default()));
+            .push(Turn::text(role, text, at.unwrap_or_default()));
     }
 }
 
@@ -484,25 +631,20 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     let mut parsed = native::Parsed::empty(false, None);
     (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
     if agent == Agent::Gemini {
-        if file.path.extension().is_some_and(|ext| ext == "jsonl") {
-            if gemini::journal_id(&buf, whole)? != file.id {
+        let journal = file.path.extension().is_some_and(|ext| ext == "jsonl");
+        if whole {
+            gemini_metadata(&buf, &file.id, journal, &mut parsed)?;
+        } else {
+            let id = if journal {
+                gemini::journal_id(&buf, false)?
+            } else {
+                gemini_id(&buf, false)?
+            };
+            if id != file.id {
                 return Err(STALE);
             }
-            if whole {
-                gemini::read_journal(&buf, &file.id, &mut parsed)?;
-            }
-        } else if whole {
-            let val: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
-            if field(&val, "sessionId") != Some(&file.id) {
-                return Err(STALE);
-            }
-            gemini::messages(
-                val["messages"].as_array().ok_or(UNSUPPORTED)?.iter(),
-                &mut parsed,
-            );
-        } else if gemini_id(&buf[..HEAD.min(buf.len())], false)? != file.id {
-            return Err(STALE);
         }
+        parsed.countable_history &= whole;
         return Ok((parsed, revision));
     }
     if agent == Agent::Kimi {
@@ -543,6 +685,14 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         claude_branch(&mut parsed, &buf, whole, &file.id)?;
         return Ok((parsed, revision));
     }
+    if agent == Agent::DeepseekHarness {
+        parsed.countable_history = whole
+            && buf
+                .split_inclusive(|b| *b == b'\n')
+                .take(MAX_RECORDS + 1)
+                .count()
+                <= MAX_RECORDS;
+    }
     for record in records(&buf, whole) {
         let v = record?;
         let ty = field(&v, "type");
@@ -562,10 +712,10 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             Agent::Workbuddy | Agent::WorkbuddyAi => (),
             Agent::DeepseekHarness => {
                 if ty == Some("session/title") {
-                    parsed.title = label(v.pointer("/data/title").and_then(Value::as_str));
+                    update_deepseek_title(&mut parsed.title, &file.id, &v);
                 }
                 let role = match ty {
-                    Some("user/message") => Some("user"),
+                    Some("user/message") if deepseek_harness::is_user_prompt(&v) => Some("user"),
                     Some("assistant/message") => Some("assistant"),
                     _ => None,
                 };

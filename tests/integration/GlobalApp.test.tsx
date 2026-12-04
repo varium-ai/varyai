@@ -123,6 +123,7 @@ describe("Global application shell", () => {
       expect(
         await screen.findByRole("heading", { name: "workspaceNav.sessions" }),
       ).toBeInTheDocument();
+      expect(screen.getByRole("main")).toHaveClass("overflow-hidden");
       expect(buttons[3]).toHaveAttribute("aria-current", "page");
       expect(probe).toHaveBeenCalledTimes(1);
       expect(scan).not.toHaveBeenCalled();
