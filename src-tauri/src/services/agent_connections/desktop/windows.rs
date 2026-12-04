@@ -244,6 +244,30 @@ fn select_installed_image(
 const CODEX_PACKAGE_FAMILY: &str = "OpenAI.Codex_2p2nqsd0c76g0";
 const CODEX_AUMID: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
 
+#[cfg(any(target_os = "windows", test))]
+fn cold_launch_aumid(
+    app: &str,
+    registered: impl Fn(&str) -> Result<bool, String>,
+) -> Result<Option<&'static str>, String> {
+    let entries: &[(&str, &str)] = match app {
+        "codex" => &[(CODEX_PACKAGE_FAMILY, CODEX_AUMID)],
+        "claude-desktop" => &[
+            ("Claude_pzs8sxrjxfjjc", "Claude_pzs8sxrjxfjjc!Claude"),
+            (
+                "AnthropicPBC.Claude_pzs8sxrjxfjjc",
+                "AnthropicPBC.Claude_pzs8sxrjxfjjc!Claude",
+            ),
+        ],
+        _ => &[],
+    };
+    for &(family, aumid) in entries {
+        if registered(family)? {
+            return Ok(Some(aumid));
+        }
+    }
+    Ok(None)
+}
+
 fn codex_store_image(image: &str, programs: &str) -> bool {
     let programs = normalize(programs);
     if programs.is_empty() {
@@ -782,6 +806,37 @@ pub(super) fn restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_launch_selects_the_registered_desktop_entry() {
+        for (app, family, expected) in [
+            (
+                "claude-desktop",
+                "Claude_pzs8sxrjxfjjc",
+                "Claude_pzs8sxrjxfjjc!Claude",
+            ),
+            (
+                "claude-desktop",
+                "AnthropicPBC.Claude_pzs8sxrjxfjjc",
+                "AnthropicPBC.Claude_pzs8sxrjxfjjc!Claude",
+            ),
+            ("codex", CODEX_PACKAGE_FAMILY, CODEX_AUMID),
+        ] {
+            assert_eq!(
+                cold_launch_aumid(app, |candidate| Ok(candidate == family)),
+                Ok(Some(expected))
+            );
+            assert_eq!(cold_launch_aumid(app, |_| Ok(false)), Ok(None));
+            assert_eq!(
+                cold_launch_aumid(app, |_| Err("lookup".into())),
+                Err("lookup".into())
+            );
+        }
+        assert_eq!(
+            cold_launch_aumid("claude", |_| panic!("unexpected package query")),
+            Ok(None)
+        );
+    }
 
     #[test]
     fn windows_launch_clock_precision_matches_macos() {

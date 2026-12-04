@@ -1,5 +1,4 @@
 use super::*;
-use once_cell::sync::Lazy;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
@@ -8,13 +7,6 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-static IDENTITY_ELEMENT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?is)<Identity\b([^>]*)/?>").expect("valid Identity regex"));
-static XML_ATTR_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
-        .expect("valid XML attribute regex")
-});
 
 /// Computes the 13-character Crockford Base32 Windows Package Family Name publisher suffix.
 pub(super) fn msix_publisher_id(publisher: &str) -> String {
@@ -40,44 +32,32 @@ pub(super) fn msix_publisher_id(publisher: &str) -> String {
 pub(super) fn parse_identity_attributes(
     manifest_xml: &str,
 ) -> Result<(String, String, String, String), String> {
-    let tag = IDENTITY_ELEMENT_RE
-        .captures(manifest_xml)
-        .and_then(|caps| caps.get(1))
-        .map(|m| m.as_str())
-        .ok_or_else(|| "identity".to_owned())?;
-    let mut name = None;
-    let mut arch = None;
-    let mut version = None;
-    let mut publisher = None;
-    for caps in XML_ATTR_RE.captures_iter(tag) {
-        let key = caps.get(1).map_or("", |m| m.as_str());
-        let val = caps
-            .get(2)
-            .or_else(|| caps.get(3))
-            .map_or("", |m| m.as_str())
-            .trim()
-            .to_owned();
-        match key {
-            "Name" => name = Some(val),
-            "ProcessorArchitecture" => arch = Some(val),
-            "Version" => version = Some(val),
-            "Publisher" => publisher = Some(val),
-            _ => {}
-        }
+    const FOUNDATION: &str = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
+    let document = roxmltree::Document::parse(manifest_xml).map_err(|_| "identity".to_owned())?;
+    let package = document.root_element();
+    if !package.has_tag_name((FOUNDATION, "Package")) {
+        return Err("identity".to_owned());
     }
-    let name = name
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| "identity".to_owned())?;
-    let arch = arch
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| "identity".to_owned())?;
-    let version = version
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| "identity".to_owned())?;
-    let publisher = publisher
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| "identity".to_owned())?;
-    Ok((name, arch, version, publisher))
+    let mut identities = package
+        .children()
+        .filter(|node| node.has_tag_name((FOUNDATION, "Identity")));
+    let identity = identities.next().ok_or_else(|| "identity".to_owned())?;
+    if identities.next().is_some() {
+        return Err("identity".to_owned());
+    }
+    let attribute = |key: &str| {
+        identity
+            .attribute(key)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "identity".to_owned())
+    };
+    Ok((
+        attribute("Name")?,
+        attribute("ProcessorArchitecture")?,
+        attribute("Version")?,
+        attribute("Publisher")?,
+    ))
 }
 
 pub(super) fn verify_msix_archive(
@@ -368,6 +348,39 @@ mod tests {
             zip.write_all(b"PKCXsynthetic").unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn claude_msix_checks_the_decoded_publisher() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude.msix");
+        let xml = r#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+            <Identity Name="Claude" Version="1.2.3.4" ProcessorArchitecture="x64"
+                Publisher="CN=&quot;Example, PBC&quot;, C=US" />
+        </Package>"#;
+        write_synthetic_msix(&path, Some(xml), true);
+        let publisher_id = msix_publisher_id(r#"CN="Example, PBC", C=US"#);
+        let verify = || verify_msix_archive(&path, &["Claude"], "x64", "1.2.3.4", &publisher_id);
+        assert_eq!(verify(), Ok(()));
+        write_synthetic_msix(&path, Some(&xml.replace("Example", "Other")), true);
+        assert_eq!(verify(), Err("identity".into()));
+    }
+
+    #[test]
+    fn manifest_requires_one_foundation_identity_directly_under_package() {
+        let identity = r#"<Identity Name="Claude" Publisher="CN=Example" Version="1.0.0.0" ProcessorArchitecture="x64"/>"#;
+        for content in [
+            format!("<!--{identity}-->"),
+            format!("<Properties>{identity}</Properties>"),
+            format!("{identity}{identity}"),
+            identity.replace("<Identity ", "<Identity xmlns='urn:extension' "),
+            identity.replace("CN=Example", "CN=&unknown;"),
+        ] {
+            let xml = format!(
+                r#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">{content}</Package>"#
+            );
+            assert_eq!(parse_identity_attributes(&xml), Err("identity".into()));
+        }
     }
 
     #[test]
