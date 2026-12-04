@@ -3,16 +3,30 @@
 use crate::session_manager::history;
 use crate::session_manager::{self, access};
 
+static HISTORY_SEARCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 #[tauri::command]
 pub async fn list_native_history(
     state: tauri::State<'_, crate::store::AppState>,
     agent: access::Agent,
     offset: usize,
+    search: Option<history::HistorySearch>,
 ) -> history::Result<history::Page> {
     let store = state.proxy_service.intent_runtime.traces.clone();
     let db = state.db.clone();
+    let permit = if search.is_some() {
+        Some(
+            HISTORY_SEARCH_SLOTS
+                .acquire()
+                .await
+                .map_err(|_| "sessionHistory.readFailed")?,
+        )
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let mut page = history::list(agent, offset)?;
+        let _permit = permit;
+        let mut page = history::list(agent, offset, search)?;
         history::usage::native(&db, &store, agent, &mut page.rows);
         Ok(page)
     })

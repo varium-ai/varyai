@@ -297,10 +297,36 @@ fn gateway_cards_resolve_only_admitted_usage_across_agents() {
         db.conn.lock().unwrap().execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,total_cost_usd,latency_ms,status_code,created_at)
             VALUES(?1,'fixture',?1,?2,'real-model','0.021',0,200,1)",[app,&ledger_key]).unwrap();
     }
+    {
+        let conn = db.extension_connection().lock().unwrap();
+        for (agent, session, action) in [
+            ("codex", "codex_fixture-session", "redact"),
+            ("codex", "codex_fixture-session", "redact_restore"),
+            ("codex", "codex_fixture-session", "block"),
+            ("codex", "codex_another-session", "redact"),
+            ("claude", "fixture-session", "redact"),
+            ("trae", "trae_cn_fixture-session", "redact"),
+            ("trae-intl", "trae_cn_fixture-session", "redact"),
+        ] {
+            conn.execute("INSERT INTO security_audit_logs(timestamp,app_type,session_id,provider_id,rule_id,rule_name,rule_category,risk_level,action_taken,matched_snippet_masked,trigger_count)
+                VALUES(0,?1,?2,'fixture','rule','Rule','fixture','low',?3,'',8)",[agent,session,action]).unwrap();
+        }
+    }
     let mut rows = store.history_observations().unwrap();
     crate::session_manager::history::usage::gateway(&db, &store, &mut rows);
     assert_eq!(rows.len(), Agent::ALL.len());
     for r in rows {
+        let redactions = serde_json::to_value(&r).unwrap()["metrics"]["redactions"]
+            .as_u64()
+            .unwrap_or_default();
+        assert_eq!(
+            redactions,
+            match r.agent {
+                Agent::Codex => 2,
+                Agent::Trae | Agent::Claude => 1,
+                _ => 0,
+            }
+        );
         assert_eq!(r.cost_usd.as_deref(), Some("0.021"));
         assert_eq!(r.model, "real-model");
     }

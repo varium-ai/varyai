@@ -95,10 +95,22 @@ export const historyAccessApi = {
     invoke<void>("set_session_history_access", { agent, scope }),
 };
 
+export type HistorySearch = { text: string; project: string | null };
 export type HistoryRef = { agent: HistoryAgent; key: string };
+export type HistoryMetrics = {
+  cacheHitRate?: number | null;
+  cacheSavedUsd?: string | null;
+  redactions?: number;
+};
+export type HistoryRoute = {
+  model: string;
+  metrics?: HistoryMetrics;
+};
 export type HistoryRow = {
+  metrics?: HistoryMetrics;
   model?: string | null;
   costUsd?: string | null;
+  costCredits?: string | null;
   matchKey?: string | null;
   reference: HistoryRef;
   title: string | null;
@@ -117,24 +129,24 @@ export type HistoryDetail = {
   messages: { role: string; text: string; images: number }[];
   next: number | null;
   complete: boolean;
+  turnCount?: number | null;
   revision: string;
   project: string | null;
 };
 export const nativeHistoryApi = {
   observations: () =>
     invoke<
-      {
+      (HistoryRoute & {
         agent: HistoryAgent;
         key: string;
-        model: string;
         costUsd?: string | null;
         updated: number;
-      }[]
+      })[]
     >("recent_history_observations"),
-  list: (agent: HistoryAgent, offset: number) =>
+  list: (agent: HistoryAgent, offset: number, search?: HistorySearch) =>
     invoke<{ rows: HistoryRow[]; next: number | null; partial: boolean }>(
       "list_native_history",
-      { agent, offset },
+      search ? { agent, offset, search } : { agent, offset },
     ),
   read: (reference: HistoryRef, offset: number) =>
     invoke<HistoryDetail>("read_native_history", { reference, offset }),

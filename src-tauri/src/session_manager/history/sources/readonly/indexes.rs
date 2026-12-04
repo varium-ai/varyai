@@ -95,6 +95,40 @@ fn sql(agent: Agent, conn: &Connection) -> Result<String> {
     ))
 }
 
+pub(in crate::session_manager::history) fn workbuddy_credits(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    rows: &mut [Row],
+) {
+    use rust_decimal::Decimal;
+    let Ok(database) = db(agent, root, home) else {
+        return;
+    };
+    let Ok(mut stmt) = database.conn.prepare(
+        "SELECT credit_json FROM session_usage WHERE session_id = ?1 AND length(CAST(credit_json AS BLOB)) BETWEEN 2 AND 65536"
+    ) else { return };
+    for row in rows {
+        let Ok(raw) = stmt.query_row([&row.native_id], |r| r.get::<_, String>(0)) else {
+            continue;
+        };
+        let Ok(Value::Object(parts)) = serde_json::from_str(&raw) else {
+            continue;
+        };
+        if parts.is_empty() {
+            continue;
+        }
+        let total = parts.values().try_fold(Decimal::ZERO, |sum, part| {
+            let value = Decimal::try_from(part.as_number()?.to_string().as_str()).ok()?;
+            if value < Decimal::ZERO {
+                return None;
+            }
+            sum.checked_add(value)
+        });
+        row.cost_credits = total.map(|n| n.normalize().to_string());
+    }
+}
+
 fn seconds(value: &str) -> Option<u64> {
     if let Ok(n) = value.parse::<u64>() {
         return Some(if n >= 1_000_000_000_000 { n / 1000 } else { n });

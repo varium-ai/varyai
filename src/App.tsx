@@ -136,7 +136,7 @@ export default function App() {
           }
         />
         <main
-          className={`workspace-content min-w-0 flex-1 ${view === "agents" ? "overflow-hidden" : "overflow-y-auto"}`}
+          className={`workspace-content min-w-0 flex-1 ${view === "agents" || view === "sessions" ? "overflow-hidden" : "overflow-y-auto"}`}
           key={view}
         >
           {view === "agents" && (

@@ -1,3 +1,4 @@
+import { copyText } from "@/lib/clipboard";
 import { proxyApi } from "@/lib/api/proxy";
 import {
   fireEvent,
@@ -10,6 +11,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, it, expect, vi } from "vitest";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
 import { historyTrashApi, nativeHistoryApi } from "@/lib/api/sessions";
+
+vi.mock("@/lib/clipboard", () => ({
+  copyText: vi.fn().mockResolvedValue(undefined),
+}));
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -467,11 +472,7 @@ it.each([
       command: "verified command",
       opened: false,
     });
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal(
-      "navigator",
-      Object.create(navigator, { clipboard: { value: { writeText } } }),
-    );
+    vi.mocked(copyText).mockClear();
     render(
       <QueryClientProvider client={new QueryClient()}>
         <NativeHistoryBrowser
@@ -504,11 +505,9 @@ it.each([
         "sessionHistory.incomplete",
       ),
     ).toBeVisible();
-    fireEvent.click(
-      panel.getByRole("button", { name: /sessionHistory.methods.copy/ }),
-    );
+    fireEvent.click(panel.getByRole("button", { name: "sessionHistory.copyCommand" }));
     await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("verified command"),
+      expect(copyText).toHaveBeenCalledWith("verified command"),
     );
     expect(await screen.findByText("sessionHistory.copied")).toHaveAttribute(
       "data-tone",
@@ -521,7 +520,6 @@ it.each([
       revision: "r2",
       open: false,
     });
-    fireEvent.click(header);
     panel = within(
       await screen.findByRole("dialog", {
         name: "sessionHistory.methods.title",

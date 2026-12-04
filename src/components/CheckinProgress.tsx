@@ -183,7 +183,9 @@ export function QoderCheckinProgress({
 
 export function TraeCheckinProgress({
   confirmedUntil,
+  confirmedDates = [],
 }: {
+  confirmedDates?: string[];
   confirmedUntil?: number | null;
 }) {
   const utc8Offset = 8 * 3_600_000;
@@ -195,7 +197,9 @@ export function TraeCheckinProgress({
   return (
     <CalendarCheckinProgress
       day={day}
-      checkinDates={confirmedUntil === nextReset ? [day] : []}
+      checkinDates={
+        confirmedUntil === nextReset ? [...confirmedDates, day] : confirmedDates
+      }
       localHistory
     />
   );

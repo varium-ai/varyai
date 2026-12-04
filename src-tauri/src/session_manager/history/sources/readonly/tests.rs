@@ -205,6 +205,169 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
 }
 
 #[test]
+fn deepseek_turns_skip_harness_generated_user_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let mut lines = vec![serde_json::json!({"type":"session","id":"session-one"}).to_string()];
+    for kind in [
+        "runtime-context",
+        "time-context",
+        "user",
+        "agent-message",
+        "agent-instructions",
+        "skill-catalog",
+        "user",
+    ] {
+        lines.push(serde_json::json!({"type":"user/message","data":{"source":{"kind":kind},"content":kind}}).to_string());
+    }
+    fixture(
+        root,
+        "sessions/work/session-one/session.v4.jsonl",
+        lines.join("\n"),
+    );
+    let (rows, _) = entries(Agent::DeepseekHarness, root, &home).unwrap();
+    let (parsed, _) = load(Agent::DeepseekHarness, root, &home, &rows[0], None).unwrap();
+    assert_eq!(parsed.title.as_deref(), Some("user"));
+    assert_eq!(parsed.turns.len(), 2);
+}
+
+#[test]
+fn deepseek_usage_requires_complete_nonduplicated_steps_and_uses_cache_dimensions() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let db = crate::database::Database::memory().unwrap();
+    let conn = db.conn.lock().unwrap();
+    conn.execute("INSERT INTO model_pricing(model_id, display_name,input_cost_per_million,output_cost_per_million,cache_read_cost_per_million,cache_creation_cost_per_million) VALUES('fixture-dsh','Fixture','1','2','3','4')",[]).unwrap();
+    let record = json!({"type":"assistant/message","data":{"turn":1,"step":2,"message":{"source":{"replayState":{"response":{"responseModel":"fixture-dsh"}}}},"usage":{"inputTokens":10,"outputTokens":2,"cacheReadTokens":3,"cacheWriteTokens":1,"totalTokens":16}}});
+    for (events, expected) in [
+        (vec![record.clone()], Some("0.000027")),
+        (vec![record.clone(), record.clone()], None),
+        (
+            vec![json!({"type":"assistant/message","data":{"step":1,"turn":1}})],
+            None,
+        ),
+    ] {
+        let lines = std::iter::once(json!({"type":"session","id":"session-one"}))
+            .chain(events)
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fixture(root, "sessions/work/session-one/session.v4.jsonl", lines);
+        let page = list_page(
+            Agent::DeepseekHarness,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            usage::estimate(&conn, &page.rows[0].native_usage).as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn workbuddy_credits_use_only_the_listed_session_in_the_current_edition() {
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+        db.execute_batch(r#"CREATE TABLE sessions(id,title,custom_title,deleted_at);
+            INSERT INTO sessions VALUES ('a','File',NULL,NULL),('b','Index',NULL,NULL),('c','Invalid',NULL,NULL);
+            CREATE TABLE session_usage(session_id TEXT PRIMARY KEY,credit_json TEXT);
+            INSERT INTO session_usage VALUES ('a','{"m":1.25,"n":0.5}'),('b','{"m":0}'),('c','{"m":-1}'),('unknown','{"n":9}');"#).unwrap();
+        drop(db);
+        fixture(
+            root,
+            "projects/work/a.jsonl",
+            r#"{"type":"message","sessionId":"a","role":"user","content":"Hi"}"#,
+        );
+        let page = list_page(
+            agent,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        for (id, credits) in [("a", Some("1.75")), ("b", Some("0")), ("c", None)] {
+            assert_eq!(
+                page.rows
+                    .iter()
+                    .find(|r| r.native_id == id)
+                    .unwrap()
+                    .cost_credits
+                    .as_deref(),
+                credits
+            );
+        }
+    }
+}
+
+#[test]
+fn gemini_large_chats_show_native_title_model_and_only_visible_prompts() {
+    use serde_json::json;
+    for journal in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let home = store(root).unwrap();
+        let rows = vec![
+            json!({"id":"s","type":"user","content":[{"text":format!("  <session_context>{}</session_context>","x".repeat(HEAD))}]}),
+            json!({"id":"h","type":"user","content":"<hook_context>setup</hook_context>"}),
+            json!({"id":"u","type":"user","displayContent":[{"text":"Visible prompt"}],"content":"expanded prompt"}),
+            json!({"id":"a","type":"gemini","content":"answer","model":"Gemini 测试"}),
+        ];
+        let (path, body) = if journal {
+            (
+                "tmp/project/chats/session-a.jsonl",
+                std::iter::once(json!({"sessionId":"one"}))
+                    .chain(rows)
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        } else {
+            (
+                "tmp/project/chats/session-a.json",
+                json!({"sessionId":"one","summary":"Saved title","messages":rows}).to_string(),
+            )
+        };
+        fixture(root, path, body);
+        let page = list_page(
+            Agent::Gemini,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            page.rows[0].title.as_deref(),
+            Some(if journal {
+                "Visible prompt"
+            } else {
+                "Saved title"
+            })
+        );
+        assert_eq!(page.rows[0].model.as_deref(), Some("Gemini 测试"));
+        let (files, _) = entries(Agent::Gemini, root, &home).unwrap();
+        let (parsed, _) = load(Agent::Gemini, root, &home, &files[0], None).unwrap();
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Visible prompt", "answer"]
+        );
+    }
+}
+
+#[test]
 fn gemini_journal_replays_native_updates_and_excludes_removed_messages() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -405,6 +568,15 @@ fn active_hermes_wal_and_t3_projection_read_only_the_requested_thread() {
         let (p, _) = load(agent, &root, &home, &rows[0], None).unwrap();
         assert_eq!(p.turns.len(), 1);
         assert_eq!(p.turns[0].text, "Visible");
+        let roots = [(root.as_path(), home)];
+        for (text, count) in [("visible", 1), ("excluded", 0)] {
+            let search = HistorySearch {
+                text: text.into(),
+                project: None,
+            };
+            let page = list_page(agent, 0, &roots, &Default::default(), Some(&search)).unwrap();
+            assert_eq!(page.rows.len(), count);
+        }
         assert_eq!(fs::read(wal).unwrap(), before);
     }
 }
@@ -538,6 +710,7 @@ fn desktop_reads_both_profiles_and_requires_claude_grant_for_linked_code() {
             (&third_party, home.try_clone().unwrap()),
         ],
         &Default::default(),
+        None,
     )
     .unwrap();
     assert_eq!(

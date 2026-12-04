@@ -195,13 +195,25 @@ export function HistoryTrashView({
           {entries.map((e) => (
             <li key={e.kind + "/" + historyKey(e.reference)}>
               <div>
-                <small>
-                  {e.kind === "gateway"
-                    ? t("sessionHistory.gateway")
-                    : e.project
-                      ? basename(e.project)
-                      : t("sessionHistory.unfiled")}{" "}
-                  · {agentName(t, e.reference.agent)} ·{" "}
+                <small className="history-trash-meta">
+                  <span
+                    className={
+                      e.kind === "gateway"
+                        ? "history-trash-label-gateway"
+                        : "history-trash-label-project"
+                    }
+                  >
+                    {e.kind === "gateway"
+                      ? t("sessionHistory.gateway")
+                      : e.project
+                        ? t("sessionHistory.cleanup.projectLabel", {
+                            name: basename(e.project),
+                          })
+                        : t("sessionHistory.unfiled")}
+                  </span>
+                  <span className="history-trash-label-agent">
+                    {agentName(t, e.reference.agent)}
+                  </span>
                   {new Date(e.deletedAt * 1000).toLocaleDateString(
                     i18n.language,
                   )}

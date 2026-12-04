@@ -208,6 +208,29 @@ fn identity(agent: Agent, path: &Path, buf: &[u8], whole: bool) -> Result<Summar
     header(agent, path, &first(buf, whole)?)
 }
 
+pub(super) fn gemini_metadata(
+    buf: &[u8],
+    id: &str,
+    journal: bool,
+    parsed: &mut native::Parsed,
+) -> Result<Option<String>> {
+    if journal {
+        if gemini::journal_id(buf, true)? != id {
+            return Err(STALE);
+        }
+        gemini::read_journal(buf, id, parsed)
+    } else {
+        let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
+        if field(&doc, "sessionId") != Some(id) {
+            return Err(STALE);
+        }
+        parsed.title = label(field(&doc, "summary"));
+        let rows = doc["messages"].as_array().ok_or(UNSUPPORTED)?;
+        parsed.countable_history &= rows.len() <= MAX_RECORDS;
+        Ok(gemini::messages(rows.iter(), parsed))
+    }
+}
+
 pub(super) fn summary(
     agent: Agent,
     home: &Dir,
@@ -220,10 +243,21 @@ pub(super) fn summary(
     let (buf, whole) = scan.prefix(home, path, HEAD)?;
     if agent == Agent::Gemini {
         let journal = path.extension().is_some_and(|ext| ext == "jsonl");
-        let id = if journal {
-            gemini::journal_id(&buf, whole)?
+        let identify = if journal {
+            gemini::journal_id
         } else {
-            gemini_id(&buf, whole)?
+            gemini_id
+        };
+        let (buf, whole, id) = match identify(&buf, whole) {
+            Ok(id) => (buf, whole, id),
+            Err(_)
+                if !whole && checked(home, path)?.len() <= MAX_BYTES.min(scan.remaining) as u64 =>
+            {
+                let (full, whole) = scan.prefix(home, path, MAX_BYTES)?;
+                let id = identify(&full, whole)?;
+                (full, whole, id)
+            }
+            Err(e) => return Err(e),
         };
         let cwd = path
             .parent()
@@ -233,14 +267,8 @@ pub(super) fn summary(
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
         let mut parsed = native::Parsed::empty(false, None);
-        let model = if journal && whole {
-            gemini::read_journal(&buf, &id, &mut parsed)?
-        } else if whole {
-            let doc: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
-            gemini::messages(
-                doc["messages"].as_array().into_iter().flatten(),
-                &mut parsed,
-            )
+        let model = if whole {
+            gemini_metadata(&buf, &id, journal, &mut parsed)?
         } else {
             None
         };
@@ -329,7 +357,11 @@ fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at:
     let Some(role @ ("user" | "assistant")) = role else {
         return;
     };
-    let text = match content {
+    push_text(parsed, role, &visible_text(content), at);
+}
+
+fn visible_text(content: &Value) -> String {
+    match content {
         Value::String(s) => s.clone(),
         Value::Array(items) => items
             .iter()
@@ -343,15 +375,18 @@ fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at:
             .filter_map(|p| field(p, "text"))
             .collect::<Vec<_>>()
             .join("\n"),
-        _ => return,
-    };
+        _ => String::new(),
+    }
+}
+
+fn push_text(parsed: &mut native::Parsed, role: &str, text: &str, at: Option<&str>) {
     if !text.trim().is_empty() {
         if role == "user" && parsed.title.is_none() {
-            parsed.title = label(Some(&text));
+            parsed.title = label(Some(text));
         }
         parsed
             .turns
-            .push(Turn::text(role, &text, at.unwrap_or_default()));
+            .push(Turn::text(role, text, at.unwrap_or_default()));
     }
 }
 
@@ -484,25 +519,20 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     let mut parsed = native::Parsed::empty(false, None);
     (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
     if agent == Agent::Gemini {
-        if file.path.extension().is_some_and(|ext| ext == "jsonl") {
-            if gemini::journal_id(&buf, whole)? != file.id {
+        let journal = file.path.extension().is_some_and(|ext| ext == "jsonl");
+        if whole {
+            gemini_metadata(&buf, &file.id, journal, &mut parsed)?;
+        } else {
+            let id = if journal {
+                gemini::journal_id(&buf, false)?
+            } else {
+                gemini_id(&buf, false)?
+            };
+            if id != file.id {
                 return Err(STALE);
             }
-            if whole {
-                gemini::read_journal(&buf, &file.id, &mut parsed)?;
-            }
-        } else if whole {
-            let val: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
-            if field(&val, "sessionId") != Some(&file.id) {
-                return Err(STALE);
-            }
-            gemini::messages(
-                val["messages"].as_array().ok_or(UNSUPPORTED)?.iter(),
-                &mut parsed,
-            );
-        } else if gemini_id(&buf[..HEAD.min(buf.len())], false)? != file.id {
-            return Err(STALE);
         }
+        parsed.countable_history &= whole;
         return Ok((parsed, revision));
     }
     if agent == Agent::Kimi {
@@ -543,6 +573,14 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         claude_branch(&mut parsed, &buf, whole, &file.id)?;
         return Ok((parsed, revision));
     }
+    if agent == Agent::DeepseekHarness {
+        parsed.countable_history = whole
+            && buf
+                .split_inclusive(|b| *b == b'\n')
+                .take(MAX_RECORDS + 1)
+                .count()
+                <= MAX_RECORDS;
+    }
     for record in records(&buf, whole) {
         let v = record?;
         let ty = field(&v, "type");
@@ -565,7 +603,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     parsed.title = label(v.pointer("/data/title").and_then(Value::as_str));
                 }
                 let role = match ty {
-                    Some("user/message") => Some("user"),
+                    Some("user/message") if deepseek_harness::is_user_prompt(&v) => Some("user"),
                     Some("assistant/message") => Some("assistant"),
                     _ => None,
                 };

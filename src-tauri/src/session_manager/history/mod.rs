@@ -86,6 +86,11 @@ pub struct Row {
     trashable: bool,
     pub model: Option<String>,
     pub cost_usd: Option<String>,
+    #[serde(skip_serializing_if = "usage::HistoryMetrics::is_empty")]
+    metrics: usage::HistoryMetrics,
+    cost_credits: Option<String>,
+    #[serde(skip)]
+    native_usage: usage::NativeUsage,
     pub native_id: String,
     pub match_key: Option<String>,
 }
@@ -112,6 +117,7 @@ pub struct Detail {
     messages: Vec<Message>,
     next: Option<usize>,
     complete: bool,
+    turn_count: Option<usize>,
     revision: String,
     project: Option<String>,
 }
@@ -280,15 +286,62 @@ fn locate(home: &Dir, root: &Path, r: &Reference) -> Result<FileEntry> {
     }
     rows.into_iter().nth(pos).ok_or(STALE)
 }
-pub fn list(agent: Agent, offset: usize) -> Result<Page> {
+#[derive(Deserialize)]
+pub struct HistorySearch {
+    text: String,
+    project: Option<String>,
+}
+
+impl HistorySearch {
+    fn matches(&self, row: &Row, root: &Path, home: &Dir, file: &FileEntry) -> Result<bool> {
+        if self
+            .project
+            .as_deref()
+            .is_some_and(|p| p != row.project.as_deref().unwrap_or(""))
+        {
+            return Ok(false);
+        }
+        let contains = |value: &str| value.to_lowercase().contains(&self.text);
+        if row.title.as_deref().is_some_and(contains)
+            || row.project.as_deref().is_some_and(contains)
+        {
+            return Ok(true);
+        }
+        let agent = row.reference.agent;
+        let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
+            let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
+            native::decode(agent, &file.id, &bytes, whole)?
+        } else {
+            sources::load(agent, root, home, file, None)?.0
+        };
+        Ok(parsed
+            .turns
+            .iter()
+            .any(|turn| matches!(turn.role.as_str(), "user" | "assistant") && contains(&turn.text)))
+    }
+}
+
+pub fn list(agent: Agent, offset: usize, search: Option<HistorySearch>) -> Result<Page> {
     let grant = Grant::acquire(agent)?;
     let roots = std::iter::once(&grant.root)
         .chain(&grant.additional_roots)
         .map(|root| Ok((root.as_path(), store(root)?)))
         .collect::<Result<Vec<_>>>()?;
     let hidden = trash::load(&grant)?;
-    let page = list_page(agent, offset, &roots, &hidden)?;
-    grant.finish(|| Ok(page))
+    let search = search
+        .map(|mut s| {
+            s.text = s.text.trim().to_lowercase();
+            s
+        })
+        .filter(|s| !s.text.is_empty());
+    let mut page = list_page(agent, offset, &roots, &hidden, search.as_ref())?;
+    grant.finish(|| {
+        if search.is_some() {
+            let hidden = trash::load(&grant)?;
+            page.rows.retain(|row| !hidden.contains_key(&row.native_id));
+        }
+        Ok(page)
+    })
 }
 
 fn duplicate_ids(files: &[FileEntry]) -> HashSet<String> {
@@ -305,6 +358,7 @@ fn list_page(
     offset: usize,
     roots: &[(&Path, Dir)],
     hidden: &trash::Index,
+    search: Option<&HistorySearch>,
 ) -> Result<Page> {
     let mut files = Vec::new();
     let mut partial = false;
@@ -325,16 +379,57 @@ fn list_page(
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
     let mut rows = Vec::new();
-    for (index, f) in files.into_iter().skip(offset).take(PAGE) {
+    let mut candidates = Vec::new();
+    let mut metadata_budget = 64 * 1024 * 1024;
+    for (index, mut f) in files.into_iter().skip(offset).take(PAGE) {
         let (root, home) = &roots[index];
+        if agent == Agent::Gemini && f.model.is_none() {
+            if let Some((title, model)) =
+                sources::readonly::gemini_card(home, &f, &mut metadata_budget)
+            {
+                f.summary.get_or_insert_with(Default::default).0 = title;
+                f.model = model;
+            }
+        }
         match display_row(agent, root, home, &f) {
-            Ok(row) => rows.push(row),
+            Ok(mut row) => {
+                if agent == Agent::DeepseekHarness {
+                    row.native_usage =
+                        sources::readonly::deepseek_usage(home, &f, &mut metadata_budget)
+                            .unwrap_or_default();
+                }
+                rows.push(row);
+                if search.is_some() {
+                    candidates.push((index, f));
+                }
+            }
             Err(_) => partial = true,
         };
+    }
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && !rows.is_empty() {
+        let (root, home) = &roots[0];
+        sources::readonly::workbuddy_credits(agent, root, home, &mut rows);
     }
     if agent == Agent::Codex && !rows.is_empty() {
         let (root, home) = &roots[0];
         titles::codex(home, root, &mut rows);
+    }
+    if let Some(search) = search {
+        rows = rows
+            .into_iter()
+            .zip(candidates)
+            .filter_map(|(row, (index, file))| {
+                let (root, home) = &roots[index];
+                match search.matches(&row, root, home, &file) {
+                    Ok(true) => Some(row),
+                    Ok(false) => None,
+                    Err(_) => {
+                        partial = true;
+                        None
+                    }
+                }
+            })
+            .collect();
     }
     Ok(Page {
         rows,
@@ -344,7 +439,13 @@ fn list_page(
 }
 
 fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<Row> {
-    let mut model = f.model.as_deref().and_then(usage::model_name);
+    let mut model = f.model.as_deref().and_then(|value| {
+        usage::model_name(value).or_else(|| {
+            (agent == Agent::Gemini)
+                .then(|| usage::local_model_label(value))
+                .flatten()
+        })
+    });
     let mut cost_usd = None;
     let (title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
@@ -376,6 +477,9 @@ fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<R
     Ok(Row {
         model,
         cost_usd,
+        metrics: Default::default(),
+        cost_credits: None,
+        native_usage: Default::default(),
         reference: Reference {
             agent,
             key: f.key.clone(),
@@ -463,6 +567,9 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let end = offset.saturating_add(40);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let mut complete = s.parsed.complete && !s.parsed.turns.is_empty();
+    let turn_count = (matches!(r.agent, Agent::Gemini | Agent::DeepseekHarness)
+        && s.parsed.countable_history)
+        .then(|| s.parsed.turns.iter().filter(|t| t.role == "user").count());
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
     let messages = s
         .parsed
@@ -520,6 +627,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
             messages,
             next,
             complete,
+            turn_count,
             revision: s.revision,
             project: s.parsed.cwd,
         })

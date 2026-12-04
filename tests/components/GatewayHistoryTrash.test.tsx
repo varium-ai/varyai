@@ -120,7 +120,15 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
   const items = await screen.findAllByRole("listitem");
   expect(items).toHaveLength(2);
   const gateway = items.find((el) => el.textContent?.includes("Gateway only"))!;
-  expect(gateway).toBeDefined();
+  expect(within(gateway).getByText("Gateway only")).toHaveClass(
+    "history-trash-label-gateway",
+  );
+  expect(screen.getByText("Project: fixture")).toHaveClass(
+    "history-trash-label-project",
+  );
+  expect(gateway.querySelector(".history-trash-label-agent")).toHaveTextContent(
+    /.+/,
+  );
   fireEvent.click(
     within(gateway).getByRole("button", { name: "Restore gateway record" }),
   );

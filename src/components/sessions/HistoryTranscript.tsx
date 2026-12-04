@@ -1,8 +1,10 @@
+import { copyText } from "@/lib/clipboard";
+import { HistorySource } from "./HistorySource";
 import { HistoryExport } from "./HistoryExport";
 import { useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Ellipsis, Terminal, Zap } from "lucide-react";
+import { ChevronDown, Ellipsis } from "lucide-react";
 import {
   HistoryResumePopover,
   type ResumeAction,
@@ -20,6 +22,7 @@ import {
   type HistoryTargetAgent,
   type HistoryDetail,
   type HistoryRow,
+  type HistoryRoute,
 } from "@/lib/api/sessions";
 import {
   agentName,
@@ -114,7 +117,7 @@ interface TranscriptProps {
   onRefresh: () => void;
   trashBusy: boolean;
   row: HistoryRow;
-  route?: { model: string };
+  route?: HistoryRoute;
 }
 
 export function HistoryTranscript({
@@ -243,7 +246,7 @@ function GrantedTranscript({
       if (input.open && !r.opened) void detail.refetch();
       if (!input.open) {
         try {
-          await navigator.clipboard.writeText(r.command);
+          await copyText(r.command);
         } catch {
           setCopyFailed(true);
         }
@@ -296,6 +299,8 @@ function GrantedTranscript({
       : !target
         ? t("sessionHistory.noTargets")
         : undefined;
+  const copyingOriginal =
+    action.variables?.to === agent && !action.variables.open;
   const popover = {
     agent: agentName(t, agent),
     other: target ? agentName(t, target.agent) : "",
@@ -329,15 +334,32 @@ function GrantedTranscript({
     terminals: first.terminals,
     terminal: terminal ?? "",
     desktopAvailable,
-    disabled,
-    canResume,
+    disabled: !!changed || (action.isPending && !copyingOriginal),
+    canResume: canResume && !action.isPending,
+    copyFeedback: copyingOriginal && (action.isSuccess || action.isError) && (
+      <p
+        role={action.isError ? "alert" : "status"}
+        className="history-notice"
+        data-tone={
+          action.isError ? "error" : copyFailed ? "warning" : "success"
+        }
+      >
+        {t(
+          action.isError
+            ? historyError(action.error)
+            : copyFailed
+              ? "sessionHistory.manual"
+              : "sessionHistory.copied",
+        )}
+      </p>
+    ),
     switchUnavailable,
     onTerminalChange: setTerminal,
     onAction: (method: ResumeAction) => {
       const handoff = method === "handoffCopy" || method === "handoffTerminal";
       const openTerminal =
         method === "terminal" || method === "handoffTerminal";
-      if (!launchable || (handoff && !target)) return;
+      if (action.isPending || !launchable || (handoff && !target)) return;
       action.mutate({
         to: handoff && target ? target.agent : agent,
         open: openTerminal || method === "original",
@@ -363,8 +385,10 @@ function GrantedTranscript({
                 {" "}
                 ·{" "}
                 {t("sessionHistory.turnCount", {
-                  count: turns.length,
-                  number: `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
+                  count: first.turnCount ?? turns.length,
+                  number:
+                    first.turnCount ??
+                    `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
                 })}
               </>
             )}
@@ -413,7 +437,7 @@ function GrantedTranscript({
           })}
         </p>
       )}
-      {receipt && (
+      {receipt && !copyingOriginal && (
         <div
           role="status"
           className="history-notice"
@@ -435,19 +459,12 @@ function GrantedTranscript({
           )}
         </div>
       )}
-      {action.isError && (
+      {action.isError && !copyingOriginal && (
         <p role="alert" className="history-notice" data-tone="error">
           {t(historyError(action.error))}
         </p>
       )}
-      <div className="history-source">
-        {route ? <Zap size={14} /> : <Terminal size={14} />}
-        <span>
-          {t(route ? "sessionHistory.observed" : "sessionHistory.local")}
-          {route?.model && ` · ${route.model}`}
-          {first.project && ` · ${first.project}`}
-        </span>
-      </div>
+      <HistorySource row={row} route={route} project={first.project} />
       {((!first.complete && turns.length > 0) ||
         agent === "doubaowork" ||
         changed) && (

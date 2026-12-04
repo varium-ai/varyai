@@ -10,6 +10,10 @@ pub(crate) struct HistoryObservation {
     pub(crate) key: String,
     pub(crate) agent: Agent,
     pub(crate) model: String,
+    #[serde(
+        skip_serializing_if = "crate::session_manager::history::usage::HistoryMetrics::is_empty"
+    )]
+    pub(crate) metrics: crate::session_manager::history::usage::HistoryMetrics,
     #[serde(rename = "costUsd", skip_serializing_if = "Option::is_none")]
     pub(crate) cost_usd: Option<String>,
     #[serde(skip)]
@@ -142,6 +146,7 @@ impl Store {
                 model: String::new(),
                 live: true,
                 cost_usd: None,
+                metrics: Default::default(),
             });
             rows.truncate(CAPACITY);
         }
@@ -233,6 +238,7 @@ impl Store {
                 Some(HistoryObservation {
                     live: true,
                     cost_usd: None,
+                    metrics: Default::default(),
                     key: URL_SAFE_NO_PAD.encode(digest),
                     agent,
                     model: if model.len() <= 128 {

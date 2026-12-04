@@ -68,11 +68,11 @@ fn recycle_bin_with_disposable_grants() {
         super::super::access::update(agent, Some(&scope)).unwrap();
         let active = Grant::acquire(agent).unwrap();
         super::super::access::update_global(super::super::access::GlobalMode::Off).unwrap();
-        assert!(matches!(list(agent, 0), Err("sessionHistory.denied")));
+        assert!(matches!(list(agent, 0, None), Err("sessionHistory.denied")));
         assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
         super::super::access::update_global(super::super::access::GlobalMode::On).unwrap();
         assert_eq!(active.finish(|| Ok(())), Err("sessionHistory.denied"));
-        let rows = list(agent, 0).unwrap().rows;
+        let rows = list(agent, 0, None).unwrap().rows;
         let r = rows
             .iter()
             .find(|r| r.native_id == id)
@@ -204,7 +204,7 @@ fn recycle_bin_with_disposable_grants() {
             .is_empty());
         trash::restore(r.clone()).unwrap();
         trash::restore(zero.clone()).unwrap();
-        assert!(list(agent, 0)
+        assert!(list(agent, 0, None)
             .unwrap()
             .rows
             .iter()
@@ -237,7 +237,7 @@ fn recycle_bin_with_disposable_grants() {
         assert_eq!(fs::read(&first).unwrap(), before);
         let archive = collision_dir.join(first.file_name().unwrap());
         fs::rename(first, archive).unwrap();
-        assert!(list(agent, 0)
+        assert!(list(agent, 0, None)
             .unwrap()
             .rows
             .iter()
@@ -262,7 +262,7 @@ fn verify_pages_and_home_scope(
     for _ in 0..PAGE {
         write_session(agent, root, &Uuid::new_v4().to_string(), 1);
     }
-    let first = list(agent, 0).unwrap();
+    let first = list(agent, 0, None).unwrap();
     assert_eq!(first.rows.len(), PAGE);
     let removals = first
         .rows
@@ -271,7 +271,7 @@ fn verify_pages_and_home_scope(
         .map(|row| row.reference)
         .collect();
     trash::move_sessions(agent, removals).unwrap();
-    let page = list(agent, 0).unwrap();
+    let page = list(agent, 0, None).unwrap();
     assert_eq!(page.rows.len(), PAGE);
     assert_eq!(page.next, None);
     assert!(page.rows.iter().all(|r| r.native_id != hidden_id));
@@ -284,14 +284,14 @@ fn verify_pages_and_home_scope(
     let other = fixture.join(format!("{agent:?}-other-home"));
     write_session(agent, &other, hidden_id, 1);
     std::env::set_var(variable, &other);
-    assert!(matches!(list(agent, 0), Err("sessionHistory.denied")));
+    assert!(matches!(list(agent, 0, None), Err("sessionHistory.denied")));
     let scope = digest(other.canonicalize().unwrap().to_str().unwrap().as_bytes());
     super::super::access::update(agent, Some(&scope)).unwrap();
     assert!(trash::list(agent, |id| digest(id.as_bytes()))
         .unwrap()
         .hidden_match_keys
         .is_empty());
-    assert_eq!(list(agent, 0).unwrap().rows[0].native_id, hidden_id);
+    assert_eq!(list(agent, 0, None).unwrap().rows[0].native_id, hidden_id);
     assert!(matches!(
         trash::move_sessions(agent, vec![old.clone()]),
         Err(STALE)

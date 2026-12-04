@@ -25,6 +25,7 @@ interface Props {
   targetHome?: string | null;
   project: string | null;
   command: string;
+  copyFeedback?: ReactNode;
   terminals: string[];
   terminal: string;
   desktopAvailable: boolean;
@@ -87,6 +88,7 @@ export function HistoryResumePopover({
   targetHome,
   project,
   command,
+  copyFeedback,
   terminals,
   terminal,
   desktopAvailable,
@@ -240,15 +242,22 @@ export function HistoryResumePopover({
                 disabled={!desktopAvailable && (!terminal || !canResume)}
                 onClick={() => run("original")}
               />
-              <ActionItem
-                number={3}
-                title={t("sessionHistory.methods.copy")}
-                hint={t("sessionHistory.methods.copyHint")}
-                disabled={!canResume}
-                onClick={() => run("copy")}
-              >
+              <li className="history-resume-card">
+                <div className="history-resume-row">
+                  <h4>3. {t("sessionHistory.methods.copy")}</h4>
+                  <button
+                    type="button"
+                    className="history-control history-copy-command"
+                    disabled={!canResume}
+                    onClick={() => onAction("copy")}
+                  >
+                    {t("sessionHistory.copyCommand")}
+                  </button>
+                </div>
                 <code>{command}</code>
-              </ActionItem>
+                <p>{t("sessionHistory.methods.copyHint")}</p>
+                {copyFeedback}
+              </li>
               <ActionItem
                 number={4}
                 control={targetPicker}

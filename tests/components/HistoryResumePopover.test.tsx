@@ -49,10 +49,9 @@ it("offers copy and a confirmed handoff when no terminal is installed", async ()
   ).toBeVisible();
   expect(resume).not.toHaveBeenCalled();
   fireEvent.click(panel.getByRole("button", { name: "common.back" }));
-  fireEvent.click(
-    panel.getByRole("button", { name: /sessionHistory.methods.copy/ }),
-  );
+  fireEvent.click(panel.getByRole("button", { name: "sessionHistory.copyCommand" }));
   expect(resume).toHaveBeenCalledWith("copy");
+  expect(screen.getByRole("dialog")).toBeVisible();
 });
 
 it("explains the blocked handoff on the fourth item", async () => {

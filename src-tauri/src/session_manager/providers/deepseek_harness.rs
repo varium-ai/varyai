@@ -136,6 +136,12 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     sessions
 }
 
+pub(crate) fn is_user_prompt(record: &Value) -> bool {
+    record["data"]
+        .get("source")
+        .is_none_or(|source| source["kind"] == "user")
+}
+
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
     let mut messages = Vec::new();
     for_each_session_line(path, |line| {
@@ -148,7 +154,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
         let ts = value.get("time").and_then(parse_timestamp_to_ms);
         match kind {
-            "user/message" => {
+            "user/message" if is_user_prompt(&value) => {
                 let text = value
                     .pointer("/data/content")
                     .map(extract_text)
@@ -724,7 +730,7 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
                     }
                 }
             }
-            "user/message" => {
+            "user/message" if is_user_prompt(&value) => {
                 let text = value
                     .pointer("/data/content")
                     .map(extract_text)

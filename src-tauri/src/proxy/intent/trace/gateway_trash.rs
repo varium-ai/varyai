@@ -133,6 +133,7 @@ impl Index {
                             key,
                             model: String::new(),
                             cost_usd: None,
+                            metrics: Default::default(),
                             live: false,
                             updated: cutoff,
                         },

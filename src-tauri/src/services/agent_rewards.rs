@@ -127,6 +127,8 @@ struct Store {
     records: BTreeMap<String, Record>,
     #[serde(default)]
     qoder_dates: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default)]
+    trae_dates: BTreeMap<String, BTreeSet<String>>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,6 +203,58 @@ fn qoder_reward_day(now: i64) -> String {
         .map(|date| date.format("%Y-%m-%d").to_string())
         .unwrap_or_default()
 }
+const DAY_MS: i64 = 86_400_000;
+const UTC8_OFFSET: i64 = 8 * 3_600_000;
+
+fn trae_day_start(time: i64) -> Option<i64> {
+    time.checked_add(UTC8_OFFSET)?
+        .div_euclid(DAY_MS)
+        .checked_mul(DAY_MS)
+}
+
+fn trae_confirmed_day(outcome: Outcome, checked: i64, until: Option<i64>) -> Option<String> {
+    let start = trae_day_start(checked)?;
+    let reset = start.checked_add(DAY_MS - UTC8_OFFSET)?;
+    (outcome.confirmed() && until == Some(reset)).then_some(())?;
+    Some(
+        chrono::DateTime::from_timestamp_millis(start)?
+            .date_naive()
+            .to_string(),
+    )
+}
+
+fn remember_reward_dates(app: &str, store: &mut Store, native: &Observation, now: i64) -> bool {
+    if app != "trae" {
+        return remember_qoder_date(app, store, native, now);
+    }
+    let Some(account) = &native.account_id else {
+        return false;
+    };
+    let id = key(app, account);
+    let previous = store
+        .records
+        .get(&id)
+        .and_then(|r| trae_confirmed_day(r.outcome, r.checked_at, Some(r.until)));
+    let current = trae_confirmed_day(native.outcome, now, native.until);
+    let Some(today) = trae_day_start(now).and_then(chrono::DateTime::from_timestamp_millis) else {
+        return false;
+    };
+    let last = today.date_naive().to_string();
+    let first = (today - chrono::Duration::days(6)).date_naive().to_string();
+    let dates = store.trae_dates.entry(id).or_default();
+    let before = dates.len();
+    dates.retain(|d| d >= &first && d <= &last);
+    let mut changed = dates.len() != before;
+    for day in previous
+        .into_iter()
+        .chain(current)
+        .filter(|d| d >= &first && d <= &last)
+    {
+        changed |= dates.insert(day);
+    }
+    changed
+}
+
 fn remember_qoder_date(app: &str, store: &mut Store, native: &Observation, now: i64) -> bool {
     if app != "qoder" {
         return false;
@@ -449,7 +503,14 @@ impl Manager {
             checked_at: record.or(saved).map(|r| r.checked_at),
             next_check_at: native.until.or_else(|| record.or(saved).map(|r| r.until)),
             reward_day: (app == "qoder").then(|| qoder_reward_day(now)),
-            confirmed_dates: if app == "qoder" {
+            confirmed_dates: if app == "trae" {
+                id.as_ref()
+                    .and_then(|id| store.trae_dates.get(id))
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect()
+            } else if app == "qoder" {
                 id.as_ref()
                     .and_then(|id| store.qoder_dates.get(id))
                     .map(|dates| dates.iter().cloned().collect())
@@ -466,7 +527,7 @@ impl Manager {
         native: &Observation,
     ) -> Result<(), String> {
         let now = chrono::Utc::now().timestamp_millis();
-        let mut changed = remember_qoder_date(app, store, native, now);
+        let mut changed = remember_reward_dates(app, store, native, now);
         let id = native
             .account_id
             .as_ref()
@@ -571,7 +632,7 @@ impl Manager {
                     .get(&key(app, id))
                     .is_some_and(|r| r.outcome.confirmed() && now < r.until))
         {
-            remember_qoder_date(app, store, &result, chrono::Utc::now().timestamp_millis());
+            remember_reward_dates(app, store, &result, chrono::Utc::now().timestamp_millis());
             store.records.insert(
                 key(app, id),
                 Record {
@@ -848,6 +909,47 @@ mod tests {
             .unwrap();
         assert_eq!(status.confirmed_dates, vec![native.reward_day.unwrap()]);
         assert_eq!(manager.read().await.unwrap().qoder_dates, store.qoder_dates);
+    }
+
+    #[test]
+    fn trae_calendar_preserves_legacy_confirmation_across_accounts_and_months() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let mut store: Store = serde_json::from_value(json!({"enabled":{}, "records": {
+            "trae|a": {"outcome":"already_checked","credit":null,"checked_at":now-1,"until":now,"window":now.to_string()}
+        }})).unwrap();
+        let mut native = Observation::outcome(Outcome::Failed);
+        native.account_id = Some("a".into());
+        native.until = Some(now + DAY_MS);
+        assert!(remember_reward_dates("trae", &mut store, &native, now));
+        assert_eq!(store.trae_dates["trae|a"].len(), 1);
+        assert!(store.trae_dates["trae|a"].contains("2026-11-30"));
+        native.outcome = Outcome::Claimed;
+        assert!(remember_reward_dates("trae", &mut store, &native, now));
+        let mut reopened: Store =
+            serde_json::from_slice(&serde_json::to_vec(&store).unwrap()).unwrap();
+        assert!(reopened.trae_dates["trae|a"].contains("2026-12-01"));
+        native.account_id = Some("b".into());
+        assert!(remember_reward_dates("trae", &mut reopened, &native, now));
+        assert_eq!(reopened.trae_dates["trae|b"].len(), 1);
+        native.account_id = Some("a".into());
+        assert!(remember_reward_dates(
+            "trae",
+            &mut reopened,
+            &native,
+            now + 6 * DAY_MS
+        ));
+        assert!(!reopened.trae_dates["trae|a"].contains("2026-11-30"));
+        assert!(reopened.trae_dates["trae|a"].contains("2026-12-01"));
+        native.outcome = Outcome::OwnAppRequired;
+        native.until = Some(now + 7 * DAY_MS);
+        assert!(!remember_reward_dates(
+            "trae",
+            &mut reopened,
+            &native,
+            now + 6 * DAY_MS
+        ));
     }
 
     #[test]

@@ -44,6 +44,7 @@ fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
         0,
         &[(&root, home.try_clone().unwrap())],
         &trash::Index::new(),
+        None,
     )
     .unwrap();
     for (id, expected) in ids.iter().zip([
@@ -99,6 +100,7 @@ fn claude_reads_late_titles_without_scanning_large_transcripts() {
             0,
             &[(tmp.path(), home.try_clone().unwrap())],
             &trash::Index::new(),
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -135,6 +137,7 @@ fn claude_history_uses_saved_prompt_after_placeholder_and_prefers_named_titles()
             0,
             &[(tmp.path(), home.try_clone().unwrap())],
             &trash::Index::new(),
+            None,
         )
         .unwrap()
         .rows
@@ -213,7 +216,7 @@ fn native_smoke_publish() {
         let id = &stem[stem.len() - 36..];
         super::super::access::update(agent, Some(&digest(home.to_str().unwrap().as_bytes())))
             .unwrap();
-        let r = list(agent, 0)
+        let r = list(agent, 0, None)
             .unwrap()
             .rows
             .into_iter()
@@ -337,9 +340,9 @@ fn verify_other_sources(root: &Path, copies: &mut serde_json::Map<String, serde_
             .find(|item| item["agent"] == serde_json::to_value(source).unwrap())
             .unwrap();
         access::update(source, None).unwrap();
-        assert!(list(source, 0).is_err());
+        assert!(list(source, 0, None).is_err());
         access::update(source, Some(grant["scope"].as_str().unwrap())).unwrap();
-        let row = list(source, 0)
+        let row = list(source, 0, None)
             .unwrap()
             .rows
             .into_iter()
@@ -395,7 +398,7 @@ fn verify_other_sources(root: &Path, copies: &mut serde_json::Map<String, serde_
                 .unwrap();
             access::update(receiving, Some(consent["scope"].as_str().unwrap())).unwrap();
             let grant = Grant::acquire(receiving).unwrap();
-            let recovered = list(receiving, 0)
+            let recovered = list(receiving, 0, None)
                 .unwrap()
                 .rows
                 .into_iter()
@@ -785,5 +788,47 @@ fn cards_read_session_models_without_a_gateway() {
                 .as_deref(),
             Some(model)
         );
+    }
+}
+
+#[test]
+fn searches_visible_user_and_assistant_turns_beyond_the_first_detail_page() {
+    for agent in [Agent::Claude, Agent::Codex] {
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let path = match agent {
+            Agent::Claude => root.path().join(format!("projects/fixture/{id}.jsonl")),
+            _ => root.path().join(format!("sessions/rollout-{id}.jsonl")),
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut turns = vec![Turn::text("user", "Fixture title", ""); 42];
+        turns.push(Turn::text("user", "请排查部署失败", ""));
+        turns.push(Turn::text("assistant", "Retry Marker in the reply", ""));
+        let bytes = native::encode(agent, &id, "/project", "", &turns).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        let roots = [(root.path(), store(root.path()).unwrap())];
+        let run = |text: &str, project: Option<&str>, hidden: &trash::Index| {
+            let search = HistorySearch {
+                text: text.to_lowercase(),
+                project: project.map(str::to_owned),
+            };
+            list_page(agent, 0, &roots, hidden, Some(&search)).unwrap()
+        };
+        for term in ["Fixture title", "部署失败", "RETRY MARKER", "/project"] {
+            let page = run(term, Some("/project"), &Default::default());
+            assert_eq!(page.rows.len(), 1);
+            assert!(!serde_json::to_string(&page)
+                .unwrap()
+                .contains("Retry Marker"));
+        }
+        assert!(run("部署失败", Some("/other"), &Default::default())
+            .rows
+            .is_empty());
+        let mut hidden = trash::Index::new();
+        hidden.insert(id, None);
+        assert!(run("部署失败", None, &hidden).rows.is_empty());
+        assert!(run("session_meta", None, &Default::default())
+            .rows
+            .is_empty());
     }
 }

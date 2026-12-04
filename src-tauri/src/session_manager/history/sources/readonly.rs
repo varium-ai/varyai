@@ -7,9 +7,12 @@ use serde_json::Value;
 use std::io::{ErrorKind, Read};
 use std::path::Component;
 
+mod deepseek_usage;
 mod desktop_index;
 mod doubao;
 mod files;
+pub(in crate::session_manager::history) use deepseek_usage::deepseek_usage;
+pub(in crate::session_manager::history) use indexes::workbuddy_credits;
 mod indexes;
 #[cfg(test)]
 mod tests;
@@ -357,6 +360,30 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
     }
     rows.retain(|r| indexes::path(agent) != Some(&r.path) || !file_ids.contains(&r.id));
     Ok((rows, scan.partial))
+}
+
+pub(in crate::session_manager::history) fn gemini_card(
+    home: &Dir,
+    file: &FileEntry,
+    budget: &mut usize,
+) -> Option<(Option<String>, Option<String>)> {
+    let size = usize::try_from(checked(home, &file.path).ok()?.len()).ok()?;
+    if !(HEAD + 1..=MAX_BYTES.min(*budget)).contains(&size) {
+        return None;
+    }
+    *budget -= size;
+    let (buf, true) = bytes(home, &file.path, size).ok()? else {
+        return None;
+    };
+    let mut parsed = native::Parsed::empty(false, None);
+    let model = files::gemini_metadata(
+        &buf,
+        &file.id,
+        file.path.extension().is_some_and(|e| e == "jsonl"),
+        &mut parsed,
+    )
+    .ok()?;
+    Some((parsed.title, model))
 }
 
 pub(super) fn load(
