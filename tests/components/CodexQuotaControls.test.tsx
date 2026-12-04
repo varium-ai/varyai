@@ -4,11 +4,16 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
 import { CodexQuotaControls } from "@/components/providers/CodexQuotaControls";
 import { quotaPanelApi, type QuotaControls } from "@/lib/api/quotaPanel";
+import { toast } from "sonner";
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}));
 vi.mock("@/lib/api/quotaPanel", () => ({
   quotaPanelApi: { codex: vi.fn(), policy: vi.fn(), reset: vi.fn() },
 }));
@@ -99,6 +104,33 @@ it("asks before spending a reset and targets the displayed account and reset", a
     ),
   );
 });
+it("keeps pending reset status and allows retry in the same confirmation after failure", async () => {
+  vi.mocked(quotaPanelApi.codex).mockResolvedValue({ ...data, pending: true });
+  vi.mocked(quotaPanelApi.reset).mockRejectedValueOnce(
+    "quotaPanel.accountChanged",
+  );
+  mount();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "quotaPanel.retryReset" }),
+  );
+  const dialog = within(screen.getByRole("dialog"));
+  const confirm = dialog.getByRole("button", {
+    name: "quotaPanel.confirmReset",
+  });
+  fireEvent.click(confirm);
+  expect(await dialog.findByRole("alert")).toHaveTextContent(
+    "quotaPanel.accountChanged",
+  );
+  expect(toast.error).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+      "quotaPanel.outcomes.reset",
+    ),
+  );
+  expect(screen.queryByText("quotaPanel.outcomes.reset")).toBeNull();
+  expect(screen.getByText("quotaPanel.pending")).toBeVisible();
+});
 it("keeps the saved policy when writing fails and never echoes backend details", async () => {
   vi.mocked(quotaPanelApi.policy).mockRejectedValue(
     new Error("private fixture detail"),
@@ -108,9 +140,10 @@ it("keeps the saved policy when writing fails and never echoes backend details",
     name: "quotaPanel.whenWeekExhausted",
   });
   fireEvent.click(toggle);
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "quotaPanel.failed",
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith("quotaPanel.failed"),
   );
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(toggle).toHaveAttribute("aria-checked", "false");
   expect(screen.queryByText("private fixture detail")).not.toBeInTheDocument();
 });

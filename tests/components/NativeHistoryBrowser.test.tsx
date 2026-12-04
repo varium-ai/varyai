@@ -11,7 +11,10 @@ import { afterEach, it, expect, vi } from "vitest";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
 import { historyTrashApi, nativeHistoryApi } from "@/lib/api/sessions";
 
+import { toast } from "sonner";
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 afterEach(() => {
+  vi.clearAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -510,10 +513,12 @@ it.each([
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith("verified command"),
     );
-    expect(await screen.findByText("sessionHistory.copied")).toHaveAttribute(
-      "data-tone",
-      "success",
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+        "sessionHistory.copied",
+      ),
     );
+    expect(screen.queryByText("sessionHistory.copied")).toBeNull();
     expect(act).toHaveBeenLastCalledWith({
       reference,
       target: agent,
@@ -521,6 +526,16 @@ it.each([
       revision: "r2",
       open: false,
     });
+    writeText.mockRejectedValueOnce(new Error("synthetic clipboard denial"));
+    fireEvent.click(header);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "sessionHistory.methods.copy",
+      }),
+    );
+    const manual = await screen.findByText("sessionHistory.manual");
+    expect(within(manual).getByText("verified command")).toBeVisible();
+    expect(toast.success).toHaveBeenCalledTimes(1);
     fireEvent.click(header);
     panel = within(
       await screen.findByRole("dialog", {
@@ -530,7 +545,7 @@ it.each([
     fireEvent.change(panel.getByRole("combobox"), {
       target: { value: terminal },
     });
-    expect(act).toHaveBeenCalledTimes(1);
+    expect(act).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("dialog")).toBeVisible();
     fireEvent.click(
       panel.getByRole("button", { name: /sessionHistory.methods.terminal/ }),
@@ -548,6 +563,8 @@ it.each([
     expect(
       await screen.findByText("sessionHistory.openFailed"),
     ).toHaveAttribute("data-tone", "error");
+    expect(screen.getByText("verified command")).toBeVisible();
+    expect(toast.error).not.toHaveBeenCalled();
     fireEvent.click(header);
     const desktop = agent === "codex" && terminal === "warp";
     const key = desktop

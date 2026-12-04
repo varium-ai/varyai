@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { telemetryApi } from "@/lib/api/telemetry";
 
@@ -16,6 +17,7 @@ export function PrivacySettings() {
   const update = useMutation({
     mutationFn: telemetryApi.setEnabled,
     onSuccess: (value) => client.setQueryData(preferencesKey, value),
+    onError: () => toast.error(t("privacy.failed")),
   });
   const enabled = preferences.data?.enabled ?? false;
   const unavailable = !preferences.data?.available;
@@ -46,7 +48,7 @@ export function PrivacySettings() {
           {t("privacy.unavailable")}
         </p>
       )}
-      {(preferences.isError || update.isError) && (
+      {preferences.isError && (
         <p role="alert" className="text-xs text-destructive">
           {t("privacy.failed")}
         </p>

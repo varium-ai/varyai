@@ -5967,6 +5967,8 @@
     "installDesktop": "ダウンロードしてインストール",
     "downloading": "ダウンロード中",
     "stopDownload": "ダウンロードを停止",
+    "interrupted": "ダウンロードが中断されました",
+    "resumeDownload": "ダウンロードを再開",
     "stopping": "停止中…",
     "cancelled": "{{app}} のダウンロードを停止しました。",
     "verifying": "署名確認中…",
@@ -5984,6 +5986,7 @@
   "subscriptionLogin": {
     "title": "ブラウザーで {{name}} へのログインを完了してください",
     "copyCode": "確認コードをコピー",
+    "copyCodeFailed": "確認コードをコピーできませんでした。選択して手動でコピーしてください。",
     "signedIn": "ログイン済み"
   },
   "codexBrowser": {

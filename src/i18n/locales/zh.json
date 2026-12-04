@@ -6041,6 +6041,8 @@
     "installDesktop": "下载并安装",
     "downloading": "下载中",
     "stopDownload": "停止下载",
+    "interrupted": "下载中断",
+    "resumeDownload": "继续下载",
     "stopping": "正在停止…",
     "cancelled": "已停止下载 {{app}}。",
     "verifying": "验签中…",
@@ -6058,6 +6060,7 @@
   "subscriptionLogin": {
     "title": "请在浏览器中完成 {{name}} 登录",
     "copyCode": "复制验证码",
+    "copyCodeFailed": "无法复制验证码，请选中后手动复制。",
     "signedIn": "已登录"
   },
   "codexBrowser": {

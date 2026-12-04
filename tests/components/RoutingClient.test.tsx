@@ -2,8 +2,10 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { RoutingClient } from "@/components/routing/RoutingClient";
 import { intentRoutingClientApi } from "@/lib/api/intentRouting";
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 vi.mock("@/lib/api/intentRouting", () => ({
   intentRoutingClientApi: {
     status: vi.fn(),
@@ -251,6 +253,69 @@ it("reconnects a restored or modified orphan directly through the Codex switch",
   expect(intentRoutingClientApi.disconnect).not.toHaveBeenCalled();
 });
 
+it("keeps status query failures inline and disables the switch without a toast", async () => {
+  vi.mocked(intentRoutingClientApi.status).mockRejectedValueOnce(
+    new Error("fixture"),
+  );
+  mount();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "intentRouting.clientFailed",
+  );
+  expect(screen.getByRole("switch")).toBeDisabled();
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("shows a generic toast for an unrecognized disconnect error", async () => {
+  vi.mocked(intentRoutingClientApi.status).mockResolvedValue({
+    enabled: true,
+    recoveryPending: false,
+    groupIds: [],
+  });
+  vi.mocked(intentRoutingClientApi.disconnect).mockRejectedValueOnce(
+    "unrecognized fixture",
+  );
+  const user = userEvent.setup();
+  mount();
+  const toggle = screen.getByRole("switch");
+  await waitFor(() => expect(toggle).toBeChecked());
+  await user.click(toggle);
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "intentRouting.clientFailed",
+    ),
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(toggle).toBeChecked();
+});
+
+it("reports a failed cleanup without removing the recovery action", async () => {
+  vi.mocked(intentRoutingClientApi.status).mockResolvedValue({
+    enabled: false,
+    recoveryPending: true,
+    orphanedConfig: true,
+    orphanCleanupAvailable: true,
+    groupIds: [],
+  });
+  vi.mocked(intentRoutingClientApi.cleanup).mockRejectedValueOnce(
+    "modeRecoveryRequired",
+  );
+  const user = userEvent.setup();
+  mount();
+  const cleanup = await screen.findByRole("button", {
+    name: "intentRouting.clientCleanup",
+  });
+  await user.click(cleanup);
+  await user.click(screen.getByRole("button", { name: "Confirm" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "intentRouting.modeRecoveryRequired",
+    ),
+  );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await waitFor(() => expect(cleanup).toBeEnabled());
+  expect(screen.getByText("intentRouting.clientOrphanRecovery")).toBeVisible();
+});
+
 it("shows actionable recovery after a conflict and clears it after cleanup", async () => {
   vi.mocked(intentRoutingClientApi.connect).mockImplementation(async () => {
     vi.mocked(intentRoutingClientApi.status).mockResolvedValue({
@@ -297,4 +362,7 @@ it("shows actionable recovery after a conflict and clears it after cleanup", asy
   ).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(intentRoutingClientApi.connect).toHaveBeenCalledOnce();
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+    "intentRouting.clientConflict",
+  );
 });

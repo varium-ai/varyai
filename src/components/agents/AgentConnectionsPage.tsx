@@ -9,7 +9,6 @@ import {
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { useAgentFeedback } from "@/lib/agentFeedback";
 import {
   closestCenter,
   DndContext,
@@ -63,7 +62,7 @@ import { withUpstreamIcons } from "@/components/providers/UpstreamIcon";
 import { proxyApi } from "@/lib/api/proxy";
 import { settingsApi } from "@/lib/api/settings";
 import { isMac, isWindows } from "@/lib/platform";
-import { useAgentUpdates } from "@/hooks/useAgentUpdates";
+import { useAgentUpdates, type InstallResult } from "@/hooks/useAgentUpdates";
 import { useAgentInstallations } from "@/hooks/useAgentInstallations";
 import {
   useWorkspaceEditing,
@@ -90,6 +89,23 @@ import type { AppId } from "@/lib/api";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { SearchEmptyState } from "@/components/ui/search-empty-state";
 import "./agent-directory.css";
+
+const installToastKind = {
+  installed: "success",
+  desktopInstalled: "success",
+  repaired: "success",
+  alreadyInstalled: "info",
+  websiteOpened: "info",
+  cancelled: "info",
+  unverified: "warning",
+  missingNode: "error",
+  repairFailed: "error",
+  checkFailed: "error",
+  failed: "error",
+} as const satisfies Record<
+  InstallResult["outcome"],
+  "success" | "info" | "warning" | "error"
+>;
 
 const orderStorageKey = "vary-agent-order";
 const harnessRestartConfirmationKey = [
@@ -351,10 +367,8 @@ export function AgentConnectionsPage({
   >({});
   const operationLocks = useRef(new Set<AppId>());
   const busy = Object.keys(operations).length > 0;
-  const restartFeedback = useAgentFeedback();
   const [errors, setErrors] = useState<Partial<Record<AppId, string>>>({});
   function setError(app: AppId, error: string | null) {
-    if (error === null) restartFeedback.clear(app);
     setErrors((current) => ({ ...current, [app]: error ?? undefined }));
   }
   function errorMessage(app: AppId | null) {
@@ -398,7 +412,16 @@ export function AgentConnectionsPage({
   const [authorizingModel, setAuthorizingModel] = useState(false);
   const updates = useAgentUpdates(
     MANAGED_APP_IDS.filter((app) => installations.data?.[app]),
-    (app) => toast.info(t("agentInstall.cancelled", { app: name(app) })),
+    ({ app, outcome, failureReason }) => {
+      const message =
+        outcome === "failed" && failureReason
+          ? t("agentInstall.desktopFailedReason", {
+              app: name(app),
+              reason: t(`agentInstall.failureReasons.${failureReason}`),
+            })
+          : t(`agentInstall.${outcome}`, { app: name(app) });
+      toast[installToastKind[outcome]](message);
+    },
   );
   // Mutation-cache state survives navigation while native operations continue.
   const pendingDisconnects = useMutationState({
@@ -574,7 +597,16 @@ export function AgentConnectionsPage({
       setDisconnecting((current) => (current === app ? null : current));
       return true;
     } catch (cause) {
-      setError(app, connectionErrorKey(cause, { includeNoModels: enabled }));
+      const key = connectionErrorKey(cause, { includeNoModels: enabled });
+      if (
+        key === "agentConnections.noModels" ||
+        setup === app ||
+        modelControlRequest?.app === app
+      ) {
+        setError(app, key);
+      } else {
+        toast.error(`${name(app)}: ${t(key)}`);
+      }
       return false;
     } finally {
       refreshConnectionViews(false, applied ? app : undefined);
@@ -586,11 +618,14 @@ export function AgentConnectionsPage({
       const control =
         modelControls[modelControlApps.findIndex((known) => known === app)];
       if (control.isPending || control.isError) {
-        setError(app, "agentConnections.modelControlUnavailable");
+        toast.error(
+          `${name(app)}: ${t("agentConnections.modelControlUnavailable")}`,
+        );
         return;
       }
       if (!control.data?.authorized) {
         setPicking(null);
+        setError(app, null);
         setModelControlRequest({ app, model });
         return;
       }
@@ -626,7 +661,6 @@ export function AgentConnectionsPage({
         includeNoModels: false,
         includeConflict: false,
       });
-      setError(app, errorKey);
       toast.error(`${name(app)}: ${t(errorKey)}`);
     },
     onSettled: (_data, _error, app) => {
@@ -685,7 +719,7 @@ export function AgentConnectionsPage({
           : mode === "launch"
             ? "agentConnections.launchFailed"
             : "agentConnections.restartFailed";
-      restartFeedback.show(app, t(message, { app: name(app) }));
+      toast.error(t(message, { app: name(app) }));
     },
     onSettled: (_data, _error, app) => {
       delete desktopActionModesRef.current[app];
@@ -720,11 +754,12 @@ export function AgentConnectionsPage({
         "homeAudit.doubaoNotInstalled",
         "homeAudit.doubaoPlatform",
       ];
-      setError(
-        "doubaowork",
-        typeof cause === "string" && allowed.includes(cause)
-          ? cause
-          : "homeAudit.doubaoLaunchFailed",
+      toast.error(
+        t(
+          typeof cause === "string" && allowed.includes(cause)
+            ? cause
+            : "homeAudit.doubaoLaunchFailed",
+        ),
       );
     } finally {
       refreshConnectionViews();
@@ -856,7 +891,9 @@ export function AgentConnectionsPage({
         onClick={() => {
           void settingsApi
             .openExternal(website)
-            .catch(() => setError(app, "agentConnections.failed"));
+            .catch(() =>
+              toast.error(`${name(app)}: ${t("agentConnections.failed")}`),
+            );
         }}
       >
         <ExternalLink className="mr-2 h-3 w-3" />
@@ -1029,7 +1066,10 @@ export function AgentConnectionsPage({
                       : supportsConnection
                         ? "off"
                         : "unavailable";
-    const restartNotice = restartFeedback.messages[app];
+    const statusLabel = t(
+      `agentConnections.states.${operation && operation !== "visibility" ? operation : status}`,
+      { app: name(app) },
+    );
     const traeLoading =
       isTrae(app) &&
       (operation === "connecting" ||
@@ -1382,40 +1422,23 @@ export function AgentConnectionsPage({
             {actions}
           </div>
           <p
-            className={`mp-agent-status ${restartNotice ? "" : bypassed || status === "unavailable" || status === "codexProxyBlocked" ? "bad" : status === "checking" ? "checking" : ready ? "agent-list-ready" : enabled || operation ? "wait" : ""}`}
+            className={`mp-agent-status ${bypassed || status === "unavailable" || status === "codexProxyBlocked" ? "bad" : status === "checking" ? "checking" : ready ? "agent-list-ready" : enabled || operation ? "wait" : ""}`}
             role="status"
             aria-atomic="true"
-            title={
-              restartNotice ??
-              t(
-                `agentConnections.states.${operation && operation !== "visibility" ? operation : status}`,
-                { app: name(app) },
-              )
-            }
+            title={statusLabel}
           >
-            {restartNotice ? (
-              <span className="agent-feedback">{restartNotice}</span>
+            {statusLoading ? (
+              <Loader2
+                size={11}
+                className="shrink-0 motion-safe:animate-spin"
+                aria-hidden="true"
+              />
+            ) : bypassed ? (
+              <X size={13} strokeWidth={3} aria-hidden="true" />
             ) : (
-              <>
-                {statusLoading ? (
-                  <Loader2
-                    size={11}
-                    className="shrink-0 motion-safe:animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : bypassed ? (
-                  <X size={13} strokeWidth={3} aria-hidden="true" />
-                ) : (
-                  <span className="mp-agent-dot" aria-hidden="true" />
-                )}
-                <span className="mp-agent-status-text">
-                  {t(
-                    `agentConnections.states.${operation && operation !== "visibility" ? operation : status}`,
-                    { app: name(app) },
-                  )}
-                </span>
-              </>
+              <span className="mp-agent-dot" aria-hidden="true" />
             )}
+            <span className="mp-agent-status-text">{statusLabel}</span>
             {!enabled && restartButton}
             {bypassed && reapplyButton}
           </p>
@@ -1754,16 +1777,18 @@ export function AgentConnectionsPage({
             ) : null}
           </div>
         )}
-        {errors[app] && (
-          <div className="mp-agent-error">
-            {errorMessage(app)}
-            {errors[app] === "agentConnections.noModels" && onAddProvider && (
-              <Button variant="outline" size="sm" onClick={onAddProvider}>
-                {t("modelProviders.add")}
-              </Button>
-            )}
-          </div>
-        )}
+        {errors[app] === "agentConnections.noModels" &&
+          setup !== app &&
+          modelControlRequest?.app !== app && (
+            <div className="mp-agent-error">
+              {errorMessage(app)}
+              {onAddProvider && (
+                <Button variant="outline" size="sm" onClick={onAddProvider}>
+                  {t("modelProviders.add")}
+                </Button>
+              )}
+            </div>
+          )}
       </SortableAgentRow>
     );
   }
@@ -1976,7 +2001,6 @@ export function AgentConnectionsPage({
             {installButton(app)}
             {websiteButton(app)}
           </div>
-          {errorMessage(app)}
         </div>
       ))}
     </div>
@@ -2240,7 +2264,6 @@ export function AgentConnectionsPage({
             })}
           </p>
         )}
-        {errorMessage(disconnecting)}
       </AppDialog>
       <AppDialog
         open={!!setup}

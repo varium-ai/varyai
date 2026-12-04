@@ -2,6 +2,7 @@ import { HistoryExport } from "./HistoryExport";
 import { useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { ChevronDown, Ellipsis, Terminal, Zap } from "lucide-react";
 import {
   HistoryResumePopover,
@@ -235,18 +236,34 @@ function GrantedTranscript({
         ...(desktop ? { desktop: true } : {}),
       });
     },
-    onError: (_error, input) => {
+    onError: (error, input) => {
+      toast.error(t(historyError(error)));
       if (input.desktop) void detail.refetch();
     },
     onSuccess: async (r, input) => {
       setCopyFailed(false);
-      if (input.open && !r.opened) void detail.refetch();
+      if (input.open && !r.opened) {
+        void detail.refetch();
+        return;
+      }
       if (!input.open) {
         try {
           await navigator.clipboard.writeText(r.command);
         } catch {
           setCopyFailed(true);
+          return;
         }
+      }
+      if (input.to === agent) {
+        toast.success(
+          t(
+            input.open
+              ? input.desktop
+                ? "sessionHistory.desktopOpened"
+                : "sessionHistory.opened"
+              : "sessionHistory.copied",
+          ),
+        );
       }
     },
   });
@@ -413,33 +430,29 @@ function GrantedTranscript({
           })}
         </p>
       )}
-      {receipt && (
-        <div
-          role="status"
-          className="history-notice"
-          data-tone={openFailed ? "error" : copyFailed ? "warning" : "success"}
-        >
-          {t(
-            action.variables?.open
-              ? receipt.opened
-                ? action.variables.desktop
-                  ? "sessionHistory.desktopOpened"
-                  : "sessionHistory.opened"
-                : "sessionHistory.openFailed"
-              : copyFailed
-                ? "sessionHistory.manual"
-                : "sessionHistory.copied",
-          )}
-          {(action.variables?.to !== agent || copyFailed || openFailed) && (
+      {receipt &&
+        (action.variables?.to !== agent || copyFailed || openFailed) && (
+          <div
+            role="status"
+            className="history-notice"
+            data-tone={
+              openFailed ? "error" : copyFailed ? "warning" : "success"
+            }
+          >
+            {t(
+              action.variables?.open
+                ? receipt.opened
+                  ? action.variables.desktop
+                    ? "sessionHistory.desktopOpened"
+                    : "sessionHistory.opened"
+                  : "sessionHistory.openFailed"
+                : copyFailed
+                  ? "sessionHistory.manual"
+                  : "sessionHistory.copied",
+            )}
             <pre>{receipt.command}</pre>
-          )}
-        </div>
-      )}
-      {action.isError && (
-        <p role="alert" className="history-notice" data-tone="error">
-          {t(historyError(action.error))}
-        </p>
-      )}
+          </div>
+        )}
       <div className="history-source">
         {route ? <Zap size={14} /> : <Terminal size={14} />}
         <span>

@@ -247,13 +247,7 @@ where
         },
         &package,
         cancel,
-        |downloaded, total| {
-            on_progress(DesktopInstallProgress {
-                stage: "downloading",
-                downloaded_bytes: downloaded,
-                total_bytes: total,
-            });
-        },
+        &mut on_progress,
     ))?;
     if let Some(token) = cancel {
         token.finish_download()?;
@@ -306,7 +300,9 @@ pub(super) fn install(
         }
     })?;
     stage_and_apply_msix(runtime, app, &resolved, Some(cancel), |progress| {
-        let _ = on_progress.send(progress);
+        if on_progress.send(progress).is_err() {
+            cancel.cancel();
+        }
     })
 }
 

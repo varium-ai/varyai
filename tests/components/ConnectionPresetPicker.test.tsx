@@ -406,15 +406,16 @@ describe("reusable connection presets", () => {
         }),
       ),
     );
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "connectionPresets.saveSuccess",
-    );
+    await waitFor(() => expect(toast.success).toHaveBeenCalledOnce());
     expect(toast.success).toHaveBeenCalledWith(
       "connectionPresets.saveSuccess",
       {
         closeButton: true,
       },
     );
+    expect(
+      screen.queryByText("connectionPresets.saveSuccess"),
+    ).not.toBeInTheDocument();
     expect(submit).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
   });
@@ -472,9 +473,10 @@ describe("reusable connection presets", () => {
       "connectionPresets.deleteSuccess",
       { closeButton: true },
     );
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "connectionPresets.deleteSuccess",
-    );
+    expect(toast.success).toHaveBeenCalledTimes(2);
+    expect(
+      screen.queryByText("connectionPresets.deleteSuccess"),
+    ).not.toBeInTheDocument();
     expect(apply).toHaveBeenCalledTimes(1);
   });
 
@@ -605,9 +607,10 @@ describe("reusable connection presets", () => {
         name: "connectionPresets.delete",
       }),
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "connectionPresets.deleteFailed",
-    );
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+    expect(
+      screen.queryByText("connectionPresets.deleteFailed"),
+    ).not.toBeInTheDocument();
     expect(toast.error).toHaveBeenCalledWith("connectionPresets.deleteFailed", {
       closeButton: true,
     });
@@ -621,9 +624,9 @@ describe("reusable connection presets", () => {
   });
 
   it("shows a safe failure and leaves existing choices intact when saving fails", async () => {
-    vi.mocked(connectionPresetsApi.save).mockRejectedValue(
-      new Error("private error detail"),
-    );
+    vi.mocked(connectionPresetsApi.save)
+      .mockRejectedValueOnce("connectionPresets.nameExists")
+      .mockRejectedValueOnce(new Error("private error detail"));
     render(<ConnectionPresetPicker onApply={vi.fn()} />);
     await inspectAppOption(
       screen.getByRole("combobox", { name: "connectionPresets.label" }),
@@ -637,12 +640,22 @@ describe("reusable connection presets", () => {
         name: `connectionPresets.edit ${fixture.name}`,
       }),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "connectionPresets.save" }),
+    const save = screen.getByRole("button", { name: "connectionPresets.save" });
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "connectionPresets.nameExists",
     );
-    expect(
-      await screen.findByText("connectionPresets.saveFailed"),
-    ).toBeVisible();
+    expect(toast.error).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+    expect(toast.error).toHaveBeenCalledWith("connectionPresets.saveFailed", {
+      closeButton: true,
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("connectionPresets.name")).toHaveValue(
+      fixture.name,
+    );
+    expect(save).toBeEnabled();
     expect(screen.queryByText("private error detail")).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(toast.success).not.toHaveBeenCalled();
