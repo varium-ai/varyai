@@ -597,18 +597,21 @@ impl Runtime for Native<'_> {
         Ok(processes)
     }
     fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String> {
-        let image = if self.app == "codex" && codex_store_registered(self.app)? {
-            None
-        } else {
-            Some(installed_image(self.app)?)
-        };
+        enum Target {
+            Package(&'static str),
+            Executable(std::path::PathBuf),
+        }
+        let target =
+            match cold_launch_aumid(self.app, |family| package_registered(self.app, family))? {
+                Some(id) => Target::Package(id),
+                None => Target::Executable(installed_image(self.app)?),
+            };
         log::info!(
             "[DesktopRestart] windows open_installed app={} target={}",
             self.app,
-            if image.is_some() {
-                "exe"
-            } else {
-                "store_package"
+            match &target {
+                Target::Package(_) => "store_package",
+                Target::Executable(_) => "exe",
             }
         );
         if !valid() {
@@ -627,28 +630,31 @@ impl Runtime for Native<'_> {
             );
             return Err(CHANGED.into());
         }
-        if let Some(image) = image {
-            if !super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
-                log::warn!(
-                    "[DesktopRestart] windows open_installed_failed app={} phase=model_control error={error}",
-                    self.app
-                );
-            })? {
-                let arguments = super::super::launch_arguments(self.app).join(" ");
-                shell(
-                    self.app,
-                    &image.to_string_lossy(),
-                    (!arguments.is_empty()).then_some(arguments.as_str()),
-                )?;
+        let image = match target {
+            Target::Package(id) => {
+                launch_package(self.app, id)?;
                 log::info!(
-                    "[DesktopRestart] windows shell_execute_ok app={} phase=open_installed",
+                    "[DesktopRestart] windows launch_package_ok app={} phase=open_installed",
                     self.app
                 );
+                return self.wait_back();
             }
-        } else {
-            launch_package(self.app, CODEX_AUMID)?;
+            Target::Executable(image) => image,
+        };
+        if !super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
+            log::warn!(
+                "[DesktopRestart] windows open_installed_failed app={} phase=model_control error={error}",
+                self.app
+            );
+        })? {
+            let arguments = super::super::launch_arguments(self.app).join(" ");
+            shell(
+                self.app,
+                &image.to_string_lossy(),
+                (!arguments.is_empty()).then_some(arguments.as_str()),
+            )?;
             log::info!(
-                "[DesktopRestart] windows launch_package_ok app={} phase=open_installed",
+                "[DesktopRestart] windows shell_execute_ok app={} phase=open_installed",
                 self.app
             );
         }
@@ -872,12 +878,9 @@ impl Runtime for Native<'_> {
     }
 }
 
-fn codex_store_registered(app: &str) -> Result<bool, String> {
+fn package_registered(app: &str, family: &str) -> Result<bool, String> {
     // A count-only query does not require opening the protected WindowsApps directory.
-    let family = CODEX_PACKAGE_FAMILY
-        .encode_utf16()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
+    let family = family.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
     let mut count = 0;
     let mut buffer_len = 0;
     let result = unsafe {
@@ -893,7 +896,7 @@ fn codex_store_registered(app: &str) -> Result<bool, String> {
         0 | ERROR_INSUFFICIENT_BUFFER => Ok(count > 0),
         _ => {
             log::warn!(
-                "[DesktopRestart] windows codex_store_registered_failed app={app} code={result}"
+                "[DesktopRestart] windows package_registered_failed app={app} code={result}"
             );
             Err(FAILED.into())
         }
@@ -946,19 +949,9 @@ fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
     let programs_x86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
     let registered = crate::commands::registered_windows_desktop_executables(app);
     let mut extra_candidates = Vec::new();
-    if app == "claude-desktop" {
-        for root in [
-            (!local.is_empty()).then(|| std::path::PathBuf::from(&local).join("AnthropicClaude")),
-            (!programs.is_empty()).then(|| std::path::PathBuf::from(&programs).join("WindowsApps")),
-            (!programs_x86.is_empty())
-                .then(|| std::path::PathBuf::from(&programs_x86).join("WindowsApps")),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !root.is_absolute() {
-                continue;
-            }
+    if app == "claude-desktop" && !local.is_empty() {
+        let root = std::path::Path::new(&local).join("AnthropicClaude");
+        if root.is_absolute() {
             if let Ok(entries) = std::fs::read_dir(root) {
                 let mut versioned = Vec::new();
                 for entry in entries.flatten() {
