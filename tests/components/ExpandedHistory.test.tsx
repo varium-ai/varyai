@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import en from "@/i18n/locales/en.json";
+import * as clipboard from "@/lib/clipboard";
 import { proxyApi } from "@/lib/api/proxy";
 import { MANAGED_APP_IDS, getAppLabel } from "@/config/appConfig";
 import { HistoryAccessPage } from "@/components/sessions/HistoryAccessPage";
@@ -124,6 +125,36 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+it.each(["en", "zh", "ja", "zh-TW"])(
+  "shows a plain dollar sign for session cost and cache savings in %s",
+  async (language) => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: language,
+      fallbackLng: "en",
+      resources: { en: { translation: en } },
+    });
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        {
+          ...row("codex", "Priced session"),
+          costUsd: "0.123456",
+          metrics: { cacheSavedUsd: "0.08", redactions: 0 },
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    mount(
+      <I18nextProvider i18n={i18n}>
+        <NativeHistoryBrowser stores={[access("codex")]} />
+      </I18nextProvider>,
+    );
+    const card = await screen.findByRole("button", { name: /Priced session/ });
+    expect(within(card).getByText("≈$0.123456")).toBeVisible();
+    expect(await screen.findByText(/≈\$0\.08 saved/)).toBeVisible();
+  },
+);
 it.each(["workbuddy", "workbuddy-ai"] as const)(
   "shows native credits for %s and prefers an attributable USD amount",
   async (agent) => {
@@ -181,6 +212,59 @@ it.each(["gemini", "deepseek-harness"] as const)(
     expect(await screen.findByText(/Turns: 2$/)).toBeVisible();
   },
 );
+it.each(launchers)(
+  "allows retry after a clipboard failure for %s",
+  async (agent) => {
+    const write = vi
+      .spyOn(clipboard, "copyText")
+      .mockRejectedValueOnce(new Error("clipboard fixture"))
+      .mockResolvedValue(undefined);
+    transcript(agent);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "sessionHistory.continue" }),
+    );
+    const panel = within(await screen.findByRole("dialog"));
+    const button = panel.getByRole("button", {
+      name: "sessionHistory.copyCommand",
+    });
+    fireEvent.click(button);
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      "sessionHistory.copyCommandFailed",
+    );
+    expect(button).not.toHaveAttribute("data-copied", "true");
+    expect(panel.getByText("sessionHistory.methods.recommended")).toBeVisible();
+    fireEvent.click(button);
+    expect(
+      await panel.findByRole("button", { name: "sessionHistory.copied" }),
+    ).toBe(button);
+    expect(panel.queryByRole("alert")).toBeNull();
+    expect(write).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("does not copy an old command after its source revision becomes stale", async () => {
+  const write = vi.spyOn(clipboard, "copyText").mockResolvedValue(undefined);
+  vi.mocked(nativeHistoryApi.resumeCommand).mockResolvedValueOnce(
+    "checked fixture",
+  );
+  transcript("codex");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sessionHistory.continue" }),
+  );
+  const panel = within(await screen.findByRole("dialog"));
+  await panel.findByText("checked fixture", { selector: "code" });
+  vi.mocked(nativeHistoryApi.resumeCommand).mockRejectedValueOnce(
+    "sessionHistory.changed",
+  );
+  fireEvent.click(
+    panel.getByRole("button", { name: "sessionHistory.copyCommand" }),
+  );
+  expect(await panel.findByRole("alert")).toHaveTextContent(
+    "sessionHistory.changed",
+  );
+  expect(write).not.toHaveBeenCalled();
+});
+
 it.each(launchers)(
   "uses the original scope and backend target order for %s",
   async (agent) => {
@@ -274,6 +358,47 @@ it.each(readOnly)(
     expect(nativeHistoryApi.resumeCommand).not.toHaveBeenCalled();
   },
 );
+it.each(inventory)(
+  "preserves the full %s native model and provider ahead of a shorter gateway name",
+  async (agent) => {
+    const label = "Fixture/Model · 示例供应商（API）";
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        { ...row(agent, "Named session"), model: label, matchKey: "same" },
+      ],
+      next: null,
+      partial: false,
+    });
+    vi.mocked(nativeHistoryApi.observations).mockResolvedValue([
+      { agent, key: "same", model: "short-name", updated: 99999 },
+    ]);
+    browse([access(agent)]);
+    const card = await screen.findByRole("button", { name: /Named session/ });
+    expect(card).toHaveTextContent(label);
+  },
+);
+
+it.each(["Fixture", "Fixture · Example Provider"])(
+  "shows a separately recorded supplier exactly once for %s",
+  async (model) => {
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        {
+          ...row("deepseek-harness", "Saved turn"),
+          model,
+          provider: "Example Provider",
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    browse([access("deepseek-harness")]);
+    const card = await screen.findByRole("button", { name: /Saved turn/ });
+    expect(card).toHaveTextContent("Fixture · Example Provider");
+    expect(card.textContent?.match(/Example Provider/g)).toHaveLength(1);
+  },
+);
+
 it("keeps empty native transcripts distinct from gateway metadata and never guesses a new original scope", async () => {
   vi.mocked(nativeHistoryApi.read).mockResolvedValue({
     ...detail,
@@ -731,6 +856,8 @@ it("shows session-specific cache savings and redactions in the detail summary", 
       <HistoryTranscript
         row={{
           ...row("codex"),
+          model: "fixture-model",
+          provider: "Example Provider",
           metrics: {
             cacheHitRate: 0.625,
             cacheSavedUsd: "0.12",
@@ -738,7 +865,7 @@ it("shows session-specific cache savings and redactions in the detail summary", 
           },
         }}
         stores={[access("codex")]}
-        route={{ model: "fixture-model" }}
+        route={{ model: "short-name" }}
         trashBusy={false}
         onTrash={vi.fn()}
         onRefresh={vi.fn()}
@@ -748,9 +875,34 @@ it("shows session-specific cache savings and redactions in the detail summary", 
   const summary = (await screen.findByText(/fixture-model/)).closest(
     ".history-source",
   )!;
+  expect(summary).toHaveTextContent("fixture-model · Example Provider");
+  expect(summary.textContent?.match(/Example Provider/g)).toHaveLength(1);
   expect(summary).toHaveTextContent("63% cache hit");
   expect(summary).toHaveTextContent("≈$0.12 saved");
   expect(summary).toHaveTextContent("2 redactions");
+});
+
+it("identifies the gateway in the detail when the upstream supplier was not recorded", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTranscript
+        row={{
+          ...row("deepseek-harness"),
+          model: "Served",
+          modelGateway: "Magpie",
+        }}
+        stores={[access("deepseek-harness")]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(
+    await screen.findByText(/Provider not recorded \(via Magpie\)/),
+  ).toHaveTextContent("Served");
 });
 
 it("finds an unopened conversation from a later page by body text and clears the filter", async () => {

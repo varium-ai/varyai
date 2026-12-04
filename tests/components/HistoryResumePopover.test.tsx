@@ -25,11 +25,8 @@ it("offers copy and a confirmed handoff when no terminal is installed", async ()
     screen.getByRole("button", { name: "sessionHistory.continue" }),
   );
   const panel = within(await screen.findByRole("dialog"));
-  expect(panel.getAllByRole("listitem")).toHaveLength(5);
+  expect(panel.getAllByRole("listitem")).toHaveLength(4);
   expect(panel.getAllByRole("button")).toHaveLength(4);
-  expect(
-    within(panel.getAllByRole("listitem")[4]).queryByRole("button"),
-  ).toBeNull();
   expect(panel.getByText("sessionHistory.methods.noTerminal")).toBeVisible();
   expect(panel.queryByRole("combobox")).toBeNull();
   expect(

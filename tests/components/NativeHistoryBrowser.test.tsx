@@ -1,6 +1,7 @@
 import { copyText } from "@/lib/clipboard";
 import { proxyApi } from "@/lib/api/proxy";
 import {
+  act as renderAct,
   fireEvent,
   render,
   screen,
@@ -10,6 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, it, expect, vi } from "vitest";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
+import { HistoryDetailPane } from "@/components/sessions/HistoryDetailPane";
 import { historyTrashApi, nativeHistoryApi } from "@/lib/api/sessions";
 
 vi.mock("@/lib/clipboard", () => ({
@@ -17,8 +19,31 @@ vi.mock("@/lib/clipboard", () => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("returns to the conversation heading while preserving the conversation list position", () => {
+  render(
+    <div>
+      <section aria-label="List" />
+      <HistoryDetailPane>Conversation</HistoryDetailPane>
+    </div>,
+  );
+  const list = screen.getByRole("region", { name: "List" });
+  const detail = screen.getByRole("region", { name: "sessionHistory.details" });
+  const back = () =>
+    within(detail).queryByRole("button", { name: "sessionHistory.backToTop" });
+  fireEvent.scroll(list, { target: { scrollTop: 120 } });
+  expect(back()).toBeNull();
+  fireEvent.scroll(detail, { target: { scrollTop: 250 } });
+  fireEvent.click(within(detail).getByRole("button"));
+  expect(detail.scrollTop).toBe(0);
+  expect(list.scrollTop).toBe(120);
+  expect(detail).toHaveFocus();
+  fireEvent.scroll(detail);
+  expect(back()).toBeNull();
 });
 
 it.each(["codex", "claude"] as const)(
@@ -472,7 +497,15 @@ it.each([
       command: "verified command",
       opened: false,
     });
-    vi.mocked(copyText).mockClear();
+    let finishCopy!: () => void;
+    vi.mocked(copyText)
+      .mockClear()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishCopy = resolve;
+          }),
+      );
     render(
       <QueryClientProvider client={new QueryClient()}>
         <NativeHistoryBrowser
@@ -505,21 +538,42 @@ it.each([
         "sessionHistory.incomplete",
       ),
     ).toBeVisible();
-    fireEvent.click(panel.getByRole("button", { name: "sessionHistory.copyCommand" }));
+    fireEvent.click(
+      panel.getByRole("button", { name: "sessionHistory.copyCommand" }),
+    );
     await waitFor(() =>
       expect(copyText).toHaveBeenCalledWith("verified command"),
     );
-    expect(await screen.findByText("sessionHistory.copied")).toHaveAttribute(
-      "data-tone",
-      "success",
-    );
-    expect(act).toHaveBeenLastCalledWith({
-      reference,
-      target: agent,
-      targetScope: scope,
-      revision: "r2",
-      open: false,
+    expect(panel.getByText(/sessionHistory.methods.recognized/)).toBeVisible();
+    expect(panel.getByText("sessionHistory.methods.recommended")).toBeVisible();
+    expect(panel.getByRole("combobox")).toBeEnabled();
+    const copyButton = panel.getByRole("button", {
+      name: "sessionHistory.copyCommand",
     });
+    expect(copyButton).toBeDisabled();
+    vi.useFakeTimers();
+    await renderAct(async () => {
+      finishCopy();
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(copyButton).toHaveAccessibleName("sessionHistory.copied");
+    expect(copyButton).toHaveAttribute("data-copied", "true");
+    expect(copyButton.firstChild).toHaveClass("lucide-check");
+    expect(copyButton.firstChild).toHaveAttribute("aria-hidden", "true");
+    renderAct(() => vi.advanceTimersByTime(2900));
+    expect(copyButton).toHaveAccessibleName("sessionHistory.copied");
+    await renderAct(async () => {
+      await vi.advanceTimersByTimeAsync(110);
+    });
+    expect(copyButton).toHaveAccessibleName("sessionHistory.copyCommand");
+    expect(copyButton).not.toHaveAttribute("data-copied", "true");
+    expect(copyButton.querySelector("svg")).toBeNull();
+    vi.useRealTimers();
+    expect(nativeHistoryApi.resumeCommand).toHaveBeenLastCalledWith(
+      reference,
+      "r2",
+      scope,
+    );
     panel = within(
       await screen.findByRole("dialog", {
         name: "sessionHistory.methods.title",
@@ -528,7 +582,7 @@ it.each([
     fireEvent.change(panel.getByRole("combobox"), {
       target: { value: terminal },
     });
-    expect(act).toHaveBeenCalledTimes(1);
+    expect(act).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeVisible();
     fireEvent.click(
       panel.getByRole("button", { name: /sessionHistory.methods.terminal/ }),

@@ -695,7 +695,7 @@ fn history_observations_show_the_connected_model_after_failover() {
             &serde_json::json!({"metadata":{"session_id":"synthetic-session"}}),
         );
         let mut second = candidate();
-        second.model = "actual-upstream".into();
+        second.model = "actual-upstream · Fixture（EU）".into();
         trace.plan(vec![candidate(), second], None);
         trace.step(Kind::Rejected, Some(0), Some(502));
         let model = || {
@@ -703,7 +703,7 @@ fn history_observations_show_the_connected_model_after_failover() {
         };
         assert_eq!(model(), "");
         trace.step(Kind::Connected, Some(1), Some(200));
-        assert_eq!(model(), "actual-upstream");
+        assert_eq!(model(), "actual-upstream · Fixture（EU）");
     }
 }
 

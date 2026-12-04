@@ -20,8 +20,8 @@ pub(super) fn messages<'a>(
         let role = match field(msg, "type") {
             Some("user") => Some("user"),
             Some("gemini") => {
-                if let Some(name) = field(msg, "model") {
-                    model = Some(name.to_owned());
+                if let Some(name) = field(msg, "model").and_then(usage::recorded_model) {
+                    model = Some(name);
                 }
                 Some("assistant")
             }

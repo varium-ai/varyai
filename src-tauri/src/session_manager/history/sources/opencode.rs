@@ -96,10 +96,12 @@ fn layouts(db: &Connection) -> Result<Vec<&'static str>> {
 
 pub(in crate::session_manager::history) fn card_usage(
     root: &Path,
+    home: &Dir,
     f: &FileEntry,
 ) -> Result<(Option<String>, Option<String>)> {
     let Store::Database(path, _) = selected(root)? else {
-        return Ok((None, None));
+        let (parsed, _) = load(Agent::Opencode, root, home, f, None)?;
+        return Ok((parsed.model, None));
     };
     let v2 = f.path == path.join("session_v2").join(&f.id);
     if !v2 && f.path != path.join("session").join(&f.id) {
@@ -124,7 +126,7 @@ pub(in crate::session_manager::history) fn card_usage(
         // Read only structured fields for this session. Exclude large blobs and malformed records.
         let sql = format!("WITH messages AS (SELECT *, CASE WHEN length(data)<=?2 AND json_valid(CAST(data AS TEXT))
             THEN CAST(data AS TEXT) END AS doc FROM {table} WHERE session_id=?1)
-            SELECT substr(json_extract(doc,'{model}'),1,129), CASE WHEN json_type(doc,'$.cost') IN ('real','integer')
+            SELECT json_extract(doc,'{model}'), CASE WHEN json_type(doc,'$.cost') IN ('real','integer')
             THEN CAST(json_extract(doc,'$.cost') AS TEXT) END FROM messages WHERE {condition} ORDER BY {order} DESC LIMIT ?3");
         let mut stmt = db.prepare(&sql).map_err(db_error)?;
         let mut rows = stmt
@@ -140,7 +142,7 @@ pub(in crate::session_manager::history) fn card_usage(
             }
             if model.is_none() {
                 let name: Option<String> = row.get(0).map_err(db_error)?;
-                model = name.as_deref().and_then(usage::model_name);
+                model = name.as_deref().and_then(usage::recorded_model);
             }
             let cost: Option<String> = row.get(1).map_err(db_error)?;
             if let Some(value) = cost
@@ -538,6 +540,11 @@ fn v1_message(
     }
     let at = at(v, created);
     if role == "assistant" {
+        if v["summary"] != true {
+            if let Some(model) = v["modelID"].as_str().and_then(usage::recorded_model) {
+                s.parsed.model = Some(model);
+            }
+        }
         if let Some(p) = v["providerID"].as_str() {
             s.parsed.provider = Some(p.to_owned());
         }
@@ -1085,7 +1092,10 @@ mod tests {
             [A],
         )
         .unwrap();
-        for (id, model, cost) in [("one", "model-one", "0.01"), ("two", "model-two", "0.12")] {
+        for (id, model, cost) in [
+            ("one", "model-one", "0.01"),
+            ("two", "model-two · Fixture", "0.12"),
+        ] {
             db.execute(
                 "INSERT INTO message VALUES(?,?,?,?)",
                 params![
@@ -1099,8 +1109,8 @@ mod tests {
         }
         let f = list(dir.path(), &home).pop().unwrap();
         assert_eq!(
-            card_usage(dir.path(), &f).unwrap(),
-            (Some("model-two".into()), Some("0.13".into()))
+            card_usage(dir.path(), &home, &f).unwrap(),
+            (Some("model-two · Fixture".into()), Some("0.13".into()))
         );
         db.execute_batch(V2).unwrap();
         db.execute(
@@ -1112,7 +1122,7 @@ mod tests {
             params![A,r#"{"model":{"modelID":"model-v2"}}"#]).unwrap();
         let f = list(dir.path(), &home).pop().unwrap();
         assert_eq!(
-            card_usage(dir.path(), &f).unwrap(),
+            card_usage(dir.path(), &home, &f).unwrap(),
             (Some("model-v2".into()), None)
         );
     }
@@ -1284,8 +1294,13 @@ mod tests {
             json!({"id":"prt_a","messageID":"msg_a","sessionID":id,"type":"text","text":"legacy question"}).to_string()
         };
         fs::write(&part, body(A)).unwrap();
+        fs::write(messages.join("msg_b.json"), json!({"id":"msg_b","sessionID":A,"role":"assistant","time":{"created":3000},"modelID":"Legacy · Provider"}).to_string()).unwrap();
         let f = list(root, &home).pop().unwrap();
         assert_eq!(f.modified, 5);
+        assert_eq!(
+            card_usage(root, &home, &f).unwrap().0.as_deref(),
+            Some("Legacy · Provider")
+        );
         let read = || load(Agent::Opencode, root, &home, &f, None);
         assert_eq!(read().unwrap().0.turns[0].text, "legacy question");
         fs::write(&part, body(B)).unwrap();

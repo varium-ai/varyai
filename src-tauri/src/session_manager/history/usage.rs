@@ -7,45 +7,40 @@ use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
+use crate::services::usage_model_labels::history_alias;
+
 pub(super) fn model_name(value: &str) -> Option<String> {
     let model = public_model(value, &crate::proxy::security::get_security_runtime());
     (!model.is_empty()).then_some(model)
 }
 
-// Native clients can store localized model labels. Apply the identifier and DLP
-// checks to both the original label and its ASCII shape before showing it locally.
-pub(super) fn local_model_label(value: &str) -> Option<String> {
-    if value.len() > 128
-        || value.trim() != value
-        || !value.starts_with(char::is_alphanumeric)
-        || !value
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+pub(super) fn recorded_model(value: &str) -> Option<String> {
+    history_alias(value).or_else(|| model_name(value))
+}
+
+pub(super) fn provider_gateway(value: &str) -> Option<&'static str> {
+    match value {
+        "varyai"
+        | "Vary AI"
+        | "varyai-shared-catalog"
+        | "varyai-shared-catalog-responses"
+        | "varyai-shared-catalog-anthropic" => Some("Vary AI"),
+        "magpie" | "magpie-responses" => Some("Magpie"),
+        _ => None,
+    }
+}
+
+pub(crate) fn provider_name(value: &str) -> Option<String> {
+    let value = value.trim();
+    if provider_gateway(value).is_some()
+        || value.eq_ignore_ascii_case("varyai")
+        || value == "Vary AI"
+        || value.starts_with("varyai-")
+        || value.starts_with('_')
     {
         return None;
     }
-    let shape: String = value
-        .chars()
-        .map(|c| {
-            if c == ' ' {
-                '-'
-            } else if c.is_ascii() {
-                c
-            } else {
-                'x'
-            }
-        })
-        .collect();
-    model_name(&shape)?;
-    crate::proxy::request_diagnostics::sanitize_identifier(value).or_else(|| {
-        (!value.is_ascii() && value.chars().all(char::is_alphanumeric)).then(String::new)
-    })?;
-    crate::services::tool_risk::sanitize::transcript::redact_transcript_text(
-        value,
-        &crate::proxy::security::get_security_runtime(),
-    )
-    .filter(|(_, count)| *count == 0)
-    .map(|_| value.to_owned())
+    model_name(value)
 }
 
 pub(super) type NativeUsage = HashMap<String, crate::proxy::usage::TokenUsage>;
@@ -93,6 +88,8 @@ impl HistoryMetrics {
 
 #[derive(Default)]
 struct SessionUsage {
+    provider: Option<(String, Option<String>)>,
+    model_alias: Option<String>,
     model: Option<String>,
     cost: Option<String>,
     metrics: HistoryMetrics,
@@ -199,7 +196,8 @@ fn lookup(
            AND (?4 OR COALESCE(l.data_source,'proxy')='proxy')
            AND (COALESCE(l.data_source,'proxy')='proxy' OR l.session_id=?5)
            ) SELECT l.model,l.total_cost_usd,l.pricing_model,{fresh},l.cache_read_tokens,l.cache_creation_tokens,
-                    l.cost_multiplier,l.input_cost_usd,l.cache_read_cost_usd FROM proxy_request_logs l
+                    l.cost_multiplier,l.input_cost_usd,l.cache_read_cost_usd,l.provider_id,
+                    (SELECT p.name FROM providers p WHERE p.id=l.provider_id AND p.app_type=l.app_type) FROM proxy_request_logs l
          WHERE {dedup} ORDER BY l.created_at DESC,l.log_order DESC"
     ))?;
     let mut records = stmt.query(params![
@@ -211,6 +209,8 @@ fn lookup(
     ])?;
     let policy = crate::proxy::security::get_security_runtime();
     let mut model = None;
+    let mut model_alias = None;
+    let mut provider = None;
     let mut sum: Option<Decimal> = None;
     let mut zero_rates = HashMap::new();
     let mut missing = false;
@@ -223,7 +223,10 @@ fn lookup(
             let name: String = record.get(0)?;
             let safe = public_model(&name, &policy);
             if !safe.is_empty() {
+                provider = Some((record.get(9)?, record.get(10)?));
                 model = Some(safe);
+            } else if model_alias.is_none() {
+                model_alias = history_alias(&name);
             }
         }
         let fresh: u64 = record.get(3)?;
@@ -302,7 +305,9 @@ fn lookup(
         }
     }
     Ok(SessionUsage {
+        provider,
         model,
+        model_alias,
         metrics: HistoryMetrics {
             cache_hit_rate: (total_input > 0).then(|| total_hits as f64 / total_input as f64),
             cache_saved_usd: saved
@@ -316,7 +321,42 @@ fn lookup(
     })
 }
 
+fn resolved_labels(
+    db: &Database,
+    aliases: Vec<String>,
+) -> HashMap<String, (String, Option<String>)> {
+    db.get_usage_model_labels(&aliases)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|label| {
+            let provider = provider_name(&label.provider_name);
+            let mut name = model_name(&label.display_name).or_else(|| model_name(&label.model))?;
+            if let Some(provider) = &provider {
+                let suffix = format!(" · {provider}");
+                if !name.ends_with(&suffix) {
+                    name.push_str(&suffix);
+                }
+            }
+            Some((label.id, (name, provider)))
+        })
+        .collect()
+}
+
+fn ledger_provider(
+    usage: &SessionUsage,
+    native_model: Option<&str>,
+    routing: &HashMap<String, String>,
+) -> Option<String> {
+    let model = usage.model.as_deref()?;
+    if native_model.is_some_and(|name| name != model) {
+        return None;
+    }
+    let (id, recorded) = usage.provider.as_ref()?;
+    provider_name(recorded.as_ref().or_else(|| routing.get(id))?)
+}
+
 pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row]) {
+    let routing = db.routing_usage_names().unwrap_or_default();
     let requests = store.history_request_ids();
     // Matching and browsing remain available when accounting is unavailable.
     for row in rows.iter_mut() {
@@ -335,7 +375,12 @@ pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row
             requests.get(key).map_or(&[], Vec::as_slice),
             true,
         ) {
+            row.provider = row
+                .provider
+                .take()
+                .or_else(|| ledger_provider(&usage, row.model.as_deref(), &routing));
             row.model = row.model.take().or(usage.model);
+            row.model_alias = row.model_alias.take().or(usage.model_alias);
             row.metrics = usage.metrics;
             row.cost_usd = usage.cost.or(row.cost_usd.take());
         }
@@ -344,6 +389,16 @@ pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row
         }
     }
     drop(conn);
+    let labels = resolved_labels(
+        db,
+        rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+    );
+    for row in rows.iter_mut() {
+        if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
+            row.model.get_or_insert_with(|| name.clone());
+            row.provider = row.provider.take().or_else(|| provider.clone());
+        }
+    }
     if let Ok(audit) = db.extension_connection().lock() {
         let _ = native_redactions(&audit, agent, rows);
     }
@@ -393,6 +448,7 @@ pub(crate) fn gateway(db: &Database, store: &Store, rows: &mut [HistoryObservati
     if !rows.iter().any(|r| r.live) {
         return;
     }
+    let routing = db.routing_usage_names().unwrap_or_default();
     let requests = store.history_request_ids();
     let Ok(conn) = db.conn.lock() else { return };
     let direct = direct_ids(&conn, store, rows).unwrap_or_default();
@@ -405,14 +461,32 @@ pub(crate) fn gateway(db: &Database, store: &Store, rows: &mut [HistoryObservati
             requests.get(&r.key).map_or(&[], Vec::as_slice),
             false,
         ) {
+            r.provider = r.provider.take().or_else(|| {
+                ledger_provider(
+                    &usage,
+                    (!r.model.is_empty()).then_some(r.model.as_str()),
+                    &routing,
+                )
+            });
             if r.model.is_empty() {
                 r.model = usage.model.unwrap_or_default();
+                r.model_alias = r.model_alias.take().or(usage.model_alias);
             }
             r.cost_usd = usage.cost;
             r.metrics = usage.metrics;
         }
     }
     drop(conn);
+    let labels = resolved_labels(
+        db,
+        rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+    );
+    for row in rows.iter_mut().filter(|r| r.model.is_empty()) {
+        if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
+            row.model.clone_from(name);
+            row.provider = row.provider.take().or_else(|| provider.clone());
+        }
+    }
     if let Ok(audit) = db.extension_connection().lock() {
         let _ = gateway_redactions(&audit, store, rows);
     }
@@ -421,6 +495,28 @@ pub(crate) fn gateway(db: &Database, store: &Store, rows: &mut [HistoryObservati
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recorded_labels_preserve_display_separators_and_reject_sensitive_values() {
+        for label in [
+            "Gemini 测试",
+            "模型 · 测试",
+            "Demo/2 · 示例供应商（API）",
+            "[Preview] Demo | Provider: EU",
+            "Demo... · Provider",
+        ] {
+            assert_eq!(model_name(label).as_deref(), Some(label));
+        }
+        for label in [
+            "Gemini · sk-fixture",
+            "模型 · Bearer fixture",
+            "Gemini\nfixture",
+            "vary-auto/model-fixture",
+            "unknown",
+        ] {
+            assert!(model_name(label).is_none());
+        }
+    }
+
     #[test]
     fn session_cache_weights_normalized_reads_and_uses_recorded_costs() {
         let db = Database::memory().unwrap();

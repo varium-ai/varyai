@@ -1,7 +1,7 @@
 import { copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
 import { HistoryExport } from "./HistoryExport";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Ellipsis } from "lucide-react";
@@ -212,6 +212,26 @@ function GrantedTranscript({
     selectedTerminal && first?.terminals.includes(selectedTerminal)
       ? selectedTerminal
       : first?.terminals[0];
+  const copy = useMutation({
+    mutationFn: async () => {
+      const { data: command } = await preview.refetch({
+        throwOnError: true,
+        cancelRefetch: false,
+      });
+      if (!command) throw "sessionHistory.originalCommandUnavailable";
+      try {
+        await copyText(command);
+      } catch {
+        throw "sessionHistory.copyCommandFailed";
+      }
+    },
+  });
+  const { isSuccess: copied, reset: resetCopy, submittedAt } = copy;
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(resetCopy, 3000);
+    return () => window.clearTimeout(timeout);
+  }, [copied, submittedAt, resetCopy]);
   const action = useMutation({
     mutationFn: async ({
       to,
@@ -281,8 +301,8 @@ function GrantedTranscript({
   const receipt = action.data;
   const openFailed = action.variables?.open && receipt?.opened === false;
   const command =
-    (action.variables?.to === agent && receipt?.command) ||
     preview.data ||
+    (action.variables?.to === agent && receipt?.command) ||
     (preview.isError
       ? t(historyError(preview.error))
       : (first.commandPreview ??
@@ -299,8 +319,6 @@ function GrantedTranscript({
       : !target
         ? t("sessionHistory.noTargets")
         : undefined;
-  const copyingOriginal =
-    action.variables?.to === agent && !action.variables.open;
   const popover = {
     agent: agentName(t, agent),
     other: target ? agentName(t, target.agent) : "",
@@ -334,28 +352,18 @@ function GrantedTranscript({
     terminals: first.terminals,
     terminal: terminal ?? "",
     desktopAvailable,
-    disabled: !!changed || (action.isPending && !copyingOriginal),
-    canResume: canResume && !action.isPending,
-    copyFeedback: copyingOriginal && (action.isSuccess || action.isError) && (
-      <p
-        role={action.isError ? "alert" : "status"}
-        className="history-notice"
-        data-tone={
-          action.isError ? "error" : copyFailed ? "warning" : "success"
-        }
-      >
-        {t(
-          action.isError
-            ? historyError(action.error)
-            : copyFailed
-              ? "sessionHistory.manual"
-              : "sessionHistory.copied",
-        )}
-      </p>
-    ),
+    disabled,
+    canResume,
+    copied,
+    copyPending: copy.isPending,
+    copyError: copy.isError ? t(historyError(copy.error)) : undefined,
     switchUnavailable,
     onTerminalChange: setTerminal,
     onAction: (method: ResumeAction) => {
+      if (method === "copy") {
+        if (canResume && !disabled && !copy.isPending) copy.mutate();
+        return;
+      }
       const handoff = method === "handoffCopy" || method === "handoffTerminal";
       const openTerminal =
         method === "terminal" || method === "handoffTerminal";
@@ -437,7 +445,7 @@ function GrantedTranscript({
           })}
         </p>
       )}
-      {receipt && !copyingOriginal && (
+      {receipt && (
         <div
           role="status"
           className="history-notice"
@@ -459,7 +467,7 @@ function GrantedTranscript({
           )}
         </div>
       )}
-      {action.isError && !copyingOriginal && (
+      {action.isError && (
         <p role="alert" className="history-notice" data-tone="error">
           {t(historyError(action.error))}
         </p>

@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -10,6 +11,8 @@ import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import en from "@/i18n/locales/en.json";
+import zh from "@/i18n/locales/zh.json";
+import { HistoryTrashView } from "@/components/sessions/HistoryTrash";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
 import {
   historyTrashApi,
@@ -28,7 +31,7 @@ const second = {
   key: "same-key",
   updated: 1700000010000,
 };
-const deletedAt = 1700000200;
+const deletedAt = Math.floor(Date.now() / 1000);
 async function mount(stores: HistoryAccess[] = []) {
   await i18n.init({ lng: "en", resources: { en: { translation: en } } });
   return render(
@@ -79,6 +82,61 @@ afterEach(() => vi.restoreAllMocks());
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const bin = (count: number) =>
   screen.findByRole("button", { name: `Trash (${count})` });
+it("shows the move age and whole days left for native and gateway records", async () => {
+  const locale = createInstance();
+  await locale.init({ lng: "zh", resources: { zh: { translation: zh } } });
+  const day = 86400;
+  vi.useFakeTimers();
+  vi.setSystemTime(deletedAt * 1000 + 500);
+  try {
+    const { unmount } = render(
+      <I18nextProvider i18n={locale}>
+        <HistoryTrashView
+          entries={[
+            {
+              kind: "native",
+              reference: first,
+              title: null,
+              project: null,
+              deletedAt: deletedAt - 7200,
+            },
+            {
+              kind: "gateway",
+              reference: second,
+              deletedAt: deletedAt - 2 * day,
+            },
+            {
+              kind: "native",
+              reference: second,
+              title: null,
+              project: null,
+              deletedAt: deletedAt - 7 * day + 60,
+            },
+            { kind: "gateway", reference: first, deletedAt },
+          ]}
+          expired={0}
+          busy={false}
+          loading={false}
+          error={null}
+          onBack={vi.fn()}
+          onRestore={vi.fn()}
+          onClear={vi.fn()}
+          onRetry={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(screen.getByText("2 小时前移入 · 剩 6 天")).toBeVisible();
+    expect(screen.getByText("2 天前移入 · 剩 5 天")).toBeVisible();
+    expect(screen.getByText("6 天前移入 · 剩余不足 1 天")).toBeVisible();
+    expect(screen.getByText("刚刚移入 · 剩 7 天")).toBeVisible();
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(screen.getByText("已过还原期限")).toBeVisible();
+    expect(screen.getByText("1 分钟前移入 · 剩 6 天")).toBeVisible();
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 it("deletes one gateway row, merges it with the native bin, and restores the exact cutoff", async () => {
   fixtures();
   vi.spyOn(historyTrashApi, "list").mockResolvedValue({

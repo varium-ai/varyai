@@ -103,10 +103,13 @@ export type HistoryMetrics = {
   redactions?: number;
 };
 export type HistoryRoute = {
+  provider?: string | null;
   model: string;
   metrics?: HistoryMetrics;
 };
 export type HistoryRow = {
+  modelGateway?: string | null;
+  provider?: string | null;
   metrics?: HistoryMetrics;
   model?: string | null;
   costUsd?: string | null;

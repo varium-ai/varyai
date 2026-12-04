@@ -25,6 +25,7 @@ import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
+import { HistoryDetailPane } from "./HistoryDetailPane";
 
 import { useHistoryRows } from "./useHistoryRows";
 import {
@@ -32,6 +33,7 @@ import {
   basename,
   historyError,
   historyKey,
+  historyModel,
   historyTitle,
 } from "./historyDisplay";
 function countLabel(count: number, incomplete: boolean) {
@@ -54,18 +56,26 @@ function relativeTime(seconds: number, locale: string) {
 function HistoryCardMetadata({
   agent,
   model,
+  modelGateway,
   costUsd,
   costCredits,
   redactions,
 }: {
   agent: HistoryAgent;
   model?: string | null;
+  modelGateway?: string | null;
   costUsd?: string | null;
   costCredits?: string | null;
   redactions?: number;
 }) {
   const { t, i18n } = useTranslation();
-  const label = `${agentName(t, agent)} · ${model || t("sessionHistory.modelUnknown")}`;
+  const label = [
+    agentName(t, agent),
+    model || t("sessionHistory.modelUnknown"),
+    modelGateway && t("sessionHistory.modelGateway", { gateway: modelGateway }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const amount =
     costUsd && /^\d+(?:\.\d+)?$/.test(costUsd) ? Number(costUsd) : NaN;
   const priced = Number.isFinite(amount);
@@ -73,6 +83,7 @@ function HistoryCardMetadata({
     n.toLocaleString(i18n.language || "en", {
       style: "currency",
       currency: "USD",
+      currencyDisplay: "narrowSymbol",
       minimumFractionDigits: 2,
       maximumFractionDigits: 6,
     });
@@ -755,6 +766,7 @@ function HistoryBrowserContent({
                   ? "sessionHistory.observed"
                   : "sessionHistory.local",
             );
+            const model = historyModel(r, route);
             return (
               <div
                 key={historyKey(r.reference)}
@@ -793,12 +805,8 @@ function HistoryBrowserContent({
                   </span>
                   <HistoryCardMetadata
                     agent={r.reference.agent}
-                    model={
-                      route?.model &&
-                      (!r.model || route.updated >= r.updated * 1000)
-                        ? route.model
-                        : r.model
-                    }
+                    model={model.label}
+                    modelGateway={!model.provider ? r.modelGateway : undefined}
                     costUsd={r.costUsd ?? route?.costUsd}
                     costCredits={r.costCredits}
                     redactions={
@@ -847,7 +855,7 @@ function HistoryBrowserContent({
                 </span>
                 <HistoryCardMetadata
                   agent={o.agent}
-                  model={o.model}
+                  model={historyModel(undefined, o).label}
                   costUsd={o.costUsd}
                   redactions={o.metrics?.redactions}
                 />
@@ -886,9 +894,14 @@ function HistoryBrowserContent({
             </button>
           )}
         </section>
-        <section
-          className="history-detail"
-          aria-label={t("sessionHistory.details")}
+        <HistoryDetailPane
+          sessionKey={
+            current
+              ? historyKey(current.reference)
+              : currentGateway
+                ? gatewaySelectionKey(currentGateway)
+                : undefined
+          }
         >
           {current ? (
             <HistoryTranscript
@@ -913,7 +926,8 @@ function HistoryBrowserContent({
             <div className="history-empty">
               <Zap />
               <h2>
-                {currentGateway.model || agentName(t, currentGateway.agent)}
+                {historyModel(undefined, currentGateway).label ||
+                  agentName(t, currentGateway.agent)}
               </h2>
               <HistorySource route={currentGateway} />
               <p>{t("sessionHistory.metadataOnly")}</p>
@@ -939,7 +953,7 @@ function HistoryBrowserContent({
                 )}
             </div>
           )}
-        </section>
+        </HistoryDetailPane>
       </div>
     </>
   );

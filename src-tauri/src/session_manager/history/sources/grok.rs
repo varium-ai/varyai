@@ -766,7 +766,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("%2Fproject").join(ID);
         fs::create_dir_all(&dir).unwrap();
-        let summary = json!({"info":{"id":ID,"cwd":"/project"},"generated_title":"Fixture"});
+        let summary = json!({"info":{"id":ID,"cwd":"/project"},"generated_title":"Fixture","current_model_id":"Grok · Provider"});
         fs::write(dir.join("summary.json"), summary.to_string()).unwrap();
         let mut events = vec![
             event(
@@ -797,6 +797,7 @@ mod tests {
         let [file] = &files[..] else {
             panic!("expected one fixture")
         };
+        assert_eq!(file.model.as_deref(), Some("Grok · Provider"));
         assert_eq!(
             file.summary,
             Some((Some("Fixture".into()), Some("/project".into())))

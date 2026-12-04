@@ -65,11 +65,11 @@ fn sqlite_rows_have_separate_refs_and_edition_scoped_metadata_only_detail() {
         let db = rusqlite::Connection::open(&path).unwrap();
         let sql = if agent == Agent::Zcode {
             "CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES (1,'local'),(2,'remote');
-             CREATE TABLE tasks(task_id,title,host_id,deleted,cli_deleted);
-             INSERT INTO tasks VALUES ('sess_a','First',1,0,0),('sess_b','Second',1,0,0),('sess_c','Remote',2,0,0);"
+             CREATE TABLE tasks(task_id,title,host_id,deleted,cli_deleted,model);
+             INSERT INTO tasks VALUES ('sess_a','First',1,0,0,'Fixture · Provider'),('sess_b','Second',1,0,0,NULL),('sess_c','Remote',2,0,0,'wrong');"
         } else {
-            "CREATE TABLE sessions(id,title,custom_title,deleted_at);
-             INSERT INTO sessions VALUES ('a','Default','First',NULL),('b','Second',NULL,NULL),('c','Gone',NULL,1);"
+            "CREATE TABLE sessions(id,title,custom_title,deleted_at,model);
+             INSERT INTO sessions VALUES ('a','Default','First',NULL,'Fixture · Provider'),('b','Second',NULL,NULL,NULL),('c','Gone',NULL,1,'wrong');"
         };
         db.execute_batch(sql).unwrap();
         drop(db);
@@ -81,6 +81,7 @@ fn sqlite_rows_have_separate_refs_and_edition_scoped_metadata_only_detail() {
         assert_ne!(rows[0].key, rows[1].key);
         let row = rows.iter().find(|r| r.id == "a").unwrap();
         assert_eq!(row.summary.as_ref().unwrap().0.as_deref(), Some("First"));
+        assert_eq!(row.model.as_deref(), Some("Fixture · Provider"));
         let (parsed, _) = load(agent, &root, &home, row, None).unwrap();
         assert!(!parsed.complete && parsed.turns.is_empty());
         assert!(load(agent, &root, &home, row, Some(false)).is_err());
@@ -149,7 +150,7 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
     fixture(
         &root,
         "local-agent-mode-sessions/acct/org/local_fixture.json",
-        r#"{"sessionId":"local_fixture","cliSessionId":"one","title":"Cowork title"}"#,
+        r#"{"sessionId":"local_fixture","cliSessionId":"one","title":"Cowork title","model":"Desktop · Provider"}"#,
     );
     fixture(
         &root,
@@ -158,6 +159,7 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
     );
     let (rows, _) = entries(Agent::ClaudeDesktop, &root, &home).unwrap();
     assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].model.as_deref(), Some("Desktop · Provider"));
     assert_eq!(
         rows[0].summary.as_ref().unwrap().0.as_deref(),
         Some("Cowork title")
@@ -230,6 +232,313 @@ fn deepseek_turns_skip_harness_generated_user_records() {
     let (parsed, _) = load(Agent::DeepseekHarness, root, &home, &rows[0], None).unwrap();
     assert_eq!(parsed.title.as_deref(), Some("user"));
     assert_eq!(parsed.turns.len(), 2);
+}
+
+#[test]
+fn deepseek_cards_resolve_late_titles_and_fall_back_to_the_first_real_prompt() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let agent = Agent::DeepseekHarness;
+    for (id, compressed, titles, expected) in [
+        (
+            "session-renamed",
+            true,
+            vec!["Initial", "Renamed", " "],
+            Some("Renamed"),
+        ),
+        ("session-prompt", false, vec![], Some("First question")),
+        ("session-empty", false, vec![], None),
+    ] {
+        let mut events = vec![
+            json!({"type":"session","id":id}),
+            json!({"type":"user/message","data":{"source":{"kind":"runtime-context"},"content":"x".repeat(HEAD * 2)}}),
+        ];
+        if expected.is_some() {
+            for text in ["First question", "Follow-up"] {
+                events.push(json!({"type":"user/message","data":{"source":{"kind":"user"},"content":[{"type":"text","text":text}]}}));
+            }
+        }
+        // Missing step usage must not prevent a later rename from being displayed.
+        events.push(json!({"type":"assistant/message","data":{"content":"Answer"}}));
+        for title in titles {
+            events.push(json!({"type":"session/title","data":{"title":title}}));
+        }
+        events.push(json!({"type":"log","data":"x".repeat(256 * 1024)}));
+        let bytes = events
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into_bytes();
+        let (name, bytes) = if compressed {
+            (
+                "session.v4.jsonl.zstd",
+                zstd::encode_all(bytes.as_slice(), 1).unwrap(),
+            )
+        } else {
+            ("session.v4.jsonl", bytes)
+        };
+        fixture(root, &format!("sessions/w/{id}/{name}"), bytes);
+        let page = list_page(
+            agent,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        let row = page.rows.iter().find(|r| r.native_id == id).unwrap();
+        assert_eq!(row.title.as_deref(), expected);
+        let home = store(root).unwrap();
+        let files = entries(agent, root, &home).unwrap().0;
+        let file = files.iter().find(|f| f.id == id).unwrap();
+        // Late-page and trash cards can have no remaining usage budget.
+        assert_eq!(
+            display_row(agent, root, &home, file, &mut 0)
+                .unwrap()
+                .title
+                .as_deref(),
+            expected
+        );
+        assert_eq!(
+            load(agent, root, &home, file, None)
+                .unwrap()
+                .0
+                .title
+                .as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn deepseek_card_reads_reply_and_selection_models_without_cost_data() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let path = "sessions/work/session-one/session.v4.jsonl";
+    let name = "Demo/2 · Fixture（EU）";
+    let selected = json!({"type":"model/selection","data":{"model":"Selected · Provider"}});
+    let reply = json!({"type":"assistant/message","data":{"message":{"source":{"model":"requested","replayState":{"response":{"responseModel":name}}}}}});
+    let fake = json!({"type":"user/message","data":{"model":"wrong","content":"model=wrong"}});
+    for (events, expected) in [
+        (vec![fake.clone()], None),
+        (
+            vec![selected.clone(), fake.clone()],
+            Some("Selected · Provider"),
+        ),
+        (vec![selected, reply, fake], Some(name)),
+    ] {
+        let journal = std::iter::once(json!({"type":"session","id":"session-one"}))
+            .chain(events)
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fixture(root.path(), path, journal);
+        let page = list_page(
+            Agent::DeepseekHarness,
+            0,
+            &[(root.path(), store(root.path()).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.rows[0].model.as_deref(), expected);
+        assert!(page.rows[0].cost_usd.is_none());
+    }
+}
+
+#[test]
+fn deepseek_suppliers_belong_to_the_selected_reply_or_model_selection() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let selection =
+        json!({"type":"model/selection","data":{"model":"selected","provider":"Direct Provider"}});
+    let reply = |provider: &str, request: &str, served: &str| json!({"type":"assistant/message","data":{"message":{"source":{"model":request,"provider":provider,"replayState":{"response":{"model":request,"responseModel":served,"provider":provider}}}}}});
+    for (events, name, provider, gateway) in [
+        (
+            vec![selection.clone()],
+            "selected",
+            Some("Direct Provider"),
+            None,
+        ),
+        (
+            vec![
+                selection.clone(),
+                reply("Reply Provider", "asked", "served"),
+            ],
+            "served",
+            Some("Reply Provider"),
+            None,
+        ),
+        (
+            vec![reply(
+                "varyai-shared-catalog",
+                "Asked · Routed Supplier",
+                "served",
+            )],
+            "served",
+            Some("Routed Supplier"),
+            Some("Vary AI"),
+        ),
+        (
+            vec![selection, reply("magpie-responses", "asked", "served")],
+            "served",
+            None,
+            Some("Magpie"),
+        ),
+        (
+            vec![reply("https://example.invalid", "asked", "served")],
+            "served",
+            None,
+            None,
+        ),
+    ] {
+        let lines = std::iter::once(json!({"type":"session","id":"session-one"}))
+            .chain(events)
+            .map(|r| r.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fixture(
+            root.path(),
+            "sessions/p/session-one/session.v4.jsonl",
+            lines,
+        );
+        let page = list_page(
+            Agent::DeepseekHarness,
+            0,
+            &[(root.path(), store(root.path()).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        let r = &page.rows[0];
+        assert_eq!(
+            (r.model.as_deref(), r.provider.as_deref(), r.model_gateway),
+            (Some(name), provider, gateway)
+        );
+    }
+}
+
+#[test]
+fn direct_model_aliases_resolve_from_the_catalog_without_exposing_the_id() {
+    let root = tempfile::tempdir().unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    let alias = format!("model-{}", "a".repeat(64));
+    let data =
+        serde_json::json!({"type":"model/selection","data":{"model":format!("vary-auto/{alias}")}});
+    fixture(
+        root.path(),
+        "sessions/p/session-one/session.v4.jsonl",
+        format!("{{\"type\":\"session\",\"id\":\"session-one\"}}\n{data}"),
+    );
+    let agent = Agent::DeepseekHarness;
+    let mut page = list_page(
+        agent,
+        0,
+        &[(root.path(), store(root.path()).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert!(page.rows[0].model.is_none());
+    assert!(!serde_json::to_string(&page).unwrap().contains(&alias));
+    db.remember_usage_model_labels(&[crate::services::usage_model_labels::UsageModelLabel {
+        id: alias,
+        model: "fixture".into(),
+        display_name: "Demo/2".into(),
+        provider_name: "Fixture".into(),
+    }])
+    .unwrap();
+    usage::native(&db, &Default::default(), agent, &mut page.rows);
+    assert_eq!(page.rows[0].model.as_deref(), Some("Demo/2 · Fixture"));
+    assert_eq!(page.rows[0].provider.as_deref(), Some("Fixture"));
+}
+
+#[test]
+fn session_models_use_agent_owned_records_and_preserve_the_provider() {
+    use serde_json::json;
+    let name = "Demo/2 · Fixture（EU）";
+    for (agent,path,header,reply) in [
+        (Agent::Qoder,"projects/p/one.jsonl",json!({"type":"runtime-config","sessionId":"one","model":"selected"}),json!({"type":"assistant","sessionId":"one","message":{"role":"assistant","model":name}})),
+        (Agent::Qwen,"projects/p/chats/one.jsonl",json!({"type":"user","uuid":"u","sessionId":"one","executionContext":{"modelId":"selected"}}),json!({"type":"assistant","sessionId":"one","message":{"role":"model"},"model":name})),
+        (Agent::Hermes,"sessions/one.jsonl",json!({"type":"session","id":"one","model":"selected"}),json!({"role":"assistant","model":name})),
+        (Agent::Openclaw,"agents/main/sessions/one.jsonl",json!({"type":"session","id":"one"}),json!({"type":"message","message":{"role":"assistant","model":name}})),
+        (Agent::Workbuddy,"projects/p/one.jsonl",json!({"type":"session-meta","sessionId":"one"}),json!({"type":"message","role":"assistant","sessionId":"one","providerData":{"model":name}})),
+        (Agent::WorkbuddyAi,"projects/p/one.jsonl",json!({"type":"session-meta","sessionId":"one"}),json!({"type":"message","role":"assistant","sessionId":"one","providerData":{"model":name}})),
+        (Agent::Kimi,"sessions/w/one/agents/main/wire.jsonl",json!({"type":"llm.request","model":"selected"}),json!({"type":"usage.record","agentId":"main","model":name})),
+        (Agent::DoubaoWork,"Default/.doubaowork/agent_mode/workspace/.sessions/12/agents/m_1/system/trajectory.jsonl",json!({"role":"user","content":"Fixture","model":"wrong"}),json!({"role":"assistant","model":name,"content":"Answer"})),
+    ] {
+        let root=tempfile::tempdir().unwrap();
+        if agent == Agent::Kimi {
+            fixture(root.path(),"sessions/w/one/state.json",r#"{"sessionId":"one"}"#);
+        }
+        let tool=json!({"type":"tool","role":"tool","model":"wrong","message":{"model":"wrong"}});
+        fixture(root.path(),path,format!("{header}\n{reply}\n{tool}\n"));
+        let page=list_page(agent,0,&[(root.path(),store(root.path()).unwrap())],&Default::default(),None).unwrap();
+        assert_eq!(page.rows.first().and_then(|r| r.model.as_deref()),Some(name),"{agent:?}");
+    }
+}
+
+#[test]
+fn openclaw_index_fills_only_the_owned_session_model() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(
+        root.path(),
+        "agents/main/sessions/one.jsonl",
+        r#"{"type":"session","id":"one"}"#,
+    );
+    fixture(
+        root.path(),
+        "agents/main/sessions/sessions.json",
+        r#"{"main":{"sessionId":"one","model":"Fixture · Provider"},"sibling":{"sessionId":"other","model":"wrong"}}"#,
+    );
+    let page = list_page(
+        Agent::Openclaw,
+        0,
+        &[(root.path(), store(root.path()).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].model.as_deref(), Some("Fixture · Provider"));
+}
+
+#[test]
+fn t3_modern_and_older_thread_models_are_scoped_to_the_listed_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let db = rusqlite::Connection::open(root.join("statev2.sqlite")).unwrap();
+    db.execute_batch(r#"CREATE TABLE orchestration_v2_projection_threads(thread_id,title,updated_at,deleted_at,payload_json);
+        INSERT INTO orchestration_v2_projection_threads VALUES('one','Modern',1,NULL,'{"modelSelection":{"model":"Model · Modern"}}');
+        CREATE TABLE orchestration_v2_projection_messages(thread_id,message_id,created_at,role,payload_json);
+        INSERT INTO orchestration_v2_projection_messages VALUES('one','m',1,'assistant','{"text":"Reply"}');
+        CREATE TABLE projection_threads(thread_id,title,updated_at,model_selection_json);
+        INSERT INTO projection_threads VALUES('two','Old',1,'{"model":"Model · Old"}'),('one','Obsolete',1,'{"model":"wrong"}');"#).unwrap();
+    drop(db);
+    let home = store(root).unwrap();
+    let (rows, partial) = entries(Agent::T3code, root, &home).unwrap();
+    assert!(!partial);
+    assert_eq!(rows.len(), 2);
+    let modern = rows.iter().find(|r| r.id == "one").unwrap();
+    assert_eq!(modern.model.as_deref(), Some("Model · Modern"));
+    assert_eq!(
+        load(Agent::T3code, root, &home, modern, None)
+            .unwrap()
+            .0
+            .turns[0]
+            .text,
+        "Reply"
+    );
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.id == "two")
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("Model · Old")
+    );
 }
 
 #[test]
@@ -319,7 +628,7 @@ fn gemini_large_chats_show_native_title_model_and_only_visible_prompts() {
             json!({"id":"s","type":"user","content":[{"text":format!("  <session_context>{}</session_context>","x".repeat(HEAD))}]}),
             json!({"id":"h","type":"user","content":"<hook_context>setup</hook_context>"}),
             json!({"id":"u","type":"user","displayContent":[{"text":"Visible prompt"}],"content":"expanded prompt"}),
-            json!({"id":"a","type":"gemini","content":"answer","model":"Gemini 测试"}),
+            json!({"id":"a","type":"gemini","content":"answer","model":"Gemini · 测试线路"}),
         ];
         let (path, body) = if journal {
             (
@@ -353,7 +662,7 @@ fn gemini_large_chats_show_native_title_model_and_only_visible_prompts() {
                 "Saved title"
             })
         );
-        assert_eq!(page.rows[0].model.as_deref(), Some("Gemini 测试"));
+        assert_eq!(page.rows[0].model.as_deref(), Some("Gemini · 测试线路"));
         let (files, _) = entries(Agent::Gemini, root, &home).unwrap();
         let (parsed, _) = load(Agent::Gemini, root, &home, &files[0], None).unwrap();
         assert_eq!(
@@ -517,11 +826,19 @@ fn edition_log_titles_need_identified_events_and_never_return_log_bodies() {
         let line = |id: &str, title: &str, stamp: u64| {
             format!("2026-11-26T10:00:00Z [info] [ai-chat/v2] [RealtimeEventService] Session updated: {id} local {{\"chat_session_id\":\"{id}\",\"title\":\"{title}\",\"updated_at\":{stamp}}}\n")
         };
+        let meta = |context| {
+            format!(
+                "2026-11-26T12:00:00Z [info] [ai-chat/v2] [MetadataHandler] received metadata {}\n",
+                serde_json::json!({"sessionId":context,"session_id":"one","message_type":"task","user_message_context":{"model_info":{"model":"Fixture · Provider"}}})
+            )
+        };
         fixture(
             &root,
             "20261126T100000/window1/renderer.log",
             format!(
-                "unused private log body\n{}{}",
+                "unused private log body\n{}{}{}{}",
+                meta("one"),
+                meta("different"),
                 line("one", "old", 1),
                 line("one", "updated", 2)
             ),
@@ -534,6 +851,7 @@ fn edition_log_titles_need_identified_events_and_never_return_log_bodies() {
         let (rows, partial) = entries(agent, &root, &home).unwrap();
         assert!(!partial);
         assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model.as_deref(), Some("Fixture · Provider"));
         let (p, _) = load(agent, &root, &home, &rows[0], None).unwrap();
         assert_eq!(p.title.as_deref(), Some("updated"));
         assert!(p.turns.is_empty() && !p.complete);

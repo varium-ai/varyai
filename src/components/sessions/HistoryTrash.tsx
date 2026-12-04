@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   useMutation,
   useQueries,
@@ -9,6 +10,8 @@ import {
   type GatewayHistoryRef,
 } from "@/lib/sessions/gatewayTrash";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import { formatRelativeTime } from "./utils";
 import {
   historyTrashApi,
   type HistoryAccess,
@@ -31,6 +34,23 @@ export function byAgent(refs: HistoryRef[]) {
 type BinEntry =
   | ({ kind: "native" } & HistoryTrashEntry)
   | { kind: "gateway"; reference: GatewayHistoryRef; deletedAt: number };
+
+const DAY_MS = 86_400_000;
+const RETENTION_MS = 7 * DAY_MS;
+
+const nowAtSecond = () => Math.floor(Date.now() / 1000) * 1000;
+
+function trashTimeLabel(movedAt: number, now: number, t: TFunction) {
+  const remaining = RETENTION_MS - Math.max(0, now - movedAt);
+  if (remaining <= 0) return t("sessionHistory.cleanup.expired");
+  const days = Math.floor(remaining / DAY_MS);
+  return t("sessionHistory.cleanup.movedAndRemaining", {
+    ago: formatRelativeTime(movedAt, t, now),
+    remaining: days
+      ? t("sessionHistory.cleanup.daysLeft", { count: days })
+      : t("sessionHistory.cleanup.lessThanDayLeft"),
+  });
+}
 type Change =
   | { kind: "move"; refs: HistoryRef[]; gateway: GatewayHistoryRef[] }
   | { kind: "restore"; entry: BinEntry }
@@ -158,6 +178,11 @@ export function HistoryTrashView({
   onRetry: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const [now, setNow] = useState(nowAtSecond);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(nowAtSecond()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   return (
     <>
       <header className="history-toolbar">
@@ -214,9 +239,14 @@ export function HistoryTrashView({
                   <span className="history-trash-label-agent">
                     {agentName(t, e.reference.agent)}
                   </span>
-                  {new Date(e.deletedAt * 1000).toLocaleDateString(
-                    i18n.language,
-                  )}
+                  <time
+                    dateTime={new Date(e.deletedAt * 1000).toISOString()}
+                    title={new Date(e.deletedAt * 1000).toLocaleString(
+                      i18n.language,
+                    )}
+                  >
+                    {trashTimeLabel(e.deletedAt * 1000, now, t)}
+                  </time>
                 </small>
                 <h3>
                   {e.kind === "gateway"
@@ -231,7 +261,7 @@ export function HistoryTrashView({
               </div>
               <button
                 className="history-control"
-                disabled={busy}
+                disabled={busy || now >= e.deletedAt * 1000 + RETENTION_MS}
                 onClick={() => onRestore(e)}
               >
                 {t(

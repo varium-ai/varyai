@@ -94,9 +94,9 @@ export const formatTimestamp = (value?: number) => {
 export const formatRelativeTime = (
   value: number | undefined,
   t: (key: string, options?: Record<string, unknown>) => string,
+  now = Date.now(),
 ) => {
   if (!value) return "";
-  const now = Date.now();
   const diff = now - value;
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);

@@ -11,7 +11,7 @@ mod deepseek_usage;
 mod desktop_index;
 mod doubao;
 mod files;
-pub(in crate::session_manager::history) use deepseek_usage::deepseek_usage;
+pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
 pub(in crate::session_manager::history) use indexes::workbuddy_credits;
 mod indexes;
 #[cfg(test)]
@@ -219,12 +219,20 @@ pub(crate) fn recycle_eligible(agent: Agent, path: &Path) -> bool {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenclawSession {
+    session_id: String,
+    display_name: Option<String>,
+    model: Option<String>,
+}
+
 struct Scan {
     visited: usize,
     remaining: usize,
     partial: bool,
     paths: Vec<(PathBuf, u64)>,
-    names: HashMap<PathBuf, HashMap<String, String>>,
+    names: HashMap<PathBuf, HashMap<String, OpenclawSession>>,
 }
 
 impl Scan {
@@ -308,12 +316,15 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
     if agent == Agent::Qoder {
         scan.walk(home, Path::new(""), &["projects", "*", "*.jsonl"])?;
     }
-    if let Some(path) = indexes::path(agent) {
+    for path in indexes::paths(agent) {
+        let path = Path::new(path);
         match home.symlink_metadata(path) {
             Ok(m) if m.is_file() => {
                 match indexes::rows(agent, root, home, path, modified(&m), &mut scan.paths) {
                     Ok((indexed, truncated)) => {
-                        rows = indexed;
+                        let existing: HashSet<_> =
+                            rows.iter().map(|r: &FileEntry| r.id.clone()).collect();
+                        rows.extend(indexed.into_iter().filter(|r| !existing.contains(&r.id)));
                         scan.partial |= truncated;
                     }
                     Err(_) => scan.partial = true,
@@ -329,7 +340,8 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
     }
     let indexed: HashMap<_, _> = rows
         .iter()
-        .map(|r| (r.id.clone(), r.summary.clone().unwrap_or_default().0))
+        .enumerate()
+        .map(|(i, r)| (r.id.clone(), i))
         .collect();
     let mut file_ids = HashSet::new();
     if matches!(agent, Agent::Trae | Agent::TraeIntl) {
@@ -337,12 +349,15 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
     } else {
         for (path, timestamp) in paths {
             match files::summary(agent, home, &path, &mut scan) {
-                Ok(Some(((id, mut title, cwd), model))) if valid_id(&id) => {
-                    if let Some(index_title) = indexed.get(&id) {
+                Ok(Some(((id, mut title, cwd), mut model))) if valid_id(&id) => {
+                    if let Some(&i) = indexed.get(&id) {
+                        let index = &mut rows[i];
                         if agent == Agent::Hermes {
+                            index.model = model.or(index.model.take());
                             continue;
                         }
-                        title = index_title.clone().or(title);
+                        title = index.summary.as_ref().and_then(|s| s.0.clone()).or(title);
+                        model = model.or_else(|| index.model.clone());
                     }
                     file_ids.insert(id.clone());
                     let mut row = entry(agent, root, id, path, timestamp);
@@ -358,7 +373,7 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
     if agent == Agent::ClaudeDesktop {
         desktop_index::append(root, home, &mut scan, &mut rows)?;
     }
-    rows.retain(|r| indexes::path(agent) != Some(&r.path) || !file_ids.contains(&r.id));
+    rows.retain(|r| !indexes::is_index(agent, &r.path) || !file_ids.contains(&r.id));
     Ok((rows, scan.partial))
 }
 
@@ -408,7 +423,7 @@ pub(super) fn load(
     if export.is_some() {
         return Err(UNSUPPORTED);
     }
-    if indexes::path(agent) == Some(file.path.as_path()) {
+    if indexes::is_index(agent, &file.path) {
         return indexes::load(agent, root, home, file);
     }
     if agent == Agent::DoubaoWork {

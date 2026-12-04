@@ -1,9 +1,11 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
-pub(crate) const SESSION_TITLES: &str =
-    "SELECT id, COALESCE(NULLIF(TRIM(custom_title), ''), NULLIF(TRIM(title), '')) AS title
-         FROM sessions WHERE deleted_at IS NULL ORDER BY id";
+pub(crate) fn session_titles(has_model: bool) -> String {
+    let model = if has_model { "model" } else { "NULL" };
+    format!("SELECT id, COALESCE(NULLIF(TRIM(custom_title), ''), NULLIF(TRIM(title), '')) AS title, {model} AS model
+         FROM sessions WHERE deleted_at IS NULL ORDER BY id")
+}
 
 pub(crate) fn load_titles(path: &Path) -> Vec<(String, String)> {
     let Ok(db) = Connection::open_with_flags(
@@ -15,7 +17,7 @@ pub(crate) fn load_titles(path: &Path) -> Vec<(String, String)> {
     if db.busy_timeout(Duration::ZERO).is_err() {
         return Vec::new();
     }
-    let Ok(mut query) = db.prepare(SESSION_TITLES) else {
+    let Ok(mut query) = db.prepare(&session_titles(false)) else {
         return Vec::new();
     };
     query

@@ -85,6 +85,10 @@ pub struct Row {
     archived: bool,
     trashable: bool,
     pub model: Option<String>,
+    pub provider: Option<String>,
+    pub model_gateway: Option<&'static str>,
+    #[serde(skip)]
+    model_alias: Option<String>,
     pub cost_usd: Option<String>,
     #[serde(skip_serializing_if = "usage::HistoryMetrics::is_empty")]
     metrics: usage::HistoryMetrics,
@@ -391,17 +395,10 @@ fn list_page(
                 f.model = model;
             }
         }
-        match display_row(agent, root, home, &f) {
-            Ok(mut row) => {
-                if agent == Agent::DeepseekHarness {
-                    row.native_usage =
-                        sources::readonly::deepseek_usage(home, &f, &mut metadata_budget)
-                            .unwrap_or_default();
-                }
+        match display_row(agent, root, home, &f, &mut metadata_budget) {
+            Ok(row) => {
                 rows.push(row);
-                if search.is_some() {
-                    candidates.push((index, f));
-                }
+                candidates.push((index, f));
             }
             Err(_) => partial = true,
         };
@@ -411,8 +408,13 @@ fn list_page(
         sources::readonly::workbuddy_credits(agent, root, home, &mut rows);
     }
     if agent == Agent::Codex && !rows.is_empty() {
-        let (root, home) = &roots[0];
-        titles::codex(home, root, &mut rows);
+        for (index, (root, home)) in roots.iter().enumerate() {
+            let scoped = rows
+                .iter_mut()
+                .zip(&candidates)
+                .filter_map(|(row, (i, _))| (*i == index).then_some(row));
+            titles::codex(home, root, scoped);
+        }
     }
     if let Some(search) = search {
         rows = rows
@@ -438,16 +440,16 @@ fn list_page(
     })
 }
 
-fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<Row> {
-    let mut model = f.model.as_deref().and_then(|value| {
-        usage::model_name(value).or_else(|| {
-            (agent == Agent::Gemini)
-                .then(|| usage::local_model_label(value))
-                .flatten()
-        })
-    });
+fn display_row(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    f: &FileEntry,
+    metadata_budget: &mut usize,
+) -> Result<Row> {
+    let mut model = f.model.as_deref().and_then(usage::recorded_model);
     let mut cost_usd = None;
-    let (title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
+    let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
         let tail = (!whole)
@@ -469,17 +471,37 @@ fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<R
         (model, cost_usd) = sources::pi::card_usage(agent, home, f).unwrap_or_default();
     }
     if agent == Agent::Opencode {
-        if let Ok((name, cost)) = sources::opencode::card_usage(root, f) {
+        if let Ok((name, cost)) = sources::opencode::card_usage(root, home, f) {
             model = name;
             cost_usd = cost;
         }
     }
+    let mut provider = None;
+    let mut provider_alias = None;
+    let mut model_gateway = None;
+    let mut native_usage = usage::NativeUsage::new();
+    if agent == Agent::DeepseekHarness {
+        if let Some(card) = sources::readonly::deepseek_card(home, f, metadata_budget) {
+            title = card.title.or(title);
+            native_usage = card.usage;
+            model = card.model.or(model);
+            provider = card.provider;
+            provider_alias = card.provider_alias;
+            model_gateway = card.gateway;
+        }
+    }
+    let model_alias = model
+        .as_deref()
+        .and_then(crate::services::usage_model_labels::history_alias);
     Ok(Row {
-        model,
+        model: model.filter(|_| model_alias.is_none()),
+        model_alias: model_alias.or(provider_alias),
+        provider,
+        model_gateway,
         cost_usd,
         metrics: Default::default(),
         cost_credits: None,
-        native_usage: Default::default(),
+        native_usage,
         reference: Reference {
             agent,
             key: f.key.clone(),

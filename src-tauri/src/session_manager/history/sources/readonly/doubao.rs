@@ -99,12 +99,17 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
     let mut rows = Vec::new();
     for (dir, (time, path)) in latest {
         let id = dir.file_name().and_then(|n| n.to_str()).ok_or(STALE)?;
-        let preview = scan
-            .prefix(home, &path, HEAD)
-            .and_then(|(buf, whole)| dialogue(&buf, whole, true));
+        let preview = scan.prefix(home, &path, HEAD).and_then(|(buf, whole)| {
+            let parsed = dialogue(&buf, whole, true)?;
+            let model = files::journal_model(Agent::DoubaoWork, id, home, &path, &buf, whole, scan);
+            Ok((parsed, model))
+        });
         let mut row = entry(Agent::DoubaoWork, root, id.to_owned(), path, time);
         match preview {
-            Ok(p) => row.summary = Some((p.title, None)),
+            Ok((p, model)) => {
+                row.summary = Some((p.title, None));
+                row.model = model;
+            }
             Err(_) => {
                 scan.partial = true;
                 row.summary = Some((None, None));

@@ -16,17 +16,19 @@ fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
     }
     let db = rusqlite::Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME))
         .unwrap();
-    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT)")
-        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT, model TEXT)",
+    )
+    .unwrap();
     db.execute(
-        "INSERT INTO threads VALUES (?1,'Explicit desktop name','Generated title')",
+        "INSERT INTO threads VALUES (?1,'Explicit desktop name','Generated title','Desktop · Provider')",
         [&ids[0]],
     )
     .unwrap();
-    db.execute("INSERT INTO threads VALUES (?1,NULL,?1)", [&ids[2]])
+    db.execute("INSERT INTO threads VALUES (?1,NULL,?1,NULL)", [&ids[2]])
         .unwrap();
     db.execute(
-        "INSERT INTO threads VALUES (?1,NULL,'Generated name')",
+        "INSERT INTO threads VALUES (?1,NULL,'Generated name',NULL)",
         [&ids[3]],
     )
     .unwrap();
@@ -55,6 +57,10 @@ fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
     ]) {
         let row = page.rows.iter().find(|r| &r.native_id == id).unwrap();
         assert_eq!(row.title.as_deref(), expected);
+        assert_eq!(
+            row.model.as_deref(),
+            (id == &ids[0]).then_some("Desktop · Provider")
+        );
     }
 }
 
@@ -746,18 +752,18 @@ fn cards_read_session_models_without_a_gateway() {
         (
             Agent::Claude,
             vec![
-                json!({"type":"assistant","message":{"model":"claude-opus-4","role":"assistant","content":"ok"},"sessionId":id,"uuid":"first"}),
+                json!({"type":"assistant","message":{"model":"claude-opus-4 · Fixture","role":"assistant","content":"ok"},"sessionId":id,"uuid":"first"}),
                 json!({"type":"assistant","message":{"model":"unrelated","role":"assistant","content":"other"},"sessionId":id,"uuid":"side","isSidechain":true}),
             ],
-            "claude-opus-4",
+            "claude-opus-4 · Fixture",
         ),
         (
             Agent::Codex,
             vec![
                 json!({"type":"session_meta","payload":{"id":id}}),
-                json!({"type":"turn_context","payload":{"model":"gpt-5"}}),
+                json!({"type":"turn_context","payload":{"model":"gpt-5 · Fixture"}}),
             ],
-            "gpt-5",
+            "gpt-5 · Fixture",
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -782,7 +788,7 @@ fn cards_read_session_models_without_a_gateway() {
             summary: None,
         };
         assert_eq!(
-            display_row(agent, tmp.path(), &home, &f)
+            display_row(agent, tmp.path(), &home, &f, &mut 0)
                 .unwrap()
                 .model
                 .as_deref(),

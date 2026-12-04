@@ -1,16 +1,21 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
-pub(crate) const LOCAL_TASK_TITLES: &str = "WITH local_tasks AS (
+pub(crate) fn local_task_titles(has_model: bool) -> String {
+    let model = if has_model { "tasks.model" } else { "NULL" };
+    format!(
+        "WITH local_tasks AS (
             SELECT CASE WHEN SUBSTR(task_id, 1, 5) = 'sess_'
                         THEN SUBSTR(task_id, 6) ELSE task_id END AS session_id,
-                   title
+                   title, {model} AS model
             FROM tasks JOIN hosts USING (host_id)
             WHERE hosts.kind = 'local' AND deleted = 0 AND COALESCE(cli_deleted, 0) = 0
         )
-        SELECT session_id, SUBSTR(TRIM(title), 1, 256) AS title FROM local_tasks
+        SELECT session_id, SUBSTR(TRIM(title), 1, 256) AS title, model FROM local_tasks
         GROUP BY session_id
-        HAVING COUNT(*) = 1 AND TRIM(title) <> '' AND session_id <> ''";
+        HAVING COUNT(*) = 1 AND TRIM(title) <> '' AND session_id <> ''"
+    )
+}
 
 pub(crate) fn load_task_titles(path: &Path) -> Vec<(String, String)> {
     let Ok(connection) = Connection::open_with_flags(
@@ -24,7 +29,7 @@ pub(crate) fn load_task_titles(path: &Path) -> Vec<(String, String)> {
     }
 
     // The desktop task index keeps the sess_ prefix that ZCode drops from x-session-id.
-    let Ok(mut query) = connection.prepare(LOCAL_TASK_TITLES) else {
+    let Ok(mut query) = connection.prepare(&local_task_titles(false)) else {
         return Vec::new();
     };
     let Ok(rows) = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) else {

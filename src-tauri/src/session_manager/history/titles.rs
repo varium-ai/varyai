@@ -74,7 +74,7 @@ struct IndexName<'a> {
     thread_name: String,
 }
 
-pub(super) fn codex(home: &Dir, root: &Path, rows: &mut [Row]) {
+pub(super) fn codex<'a>(home: &Dir, root: &Path, rows: impl IntoIterator<Item = &'a mut Row>) {
     let index = tail(home, Path::new("session_index.jsonl"), 256 * 1024).unwrap_or_default();
     let mut names = std::collections::HashMap::new();
     for line in index.split(|b| *b == b'\n') {
@@ -93,8 +93,24 @@ pub(super) fn codex(home: &Dir, root: &Path, rows: &mut [Row]) {
             .or_else(|_| db.prepare("SELECT NULL, substr(title,1,120) FROM threads WHERE id=?1"))
             .ok()
     });
+    let mut models = db.as_ref().and_then(|db| {
+        db.conn.prepare(
+        "SELECT model FROM threads WHERE id=?1 AND typeof(model)='text' AND length(model)<=4096"
+    ).ok()
+    });
     for row in rows {
         let id = &row.native_id;
+        if row.model.is_none() {
+            if let Some(name) = models
+                .as_mut()
+                .and_then(|s| s.query_row([id], |r| r.get::<_, String>(0)).ok())
+            {
+                row.model = super::usage::model_name(&name);
+                if row.model_alias.is_none() {
+                    row.model_alias = crate::services::usage_model_labels::history_alias(&name);
+                }
+            }
+        }
         let (explicit, generated) = stmt
             .as_mut()
             .and_then(|s| {
@@ -116,7 +132,6 @@ pub(super) fn codex(home: &Dir, root: &Path, rows: &mut [Row]) {
 }
 
 pub(super) fn model(agent: Agent, id: &str, head: &[u8], tail: &[u8]) -> Option<String> {
-    let policy = crate::proxy::security::get_security_runtime();
     for line in tail
         .split(|b| *b == b'\n')
         .rev()
@@ -137,11 +152,8 @@ pub(super) fn model(agent: Agent, id: &str, head: &[u8], tail: &[u8]) -> Option<
             }
             _ => continue,
         };
-        if let Some(name) = candidate.as_str() {
-            let safe = crate::proxy::intent::trace::public_model(name, &policy);
-            if !safe.is_empty() {
-                return Some(safe);
-            }
+        if let Some(name) = candidate.as_str().and_then(super::usage::recorded_model) {
+            return Some(name);
         }
     }
     None

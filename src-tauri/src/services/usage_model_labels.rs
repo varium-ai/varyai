@@ -40,6 +40,12 @@ fn routing_group_id(value: &str) -> Option<String> {
     Some(parsed.hyphenated().to_string())
 }
 
+pub(crate) fn history_alias(value: &str) -> Option<String> {
+    canonical_id(value.strip_prefix("vary-auto/").unwrap_or(value))
+        .map(str::to_owned)
+        .or_else(|| routing_group_id(value))
+}
+
 fn valid_text(text: &str, max: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
 }

@@ -132,6 +132,8 @@ impl Index {
                             agent,
                             key,
                             model: String::new(),
+                            provider: None,
+                            model_alias: None,
                             cost_usd: None,
                             metrics: Default::default(),
                             live: false,

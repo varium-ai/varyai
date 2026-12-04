@@ -1,3 +1,4 @@
+import { historyModel } from "./historyDisplay";
 import { Terminal, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { HistoryRoute, HistoryRow } from "@/lib/api/sessions";
@@ -16,9 +17,13 @@ export function HistorySource({
   const rate = row?.metrics?.cacheHitRate ?? route?.metrics?.cacheHitRate;
   const saved = row?.metrics?.cacheSavedUsd ?? route?.metrics?.cacheSavedUsd;
   const redactions = row?.metrics?.redactions || route?.metrics?.redactions;
+  const { label, provider } = historyModel(row, route);
   const fields = [
     t(route ? "sessionHistory.observed" : "sessionHistory.local"),
-    route?.model || row?.model,
+    label,
+    !provider &&
+      row?.modelGateway &&
+      t("sessionHistory.unrecordedProviderVia", { gateway: row.modelGateway }),
     rate != null &&
       t("sessionHistory.cacheHit", {
         rate: rate.toLocaleString(locale, { style: "percent" }),
@@ -28,6 +33,7 @@ export function HistorySource({
         amount: Number(saved).toLocaleString(locale, {
           style: "currency",
           currency: "USD",
+          currencyDisplay: "narrowSymbol",
           maximumFractionDigits: 8,
         }),
       }),

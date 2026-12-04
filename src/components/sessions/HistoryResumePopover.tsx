@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Play } from "lucide-react";
+import { Check, ChevronDown, Play } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -25,7 +25,9 @@ interface Props {
   targetHome?: string | null;
   project: string | null;
   command: string;
-  copyFeedback?: ReactNode;
+  copied?: boolean;
+  copyPending?: boolean;
+  copyError?: string;
   terminals: string[];
   terminal: string;
   desktopAvailable: boolean;
@@ -88,7 +90,9 @@ export function HistoryResumePopover({
   targetHome,
   project,
   command,
-  copyFeedback,
+  copied,
+  copyPending,
+  copyError,
   terminals,
   terminal,
   desktopAvailable,
@@ -248,15 +252,26 @@ export function HistoryResumePopover({
                   <button
                     type="button"
                     className="history-control history-copy-command"
-                    disabled={!canResume}
+                    disabled={!canResume || copyPending}
+                    data-copied={copied}
+                    aria-live="polite"
                     onClick={() => onAction("copy")}
                   >
-                    {t("sessionHistory.copyCommand")}
+                    {copied && <Check size={14} aria-hidden />}
+                    {t(
+                      copied
+                        ? "sessionHistory.copied"
+                        : "sessionHistory.copyCommand",
+                    )}
                   </button>
                 </div>
                 <code>{command}</code>
                 <p>{t("sessionHistory.methods.copyHint")}</p>
-                {copyFeedback}
+                {copyError && (
+                  <p role="alert" className="history-notice" data-tone="error">
+                    {copyError}
+                  </p>
+                )}
               </li>
               <ActionItem
                 number={4}
@@ -267,21 +282,11 @@ export function HistoryResumePopover({
                     : t("sessionHistory.switchOther")
                 }
                 hint={
-                  switchUnavailable ??
-                  t("sessionHistory.methods.switchHint", { agent: other })
+                  switchUnavailable ?? t("sessionHistory.methods.switchHint")
                 }
                 disabled={!!switchUnavailable}
                 onClick={() => setHandoff(confirmationKey)}
               />
-              <li className="history-resume-card history-resume-fallback">
-                <div className="history-resume-row">
-                  <h4>5. {t("sessionHistory.methods.fallback")}</h4>
-                  <span className="history-resume-label">
-                    {t("sessionHistory.methods.manual")}
-                  </span>
-                </div>
-                <p>{t("sessionHistory.methods.fallbackHint")}</p>
-              </li>
             </ol>
           </>
         )}

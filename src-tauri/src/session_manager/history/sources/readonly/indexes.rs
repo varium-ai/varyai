@@ -6,18 +6,21 @@ use std::io::{Seek, SeekFrom};
 const ROW_LIMIT: usize = 5000;
 const LOG_TAIL: usize = 2 * 1024 * 1024;
 
-pub(super) fn path(agent: Agent) -> Option<&'static Path> {
-    Some(Path::new(match agent {
-        Agent::Hermes => "state.db",
-        Agent::Zcode => "tasks-index.sqlite",
-        Agent::Workbuddy | Agent::WorkbuddyAi => "workbuddy.db",
-        Agent::T3code => "state.sqlite",
-        _ => return None,
-    }))
+pub(super) fn paths(agent: Agent) -> &'static [&'static str] {
+    match agent {
+        Agent::Hermes => &["state.db"],
+        Agent::Zcode => &["tasks-index.sqlite"],
+        Agent::Workbuddy | Agent::WorkbuddyAi => &["workbuddy.db"],
+        Agent::T3code => &["statev2.sqlite", "state.sqlite"],
+        _ => &[],
+    }
 }
 
-fn db(agent: Agent, root: &Path, home: &Dir) -> Result<metadata_db::Database> {
-    let path = path(agent).ok_or(UNSUPPORTED)?;
+pub(super) fn is_index(agent: Agent, path: &Path) -> bool {
+    paths(agent).iter().any(|name| path == Path::new(name))
+}
+
+fn db(root: &Path, home: &Dir, path: &Path) -> Result<metadata_db::Database> {
     let meta = checked(home, path)?;
     let name = path.to_str().ok_or(STALE)?;
     for suffix in ["-wal", "-journal"] {
@@ -51,12 +54,12 @@ fn schema(conn: &Connection, table: &str) -> Result<HashSet<String>> {
 fn sql(agent: Agent, conn: &Connection) -> Result<String> {
     let query = match agent {
         Agent::Zcode => format!(
-            "SELECT session_id AS id, title, NULL AS cwd, NULL AS updated FROM ({})",
-            zcode::LOCAL_TASK_TITLES
+            "SELECT session_id AS id, title, NULL AS cwd, NULL AS updated, model FROM ({})",
+            zcode::local_task_titles(schema(conn, "tasks")?.contains("model"))
         ),
         Agent::Workbuddy | Agent::WorkbuddyAi => format!(
-            "SELECT id, title, NULL AS cwd, NULL AS updated FROM ({})",
-            workbuddy::SESSION_TITLES
+            "SELECT id, title, NULL AS cwd, NULL AS updated, model FROM ({})",
+            workbuddy::session_titles(schema(conn, "sessions")?.contains("model"))
         ),
         Agent::Hermes => {
             let columns = schema(conn, "sessions")?;
@@ -71,28 +74,57 @@ fn sql(agent: Agent, conn: &Connection) -> Result<String> {
                     .unwrap_or("NULL")
             };
             format!(
-                "SELECT id, {} AS title, {} AS cwd, {} AS updated FROM sessions",
+                "SELECT id, {} AS title, {} AS cwd, {} AS updated, {} AS model FROM sessions",
                 col(&["title"]),
                 col(&["cwd", "directory"]),
-                col(&["ended_at", "updated_at", "started_at", "created_at"])
+                col(&["ended_at", "updated_at", "started_at", "created_at"]),
+                col(&["model"])
             )
         }
-        Agent::T3code => {
-            let columns = schema(conn, "projection_threads")?;
-            let filter = if columns.contains("deleted_at") {
-                "WHERE deleted_at IS NULL"
-            } else {
-                ""
-            };
-            format!("SELECT thread_id AS id,title,NULL AS cwd,updated_at AS updated FROM projection_threads {filter}")
-        }
+        Agent::T3code => t3_threads(conn)?,
         _ => return Err(UNSUPPORTED),
     };
     Ok(format!(
-        "SELECT id,substr(title,1,160),substr(cwd,1,8192),CAST(updated AS TEXT) FROM ({query})
+        "SELECT id,substr(title,1,160),substr(cwd,1,8192),CAST(updated AS TEXT), CASE WHEN typeof(model)='text' AND length(model)<=4096 THEN model END FROM ({query})
         WHERE length(id) BETWEEN 1 AND 256 AND (?1 IS NULL OR id=?1)
         ORDER BY updated DESC,id LIMIT ?2"
     ))
+}
+
+const T3_V2: &str = "orchestration_v2_projection_threads";
+
+fn t3_threads(conn: &Connection) -> Result<String> {
+    let mut queries = Vec::new();
+    let modern = schema(conn, T3_V2)?.contains("payload_json");
+    if modern {
+        let mut model = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.modelSelection.model') END".to_owned();
+        if schema(conn, "orchestration_v2_projection_provider_sessions")?.contains("model") {
+            model = format!("COALESCE((SELECT p.model FROM orchestration_v2_projection_provider_sessions p WHERE p.thread_id=t.thread_id AND p.model IS NOT NULL AND p.model<>'' ORDER BY p.updated_at DESC LIMIT 1),{model})");
+        }
+        queries.push(format!("SELECT thread_id AS id,title,NULL AS cwd,updated_at AS updated,{model} AS model FROM {T3_V2} t WHERE deleted_at IS NULL"));
+    }
+    let columns = schema(conn, "projection_threads")?;
+    if columns.contains("thread_id") {
+        let model = if columns.contains("model_selection_json") {
+            "CASE WHEN json_valid(model_selection_json) THEN json_extract(model_selection_json,'$.model') END"
+        } else if columns.contains("model") {
+            "model"
+        } else {
+            "NULL"
+        };
+        let mut query = format!("SELECT thread_id AS id,title,NULL AS cwd,updated_at AS updated,{model} AS model FROM projection_threads t WHERE 1=1");
+        if columns.contains("deleted_at") {
+            query.push_str(" AND deleted_at IS NULL");
+        }
+        if modern {
+            query.push_str(" AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_threads n WHERE n.thread_id=t.thread_id)");
+        }
+        queries.push(query);
+    }
+    if queries.is_empty() {
+        return Err(UNSUPPORTED);
+    }
+    Ok(queries.join(" UNION ALL "))
 }
 
 pub(in crate::session_manager::history) fn workbuddy_credits(
@@ -102,7 +134,10 @@ pub(in crate::session_manager::history) fn workbuddy_credits(
     rows: &mut [Row],
 ) {
     use rust_decimal::Decimal;
-    let Ok(database) = db(agent, root, home) else {
+    let Some(path) = paths(agent).first() else {
+        return;
+    };
+    let Ok(database) = db(root, home, Path::new(path)) else {
         return;
     };
     let Ok(mut stmt) = database.conn.prepare(
@@ -140,9 +175,21 @@ fn seconds(value: &str) -> Option<u64> {
         .ok()
 }
 
-type Fields = (String, Option<String>, Option<String>, Option<String>);
+type Fields = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 fn fields(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fields> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+    ))
 }
 
 pub(super) fn rows(
@@ -153,7 +200,7 @@ pub(super) fn rows(
     modified: u64,
     files: &mut Vec<(PathBuf, u64)>,
 ) -> Result<(Vec<FileEntry>, bool)> {
-    let db = db(agent, root, home)?;
+    let db = db(root, home, path)?;
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && !files.is_empty() {
         // Native deletion can leave the project JSONL in place. Check the discovered IDs
         // against the same snapshot used for titles before opening any such transcripts.
@@ -186,13 +233,14 @@ pub(super) fn rows(
         .map_err(|_| UNSUPPORTED)?;
     let mut rows = Vec::new();
     for row in mapped {
-        let (id, title, cwd, updated) = row.map_err(|_| UNSUPPORTED)?;
+        let (id, title, cwd, updated, model) = row.map_err(|_| UNSUPPORTED)?;
         if rows.len() == ROW_LIMIT {
             return Ok((rows, true));
         }
         if valid_id(&id) {
             let time = updated.as_deref().and_then(seconds).unwrap_or(modified);
             let mut file = entry(agent, root, id, path.to_owned(), time);
+            file.model = model;
             file.summary = Some((label(title.as_deref()), cwd));
             rows.push(file);
         }
@@ -206,8 +254,8 @@ pub(super) fn load(
     home: &Dir,
     file: &FileEntry,
 ) -> Result<(native::Parsed, String)> {
-    let db = db(agent, root, home)?;
-    let (_, title, cwd, updated) = db
+    let db = db(root, home, &file.path)?;
+    let (_, title, cwd, updated, _) = db
         .conn
         .query_row(&sql(agent, &db.conn)?, params![file.id, 1], fields)
         .optional()
@@ -224,6 +272,10 @@ pub(super) fn load(
         Agent::Hermes => Some(
             "SELECT role,substr(content,1,65536),CAST(created_at AS TEXT) FROM messages
              WHERE session_id=?1 AND role IN ('user','assistant') ORDER BY created_at,rowid LIMIT 4096"
+        ),
+        Agent::T3code if db.conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1)", [&file.id], |r| r.get(0)).unwrap_or(false) => Some(
+            "SELECT role,substr(json_extract(payload_json,'$.text'),1,65536),CAST(created_at AS TEXT) FROM orchestration_v2_projection_messages
+             WHERE thread_id=?1 AND role IN ('user','assistant') AND json_valid(payload_json) ORDER BY created_at,message_id LIMIT 4096"
         ),
         Agent::T3code => Some(
             "SELECT role,substr(text,1,65536),created_at FROM projection_thread_messages
@@ -295,6 +347,28 @@ fn updates(bytes: &[u8]) -> impl Iterator<Item = trae::TitleUpdate> + '_ {
         .filter(|u| valid_id(&u.chat_session_id))
 }
 
+fn log_model(line: &[u8]) -> Option<(String, i64, String)> {
+    let (prefix, json) = std::str::from_utf8(line)
+        .ok()?
+        .split_once(" [MetadataHandler] received metadata ")?;
+    let timestamp = prefix
+        .strip_suffix(" [info] [ai-chat/v2]")
+        .or_else(|| prefix.strip_suffix(" [info] [trae-chat-core]"))?;
+    let time = chrono::DateTime::parse_from_rfc3339(timestamp)
+        .ok()?
+        .timestamp_millis();
+    let event: Value = serde_json::from_str(json).ok()?;
+    let id = event["session_id"].as_str()?;
+    if event["message_type"] != "task" || event["sessionId"] != id || !valid_id(id) {
+        return None;
+    }
+    let info = &event["user_message_context"]["model_info"];
+    let model = ["model", "model_name", "model_id"]
+        .iter()
+        .find_map(|k| info[*k].as_str().and_then(usage::recorded_model))?;
+    Some((id.to_owned(), time, model))
+}
+
 pub(super) fn logs(
     agent: Agent,
     root: &Path,
@@ -304,6 +378,7 @@ pub(super) fn logs(
 ) -> Result<Vec<FileEntry>> {
     paths.sort_unstable_by(|(a, ta), (b, tb)| tb.cmp(ta).then_with(|| a.cmp(b)));
     let mut latest = HashMap::new();
+    let mut models = HashMap::new();
     for (p, mtime) in paths {
         if !log_path(&p) {
             continue;
@@ -321,6 +396,16 @@ pub(super) fn logs(
             scan.remaining
                 .saturating_sub(if truncated { limit } else { bytes.len().max(1) });
         scan.partial |= truncated;
+        for (id, time, model) in bytes
+            .split(|b| *b == b'\n')
+            .filter(|line| line.len() <= 64 * 1024)
+            .filter_map(log_model)
+        {
+            let current = models.entry(id).or_insert((i64::MIN, String::new()));
+            if time >= current.0 {
+                *current = (time, model);
+            }
+        }
         for event in updates(&bytes) {
             let item =
                 latest
@@ -340,7 +425,9 @@ pub(super) fn logs(
         .into_iter()
         .filter_map(|(id, (_, title, path, mtime))| {
             let title = title?;
+            let model = models.remove(&id).map(|(_, model)| model);
             let mut row = entry(agent, root, id, path, mtime);
+            row.model = model;
             row.summary = Some((Some(title), None));
             Some(row)
         })

@@ -388,25 +388,29 @@ pub(in crate::session_manager::history) fn card_usage(
             .read_to_end(&mut tail)
             .map_err(|_| FAILED)?;
     }
-    let policy = crate::proxy::security::get_security_runtime();
+    let mut selection = None;
     let mut model = None;
     let mut cost = rust_decimal::Decimal::ZERO;
     for line in rows.chain(tail.split(|b| *b == b'\n').skip(1)) {
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
+        if v["type"] == "model_change" {
+            selection = v["modelId"]
+                .as_str()
+                .and_then(usage::recorded_model)
+                .or(selection);
+        }
         let msg = &v["message"];
         if v["type"] != "message" || msg["role"] != "assistant" {
             continue;
         }
         if let Some(name) = msg["responseModel"]
             .as_str()
-            .or_else(|| msg["model"].as_str())
+            .and_then(usage::recorded_model)
+            .or_else(|| msg["model"].as_str().and_then(usage::recorded_model))
         {
-            let safe = crate::proxy::intent::trace::public_model(name, &policy);
-            if !safe.is_empty() {
-                model = Some(safe)
-            }
+            model = Some(name);
         }
         if size <= HEAD as u64 {
             if let Some(amount) = msg
@@ -420,7 +424,7 @@ pub(in crate::session_manager::history) fn card_usage(
         }
     }
     Ok((
-        model,
+        model.or(selection),
         (cost > rust_decimal::Decimal::ZERO).then(|| cost.normalize().to_string()),
     ))
 }
@@ -766,7 +770,7 @@ pub(super) mod tests {
             let path = PathBuf::from("card.jsonl");
             let rows = [
                 json!({"type":"session","version":3,"id":id}),
-                json!({"type":"message","message":{"role":"assistant","model":"requested","responseModel":"served","usage":{"cost":{"total":0.0012}}}}),
+                json!({"type":"message","message":{"role":"assistant","model":"requested","responseModel":"served · Fixture","usage":{"cost":{"total":0.0012}}}}),
                 json!({"type":"message","message":{"role":"toolResult","model":"wrong","usage":{"cost":{"total":5}}}}),
             ];
             std::fs::write(
@@ -780,7 +784,7 @@ pub(super) mod tests {
             let f = entry(agent, tmp.path(), id.clone(), path, 1);
             assert_eq!(
                 card_usage(agent, &home, &f).unwrap(),
-                (Some("served".into()), Some("0.0012".into()))
+                (Some("served · Fixture".into()), Some("0.0012".into()))
             );
         }
     }
