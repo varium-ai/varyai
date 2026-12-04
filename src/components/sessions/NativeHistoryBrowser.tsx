@@ -21,6 +21,8 @@ import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
 import { useInstalledHistoryAgents } from "./useInstalledHistoryAgents";
 import { isMac } from "@/lib/platform";
 import { byAgent, useHistoryTrash, HistoryTrashView } from "./HistoryTrash";
+import { HistoryAgentIcon } from "./HistoryAgentIcon";
+import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistoryTranscript } from "./HistoryTranscript";
 
 import { useHistoryRows } from "./useHistoryRows";
@@ -497,6 +499,25 @@ function HistoryBrowserContent({
               localIncomplete || gatewayPending,
             ),
           )}
+          <HistoryAgentFilter
+            agents={filterAgents}
+            disabled={accessStatus === "loading" || installations.isPending}
+            value={agent}
+            onChange={(next) => {
+              resetSelection();
+              if (
+                next &&
+                project.kind === "project" &&
+                !rows.some(
+                  (r) =>
+                    r.reference.agent === next && r.project === project.path,
+                )
+              ) {
+                setProject({ kind: "all" });
+              }
+              setAgent(next);
+            }}
+          />
           <h3>{t("sessionHistory.projectList")}</h3>
           {Array.from(projects)
             .filter(([p]) =>
@@ -533,13 +554,16 @@ function HistoryBrowserContent({
             <div className="history-project-heading">
               <div>
                 <h2>
-                  {projectLabel} ·{" "}
-                  {t("sessionHistory.cleanup.rowCount", {
-                    number: countLabel(
-                      visible.length + via.length,
-                      visibleIncomplete,
-                    ),
-                  })}
+                  <span title={projectLabel}>{projectLabel}</span>
+                  <span>
+                    ·{" "}
+                    {t("sessionHistory.cleanup.rowCount", {
+                      number: countLabel(
+                        visible.length + via.length,
+                        visibleIncomplete,
+                      ),
+                    })}
+                  </span>
                 </h2>
                 {project.kind === "project" && (
                   <p title={project.path}>{project.path}</p>
@@ -576,34 +600,6 @@ function HistoryBrowserContent({
                 )}
               </div>
             </div>
-            <select
-              className="history-control history-agent-select"
-              aria-label={t("sessionHistory.filterAgents")}
-              value={agent ?? ""}
-              onChange={(event) => {
-                const next =
-                  filterAgents.find((id) => id === event.target.value) ?? null;
-                resetSelection();
-                if (
-                  next &&
-                  project.kind === "project" &&
-                  !rows.some(
-                    (r) =>
-                      r.reference.agent === next && r.project === project.path,
-                  )
-                ) {
-                  setProject({ kind: "all" });
-                }
-                setAgent(next);
-              }}
-            >
-              <option value="">{t("sessionHistory.allAgents")}</option>
-              {filterAgents.map((id) => (
-                <option key={id} value={id}>
-                  {agentName(t, id)}
-                </option>
-              ))}
-            </select>
           </div>
           {needsGrant && onPermissions && (
             <div className="history-notice">
@@ -719,12 +715,11 @@ function HistoryBrowserContent({
                   onClick={() => setKey(historyKey(r.reference))}
                 >
                   <span className="history-card-top">
-                    <i data-agent={r.reference.agent} title={source}>
-                      <span className="sr-only">{source}</span>
-                      {r.reference.agent === "codex"
-                        ? "X"
-                        : agentName(t, r.reference.agent).charAt(0)}
-                    </i>
+                    <HistoryAgentIcon
+                      agent={r.reference.agent}
+                      title={source}
+                    />
+                    <span className="sr-only">{source}</span>
                     <strong>{historyTitle(t, r)}</strong>
                     <time dateTime={new Date(r.updated * 1000).toISOString()}>
                       {relativeTime(r.updated, i18n.language || "en")}
@@ -771,6 +766,7 @@ function HistoryBrowserContent({
                 aria-pressed={currentGateway === o}
               >
                 <span className="history-card-top">
+                  <HistoryAgentIcon agent={o.agent} />
                   <strong>{t("sessionHistory.metadataOnly")}</strong>
                   <time
                     dateTime={new Date(o.updated).toISOString()}

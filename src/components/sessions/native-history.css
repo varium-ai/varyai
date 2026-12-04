@@ -196,18 +196,20 @@
 .history-list-header h2 {
   font-size: 14px;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  display: flex;
+  gap: 0.3em;
+  white-space: nowrap;
+}
+.history-list-header h2 > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.history-list-header h2 > :last-child {
+  flex: none;
 }
 .history-list-header p,
 .history-detail-title p {
   margin-top: 3px;
-}
-.history-agent-select {
-  display: block;
-  appearance: auto;
-  max-width: 100%;
-  margin-top: 7px;
-  cursor: pointer;
 }
 .history-card {
   display: block;
@@ -238,20 +240,12 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.history-card-top i {
-  display: grid;
-  place-items: center;
+.history-card-top .history-agent-icon {
   width: 18px;
   height: 18px;
-  flex: none;
-  border-radius: 5px;
-  background: var(--warning-surface);
-  color: var(--warning);
-  font: 600 10px/1 var(--mp-font);
 }
-.history-card-top i[data-agent="codex"] {
-  background: var(--history-selected);
-  color: var(--mp-link);
+.history-card-top .history-agent-icon > * {
+  pointer-events: none;
 }
 .history-card-top time {
   margin-left: auto;
@@ -669,8 +663,22 @@
 .history-trash-view li {
   justify-content: space-between;
 }
-.history-project-heading > div {
+.history-project-heading {
+  flex-wrap: wrap;
+}
+.history-project-heading > :first-child {
   min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
+}
+.history-project-heading p {
+  contain: inline-size;
+}
+.history-project-heading > :last-child {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
 }
 .history-project-heading .history-control {
   min-height: 28px;
