@@ -2,6 +2,8 @@
 
 VaryAI integrates the official DeepSeek Harness desktop application. Install and initialize it separately from the [official download page](https://www.deepseek.com/en/download/), then add **DeepSeek Harness** in **Tools / Agent**. This integration does not install or start the client during detection.
 
+Tools / Agent and Conversation History also recognize a standalone `dsh` installation. Desktop launch and restart actions require the desktop application. [Official terminal command](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#terminal-command)
+
 ## Shared models and inspection
 
 Use the model dropdown on the DeepSeek Harness row in **Tools / Agent** to connect or change its starting model. VaryAI writes that choice as the default for new Harness sessions. The managed catalog groups models into native OpenAI Chat Completions, OpenAI Responses and Anthropic Messages providers against the local gateway. Routing groups and other targets use the supported shared protocol bridge. Model names, declared image support, context capacity and reasoning choices are projected into Harness's native provider configuration. Harness's fixed reasoning selector exposes upstream `ultra` as `max`, preserving `ultra` as the request value. Unknown selector levels are omitted so one model cannot invalidate the entire provider. Unknown capacity is left to Harness's native defaults, without changing shared upstream metadata.

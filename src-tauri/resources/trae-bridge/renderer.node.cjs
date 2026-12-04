@@ -917,13 +917,26 @@ test("first shared connection publishes every model with a single refresh after 
   };
   const id = "shared_catalog_connection";
   await bridge.replace(id, "VaryAI", config);
-  assert.equal(refreshes, 3);
+  assert.equal(refreshes, 2);
   assert.deepEqual(
     f.models.map((row) => row.model_name),
     models.map((row) => row.model),
   );
   assert.equal(await bridge.matches(id, config), true);
 });
+test("disconnecting an already clean catalog reads native state only once", async () => {
+  const f = fixture();
+  let refreshes = 0, reads = 0;
+  const read = f.service.getModelList;
+  f.service.getModelList = async () => {
+    reads++;
+    return read();
+  };
+  const bridge = createBridge(f.service, async () => ({}), () => { refreshes++; });
+  await bridge.remove("shared_catalog_connection");
+  assert.deepEqual([refreshes, reads], [1, 1]);
+});
+
 test("shared catalog persistence failures remove only the newly added native row", async () => {
   const f = fixture();
   const foreign = {
@@ -1419,7 +1432,7 @@ test("explicit shared reconnect overwrites a large compatible catalog without re
     apiKey: "synthetic-new",
   });
   assert.equal(updates, 58);
-  assert.ok(refreshes <= 3);
+  assert.equal(refreshes, 2);
   assert.deepEqual(
     f.models.map((m) => m.custom_model_id),
     ids,
@@ -1447,6 +1460,13 @@ for (const edition of ["trae", "trae-intl"]) {
       })),
     };
     await createBridge(f.service, async () => ({})).apply(id, "VaryAI", config);
+    const storage = stores.get(f.service);
+    const save = storage.setItem;
+    let ownershipWrites = 0;
+    storage.setItem = (key, value) => {
+      if (key === `varyai.trae.models.${id}`) ownershipWrites++;
+      save(key, value);
+    };
     const writes = [];
     for (const method of ["addCustomModel", "updateCustomModel"]) {
       const original = f.service[method];
@@ -1458,6 +1478,7 @@ for (const edition of ["trae", "trae-intl"]) {
     const bridge = createBridge(f.service, async () => ({}));
     await bridge.replace(id, "VaryAI", config);
     assert.equal(writes.length, 0);
+    assert.ok(ownershipWrites <= 2, `unexpected ownership writes: ${ownershipWrites}`);
 
     const [changedKey, changedLabel, missing] = f.models;
     changedKey.ak = "changed-protected-fixture";

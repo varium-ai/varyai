@@ -2150,6 +2150,9 @@ fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
         }
     }
     if !home.as_os_str().is_empty() {
+        if tool == "t3" {
+            push_unique_path(&mut search_paths, home.join(".t3/bin"));
+        }
         if tool == "kimi" {
             push_unique_path(&mut search_paths, home.join(".kimi-code/bin"));
         }
@@ -4176,6 +4179,8 @@ fn agent_cli_tool(app: &str) -> Option<&str> {
         "claude" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi" | "openclaw"
         | "hermes" | "omp" => Some(app),
         "grokbuild" => Some("grok"),
+        "deepseek-harness" => Some("dsh"),
+        "t3code" => Some("t3"),
         "qoder" => Some("qoderclicn"),
         _ => None,
     }

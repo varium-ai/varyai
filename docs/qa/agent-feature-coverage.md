@@ -1,5 +1,19 @@
 # Agent feature coverage
 
+## December 4 open tracker follow-up
+
+| Agent inventory | Entry points and behavior under review | Verification |
+| --- | --- | --- |
+| TRAE China, TRAE International | Shared native model bridge for connecting and disconnecting. Wake the edition worker on connection changes. Reuse the initial catalog until a mutation, persist ownership before renames, and verify deletions against a fresh native list. | Native-service fixtures for both editions. Large-catalog timing on the affected machines remains pending. |
+| T3 Code, DeepSeek Harness | Agent directory and history installation checks on macOS and Windows. Recognize a standalone CLI and distinguish it from a launchable desktop application. | CLI-only and desktop fixtures. Native Windows acceptance pending. |
+| Codex, WorkBuddy China, WorkBuddy AI, DeepSeek Harness | Session cost from recorded billing or priceable usage. | Existing billing fixtures; session-specific acceptance requires its usage and price data. |
+| TRAE China | Local check-in receipts across account refresh and day rollover. | Existing calendar regression. |
+| Doubao Work | Read the installed macOS bundle identity. Windows also checks the registered DoubaoWork.exe App Path and localized installer titles. | Native macOS bundle metadata and synthetic Windows registration, stale-file and consumer-app fixtures. The affected installation remains unverified. |
+| Claude Code, Claude Desktop, Codex, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi, WorkBuddy China and international, Qoder CN, TRAE China and international, Kimi Code, Qwen Code, ZCode, DeepSeek Harness, T3 Code | New smart groups prefer a distinct easy-task model over a cheaper alias of the hard-task model. Agent-specific forwarding and timeout policy continue to use the saved group. | Template fixtures and existing per-Agent routing matrix. |
+| Doubao Work, historical GLM, history-only oh-my-pi | No selectable smart group in these management entries. | Inventory review. |
+
+Local verification used the working tree based on `ca2856ae` on macOS 26.6.2 arm64, Node 22.12.0 and Rust 1.98.1. Type checking, renderer build, formatting, the production dependency audit, Cargo check and Clippy passed. Vitest passed 5,338 tests, the Node helper suites passed 167, and Cargo passed 8,244 library tests and 167 additional tests with 33 library tests ignored. Both installation IPC modes returned present for the installed T3 Code, DeepSeek Harness and Doubao Work on this Mac. The 177-model fixtures measured at most two ownership writes per reconnect in each TRAE edition, down from 178. This count measures local storage writes. Wall-clock latency with the reporter's model catalog and native Windows installations still require retesting.
+
 ## Local daily check-in history
 
 Inventory cross-checked against `APP_IDS`, the backend connection registry, and the history-only IDs. The date window and named account come from each reward adapter. The timestamp records when Vary AI confirmed the check-in on this device.

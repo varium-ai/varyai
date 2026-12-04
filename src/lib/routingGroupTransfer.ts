@@ -1095,8 +1095,8 @@ export function routingTemplates(
         (alternativeModels.size === 1 && !alternativeModels.has(modelKey)),
     ) ??
     cheaperDistinct[0] ??
-    cheaper[0] ??
     smartCandidates.find(({ modelKey }) => modelKey !== best?.modelKey) ??
+    cheaper[0] ??
     smartCandidates.find((candidate) => candidate !== best);
   const expiryRecommended = pick([...strongest].sort(compareExpiryCandidates));
   // The speed template has a $100/M output ceiling and one model per supplier.

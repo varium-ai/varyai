@@ -5,6 +5,8 @@ The adapter targets the `providerInstances` settings schema in
 The default file is `~/.t3/userdata/settings.json`, or
 `$T3CODE_HOME/userdata/settings.json`.
 
+Tools / Agent and Conversation History recognize the standalone `t3` command. Desktop launch and restart actions require the desktop application. [Official installation guide](https://t3.codes/docs/install)
+
 Connecting creates a `varyai` provider instance using the `codex` driver, with
 its own `userdata/varyai-codex/config.toml` and `models.json`. Codex uses the
 Responses endpoint and a local bearer token without requiring an OpenAI login.

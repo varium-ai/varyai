@@ -7571,7 +7571,7 @@ describe("stopped desktop launch action", () => {
     },
   );
 
-  it.each(["codex", "kimi"] as const)(
+  it.each(["codex", "kimi", "deepseek-harness", "t3code"] as const)(
     "shows launch button for hybrid %s only when desktop app is installed",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({

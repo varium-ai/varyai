@@ -1256,6 +1256,10 @@ export function AgentConnectionsPage({
         ? "launch"
         : "restart";
     const restartButton = app !== "doubaowork" &&
+      !(
+        (app === "t3code" || app === "deepseek-harness") &&
+        desktopVersionInfo?.source === "cli"
+      ) &&
       (desktopActionBusy ||
         ((canRestart || canRestartHarnessManually || canLaunchStoppedDesktop) &&
           !connection.isError)) && (

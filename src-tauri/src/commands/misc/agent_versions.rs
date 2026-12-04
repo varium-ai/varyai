@@ -125,9 +125,14 @@ fn detect_in(
     } else {
         agent_desktop_bundles(app)
     };
-    let cli_supported = matches!(app, "workbuddy" | "kimi" | "qwen");
+    let cli_tool = agent_cli_tool(app).filter(|_| {
+        matches!(
+            app,
+            "workbuddy" | "kimi" | "qwen" | "t3code" | "deepseek-harness"
+        )
+    });
     let mut result = AgentVersion {
-        supported: cli_supported || (desktop_supported && !bundles.is_empty()),
+        supported: cli_tool.is_some() || (desktop_supported && !bundles.is_empty()),
         installed: false,
         version: None,
         latest_version: None,
@@ -141,16 +146,16 @@ fn detect_in(
             return result;
         }
     }
-    if cli_supported {
+    if let Some(tool) = cli_tool {
         for dir in cli_dirs {
-            if let Some(path) = tool_executable_candidates(app, dir)
+            if let Some(path) = tool_executable_candidates(tool, dir)
                 .into_iter()
                 .find(|path| path.is_file())
             {
                 result.installed = true;
                 result.source = Some("cli");
-                // A WorkBuddy launcher is presence evidence, not a verified version-only CLI.
-                if app == "workbuddy" {
+                // Presence checks for launchers must not start a client.
+                if !matches!(app, "kimi" | "qwen") {
                     return result;
                 }
                 #[cfg(not(target_os = "windows"))]
@@ -232,7 +237,7 @@ pub(super) async fn get_versions() -> Result<HashMap<String, AgentVersion>, Stri
                 let info = detect_in(
                     app,
                     &roots,
-                    &build_tool_search_paths(app),
+                    &build_tool_search_paths(agent_cli_tool(app).unwrap_or(app)),
                     cfg!(target_os = "macos"),
                 );
                 #[cfg(target_os = "windows")]
@@ -371,6 +376,32 @@ mod tests {
             assert!(!serde_json::to_string(&info)
                 .unwrap()
                 .contains("synthetic-private-error"));
+        }
+    }
+
+    #[test]
+    fn standalone_harness_and_t3_installations_have_cli_presence_without_a_desktop() {
+        let root = tempfile::tempdir().unwrap();
+        for (app, tool) in [("deepseek-harness", "dsh"), ("t3code", "t3")] {
+            let dirs = [root.path().to_owned()];
+            assert!(!agent_installed_in(app, &[], &dirs));
+            let file = root.path().join(if cfg!(windows) {
+                format!("{tool}.cmd")
+            } else {
+                tool.to_owned()
+            });
+            std::fs::write(&file, "synthetic launcher").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            assert!(agent_installed_in(app, &[], &dirs), "{app}");
+            assert!(history_cli_tool(app).is_some_and(|tool| history_cli_installed(tool, &dirs)));
+            let info = detect_in(app, &[], &dirs, false);
+            assert!(info.supported && info.installed);
+            assert_eq!(info.source, Some("cli"));
+            assert!(info.version.is_none());
         }
     }
 

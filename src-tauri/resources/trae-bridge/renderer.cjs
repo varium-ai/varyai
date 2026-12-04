@@ -194,15 +194,18 @@ function createBridge(
     const owned = loadOwned(id);
     await refreshModels();
     const managed = (model) => model.id && isOwned(id, owned, model);
-    for (const m of (await list()).filter(managed)) {
+    const targets = (await list()).filter(managed);
+    for (const m of targets) {
       const result = await service.updateCustomModel({
         action: "delete",
         id: m.id,
       });
       if (result.code !== 0) throw modelFailure("remove", result.code);
     }
-    await refreshModels();
-    if ((await list()).some(managed)) throw modelFailure("remove");
+    if (targets.length) {
+      await refreshModels();
+      if ((await list()).some(managed)) throw modelFailure("remove");
+    }
     saveOwned(id, []);
     storage.setItem(verificationKey(id), "[]");
     storage.setItem(legacyVerificationKey(id), "{}");
@@ -272,14 +275,16 @@ function createBridge(
       ).every(Boolean)
     );
   }
-  async function apply(id, name, config) {
+  async function apply(id, name, config, nativeRows) {
     if (!/^[\w-]+$/.test(id) || !Array.isArray(config.models))
       throw Error("invalid_provider");
     const baseUrl = endpoint(config);
     let owned = loadOwned(id);
     // Native writes do not invalidate TRAE's model-list cache automatically.
-    await refreshModels();
-    const nativeRows = await readModels();
+    if (!nativeRows) {
+      await refreshModels();
+      nativeRows = await readModels();
+    }
     const existing = summarizeModels(nativeRows);
     const shared = id === "shared_catalog_connection";
     const nativeById = new Map(nativeRows.map((row) => [row.custom_model_id, row]));
@@ -395,14 +400,16 @@ function createBridge(
           addedIds.add(plan.match.id);
         }
       }
-      let editedAfterRefresh = false;
-      for (const { model, fields, match } of plans) {
+      for (const { model, match } of plans) {
         owned = owned.filter(
           (row) => row.model !== model.model && row.id !== match.id,
         );
         owned.push({ id: match.id, model: model.model });
-        // Persist before replacing a legacy label, including during partial migrations.
-        saveOwned(id, owned);
+      }
+      // Record the whole plan before the first native rename so partial migrations remain recoverable.
+      saveOwned(id, owned);
+      let editedAfterRefresh = false;
+      for (const { model, fields, match } of plans) {
         if (
           match.provider !== fields.provider ||
           !modelNameMatches(match.name, model.model)
@@ -568,7 +575,7 @@ function createBridge(
             model.fields.provider === providerType(config.protocol)),
       );
     try {
-      if (overwrite) return await apply(id, name, config);
+      if (overwrite) return await apply(id, name, config, result.model_list);
       for (const model of snapshots) {
         const deleted = await service.updateCustomModel({
           action: "delete",
@@ -577,7 +584,10 @@ function createBridge(
         if (deleted.code !== 0) throw modelFailure("remove", deleted.code);
       }
       for (const owner of ownership.keys()) saveOwned(owner, []);
-      if (config !== null) return await apply(id, name, config);
+      if (config !== null) {
+        const currentRows = snapshots.length ? undefined : result.model_list;
+        return await apply(id, name, config, currentRows);
+      }
       if (snapshots.length) await refreshModels();
       return [];
     } catch (error) {
@@ -657,7 +667,7 @@ function createBridge(
   const bridge = {
     list,
     matches: serial(matches),
-    apply: serial(apply),
+    apply: serial((id, name, config) => apply(id, name, config)),
     replace: serial(replace),
     remove: serial(remove),
     needsSelection(id, model) {
