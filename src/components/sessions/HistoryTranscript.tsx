@@ -473,45 +473,42 @@ function GrantedTranscript({
           })}
         </p>
       )}
-      {receipt && !convertedCopy.isPending && (
-        <div
-          role="status"
-          className="history-notice"
-          data-tone={openFailed ? "error" : copyFailed ? "warning" : "success"}
-        >
-          {t(
-            action.variables?.open
-              ? receipt.opened
-                ? action.variables.desktop
-                  ? "sessionHistory.desktopOpened"
-                  : "sessionHistory.opened"
-                : "sessionHistory.openFailed"
-              : copyFailed
-                ? "sessionHistory.manual"
-                : "sessionHistory.copied",
-          )}
-          {copyFailed && (
-            <button
-              className="history-control"
-              onClick={() =>
-                convertedCopy.mutate(
-                  copyPendingText(Promise.resolve(receipt.command)),
-                )
-              }
-            >
-              {t("sessionHistory.copyCommand")}
-            </button>
-          )}
-          {(action.variables?.to !== agent || copyFailed || openFailed) && (
+      {receipt &&
+        !convertedCopy.isPending &&
+        (action.variables?.to !== agent || copyFailed || openFailed) && (
+          <div
+            role="status"
+            className="history-notice"
+            data-tone={
+              openFailed ? "error" : copyFailed ? "warning" : "success"
+            }
+          >
+            {t(
+              action.variables?.open
+                ? receipt.opened
+                  ? action.variables.desktop
+                    ? "sessionHistory.desktopOpened"
+                    : "sessionHistory.opened"
+                  : "sessionHistory.openFailed"
+                : copyFailed
+                  ? "sessionHistory.manual"
+                  : "sessionHistory.copied",
+            )}
+            {copyFailed && (
+              <button
+                className="history-control"
+                onClick={() =>
+                  convertedCopy.mutate(
+                    copyPendingText(Promise.resolve(receipt.command)),
+                  )
+                }
+              >
+                {t("sessionHistory.copyCommand")}
+              </button>
+            )}
             <pre>{receipt.command}</pre>
-          )}
-        </div>
-      )}
-      {action.isError && (
-        <p role="alert" className="history-notice" data-tone="error">
-          {t(historyError(action.error))}
-        </p>
-      )}
+          </div>
+        )}
       <HistorySource row={row} route={route} project={first.project} />
       {((!first.complete && turns.length > 0) ||
         agent === "doubaowork" ||

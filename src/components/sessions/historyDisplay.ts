@@ -66,6 +66,7 @@ export const basename = (path: string) =>
 const historyErrors = new Set([
   "sessionHistory.changed",
   "sessionHistory.cliMissing",
+  "sessionHistory.copyCommandFailed",
   "sessionHistory.denied",
   "sessionHistory.duplicate",
   "sessionHistory.error",
