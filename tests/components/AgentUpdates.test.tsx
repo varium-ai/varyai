@@ -101,6 +101,7 @@ vi.mock("@/lib/api/settings", () => ({
     getDesktopAgentInstallers: vi.fn(),
     installDesktopAgent: vi.fn(),
     cancelDesktopAgentInstall: vi.fn(),
+    resumeDesktopAgentInstall: vi.fn(),
     openExternal: vi.fn(),
   },
 }));
@@ -134,6 +135,9 @@ function mount(
 beforeEach(() => {
   updatePromptState.visible = true;
   vi.resetAllMocks();
+  for (const kind of ["success", "info", "warning", "error"] as const) {
+    vi.spyOn(toast, kind).mockReturnValue("notice");
+  }
   vi.mocked(settingsApi.getToolVersions).mockImplementation(async (tools) =>
     versions(tools![0]),
   );
@@ -1382,9 +1386,11 @@ describe("Agent versions and updates", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: "agentInstall.repairNow" }),
       );
-      expect(
-        await screen.findByText("agentInstall.repaired"),
-      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+          "agentInstall.repaired",
+        ),
+      );
       expect(settingsApi.runToolLifecycleAction).toHaveBeenCalledWith(
         ["codex"],
         "repair",
@@ -1447,9 +1453,11 @@ describe("Agent versions and updates", () => {
         "https://openai.com/chatgpt/download",
       ),
     );
-    expect(
-      await screen.findByText(/agentInstall\.websiteOpened/),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.websiteOpened",
+      ),
+    );
     expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
   });
 
@@ -1483,9 +1491,11 @@ describe("Agent versions and updates", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "agentInstall.repairNow" }),
     );
-    expect(
-      await screen.findByText("agentInstall.repairFailed"),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.repairFailed",
+      ),
+    );
     expect(screen.queryByText("agentInstall.repaired")).not.toBeInTheDocument();
   });
 
@@ -1510,12 +1520,12 @@ describe("Agent versions and updates", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "agentInstall.confirm" }),
     );
-    expect(
-      await screen.findByText("agentInstall.missingNode"),
-    ).toBeInTheDocument();
-    expect(
-      document.querySelector(".mp-agent-install-result.failed"),
-    ).not.toBeNull();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.missingNode",
+      ),
+    );
+    expect(screen.queryByText("agentInstall.missingNode")).toBeNull();
   });
 
   it.each<AppId>(["claude-desktop", "codex"])(
@@ -1582,9 +1592,12 @@ describe("Agent versions and updates", () => {
           name: "agentInstall.installDesktop",
         }),
       );
-      expect(
-        await screen.findByText("agentInstall.desktopInstalled"),
-      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+          "agentInstall.desktopInstalled",
+        ),
+      );
+      expect(screen.queryByText("agentInstall.desktopInstalled")).toBeNull();
       expect(settingsApi.installDesktopAgent).toHaveBeenCalledWith(
         app,
         expect.any(Function),
@@ -1661,7 +1674,7 @@ describe("Agent versions and updates", () => {
       await start(first);
       await start(second);
       page.unmount();
-      mount(client);
+      const returned = mount(client);
       await openDirectory();
       const a = within(
         await screen.findByRole("group", { name: `apps.${first}` }),
@@ -1669,8 +1682,48 @@ describe("Agent versions and updates", () => {
       const b = within(
         await screen.findByRole("group", { name: `apps.${second}` }),
       );
-      expect(await a.findByText(/0%/)).toBeInTheDocument();
-      expect(await b.findByText(/50%/)).toBeInTheDocument();
+      expect(await a.findByText(/0 B \/ 100 B · 0 B\/s/)).toBeInTheDocument();
+      expect(await b.findByText(/50 B \/ 100 B · 0 B\/s/)).toBeInTheDocument();
+      act(() =>
+        tasks
+          .get(second)!
+          .progress({
+            stage: "interrupted",
+            downloadedBytes: 50,
+            totalBytes: 100,
+          }),
+      );
+      expect(b.getByText(/50 B \/ 100 B/)).not.toHaveTextContent("/s");
+      expect(a.queryByText("agentInstall.resumeDownload")).toBeNull();
+      vi.mocked(settingsApi.resumeDesktopAgentInstall)
+        .mockRejectedValueOnce("unavailable")
+        .mockResolvedValue(true);
+      fireEvent.click(
+        await b.findByRole("button", { name: "agentInstall.resumeDownload" }),
+      );
+      await waitFor(() =>
+        expect(
+          b.getByRole("button", { name: "agentInstall.resumeDownload" }),
+        ).toBeEnabled(),
+      );
+      fireEvent.click(
+        b.getByRole("button", { name: "agentInstall.resumeDownload" }),
+      );
+      expect(settingsApi.resumeDesktopAgentInstall).toHaveBeenCalledTimes(2);
+      expect(settingsApi.resumeDesktopAgentInstall).toHaveBeenLastCalledWith(
+        second,
+      );
+      expect(settingsApi.installDesktopAgent).toHaveBeenCalledTimes(2);
+      act(() =>
+        tasks
+          .get(second)!
+          .progress({
+            stage: "downloading",
+            downloadedBytes: 50,
+            totalBytes: 100,
+          }),
+      );
+      expect(b.queryByText("agentInstall.resumeDownload")).toBeNull();
       fireEvent.click(
         a.getByRole("button", { name: "agentInstall.stopDownload" }),
       );
@@ -1689,7 +1742,7 @@ describe("Agent versions and updates", () => {
       expect(notice).toHaveBeenCalledExactlyOnceWith("agentInstall.cancelled");
       expect(screen.queryByText("agentInstall.cancelled")).toBeNull();
       notice.mockRestore();
-      expect(b.getByText(/50%/)).toBeInTheDocument();
+      expect(b.getByText(/50 B \/ 100 B/)).toBeInTheDocument();
       await start(first);
       await a.findByRole("button", { name: "agentInstall.stopDownload" });
       act(() =>
@@ -1712,11 +1765,29 @@ describe("Agent versions and updates", () => {
       expect(
         b.queryByRole("button", { name: "agentInstall.stopDownload" }),
       ).toBeNull();
+      returned.unmount();
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [first]: true,
+        [second]: true,
+      });
+      const translate = vi.spyOn(i18n, "t");
       await act(async () => {
         tasks.get(first)!.finish();
         tasks.get(second)!.finish();
       });
       expect(settingsApi.installDesktopAgent).toHaveBeenCalledTimes(3);
+      for (const app of [first, second]) {
+        expect(translate).toHaveBeenCalledWith(
+          "agentInstall.desktopInstalled",
+          expect.objectContaining({ app: `apps.${app}` }),
+        );
+      }
+      translate.mockRestore();
+      expect(toast.success).toHaveBeenCalledTimes(2);
+      mount(client);
+      await screen.findByRole("article", { name: `apps.${first}` });
+      expect(toast.success).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText("agentInstall.desktopInstalled")).toBeNull();
     },
   );
 
@@ -1761,9 +1832,11 @@ describe("Agent versions and updates", () => {
       ),
     );
     expect(settingsApi.installDesktopAgent).not.toHaveBeenCalled();
-    expect(
-      await screen.findByText("agentInstall.websiteOpened"),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.websiteOpened",
+      ),
+    );
   });
 
   it.each([
@@ -1775,6 +1848,7 @@ describe("Agent versions and updates", () => {
   ])(
     "maps desktop install failure %s to sanitized reason %s",
     async (code, expectedReason) => {
+      const translate = vi.spyOn(i18n, "t");
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
         claude: true,
         "claude-desktop": false,
@@ -1810,10 +1884,16 @@ describe("Agent versions and updates", () => {
           name: "agentInstall.installDesktop",
         }),
       );
-      expect(
-        await screen.findByText(`agentInstall.desktopFailedReason`),
-      ).toBeInTheDocument();
-      expect(expectedReason).toBeTruthy();
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "agentInstall.desktopFailedReason",
+        ),
+      );
+      expect(translate).toHaveBeenCalledWith(
+        `agentInstall.failureReasons.${expectedReason}`,
+        expect.any(Object),
+      );
+      translate.mockRestore();
     },
   );
 });

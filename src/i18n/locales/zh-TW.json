@@ -5985,6 +5985,8 @@
     "installDesktop": "下載並安裝",
     "downloading": "下載中",
     "stopDownload": "停止下載",
+    "interrupted": "下載中斷",
+    "resumeDownload": "繼續下載",
     "stopping": "正在停止…",
     "cancelled": "已停止下載 {{app}}。",
     "verifying": "驗簽中…",
@@ -6002,6 +6004,7 @@
   "subscriptionLogin": {
     "title": "請在瀏覽器中完成 {{name}} 登入",
     "copyCode": "複製驗證碼",
+    "copyCodeFailed": "無法複製驗證碼，請選取後手動複製。",
     "signedIn": "已登入"
   },
   "codexBrowser": {

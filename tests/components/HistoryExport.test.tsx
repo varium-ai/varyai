@@ -9,6 +9,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import { copyText } from "@/lib/clipboard";
 import { HistoryExport } from "@/components/sessions/HistoryExport";
 import type { HistoryRow } from "@/lib/api/sessions";
@@ -17,6 +18,7 @@ import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 import tw from "@/i18n/locales/zh-TW.json";
 
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn() }));
 const row: HistoryRow = {
@@ -53,6 +55,8 @@ beforeEach(async () => {
   await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
   vi.mocked(invoke).mockReset();
   vi.mocked(copyText).mockReset();
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
 });
 
 it("previews the default Q&A scope, copies its Markdown, and resets on reopen", async () => {
@@ -69,7 +73,9 @@ it("previews the default Q&A scope, copies its Markdown, and resets on reopen", 
   ).toBeVisible();
   expect(invoke).toHaveBeenCalledWith(preview, args(false));
   fireEvent.click(button("copy"));
-  expect(await screen.findByText(words.copied)).toBeVisible();
+  await waitFor(() => expect(toast.success).toHaveBeenCalledOnce());
+  expect(toast.success).toHaveBeenCalledWith(words.copied);
+  expect(screen.queryByText(words.copied)).not.toBeInTheDocument();
   expect(invoke).toHaveBeenCalledWith("native_history_markdown", args(false));
   expect(copyText).toHaveBeenCalledWith(safeText);
   fireEvent.click(screen.getByRole("button", { name: zh.common.close }));
@@ -107,9 +113,12 @@ it("ignores an out-of-order preview, saves the selected scope, and allows cancel
     "save_native_history_markdown",
     args(true),
   );
-  expect(screen.queryByText(words.saved)).toBeNull();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).not.toHaveBeenCalled();
   fireEvent.click(button("save"));
-  expect(await screen.findByText(words.saved)).toBeVisible();
+  await waitFor(() => expect(toast.success).toHaveBeenCalledOnce());
+  expect(toast.success).toHaveBeenCalledWith(words.saved);
+  expect(screen.queryByText(words.saved)).not.toBeInTheDocument();
   expect(copyText).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: zh.common.close }));
   open();
@@ -133,6 +142,8 @@ it("drops an in-flight copy when the selected revision loses access", async () =
   rerender(component("new", true));
   await act(async () => finish(safeText));
   expect(copyText).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: words.title })).toBeDisabled();
 });
 
@@ -148,16 +159,22 @@ it("blocks both actions on preview failure and keeps native and clipboard errors
   expect(await screen.findByRole("alert")).toHaveTextContent(words.failed);
   expect(button("save")).toBeDisabled();
   expect(button("copy")).toBeDisabled();
+  expect(toast.error).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: zh.common.retry }));
   await screen.findByText(words.noMatches);
-  fireEvent.click(button("copy"));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    zh.sessionHistory.denied,
+  fireEvent.click(button("save"));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenNthCalledWith(1, zh.sessionHistory.denied),
   );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(copyText).not.toHaveBeenCalled();
   fireEvent.click(button("copy"));
-  await waitFor(() => expect(copyText).toHaveBeenCalledTimes(1));
-  expect(await screen.findByRole("alert")).toHaveTextContent(words.failed);
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenNthCalledWith(2, words.failed),
+  );
+  expect(toast.error).toHaveBeenCalledTimes(2);
+  expect(copyText).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.queryByText(/private/i)).toBeNull();
 });
 

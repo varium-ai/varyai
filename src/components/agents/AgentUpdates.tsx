@@ -5,6 +5,7 @@ import type { useAgentUpdates } from "@/hooks/useAgentUpdates";
 import { Button } from "@/components/ui/button";
 import { AppDialog } from "@/components/ui/app-dialog";
 import { updatePromptState } from "@/components/agents/updatePrompts";
+import { formatDownloadBytes } from "@/lib/downloadProgress";
 
 type Updates = ReturnType<typeof useAgentUpdates>;
 export function AgentInstallButton({
@@ -25,26 +26,42 @@ export function AgentInstallButton({
   const installing = !!task;
   const desktop = updates.canInstallDesktop(app);
   const progress = task?.progress;
-  const installPercent =
-    progress?.stage === "downloading" &&
-    progress.totalBytes &&
-    progress.totalBytes > 0
-      ? Math.min(
-          100,
-          Math.round((progress.downloadedBytes / progress.totalBytes) * 100),
-        )
-      : null;
-  if (task && progress?.stage === "downloading") {
+  const interrupted = progress?.stage === "interrupted";
+  if (task && (progress?.stage === "downloading" || interrupted)) {
     return (
       <>
-        <span className="mp-agent-update" aria-busy="true">
-          <Loader2
-            size={11}
-            className="animate-spin motion-reduce:animate-none"
-          />
-          {t("agentInstall.downloading")}
-          {installPercent !== null && ` ${installPercent}%`}
+        <span
+          className="mp-agent-update mp-agent-download-progress"
+          aria-busy={!interrupted}
+        >
+          {!interrupted && (
+            <Loader2
+              size={11}
+              className="animate-spin motion-reduce:animate-none"
+            />
+          )}
+          <span className="tabular-nums">
+            {t(
+              interrupted
+                ? "agentInstall.interrupted"
+                : "agentInstall.downloading",
+            )}{" "}
+            {formatDownloadBytes(progress.downloadedBytes)}
+            {" / "}
+            {formatDownloadBytes(progress.totalBytes || null)}
+            {!interrupted && ` · ${formatDownloadBytes(task.bytesPerSecond)}/s`}
+          </span>
         </span>
+        {interrupted && (
+          <button
+            type="button"
+            className="mp-agent-update"
+            disabled={task.resuming || task.stopping}
+            onClick={() => void updates.resumeDownload(app)}
+          >
+            {t("agentInstall.resumeDownload")}
+          </button>
+        )}
         <button
           type="button"
           className="mp-agent-update"
@@ -332,72 +349,54 @@ export function AgentInstallDialog({
     ? `${Math.max(1, Math.round(installer.sizeBytes / (1024 * 1024)))} MB`
     : "";
   return (
-    <>
-      {updates.installResults.map((result) => (
-        <p
-          key={result.app}
-          className={`mp-agent-install-result${["failed", "missingNode", "checkFailed", "unverified", "repairFailed"].includes(result.outcome) ? " failed" : ""}`}
-          role="status"
-        >
-          {result.outcome === "failed" && result.failureReason
-            ? t("agentInstall.desktopFailedReason", {
-                app: name(result.app),
-                reason: t(
-                  `agentInstall.failureReasons.${result.failureReason}`,
-                ),
-              })
-            : t(`agentInstall.${result.outcome}`, { app: name(result.app) })}
-        </p>
-      ))}
-      <AppDialog
-        open={!!target}
-        onOpenChange={(open) => {
-          if (!open) updates.cancelInstall();
-        }}
-        title={t(
-          target?.repair ? "agentInstall.repairTitle" : "agentInstall.title",
-          { app: target ? name(target.app) : "" },
-        )}
-        description={
-          target?.repair
-            ? t("agentInstall.repairConsent")
-            : cli
-              ? t("agentInstall.consent")
-              : installer && target
-                ? t("agentInstall.desktopConsent", {
-                    app: name(target.app),
-                    version: installer.version,
-                    size: sizeMb,
-                  })
-                : t("agentInstall.websiteHint")
-        }
-        footer={
-          <>
-            <Button variant="outline" onClick={updates.cancelInstall}>
-              {t("common.cancel")}
+    <AppDialog
+      open={!!target}
+      onOpenChange={(open) => {
+        if (!open) updates.cancelInstall();
+      }}
+      title={t(
+        target?.repair ? "agentInstall.repairTitle" : "agentInstall.title",
+        { app: target ? name(target.app) : "" },
+      )}
+      description={
+        target?.repair
+          ? t("agentInstall.repairConsent")
+          : cli
+            ? t("agentInstall.consent")
+            : installer && target
+              ? t("agentInstall.desktopConsent", {
+                  app: name(target.app),
+                  version: installer.version,
+                  size: sizeMb,
+                })
+              : t("agentInstall.websiteHint")
+      }
+      footer={
+        <>
+          <Button variant="outline" onClick={updates.cancelInstall}>
+            {t("common.cancel")}
+          </Button>
+          {installer && (
+            <Button
+              variant="outline"
+              onClick={() => void updates.openInstallWebsite()}
+            >
+              {t("agentInstall.openWebsite")}
             </Button>
-            {installer && (
-              <Button
-                variant="outline"
-                onClick={() => void updates.openInstallWebsite()}
-              >
-                {t("agentInstall.openWebsite")}
-              </Button>
+          )}
+          <Button onClick={() => void updates.confirmInstall()}>
+            {t(
+              target?.repair
+                ? "agentInstall.repairNow"
+                : cli
+                  ? "agentInstall.confirm"
+                  : installer
+                    ? "agentInstall.installDesktop"
+                    : "agentInstall.openWebsite",
             )}
-            <Button onClick={() => void updates.confirmInstall()}>
-              {t(
-                target?.repair
-                  ? "agentInstall.repairNow"
-                  : cli
-                    ? "agentInstall.confirm"
-                    : installer
-                      ? "agentInstall.installDesktop"
-                      : "agentInstall.openWebsite",
-              )}
-            </Button>
-          </>
-        }
-      />
-    </>
+          </Button>
+        </>
+      }
+    />
   );
 }

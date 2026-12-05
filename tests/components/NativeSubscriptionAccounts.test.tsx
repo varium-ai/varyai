@@ -9,6 +9,8 @@ import {
 import { copyText } from "@/lib/clipboard";
 import { settingsApi } from "@/lib/api/settings";
 
+import { toast } from "sonner";
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 vi.mock("@/lib/api/nativeSubscription", () => ({
   nativeSubscriptionApi: {
     accounts: vi.fn(),
@@ -238,9 +240,23 @@ it("retains the pending login and offers browser recovery when automatic opening
       name: "subscriptionProvider.addAccount",
     }),
   );
-  expect(
-    await screen.findByText("nativeSubscription.browserOpenFailed"),
-  ).toBeVisible();
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "nativeSubscription.browserOpenFailed",
+    ),
+  );
+  expect(screen.getByText("nativeSubscription.browserWaiting")).toBeVisible();
+  vi.mocked(copyText).mockRejectedValueOnce(
+    new Error("synthetic-private-error"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "common.copy" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenLastCalledWith(
+      "nativeSubscription.copyFailed",
+    ),
+  );
+  expect(toast.error).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(
     screen.getByRole("textbox", {
       name: "nativeSubscription.authorizationUrl",

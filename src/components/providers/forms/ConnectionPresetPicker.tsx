@@ -52,9 +52,7 @@ export function ConnectionPresetPicker({
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState<
-    "saveSuccess" | "deleteSuccess" | "newDraft" | null
-  >(null);
+  const [showNewDraft, setShowNewDraft] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Pick<
     ConnectionPreset,
     "id" | "name"
@@ -103,7 +101,7 @@ export function ConnectionPresetPicker({
     });
     setTestModel("");
     setError("");
-    setSuccess(null);
+    setShowNewDraft(false);
   };
 
   const canApply = (preset: ConnectionPreset) =>
@@ -113,7 +111,7 @@ export function ConnectionPresetPicker({
 
   const save = async () => {
     if (pending) return;
-    setSuccess(null);
+    setShowNewDraft(false);
     let endpoint: URL;
     try {
       endpoint = new URL(draft.baseUrl.trim());
@@ -162,14 +160,13 @@ export function ConnectionPresetPicker({
         preset,
       ]);
       startNew();
-      setSuccess("saveSuccess");
       toast.success(t("connectionPresets.saveSuccess"), { closeButton: true });
     } catch (error) {
-      setError(
-        String(error).includes("connectionPresets.nameExists")
-          ? "nameExists"
-          : "saveFailed",
-      );
+      if (String(error).includes("connectionPresets.nameExists")) {
+        setError("nameExists");
+      } else {
+        toast.error(t("connectionPresets.saveFailed"), { closeButton: true });
+      }
     } finally {
       setPending(false);
     }
@@ -180,17 +177,15 @@ export function ConnectionPresetPicker({
     const presetId = deleteTarget.id;
     setPending(true);
     setError("");
-    setSuccess(null);
+    setShowNewDraft(false);
     try {
       await connectionPresetsApi.remove(presetId);
       setPresets((items) => items.filter((item) => item.id !== presetId));
       if (draft.id === presetId) startNew();
-      setSuccess("deleteSuccess");
       toast.success(t("connectionPresets.deleteSuccess"), {
         closeButton: true,
       });
     } catch {
-      setError("deleteFailed");
       toast.error(t("connectionPresets.deleteFailed"), { closeButton: true });
     } finally {
       setPending(false);
@@ -331,7 +326,7 @@ export function ConnectionPresetPicker({
                             setDraft({ ...preset });
                             setTestModel("");
                             setError("");
-                            setSuccess(null);
+                            setShowNewDraft(false);
                           }}
                         >
                           {t("connectionPresets.edit")}
@@ -363,7 +358,7 @@ export function ConnectionPresetPicker({
               disabled={pending}
               onClick={() => {
                 startNew();
-                setSuccess("newDraft");
+                setShowNewDraft(true);
                 nameInputRef.current?.focus();
               }}
             >
@@ -498,12 +493,12 @@ export function ConnectionPresetPicker({
                 {t(`connectionPresets.${error}`)}
               </p>
             )}
-            {success && (
+            {showNewDraft && (
               <p
                 role="status"
                 className="mr-auto text-sm font-medium text-emerald-600 dark:text-emerald-400"
               >
-                {t(`connectionPresets.${success}`)}
+                {t("connectionPresets.newDraft")}
               </p>
             )}
             <DialogClose asChild>

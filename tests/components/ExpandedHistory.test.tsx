@@ -9,6 +9,8 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
+import { toast } from "sonner";
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { I18nextProvider } from "react-i18next";
 import en from "@/i18n/locales/en.json";
 import * as clipboard from "@/lib/clipboard";
@@ -100,6 +102,8 @@ function selectAgent(name: string) {
 const browse = (stores: HistoryAccess[]) =>
   mount(<NativeHistoryBrowser stores={stores} />);
 beforeEach(() => {
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.error).mockClear();
   vi.spyOn(proxyApi, "getHistoryAgentInstallations").mockResolvedValue(
     Object.fromEntries([...MANAGED_APP_IDS, "omp"].map((id) => [id, true])),
   );
@@ -474,6 +478,14 @@ it.each(launchers)(
         ...(agent === "codex" ? { desktop: true } : {}),
       }),
     );
+    const receiptKey =
+      agent === "codex"
+        ? "sessionHistory.desktopOpened"
+        : "sessionHistory.opened";
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(receiptKey),
+    );
+    expect(screen.queryByText(receiptKey)).toBeNull();
     for (const other of others) {
       await waitFor(() => expect(open).toBeEnabled());
       fireEvent.click(open);
@@ -495,7 +507,32 @@ it.each(launchers)(
           terminal: "terminal",
         }),
       );
+      expect(
+        await within(await screen.findByRole("status")).findByText(
+          "resume fixture",
+        ),
+      ).toBeVisible();
+      expect(toast.success).toHaveBeenCalledTimes(1);
     }
+  },
+);
+it.each([
+  ["sessionHistory.cliMissing", "sessionHistory.cliMissing"],
+  ["sessionHistory.PrivateFixture", "sessionHistory.readFailed"],
+])(
+  "notifies once for a rejected operation, without echoing unknown error keys",
+  async (error, expected) => {
+    vi.mocked(nativeHistoryApi.act).mockRejectedValueOnce(error);
+    transcript("codex");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "sessionHistory.continue" }),
+    );
+    fireEvent.click(btn("sessionHistory.methods.originalApp"));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(expected),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(nativeHistoryApi.read).toHaveBeenCalledTimes(2);
   },
 );
 it.each(readOnly)(

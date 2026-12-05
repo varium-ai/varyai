@@ -13,6 +13,7 @@ import { updatePromptState } from "@/components/agents/updatePrompts";
 import { settingsApi } from "@/lib/api/settings";
 import { proxyApi } from "@/lib/api/proxy";
 import { agentConnectionsApi } from "@/lib/api/agentConnections";
+import { toast } from "sonner";
 import { MANAGED_APP_IDS } from "@/config/appConfig";
 
 vi.mock("@/lib/api/agentConnections", () => ({
@@ -104,6 +105,9 @@ async function row(app: string) {
 beforeEach(() => {
   updatePromptState.visible = true;
   vi.clearAllMocks();
+  for (const kind of ["success", "info", "warning", "error"] as const) {
+    vi.spyOn(toast, kind).mockReturnValue("notice");
+  }
   vi.mocked(agentConnectionsApi.list).mockResolvedValue([]);
   detected = Object.fromEntries(MANAGED_APP_IDS.map((app) => [app, false]));
   vi.mocked(proxyApi.getAgentInstallations).mockImplementation(async () => ({
@@ -304,8 +308,13 @@ describe("Agent installation shortcuts", () => {
         },
       });
       let finish!: () => void;
+      let progress!: Parameters<typeof settingsApi.installDesktopAgent>[1];
       vi.mocked(settingsApi.installDesktopAgent).mockImplementationOnce(
         async (_app, onProgress) => {
+          vi.useFakeTimers({
+            toFake: ["performance", "setInterval", "clearInterval"],
+          });
+          progress = onProgress;
           onProgress({
             stage: "downloading",
             downloadedBytes: 0,
@@ -335,6 +344,34 @@ describe("Agent installation shortcuts", () => {
         expect(settingsApi.installDesktopAgent).toHaveBeenCalledOnce(),
       );
       try {
+        expect(desktop).toHaveTextContent("0 B / 256 B · 0 B/s");
+        act(() => {
+          progress({
+            stage: "downloading",
+            downloadedBytes: 128,
+            totalBytes: null,
+          });
+          vi.advanceTimersByTime(1000);
+        });
+        expect(desktop).toHaveTextContent("128 B / — · 128 B/s");
+        act(() =>
+          progress({
+            stage: "interrupted",
+            downloadedBytes: 128,
+            totalBytes: 256,
+          }),
+        );
+        expect(desktop).toHaveTextContent("128 B / 256 B");
+        expect(
+          within(desktop).getByRole("button", {
+            name: "agentInstall.resumeDownload",
+          }),
+        ).toBeEnabled();
+        expect(
+          within(desktop).getByRole("button", {
+            name: "agentInstall.stopDownload",
+          }),
+        ).toBeEnabled();
         for (const app of MANAGED_APP_IDS.filter(
           (id) => id !== "claude-desktop",
         )) {
@@ -347,8 +384,13 @@ describe("Agent installation shortcuts", () => {
         }
       } finally {
         await act(async () => finish());
+        vi.useRealTimers();
       }
-      await screen.findByText(/agentInstall.unverified/);
+      await waitFor(() =>
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+          "agentInstall.unverified",
+        ),
+      );
     },
   );
   it("requires install consent, guards duplicate clicks, refreshes detection and version, and never connects automatically", async () => {
@@ -396,9 +438,11 @@ describe("Agent installation shortcuts", () => {
     );
     expect(screen.getByRole("switch", { name: "apps.claude" })).toBeEnabled();
     finish();
-    expect(
-      await screen.findByText(/agentInstall.installed/),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.installed",
+      ),
+    );
     expect(
       await screen.findByRole("article", { name: "apps.opencode" }),
     ).toBeInTheDocument();
@@ -451,9 +495,11 @@ describe("Agent installation shortcuts", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "agentInstall.confirm" }),
     );
-    expect(
-      await screen.findByText(/agentInstall.alreadyInstalled/),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.alreadyInstalled",
+      ),
+    );
     expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
   });
   it.each(["command", "verification", "presence"])(
@@ -475,21 +521,70 @@ describe("Agent installation shortcuts", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: "agentInstall.confirm" }),
       );
-      expect(
-        await screen.findByText(
-          mode === "presence"
-            ? /agentInstall.checkFailed/
-            : mode === "command"
-              ? /agentInstall.failed/
-              : /agentInstall.unverified/,
+      const kind = mode === "verification" ? "warning" : "error";
+      const outcome =
+        mode === "presence"
+          ? "checkFailed"
+          : mode === "command"
+            ? "failed"
+            : "unverified";
+      await waitFor(() =>
+        expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(
+          `agentInstall.${outcome}`,
         ),
-      ).toBeInTheDocument();
+      );
+      expect(toast.success).not.toHaveBeenCalled();
       expect(
         screen.queryByText(/agentInstall.installed/),
       ).not.toBeInTheDocument();
       expect(screen.queryByText(/synthetic-private/)).not.toBeInTheDocument();
       if (mode === "presence")
         expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+    },
+  );
+  it.each(MANAGED_APP_IDS)(
+    "reports an installation or website handoff once for %s",
+    async (app) => {
+      const cli = [
+        "claude",
+        "gemini",
+        "grokbuild",
+        "opencode",
+        "openclaw",
+        "hermes",
+        "pi",
+        "qwen",
+      ].includes(app);
+      vi.mocked(settingsApi.runToolLifecycleAction).mockImplementation(
+        async () => {
+          detected[app] = true;
+          vi.mocked(settingsApi.getToolVersions).mockImplementation(
+            async (tools) => version(tools![0], "1.0.0"),
+          );
+        },
+      );
+      mount();
+      await openInstallations();
+      const agent = await screen.findByRole("group", {
+        name: app === "claude" ? "Claude Code" : `apps.${app}`,
+      });
+      fireEvent.click(
+        within(agent).getByRole("button", { name: "agentInstall.install" }),
+      );
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: cli ? "agentInstall.confirm" : "agentInstall.openWebsite",
+        }),
+      );
+      const message = cli
+        ? "agentInstall.installed"
+        : "agentInstall.websiteOpened";
+      await waitFor(() =>
+        expect(
+          cli ? toast.success : toast.info,
+        ).toHaveBeenCalledExactlyOnceWith(message),
+      );
+      expect(screen.queryByText(message)).toBeNull();
     },
   );
   it("never offers installation while detection is unavailable", async () => {
@@ -549,9 +644,11 @@ describe("Agent installation shortcuts", () => {
     expect(all).toBeDisabled();
     expect(settingsApi.probeToolInstallations).not.toHaveBeenCalled();
     finish();
-    expect(
-      await screen.findByText(/agentInstall.unverified/),
-    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.unverified",
+      ),
+    );
     expect(all).toBeEnabled();
   });
 });

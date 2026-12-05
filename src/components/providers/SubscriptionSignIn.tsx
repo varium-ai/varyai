@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
@@ -70,7 +72,25 @@ function useCompletion(
     }
   }, [id]);
 }
+function useSignInActions() {
+  const { t } = useTranslation();
+  return {
+    copy: (
+      value: string | undefined,
+      key: "nativeSubscription.copyFailed" | "subscriptionLogin.copyCodeFailed",
+    ) => {
+      if (value) void copyText(value).catch(() => toast.error(t(key)));
+    },
+    reopen: (url?: string) => {
+      if (url)
+        void settingsApi
+          .openExternal(url)
+          .catch(() => toast.error(t("codexBrowser.openFailed")));
+    },
+  };
+}
 function CodexSignIn({ onCancel, onComplete }: Props) {
+  const actions = useSignInActions();
   const auth = useCodexOauth();
   const browser = auth.browser;
   const client = useQueryClient();
@@ -141,23 +161,15 @@ function CodexSignIn({ onCancel, onComplete }: Props) {
       }}
       onReopen={() => {
         if (mode === "browser" && browser) void browser.reopen();
-        else if (url)
-          void settingsApi
-            .openExternal(url)
-            .catch(() => setError("codexBrowser.openFailed"));
+        else actions.reopen(url);
       }}
-      onCopy={() => {
-        if (url)
-          void copyText(url).catch(() =>
-            setError("nativeSubscription.copyFailed"),
-          );
-      }}
-      onCodeCopy={() => {
-        if (auth.deviceCode)
-          void copyText(auth.deviceCode.user_code).catch(() =>
-            setError("nativeSubscription.copyFailed"),
-          );
-      }}
+      onCopy={() => actions.copy(url, "nativeSubscription.copyFailed")}
+      onCodeCopy={() =>
+        actions.copy(
+          auth.deviceCode?.user_code,
+          "subscriptionLogin.copyCodeFailed",
+        )
+      }
       onDevice={() => void start(mode === "browser" ? "device" : "browser")}
       onProxy={(value) => {
         setProxy(value);
@@ -203,10 +215,11 @@ function NativeSignIn({
   onCancel,
   onComplete,
 }: Props & { provider: NativeSubscriptionProvider }) {
+  const actions = useSignInActions();
   const login = useNativeSubscriptionLogin(provider);
   const client = useQueryClient();
   const [proxy, setProxy] = useState("");
-  const [actionError, setActionError] = useState<string>();
+  const [importError, setImportError] = useState<string>();
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -229,7 +242,7 @@ function NativeSignIn({
       waitingMessage={
         provider === "claude" ? "nativeSubscription.claudeWaiting" : undefined
       }
-      error={login.error ?? actionError}
+      error={login.error ?? importError}
       submitting={login.submitting}
       submitted={login.submitted}
       onCancel={() => {
@@ -237,12 +250,9 @@ function NativeSignIn({
         onCancel();
       }}
       onReopen={() => void login.reopen()}
-      onCopy={() => {
-        if (login.flow?.url)
-          void copyText(login.flow.url).catch(() =>
-            setActionError("nativeSubscription.copyFailed"),
-          );
-      }}
+      onCopy={() =>
+        actions.copy(login.flow?.url, "nativeSubscription.copyFailed")
+      }
       onSubmit={
         provider !== "claude" && !isWorkBuddySubscription(provider)
           ? (value) => void login.submit(value)
@@ -250,7 +260,7 @@ function NativeSignIn({
       }
       onProxy={(value) => {
         setProxy(value);
-        setActionError(undefined);
+        setImportError(undefined);
         void login.start(undefined, value);
       }}
       onRetry={
@@ -283,7 +293,7 @@ function NativeSignIn({
                   if (mounted.current) onComplete(account.id);
                 } catch {
                   if (mounted.current)
-                    setActionError("nativeSubscription.failed");
+                    setImportError("nativeSubscription.failed");
                 }
               })();
             }
@@ -297,8 +307,8 @@ function DeviceSignIn({
   onCancel,
   onComplete,
 }: Props & { provider: "github_copilot" | "xai_oauth" }) {
+  const actions = useSignInActions();
   const auth = useManagedAuth(provider);
-  const [error, setError] = useState<string>();
   useEffect(() => {
     auth.addAccount();
     return () => {
@@ -318,29 +328,19 @@ function DeviceSignIn({
       code={auth.deviceCode?.user_code}
       starting={!auth.deviceCode && !auth.error}
       waitingMessage="subscriptionProvider.deviceHint"
-      error={error ?? (auth.error ? "codexBrowser.failed" : undefined)}
+      error={auth.error ? "codexBrowser.failed" : undefined}
       onCancel={() => {
         void auth.cancelAuth();
         onCancel();
       }}
-      onReopen={() => {
-        if (url)
-          void settingsApi
-            .openExternal(url)
-            .catch(() => setError("codexBrowser.openFailed"));
-      }}
-      onCopy={() => {
-        if (url)
-          void copyText(url).catch(() =>
-            setError("nativeSubscription.copyFailed"),
-          );
-      }}
-      onCodeCopy={() => {
-        if (auth.deviceCode)
-          void copyText(auth.deviceCode.user_code).catch(() =>
-            setError("nativeSubscription.copyFailed"),
-          );
-      }}
+      onReopen={() => actions.reopen(url)}
+      onCopy={() => actions.copy(url, "nativeSubscription.copyFailed")}
+      onCodeCopy={() =>
+        actions.copy(
+          auth.deviceCode?.user_code,
+          "subscriptionLogin.copyCodeFailed",
+        )
+      }
       onRetry={auth.error ? () => auth.addAccount() : undefined}
     />
   );

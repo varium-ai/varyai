@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Copy, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -188,9 +189,9 @@ export function NativeSubscriptionAccounts({
   async function openLogin(url: string) {
     try {
       await settingsApi.openExternal(url);
-      if (mounted.current) setError(undefined);
     } catch {
-      if (mounted.current) setError("nativeSubscription.browserOpenFailed");
+      if (mounted.current)
+        toast.error(t("nativeSubscription.browserOpenFailed"));
     }
   }
   const autoReauthed = useRef(false);
@@ -384,7 +385,7 @@ export function NativeSubscriptionAccounts({
                   aria-label={t("common.copy")}
                   onClick={() =>
                     void copyText(flow.url!).catch(() =>
-                      setError("nativeSubscription.copyFailed"),
+                      toast.error(t("nativeSubscription.copyFailed")),
                     )
                   }
                 >

@@ -17,6 +17,9 @@ import { nativeSubscriptionApi as native } from "@/lib/api/nativeSubscription";
 import { codexBrowserLoginApi as browser } from "@/lib/api/codexBrowserLogin";
 import { authApi } from "@/lib/api";
 import { settingsApi } from "@/lib/api/settings";
+import { copyText } from "@/lib/clipboard";
+import { toast } from "sonner";
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 vi.mock("@/lib/api/routingUpstreams", () => ({
   routingUpstreamsApi: {
@@ -201,6 +204,65 @@ it.each(subscriptionProviders)(
     else if (["github_copilot", "xai_oauth"].includes(provider.id))
       await waitFor(() => expect(authApi.authStartLogin).toHaveBeenCalled());
     else await waitFor(() => expect(native.start).toHaveBeenCalled());
+  },
+);
+it.each(subscriptionProviders)(
+  "keeps $name sign-in active after a manual clipboard or device browser failure",
+  async ({ name, id }) => {
+    mount();
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerParity.subscription" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name }));
+    const panel = within(
+      await screen.findByRole("region", {
+        name: id === "codex" ? "codexBrowser.title" : "subscriptionLogin.title",
+      }),
+    );
+    if (id === "codex")
+      fireEvent.click(
+        panel.getByRole("button", { name: "codexBrowser.deviceWay" }),
+      );
+    const link = await panel.findByRole("textbox", {
+      name: "codexBrowser.authorizationUrl",
+    });
+    expect(link).toHaveValue(url);
+    vi.mocked(copyText).mockRejectedValueOnce(
+      new Error("synthetic clipboard detail"),
+    );
+    fireEvent.click(panel.getByRole("button", { name: "common.copy" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "nativeSubscription.copyFailed",
+      ),
+    );
+    if (["github_copilot", "xai_oauth", "codex"].includes(id)) {
+      vi.mocked(copyText).mockRejectedValueOnce(
+        new Error("synthetic code detail"),
+      );
+      fireEvent.click(
+        panel.getByRole("button", { name: "subscriptionLogin.copyCode" }),
+      );
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenLastCalledWith(
+          "subscriptionLogin.copyCodeFailed",
+        ),
+      );
+      vi.mocked(settingsApi.openExternal).mockRejectedValueOnce(
+        new Error("synthetic browser detail"),
+      );
+      fireEvent.click(
+        panel.getByRole("button", { name: "codexBrowser.reopen" }),
+      );
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenLastCalledWith("codexBrowser.openFailed"),
+      );
+      expect(toast.error).toHaveBeenCalledTimes(3);
+    }
+    expect(panel.queryByRole("alert")).toBeNull();
+    expect(panel.queryByRole("button", { name: "common.retry" })).toBeNull();
+    expect(panel.getByRole("status")).toBeVisible();
+    expect(link).toHaveValue(url);
   },
 );
 it.each([
