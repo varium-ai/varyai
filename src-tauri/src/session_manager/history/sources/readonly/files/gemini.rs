@@ -20,14 +20,29 @@ pub(super) fn messages<'a>(
         let role = match field(msg, "type") {
             Some("user") => Some("user"),
             Some("gemini") => {
-                if let Some(name) = field(msg, "model") {
-                    model = Some(name.to_owned());
+                if let Some(name) = field(msg, "model").and_then(usage::recorded_model) {
+                    model = Some(name);
                 }
                 Some("assistant")
             }
             _ => None,
         };
-        message(parsed, role, &msg["content"], field(msg, "timestamp"));
+        if let Some(role) = role {
+            let display = visible_text(&msg["displayContent"]);
+            let text = if display.is_empty() {
+                visible_text(&msg["content"])
+            } else {
+                display
+            };
+            if role == "user"
+                && ["<session_context>", "<hook_context>"]
+                    .iter()
+                    .any(|tag| text.trim_start().starts_with(tag))
+            {
+                continue;
+            }
+            push_text(parsed, role, &text, field(msg, "timestamp"));
+        }
     }
     model
 }
@@ -50,7 +65,10 @@ pub(super) fn read_journal(
         }
         let mut v: Value = match serde_json::from_slice(line) {
             Ok(v) => v,
-            Err(e) if e.is_eof() && !line.ends_with(b"\n") => break,
+            Err(e) if e.is_eof() && !line.ends_with(b"\n") => {
+                parsed.countable_history = false;
+                break;
+            }
             Err(_) => return Err(UNSUPPORTED),
         };
         if let Some(rewind) = field(&v, "$rewindTo") {
@@ -78,8 +96,10 @@ pub(super) fn read_journal(
             let mut updates = patch["updates"].take();
             for edit in std::iter::once(patch).chain(updates.as_array_mut().into_iter().flatten()) {
                 if let Some(target) = field(edit, "id").and_then(|id| rows.get_mut(id)) {
-                    if let Some(content) = edit.get_mut("content") {
-                        target["content"] = content.take();
+                    for field in ["content", "displayContent", "model"] {
+                        if let Some(value) = edit.get_mut(field) {
+                            target[field] = value.take();
+                        }
                     }
                 }
             }

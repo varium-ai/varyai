@@ -688,3 +688,20 @@ it("saves Qoder automatic check-in during a slow reward refresh", async () => {
     true,
   );
 });
+
+it("keeps yesterday's confirmed TRAE date after the UTC+8 month changes", async () => {
+  vi.setSystemTime(new Date("2026-11-30T17:00:00Z"));
+  vi.mocked(agentRewardsApi.status).mockResolvedValue({
+    ...initial,
+    app: "trae",
+    outcome: "not_checked",
+    confirmedDates: ["2026-11-30"],
+  });
+  mount("trae");
+  await waitFor(() => {
+    const dates = screen.getAllByRole("listitem");
+    expect(dates[5]).toHaveAttribute("data-date", "2026-11-30");
+    expect(dates[5]).toHaveAttribute("data-state", "complete");
+    expect(dates[6]).toHaveAttribute("data-state", "unknown");
+  });
+});

@@ -243,7 +243,7 @@ fn native_storage_recovers_an_interrupted_owned_transaction() {
         .unwrap();
         std::process::exit(0);
     }
-    for extension_version in [7, 8, super::NATIVE_EXTENSION_SCHEMA_VERSION] {
+    for extension_version in [7, 8, 9, super::NATIVE_EXTENSION_SCHEMA_VERSION] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("varyai.db");
         let db = Database::init_native_at(&path).unwrap();
@@ -344,5 +344,48 @@ fn native_v6_upgrade_adds_global_providers_without_losing_private_settings() {
     assert_eq!(
         Database::get_user_version(&extension).unwrap(),
         super::NATIVE_EXTENSION_SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn native_v9_upgrade_preserves_existing_redactions_and_cascades_history_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("varyai.db");
+    drop(Database::init_native_at(&path).unwrap());
+    let conn = Connection::open(dir.path().join("varyai-ext.db")).unwrap();
+    conn.execute_batch("DROP TABLE security_history_redactions;
+        PRAGMA user_version=9;
+        INSERT INTO security_audit_logs(id, timestamp, app_type, provider_id, rule_id, rule_name,
+            rule_category, risk_level, action_taken, matched_snippet_masked, session_id)
+        VALUES(17, 1, 'gemini', 'fixture', 'phone', 'phone', 'pii', 'MEDIUM', 'redact', '***', 'first');").unwrap();
+    drop(conn);
+    let db = Database::init_native_at(&path).unwrap();
+    let conn = db.extension_connection().lock().unwrap();
+    assert_eq!(
+        Database::get_user_version(&conn).unwrap(),
+        super::NATIVE_EXTENSION_SCHEMA_VERSION
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT session_id FROM security_audit_logs WHERE id=17",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "first"
+    );
+    conn.execute_batch(
+        "INSERT INTO security_history_redactions VALUES(17,'gemini','second');
+        DELETE FROM security_audit_logs WHERE id=17;",
+    )
+    .unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM security_history_redactions",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
     );
 }

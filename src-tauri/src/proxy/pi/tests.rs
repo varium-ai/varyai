@@ -13,6 +13,7 @@ use std::sync::{
 #[tokio::test]
 #[serial_test::serial]
 async fn pi_gemini_native_session_reaches_tool_events_without_leaking_private_headers() {
+    const SESSION_ID: &str = "synthetic-native-session";
     use crate::proxy::security::runtime::{
         get_security_runtime, set_security_runtime_for_test, SecurityRuntimeConfig,
     };
@@ -76,24 +77,27 @@ async fn pi_gemini_native_session_reaches_tool_events_without_leaking_private_he
     let info = server.start().await.unwrap();
     let model = alias("source", "gemini-synthetic");
     let response = reqwest::Client::new().post(format!("http://127.0.0.1:{}/pi/v1beta/models/{model}:generateContent", info.port))
-        .header("x-goog-api-key", "synthetic-local").header("x-vary-pi-session-id", "synthetic-native-session")
+        .header("x-goog-api-key", "synthetic-local").header("x-vary-pi-session-id", SESSION_ID)
         .json(&json!({"contents":[],"tools":[{"functionDeclarations":[{"name":"bash","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}]}]}))
         .send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let _ = response.bytes().await.unwrap();
-    let piece = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let piece = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let piece = rx.recv().await.expect("observation channel open");
+            if piece.state.metadata.session_id.as_deref() == Some(SESSION_ID) {
+                return piece;
+            }
+        }
+    })
+    .await
+    .expect("Pi session observation");
     let observations = ResponseProcessor::default().ingest(&piece);
     let event = observations
         .iter()
         .find_map(project_event)
         .expect("native Pi shell risk event");
-    assert_eq!(
-        event.session_id.as_deref(),
-        Some("synthetic-native-session")
-    );
+    assert_eq!(event.session_id.as_deref(), Some(SESSION_ID));
     assert_eq!(event.client_category.as_deref(), Some("pi"));
     assert_eq!(event.verdict.as_deref(), Some("risky"));
     server.stop().await.unwrap();

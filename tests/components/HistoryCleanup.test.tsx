@@ -3,6 +3,7 @@ import {
   screen,
   within,
   fireEvent,
+  act,
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -82,6 +83,29 @@ it("cleans only selected project rows and restores them from the bin", async () 
   );
   await screen.findByRole("heading", { name: "Alpha" });
   const btn = (name: string) => screen.getByRole("button", { name });
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  for (const title of ["Alpha", "Other"]) {
+    fireEvent.click(screen.getByRole("checkbox", { name: title }));
+  }
+  const clear = btn("sessionHistory.cleanup.clearSelection");
+  fireEvent.click(clear);
+  expect(screen.getByRole("checkbox", { name: "Alpha" })).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Other" })).not.toBeChecked();
+  expect(clear).toBeDisabled();
+  let finishScan!: (refs: (typeof rows)[number]["reference"][]) => void;
+  short.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishScan = resolve;
+      }),
+  );
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  await waitFor(() => expect(short).toHaveBeenCalled());
+  fireEvent.click(clear);
+  await act(async () => finishScan([rows[0].reference]));
+  expect(screen.getByRole("checkbox", { name: "Alpha" })).not.toBeChecked();
+  expect(move).not.toHaveBeenCalled();
+  fireEvent.click(btn("sessionHistory.cleanup.exit"));
   fireEvent.click(screen.getByRole("button", { name: /^project/ }));
   fireEvent.click(btn("sessionHistory.cleanup.start"));
   expect(btn("sessionHistory.cleanup.exit")).toBeVisible();

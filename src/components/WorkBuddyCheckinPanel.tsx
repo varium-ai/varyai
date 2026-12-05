@@ -297,6 +297,7 @@ export function WorkBuddyCheckinPanel({
           totalDays={data?.streak}
           day={data?.day}
           checkinDates={data?.checkinDates}
+          confirmedDates={data?.confirmedDates}
           todayConfirmed={!!hasReward}
         />
         <div className="mp-checkin-auto">

@@ -100,12 +100,33 @@ async fn account_selection_and_auto_flags_never_claim_for_another_account() {
         .expect("enable second");
     manager.run_auto().await.expect("automatic check-in");
     assert_eq!(*calls.lock().expect("calls"), vec!["second"]);
+    let today = beijing_day(Utc::now().timestamp());
+    let store = manager.read_store().await.expect("state");
+    assert_eq!(
+        store
+            .confirmed_checkins
+            .recent_dates(&second_id, &today, []),
+        [today.clone()]
+    );
+    assert!(store
+        .confirmed_checkins
+        .recent_dates(&first_id, &today, [])
+        .is_empty());
+    assert!(store
+        .confirmed_checkins
+        .recent_dates(&native_id, &today, [])
+        .is_empty());
     manager.check_in_for(&first_id).await.expect("select first");
     manager
         .check_in_for(&second_id)
         .await
         .expect("deduplicated second");
     assert_eq!(*calls.lock().expect("calls"), vec!["second", "first"]);
+    let store = manager.read_store().await.expect("state");
+    assert_eq!(
+        store.confirmed_checkins.recent_dates(&first_id, &today, []),
+        [today]
+    );
     assert!(manager.check_in_for("unknown-account").await.is_err());
     assert_eq!(
         std::fs::read_to_string(&auth).expect("native unchanged"),

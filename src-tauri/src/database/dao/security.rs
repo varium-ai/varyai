@@ -881,6 +881,14 @@ fn apply_audit_writes(
                 last_seen_at: log.timestamp,
             }
         };
+        if receipt.trigger_count > 1
+            && matches!(write.log.action_taken.as_str(), "redact" | "redact_restore")
+        {
+            if let Some(session) = &write.log.session_id {
+                conn.execute("INSERT OR IGNORE INTO security_history_redactions (audit_id,app_type,session_id)
+                    VALUES (?1,?2,?3)", params![receipt.id, write.log.app_type, session])?;
+            }
+        }
         receipts.push(receipt);
     }
     Ok(receipts)

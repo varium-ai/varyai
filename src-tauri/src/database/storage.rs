@@ -20,6 +20,7 @@ pub(super) const EXTENSION_TABLES: &[&str] = &[
     "gateway_usage_details",
     "gateway_usage_models",
     "security_audit_logs",
+    "security_history_redactions",
     "security_custom_rules",
     "security_settings",
     "tool_risk_settings",
@@ -289,6 +290,7 @@ impl Database {
                     "intent_routing_groups" => version >= 5 || intent_layout,
                     "intent_routing_preferences" => version >= 5 || intent_layout && version == 4,
                     "intent_routing_group_stats" => version >= 9,
+                    "security_history_redactions" => version >= 10,
                     "routing_upstreams" => version >= 6 && !(native && version == 6),
                     _ => true,
                 };

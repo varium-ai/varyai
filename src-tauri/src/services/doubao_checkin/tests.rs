@@ -43,7 +43,56 @@ async fn official_existing_checkins_are_remembered_before_disconnect() {
         .expect("disconnect");
     let status = f.manager.status().await.expect("saved status");
     assert_eq!(status.accounts[0].outcome, Outcome::AlreadyChecked);
+    assert_eq!(status.accounts[0].confirmed_dates, [status.day]);
     assert_eq!(f.claims.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn calendar_preserves_dated_confirmations_after_automatic_claim() {
+    let f = fixture().await;
+    let id = key("synthetic-a");
+    let now = chrono::Utc::now().timestamp();
+    let yesterday = day(now - 86400);
+    let legacy = json!({
+        "enabled": { &id: true },
+        "records": { &id: {
+            "day": yesterday, "checkedAt": now - 86400, "outcome": "already_checked",
+            "credit": 100, "streak": 2, "totalDays": 5
+        }}
+    });
+    tokio::fs::write(&f.manager.path, legacy.to_string())
+        .await
+        .expect("legacy record");
+    f.manager
+        .run_auto()
+        .await
+        .expect("claim for enabled account");
+    let mut reopened = Manager::new(f.manager.path.clone(), f.manager.db.clone());
+    reopened.test_endpoint.clone_from(&f.manager.test_endpoint);
+    let status = reopened.status().await.expect("saved status");
+    let a = status
+        .accounts
+        .iter()
+        .find(|account| account.id == id)
+        .unwrap();
+    let b = status
+        .accounts
+        .iter()
+        .find(|account| account.id == key("synthetic-b"))
+        .unwrap();
+    assert_eq!(a.confirmed_dates, [yesterday.clone(), status.day.clone()]);
+    assert!(b.confirmed_dates.is_empty());
+    assert_eq!(f.claims.load(Ordering::SeqCst), 1);
+    let saved: Value =
+        serde_json::from_slice(&tokio::fs::read(&f.manager.path).await.unwrap()).unwrap();
+    assert_eq!(
+        saved["confirmed_checkins"][&id][&yesterday],
+        (now - 86400) * 1000
+    );
+    assert_eq!(
+        saved["confirmed_checkins"][&id][&status.day],
+        a.checked_at.unwrap() * 1000
+    );
 }
 
 #[tokio::test]

@@ -6,8 +6,14 @@ use tokio::time::interval;
 use super::aggregation::{AggregateState, PendingAuditEvent};
 #[cfg(test)]
 use crate::database::AuditLogEvent;
-use crate::database::{AuditBatchOutcome, AuditWrite, Database};
+use crate::database::{AuditBatchOutcome, AuditWrite, AuditWriteReceipt, Database};
+use crate::session_manager::{
+    access::Agent,
+    history::redactions::{settle, Finding},
+};
 use std::future::Future;
+
+static HISTORY_SENDER: OnceLock<Sender<Vec<Finding>>> = OnceLock::new();
 
 static AUDIT_LOG_SENDER: OnceLock<Sender<PendingAuditEvent>> = OnceLock::new();
 static AUDIT_DB: OnceLock<Arc<Database>> = OnceLock::new();
@@ -20,6 +26,7 @@ pub fn init_audit_logger(db: Arc<Database>) {
         return;
     }
 
+    start_history_worker(db.clone());
     tauri::async_runtime::spawn(async move {
         log::info!("[SecurityAudit] 异步日志落盘 Worker 启动就绪 (有界缓冲容量: 10000)");
         let mut buffer: Vec<PendingAuditEvent> = Vec::with_capacity(50);
@@ -55,6 +62,61 @@ pub fn init_audit_logger(db: Arc<Database>) {
     });
 }
 
+fn start_history_worker(db: Arc<Database>) {
+    let (tx, mut rx) = channel::<Vec<Finding>>(128);
+    if HISTORY_SENDER.set(tx).is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        while let Some(mut batch) = rx.recv().await {
+            // Native clients may flush their journals just after dispatch.
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            while batch.len() < 250 {
+                let Ok(more) = rx.try_recv() else {
+                    break;
+                };
+                batch.extend(more);
+            }
+            let database = db.clone();
+            if let Ok(pending) = tokio::task::spawn_blocking(move || settle(&database, batch)).await
+            {
+                if !pending.is_empty() {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let database = db.clone();
+                    let _ = tokio::task::spawn_blocking(move || settle(&database, pending)).await;
+                }
+            }
+        }
+    });
+}
+
+fn queue_history(items: &[PendingAuditEvent], receipts: &[AuditWriteReceipt]) {
+    let Some(tx) = HISTORY_SENDER.get() else {
+        return;
+    };
+    let findings: Vec<_> = items
+        .iter()
+        .zip(receipts)
+        .filter_map(|(event, receipt)| {
+            if !matches!(event.log.action_taken.as_str(), "redact" | "redact_restore") {
+                return None;
+            }
+            Some(Finding {
+                turn: event.history_turn?,
+                agent: Agent::ALL
+                    .into_iter()
+                    .find(|a| a.gateway_id() == event.log.app_type)?,
+                at: event.log.timestamp,
+                audit_id: receipt.id,
+                explicit_id: event.log.session_id.clone(),
+            })
+        })
+        .collect();
+    if !findings.is_empty() && tx.try_send(findings).is_err() {
+        log::warn!("[SecurityAudit] stage=history_attribution category=queue_unavailable");
+    }
+}
+
 async fn flush_buffer_async(
     db: &Arc<Database>,
     state: &mut AggregateState,
@@ -65,15 +127,22 @@ async fn flush_buffer_async(
     }
     let items = std::mem::take(buffer);
     let db = db.clone();
+    let committed_items = items.as_slice();
     if flush_pending_with(
         state,
         &items,
         move |writes| {
             let db = db.clone();
             async move {
-                classify_write_result(
+                let outcome = classify_write_result(
                     tokio::task::spawn_blocking(move || db.apply_audit_batch(&writes)).await,
-                )
+                );
+                if let AuditBatchOutcome::Committed(receipts) = &outcome {
+                    if receipts.len() == committed_items.len() {
+                        queue_history(committed_items, receipts);
+                    }
+                }
+                outcome
             }
         },
         tokio::time::sleep,
@@ -190,6 +259,7 @@ mod notification_tests {
             &db,
             &mut state,
             &mut vec![PendingAuditEvent {
+                history_turn: None,
                 log: event(),
                 identity: None,
                 detected_at: std::time::Instant::now(),
@@ -215,6 +285,7 @@ mod notification_tests {
             &db,
             &mut state,
             &mut vec![PendingAuditEvent {
+                history_turn: None,
                 log: event(),
                 identity: None,
                 detected_at: std::time::Instant::now(),
@@ -257,6 +328,7 @@ mod retry_tests {
     use std::{future::ready, time::Instant};
     fn pending() -> PendingAuditEvent {
         PendingAuditEvent {
+            history_turn: None,
             log: super::notification_tests::event(),
             identity: fingerprint("worker-secret"),
             detected_at: Instant::now(),
@@ -391,6 +463,7 @@ mod update_notification_tests {
         let db = Arc::new(Database::memory().unwrap());
         let mut state = AggregateState::new(10000);
         let item = PendingAuditEvent {
+            history_turn: None,
             log: super::notification_tests::event(),
             identity: fingerprint("update-secret"),
             detected_at: std::time::Instant::now(),

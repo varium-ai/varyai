@@ -349,6 +349,7 @@ export function AgentRewardsPanel({
           />
         ) : app === "trae" ? (
           <TraeCheckinProgress
+            confirmedDates={data?.accountId ? data.confirmedDates : undefined}
             confirmedUntil={complete ? data?.nextCheckAt : null}
           />
         ) : (

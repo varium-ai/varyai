@@ -7,16 +7,202 @@ use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
+use crate::services::usage_model_labels::history_alias;
+
 pub(super) fn model_name(value: &str) -> Option<String> {
     let model = public_model(value, &crate::proxy::security::get_security_runtime());
     (!model.is_empty()).then_some(model)
 }
 
+pub(super) fn recorded_model(value: &str) -> Option<String> {
+    history_alias(value).or_else(|| model_name(value))
+}
+
+pub(super) fn provider_gateway(value: &str) -> Option<&'static str> {
+    match value {
+        "varyai"
+        | "Vary AI"
+        | "varyai-shared-catalog"
+        | "varyai-shared-catalog-responses"
+        | "varyai-shared-catalog-anthropic" => Some("Vary AI"),
+        "magpie" | "magpie-responses" => Some("Magpie"),
+        _ => None,
+    }
+}
+
+pub(crate) fn provider_name(value: &str) -> Option<String> {
+    let value = value.trim();
+    if provider_gateway(value).is_some()
+        || value.eq_ignore_ascii_case("varyai")
+        || value == "Vary AI"
+        || value.starts_with("varyai-")
+        || value.starts_with('_')
+    {
+        return None;
+    }
+    model_name(value)
+}
+
+pub(super) type NativeUsage = HashMap<String, crate::proxy::usage::TokenUsage>;
+
+pub(super) fn codex_journal(
+    home: &cap_std::fs::Dir,
+    file: &super::FileEntry,
+    prefix: &[u8],
+    whole: bool,
+    budget: &mut usize,
+) -> Option<NativeUsage> {
+    use crate::services::session_usage_codex::history_usage;
+    if whole {
+        return history_usage(&file.path, &file.id, prefix);
+    }
+    let len = usize::try_from(home.symlink_metadata(&file.path).ok()?.len()).ok()?;
+    if len > super::MAX_BYTES.min(*budget) {
+        return None;
+    }
+    *budget -= len;
+    let (bytes, complete) = super::read(home, &file.path, len).ok()?;
+    if !complete {
+        return None;
+    }
+    history_usage(&file.path, &file.id, &bytes)
+}
+
+fn history_pricing(conn: &Connection, model: &str) -> Option<crate::proxy::usage::ModelPricing> {
+    use crate::services::usage_stats::find_model_pricing;
+    find_model_pricing(conn, model).or_else(|| {
+        let (model_id, _) = model.split_once(" · ")?;
+        find_model_pricing(conn, model_id)
+    })
+}
+
+pub(super) fn estimate(conn: &Connection, usage: &NativeUsage) -> Option<String> {
+    use crate::proxy::usage::CostCalculator;
+    if usage.is_empty() {
+        return None;
+    }
+    usage
+        .iter()
+        .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
+            let pricing = history_pricing(conn, model)?;
+            sum.checked_add(CostCalculator::calculate(tokens, &pricing, Decimal::ONE).total_cost)
+        })
+        .map(|sum| sum.normalize().to_string())
+}
+
 fn prefixed(agent: Agent) -> bool {
     matches!(
         agent,
-        Agent::Codex | Agent::Grok | Agent::Qoder | Agent::T3code
+        Agent::Codex
+            | Agent::Grok
+            | Agent::Qoder
+            | Agent::T3code
+            | Agent::DeepseekHarness
+            | Agent::Workbuddy
+            | Agent::WorkbuddyAi
     )
+}
+
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryMetrics {
+    cache_hit_rate: Option<f64>,
+    cache_saved_usd: Option<String>,
+    redactions: u64,
+}
+
+impl HistoryMetrics {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cache_hit_rate.is_none() && self.cache_saved_usd.is_none() && self.redactions == 0
+    }
+}
+
+#[derive(Default)]
+struct SessionUsage {
+    provider: Option<(String, Option<String>)>,
+    model_alias: Option<String>,
+    model: Option<String>,
+    cost: Option<String>,
+    metrics: HistoryMetrics,
+}
+
+// Audit storage uses the Agent identity established by the forwarding adapter.
+pub(crate) fn audit_prefix(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Codex => "codex_",
+        Agent::Grok => "grokbuild_",
+        Agent::Qoder => "qoder_",
+        Agent::T3code => "t3code_",
+        Agent::Workbuddy => "workbuddy_",
+        Agent::WorkbuddyAi => "workbuddy-ai_",
+        Agent::DeepseekHarness => "deepseek-harness_",
+        Agent::Opencode => "opencode_",
+        Agent::Hermes => "hermes_",
+        Agent::Kimi => "kimi_",
+        Agent::Qwen => "qwen_",
+        Agent::DoubaoWork => "doubaowork_",
+        Agent::Zcode => "zcode_",
+        Agent::Trae => "trae_cn_",
+        Agent::TraeIntl => "trae_",
+        _ => "",
+    }
+}
+
+// Count attributable findings, not repeat triggers that older audit rows can
+// aggregate across sessions. No matched text is needed for this projection.
+pub(super) const REDACTIONS: &str = "SELECT session_id,COUNT(*) FROM (
+    SELECT id,session_id FROM security_audit_logs WHERE app_type=?1
+      AND action_taken IN ('redact','redact_restore') AND session_id IS NOT NULL
+    UNION SELECT audit_id,session_id FROM security_history_redactions WHERE app_type=?1
+) WHERE 1=1";
+
+fn native_redactions(conn: &Connection, agent: Agent, rows: &mut [Row]) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(&format!("{REDACTIONS} AND session_id=?2"))?;
+    for row in rows {
+        let Some(id) = super::redactions::session_id(agent, &row.native_id) else {
+            continue;
+        };
+        row.metrics.redactions = stmt.query_row(params![agent.gateway_id(), id], |r| r.get(1))?;
+    }
+    Ok(())
+}
+
+// The gateway index holds opaque keys. Group once per visible Agent and
+// compare using the same device salt without retaining native session IDs.
+fn gateway_redactions(
+    conn: &Connection,
+    store: &Store,
+    rows: &mut [HistoryObservation],
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(&format!("{REDACTIONS} GROUP BY session_id"))?;
+    for agent in Agent::ALL {
+        let mut visible: HashMap<_, _> = rows
+            .iter_mut()
+            .filter(|r| r.live && r.agent == agent)
+            .map(|r| (r.key.as_str(), &mut r.metrics))
+            .collect();
+        if visible.is_empty() {
+            continue;
+        }
+        let mut findings = stmt.query([agent.gateway_id()])?;
+        while let Some(finding) = findings.next()? {
+            let id: String = finding.get(0)?;
+            let Some(raw) = id.strip_prefix(audit_prefix(agent)) else {
+                continue;
+            };
+            let key = store.history_match_key(agent.gateway_id(), raw);
+            // Some native bridges send the already-namespaced ID on the wire.
+            let wire_key = (raw != id).then(|| store.history_match_key(agent.gateway_id(), &id));
+            let exact_wire = wire_key.as_deref().filter(|key| visible.contains_key(*key));
+            if exact_wire.is_some() && visible.contains_key(key.as_str()) {
+                continue;
+            }
+            if let Some(metrics) = visible.get_mut(exact_wire.unwrap_or(&key)) {
+                metrics.redactions = finding.get(1)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn lookup(
@@ -26,7 +212,7 @@ fn lookup(
     native_id: Option<&str>,
     requests: &[String],
     native: bool,
-) -> rusqlite::Result<(Option<String>, Option<String>)> {
+) -> rusqlite::Result<SessionUsage> {
     let mut ids = vec![format!("history v1:{key}")];
     if let Some(id) = native_id {
         ids.push(id.to_owned());
@@ -34,15 +220,19 @@ fn lookup(
             ids.push(format!("{}_{id}", agent.gateway_id()));
         }
     }
+    let fresh = crate::services::sql_helpers::fresh_input_sql("l");
     let dedup = effective_usage_log_filter("l");
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT l.model,l.total_cost_usd,l.pricing_model FROM proxy_request_logs l
+        "WITH proxy_request_logs AS (SELECT l.rowid AS log_order,l.* FROM main.proxy_request_logs l
          WHERE (l.session_id IN (SELECT value FROM json_each(?1))
              OR l.request_id IN (SELECT value FROM json_each(?2)))
            AND l.app_type=?3 AND l.status_code BETWEEN 200 AND 299
            AND (?4 OR COALESCE(l.data_source,'proxy')='proxy')
            AND (COALESCE(l.data_source,'proxy')='proxy' OR l.session_id=?5)
-           AND {dedup} ORDER BY l.created_at DESC,l.rowid DESC"
+           ) SELECT l.model,l.total_cost_usd,l.pricing_model,{fresh},l.cache_read_tokens,l.cache_creation_tokens,
+                    l.cost_multiplier,l.input_cost_usd,l.cache_read_cost_usd,l.provider_id,
+                    (SELECT p.name FROM providers p WHERE p.id=l.provider_id AND p.app_type=l.app_type),l.output_tokens,l.data_source FROM proxy_request_logs l
+         WHERE {dedup} ORDER BY l.created_at DESC,l.log_order DESC"
     ))?;
     let mut records = stmt.query(params![
         serde_json::json!(ids).to_string(),
@@ -53,20 +243,102 @@ fn lookup(
     ])?;
     let policy = crate::proxy::security::get_security_runtime();
     let mut model = None;
+    let mut model_alias = None;
+    let mut provider = None;
     let mut sum: Option<Decimal> = None;
     let mut zero_rates = HashMap::new();
     let mut missing = false;
+    let mut total_input = 0_u64;
+    let mut total_hits = 0_u64;
+    let mut saved = Some(Decimal::ZERO);
+    let mut rates = HashMap::new();
     while let Some(record) = records.next()? {
         if model.is_none() {
             let name: String = record.get(0)?;
             let safe = public_model(&name, &policy);
             if !safe.is_empty() {
+                provider = Some((record.get(9)?, record.get(10)?));
                 model = Some(safe);
+            } else if model_alias.is_none() {
+                model_alias = history_alias(&name);
             }
+        }
+        let fresh: u64 = record.get(3)?;
+        let hits: u64 = record.get(4)?;
+        let writes: u64 = record.get(5)?;
+        total_input = total_input
+            .saturating_add(fresh)
+            .saturating_add(hits)
+            .saturating_add(writes);
+        total_hits = total_hits.saturating_add(hits);
+        if hits > 0 {
+            let input_cost = record.get::<_, String>(7)?.parse::<Decimal>().ok();
+            let read_cost = record.get::<_, String>(8)?.parse::<Decimal>().ok();
+            let price_model: Option<String> = record.get(2)?;
+            let difference = if fresh > 0 && input_cost.is_some_and(|c| c > Decimal::ZERO) {
+                input_cost
+                    .and_then(|c| c.checked_mul(hits.into()))
+                    .and_then(|c| c.checked_div(fresh.into()))
+                    .zip(read_cost)
+                    .and_then(|(full, actual)| full.checked_sub(actual))
+            } else {
+                let name = price_model.unwrap_or(record.get(0)?);
+                rates
+                    .entry(name.clone())
+                    .or_insert_with(|| history_pricing(conn, &name))
+                    .as_ref()
+                    .and_then(|p| {
+                        p.input_cost_per_million
+                            .checked_sub(p.cache_read_cost_per_million)
+                    })
+                    .and_then(|rate| rate.checked_mul(hits.into()))
+                    .and_then(|v| v.checked_div(1_000_000.into()))
+            };
+            let multiplier = record
+                .get::<_, String>(6)?
+                .parse::<Decimal>()
+                .ok()
+                .filter(|v| *v >= Decimal::ZERO);
+            saved = difference
+                .zip(multiplier)
+                .and_then(|(d, m)| d.checked_mul(m))
+                .zip(saved)
+                .and_then(|(d, s)| s.checked_add(d));
         }
         let amount = record.get::<_, String>(1)?.parse::<Decimal>().ok();
         let priced = match amount {
             Some(v) if v > Decimal::ZERO => Some(v),
+            Some(v)
+                if v.is_zero()
+                    && record.get::<_, Option<String>>(12)?.as_deref() == Some("codex_session") =>
+            {
+                let name = record
+                    .get::<_, Option<String>>(2)?
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(record.get(0)?);
+                let tokens = crate::proxy::usage::TokenUsage {
+                    input_tokens: record.get(3)?,
+                    output_tokens: record.get(11)?,
+                    cache_read_tokens: record.get(4)?,
+                    cache_creation_tokens: record.get(5)?,
+                    ..Default::default()
+                };
+                rates
+                    .entry(name.clone())
+                    .or_insert_with(|| history_pricing(conn, &name))
+                    .as_ref()
+                    .zip(
+                        record
+                            .get::<_, String>(6)?
+                            .parse::<Decimal>()
+                            .ok()
+                            .filter(|m| *m >= Decimal::ZERO),
+                    )
+                    .map(|(p, multiplier)| {
+                        crate::proxy::usage::CostCalculator::calculate(&tokens, p, multiplier)
+                            .total_cost
+                    })
+            }
             Some(v) if v.is_zero() => {
                 let name: Option<String> = record.get(2)?;
                 name.filter(|n| !n.is_empty())
@@ -95,25 +367,70 @@ fn lookup(
             missing = true;
         }
     }
-    Ok((
+    Ok(SessionUsage {
+        provider,
         model,
-        sum.filter(|v| !missing || *v > Decimal::ZERO)
+        model_alias,
+        metrics: HistoryMetrics {
+            cache_hit_rate: (total_input > 0).then(|| total_hits as f64 / total_input as f64),
+            cache_saved_usd: saved
+                .filter(|v| total_hits > 0 && *v > Decimal::ZERO)
+                .map(|v| v.normalize().to_string()),
+            redactions: 0,
+        },
+        cost: sum
+            .filter(|v| !missing || *v > Decimal::ZERO)
             .map(|v| v.normalize().to_string()),
-    ))
+    })
+}
+
+fn resolved_labels(
+    db: &Database,
+    aliases: Vec<String>,
+) -> HashMap<String, (String, Option<String>)> {
+    db.get_usage_model_labels(&aliases)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|label| {
+            let provider = provider_name(&label.provider_name);
+            let mut name = model_name(&label.display_name).or_else(|| model_name(&label.model))?;
+            if let Some(provider) = &provider {
+                let suffix = format!(" · {provider}");
+                if !name.ends_with(&suffix) {
+                    name.push_str(&suffix);
+                }
+            }
+            Some((label.id, (name, provider)))
+        })
+        .collect()
+}
+
+fn ledger_provider(
+    usage: &SessionUsage,
+    native_model: Option<&str>,
+    routing: &HashMap<String, String>,
+) -> Option<String> {
+    let model = usage.model.as_deref()?;
+    if native_model.is_some_and(|name| name != model) {
+        return None;
+    }
+    let (id, recorded) = usage.provider.as_ref()?;
+    provider_name(recorded.as_ref().or_else(|| routing.get(id))?)
 }
 
 pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row]) {
+    let routing = db.routing_usage_names().unwrap_or_default();
     let requests = store.history_request_ids();
     // Matching and browsing remain available when accounting is unavailable.
     for row in rows.iter_mut() {
         row.match_key = Some(store.history_match_key(agent.gateway_id(), &row.native_id));
     }
     let Ok(conn) = db.conn.lock() else { return };
-    for row in rows {
+    for row in &mut *rows {
         let Some(key) = row.match_key.as_deref() else {
             continue;
         };
-        if let Ok((model, cost)) = lookup(
+        if let Ok(usage) = lookup(
             &conn,
             agent,
             key,
@@ -121,9 +438,32 @@ pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row
             requests.get(key).map_or(&[], Vec::as_slice),
             true,
         ) {
-            row.model = row.model.take().or(model);
-            row.cost_usd = cost.or(row.cost_usd.take());
+            row.provider = row
+                .provider
+                .take()
+                .or_else(|| ledger_provider(&usage, row.model.as_deref(), &routing));
+            row.model = row.model.take().or(usage.model);
+            row.model_alias = row.model_alias.take().or(usage.model_alias);
+            row.metrics = usage.metrics;
+            row.cost_usd = usage.cost.or(row.cost_usd.take());
         }
+        if row.cost_usd.is_none() {
+            row.cost_usd = estimate(&conn, &row.native_usage);
+        }
+    }
+    drop(conn);
+    let labels = resolved_labels(
+        db,
+        rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+    );
+    for row in rows.iter_mut() {
+        if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
+            row.model.get_or_insert_with(|| name.clone());
+            row.provider = row.provider.take().or_else(|| provider.clone());
+        }
+    }
+    if let Ok(audit) = db.extension_connection().lock() {
+        let _ = native_redactions(&audit, agent, rows);
     }
 }
 
@@ -171,11 +511,12 @@ pub(crate) fn gateway(db: &Database, store: &Store, rows: &mut [HistoryObservati
     if !rows.iter().any(|r| r.live) {
         return;
     }
+    let routing = db.routing_usage_names().unwrap_or_default();
     let requests = store.history_request_ids();
     let Ok(conn) = db.conn.lock() else { return };
     let direct = direct_ids(&conn, store, rows).unwrap_or_default();
     for r in rows.iter_mut().filter(|r| r.live) {
-        if let Ok((model, cost)) = lookup(
+        if let Ok(usage) = lookup(
             &conn,
             r.agent,
             &r.key,
@@ -183,17 +524,102 @@ pub(crate) fn gateway(db: &Database, store: &Store, rows: &mut [HistoryObservati
             requests.get(&r.key).map_or(&[], Vec::as_slice),
             false,
         ) {
+            r.provider = r.provider.take().or_else(|| {
+                ledger_provider(
+                    &usage,
+                    (!r.model.is_empty()).then_some(r.model.as_str()),
+                    &routing,
+                )
+            });
             if r.model.is_empty() {
-                r.model = model.unwrap_or_default();
+                r.model = usage.model.unwrap_or_default();
+                r.model_alias = r.model_alias.take().or(usage.model_alias);
             }
-            r.cost_usd = cost;
+            r.cost_usd = usage.cost;
+            r.metrics = usage.metrics;
         }
+    }
+    drop(conn);
+    let labels = resolved_labels(
+        db,
+        rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+    );
+    for row in rows.iter_mut().filter(|r| r.model.is_empty()) {
+        if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
+            row.model.clone_from(name);
+            row.provider = row.provider.take().or_else(|| provider.clone());
+        }
+    }
+    if let Ok(audit) = db.extension_connection().lock() {
+        let _ = gateway_redactions(&audit, store, rows);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recorded_labels_preserve_display_separators_and_reject_sensitive_values() {
+        for label in [
+            "Gemini 测试",
+            "模型 · 测试",
+            "Demo/2 · 示例供应商（API）",
+            "[Preview] Demo | Provider: EU",
+            "Demo... · Provider",
+        ] {
+            assert_eq!(model_name(label).as_deref(), Some(label));
+        }
+        for label in [
+            "Gemini · sk-fixture",
+            "模型 · Bearer fixture",
+            "Gemini\nfixture",
+            "vary-auto/model-fixture",
+            "unknown",
+        ] {
+            assert!(model_name(label).is_none());
+        }
+    }
+
+    #[test]
+    fn session_cache_weights_normalized_reads_and_uses_recorded_costs() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        for (id, session, total, reads, input_cost, read_cost) in [
+            ("a", "same", 100, 80, "0.04", "0.02"),
+            ("b", "same", 100, 0, "0.2", "0"),
+            ("c", "elsewhere", 1000, 1000, "0", "0"),
+        ] {
+            conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,cache_read_tokens,input_cost_usd,cache_read_cost_usd,cost_multiplier,latency_ms,status_code,created_at)
+                VALUES(?1,'fixture','codex',?2,'unpriced-fixture',?3,?4,?5,?6,'2',0,200,1)",
+                params![id,session,total,reads,input_cost,read_cost]).unwrap();
+        }
+        let scoped = lookup(&conn, Agent::Codex, "key", Some("same"), &[], true).unwrap();
+        assert_eq!(scoped.metrics.cache_hit_rate, Some(0.4));
+        assert_eq!(scoped.metrics.cache_saved_usd.as_deref(), Some("0.28"));
+        let unknown = lookup(&conn, Agent::Codex, "key", Some("elsewhere"), &[], false).unwrap();
+        assert_eq!(unknown.metrics.cache_hit_rate, Some(1.0));
+        assert_eq!(unknown.metrics.cache_saved_usd, None);
+    }
+
+    #[test]
+    fn native_usage_prices_display_labels_and_codex_imports_without_a_pricing_id() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute("INSERT INTO model_pricing(model_id,display_name,input_cost_per_million,output_cost_per_million,cache_read_cost_per_million,cache_creation_cost_per_million) VALUES('fixture-price','Fixture','1','2','0.5','3')", []).unwrap();
+        let usage = NativeUsage::from([(
+            "fixture-price · Supplier".into(),
+            crate::proxy::usage::TokenUsage {
+                input_tokens: 100,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(estimate(&conn, &usage).as_deref(), Some("0.0001"));
+        conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,output_tokens,cache_read_tokens,cost_multiplier,latency_ms,status_code,created_at,data_source)
+            VALUES('fixture','_codex_session','codex','thread','fixture-price · Supplier',100,10,20,'1',0,200,1,'codex_session')", []).unwrap();
+        let row = lookup(&conn, Agent::Codex, "key", Some("thread"), &[], true).unwrap();
+        assert_eq!(row.cost.as_deref(), Some("0.00011"));
+    }
+
     #[test]
     fn card_totals_are_agent_scoped_priced_and_deduplicated() {
         let db = Database::memory().unwrap();
@@ -256,30 +682,54 @@ mod tests {
                 30,
                 "proxy",
             ),
+            ("codex", "", "unscoped", "gpt-local", "0.01", 5000, "proxy"),
+            (
+                "deepseek-harness",
+                "deepseek-harness_same",
+                "dsh",
+                "fixture",
+                "0.2",
+                10,
+                "proxy",
+            ),
             ("codex", "zero", "free", "fixture-zero", "0", 30, "proxy"),
         ] {
             conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,pricing_model,total_cost_usd,latency_ms,status_code,created_at,input_tokens,data_source)
                 VALUES(?1,'fixture',?2,?3,?4,?4,?5,1,200,?6,10,?7)",params![req,app,session,model,cost,time,source]).unwrap();
         }
+        assert_eq!(
+            lookup(&conn, Agent::DeepseekHarness, "x", Some("same"), &[], true)
+                .unwrap()
+                .cost
+                .as_deref(),
+            Some("0.2")
+        );
         let trace_ids = ["routed".to_string()];
         assert_eq!(
-            lookup(&conn, Agent::Codex, "key", Some("same"), &trace_ids, true).unwrap(),
+            {
+                let u = lookup(&conn, Agent::Codex, "key", Some("same"), &trace_ids, true).unwrap();
+                (u.model, u.cost)
+            },
             (Some("gpt-local".into()), Some("0.1334".into()))
         );
         assert_eq!(
-            lookup(&conn, Agent::Codex, "key", Some("same"), &trace_ids, false).unwrap(),
+            {
+                let u =
+                    lookup(&conn, Agent::Codex, "key", Some("same"), &trace_ids, false).unwrap();
+                (u.model, u.cost)
+            },
             (Some("gpt-b".into()), Some("0.1234".into()))
         );
         assert!(
             lookup(&conn, Agent::Codex, "x", Some("unpriced"), &[], false)
                 .unwrap()
-                .1
+                .cost
                 .is_none()
         );
         assert_eq!(
             lookup(&conn, Agent::Codex, "x", Some("zero"), &[], false)
                 .unwrap()
-                .1
+                .cost
                 .as_deref(),
             Some("0")
         );

@@ -8,6 +8,7 @@ pub(super) struct Parsed {
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub provider: Option<String>,
+    pub model: Option<String>,
     pub turns: Vec<Turn>,
     pub complete: bool,
     pub(super) countable_history: bool,
@@ -21,6 +22,7 @@ impl Parsed {
             cwd: None,
             title: None,
             provider: None,
+            model: None,
             turns: Vec::new(),
             complete,
             countable_history: true,
@@ -294,22 +296,49 @@ pub(super) fn decode_with_export(
     whole: bool,
     export_tools: Option<bool>,
 ) -> Result<Parsed> {
-    let mut out = Parsed::empty(whole && bytes.ends_with(b"\n"), export_tools);
+    let records = bytes
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| Ok(serde_json::from_slice(line).ok()));
+    decode_records(
+        agent,
+        id,
+        records,
+        whole && bytes.ends_with(b"\n"),
+        export_tools,
+    )
+}
+
+// Only the selected file is streamed. Digest every byte, including unreadable
+// records, so confirmation cannot be reused for a different transcript.
+pub(super) fn stream(
+    file: cap_std::fs::File,
+    agent: Agent,
+    id: &str,
+    export: Option<bool>,
+) -> Result<(Parsed, String, usize, u64)> {
+    let mut journal = super::journal::Journal::open(file)?;
+    let mut parsed = decode_records(agent, id, journal.by_ref(), true, export)?;
+    let (revision, size, whole, current_size) = journal.finish()?;
+    parsed.complete &= whole;
+    Ok((parsed, revision, size, current_size))
+}
+
+fn decode_records(
+    agent: Agent,
+    id: &str,
+    records: impl Iterator<Item = Result<Option<Value>>>,
+    whole: bool,
+    export_tools: Option<bool>,
+) -> Result<Parsed> {
+    let mut out = Parsed::empty(whole, export_tools);
     let mut nodes = HashMap::new();
     let mut leaf = String::new();
     let mut identity = false;
     let mut relocated = None;
     let mut mirrored_users = 0;
-    for (i, line) in bytes
-        .split(|b| *b == b'\n')
-        .filter(|l| !l.is_empty())
-        .enumerate()
-    {
-        if i >= 60_000 {
-            out.complete = false;
-            break;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+    for (i, record) in records.enumerate() {
+        let Some(v) = record? else {
             out.complete = false;
             continue;
         };
@@ -341,20 +370,28 @@ pub(super) fn decode_with_export(
                         if export_tools.is_some() {
                             return Err(UNSUPPORTED);
                         }
-                        if let Some(history) = p["replacement_history"].as_array() {
-                            out.turns.clear();
-                            for item in history {
-                                out.response(item, at);
-                            }
-                        } else {
+                        // A checkpoint replaces model context, not the preceding
+                        // conversation in the journal. Never replay its duplicate messages.
+                        if !out.turns.iter().any(|turn| turn.role == "user") {
                             out.complete = false;
+                            if let Some(history) = p["replacement_history"].as_array() {
+                                for item in history {
+                                    out.response(item, at);
+                                }
+                            }
                         }
                     }
                     "event_msg" => {
                         if field(p, "type") == "user_message" {
                             mirrored_users += 1;
                         }
-                        if matches!(field(p, "type"), "thread_rolled_back" | "turn_aborted") {
+                        if field(p, "type") == "turn_aborted" {
+                            out.countable_history = false;
+                        }
+                        if field(p, "type") == "thread_rolled_back" {
+                            // An unverified branch must not reintroduce withdrawn messages.
+                            out.turns.clear();
+                            out.countable_history = false;
                             out.complete = false;
                         }
                     }
@@ -505,12 +542,9 @@ pub(super) fn encode(
     use std::io::Write;
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut bytes = Vec::new();
-    let mut emit = |v: Value| {
+    let mut emit = |v: Value| -> Result<()> {
         serde_json::to_writer(&mut bytes, &v).map_err(|_| FAILED)?;
         bytes.write_all(b"\n").map_err(|_| FAILED)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(UNSUPPORTED);
-        }
         Ok(())
     };
     if agent == Agent::Codex {

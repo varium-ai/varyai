@@ -153,19 +153,6 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
     Ok((files, partial))
 }
 
-fn rows(bytes: &[u8]) -> impl Iterator<Item = Result<Value>> + '_ {
-    bytes
-        .split(|b| *b == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-        .enumerate()
-        .map(|(i, l)| {
-            if i >= 60_000 {
-                return Err(UNSUPPORTED);
-            }
-            serde_json::from_slice(l).map_err(|_| UNSUPPORTED)
-        })
-}
-
 #[derive(Default)]
 struct Tool {
     name: String,
@@ -240,7 +227,7 @@ fn update_time(v: &Value) -> String {
 fn updates(
     out: &mut native::Parsed,
     s: &Value,
-    bytes: &[u8],
+    rows: impl Iterator<Item = Result<Value>>,
     stream: bool,
     export: Option<bool>,
 ) -> Result<HashMap<String, Tool>> {
@@ -250,7 +237,7 @@ fn updates(
     let parent = s["parent_session_id"].as_str();
     let mut seen_own = false;
     let mut in_turn = false;
-    for row in rows(bytes) {
+    for row in rows {
         let row = row?;
         let p = &row["params"];
         let u = &p["update"];
@@ -467,12 +454,12 @@ fn chat_content(role: &str, content: &Value, out: &mut native::Parsed) -> Value 
 }
 fn chat(
     out: &mut native::Parsed,
-    bytes: &[u8],
+    rows: impl Iterator<Item = Result<Value>>,
     tools: &HashMap<String, Tool>,
     export: Option<bool>,
 ) -> Result<usize> {
     let mut count = 0;
-    for row in rows(bytes) {
+    for row in rows {
         let v = row?;
         count += 1;
         let role = field(&v, "type");
@@ -575,28 +562,34 @@ pub(super) fn load(
     {
         return Err(UNSUPPORTED);
     }
-    let events = snapshot_file(&dir, "updates.jsonl", MAX_BYTES - summary_bytes.len())?;
-    let history = if before[2].is_some() {
-        Some(snapshot_file(
-            &dir,
-            "chat_history.jsonl",
-            MAX_BYTES - summary_bytes.len() - events.len(),
-        )?)
-    } else {
-        None
-    };
-    if before != metadata()? {
-        return Err(STALE);
-    }
-    let complete = events.is_empty() || events.ends_with(b"\n");
-    let mut out = native::Parsed::empty(complete, export);
+    let open = |name: &str| journal::Journal::open(pi::regular(&dir, Path::new(name))?);
+    let mut events = open("updates.jsonl")?;
+    let mut out = native::Parsed::empty(true, export);
     out.cwd = pi::label(&s["info"]["cwd"]);
     out.title = title(&s);
     out.countable_history = s["parent_session_id"].is_null();
-    let tools = updates(&mut out, &s, &events, history.is_none(), export)?;
-    if let Some(h) = &history {
-        out.complete &= h.is_empty() || h.ends_with(b"\n");
-        let count = chat(&mut out, h, &tools, export)?;
+    let has_history = before[2].is_some();
+    let tools = updates(
+        &mut out,
+        &s,
+        events.by_ref().map(journal::require_record),
+        !has_history,
+        export,
+    )?;
+    let (event_hash, _, whole, _) = events.finish()?;
+    out.complete &= whole;
+    let mut history_hash = String::new();
+    if has_history {
+        let mut history = open("chat_history.jsonl")?;
+        let count = chat(
+            &mut out,
+            history.by_ref().map(journal::require_record),
+            &tools,
+            export,
+        )?;
+        let (hash, _, whole, _) = history.finish()?;
+        history_hash = hash;
+        out.complete &= whole;
         if s["num_chat_messages"]
             .as_u64()
             .is_some_and(|n| n != count as u64)
@@ -618,15 +611,11 @@ pub(super) fn load(
             .find(|t| t.role == "user" && !t.text.is_empty())
             .map(|t| t.text.chars().take(96).collect());
     }
-    let revision = digest(
-        format!(
-            "{}:{}:{}",
-            digest(&summary_bytes),
-            digest(&events),
-            history.as_deref().map(digest).unwrap_or_default()
-        )
-        .as_bytes(),
-    );
+    if before != metadata()? {
+        return Err(STALE);
+    }
+    let revision =
+        digest(format!("{}:{}:{}", digest(&summary_bytes), event_hash, history_hash).as_bytes());
     Ok((out, revision))
 }
 
@@ -766,7 +755,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("%2Fproject").join(ID);
         fs::create_dir_all(&dir).unwrap();
-        let summary = json!({"info":{"id":ID,"cwd":"/project"},"generated_title":"Fixture"});
+        let summary = json!({"info":{"id":ID,"cwd":"/project"},"generated_title":"Fixture","current_model_id":"Grok · Provider"});
         fs::write(dir.join("summary.json"), summary.to_string()).unwrap();
         let mut events = vec![
             event(
@@ -797,6 +786,7 @@ mod tests {
         let [file] = &files[..] else {
             panic!("expected one fixture")
         };
+        assert_eq!(file.model.as_deref(), Some("Grok · Provider"));
         assert_eq!(
             file.summary,
             Some((Some("Fixture".into()), Some("/project".into())))

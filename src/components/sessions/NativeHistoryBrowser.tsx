@@ -23,7 +23,9 @@ import { isMac } from "@/lib/platform";
 import { byAgent, useHistoryTrash, HistoryTrashView } from "./HistoryTrash";
 import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
+import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
+import { HistoryDetailPane } from "./HistoryDetailPane";
 
 import { useHistoryRows } from "./useHistoryRows";
 import {
@@ -31,6 +33,7 @@ import {
   basename,
   historyError,
   historyKey,
+  historyModel,
   historyTitle,
 } from "./historyDisplay";
 function countLabel(count: number, incomplete: boolean) {
@@ -53,14 +56,26 @@ function relativeTime(seconds: number, locale: string) {
 function HistoryCardMetadata({
   agent,
   model,
+  modelGateway,
   costUsd,
+  costCredits,
+  redactions,
 }: {
   agent: HistoryAgent;
   model?: string | null;
+  modelGateway?: string | null;
   costUsd?: string | null;
+  costCredits?: string | null;
+  redactions?: number;
 }) {
   const { t, i18n } = useTranslation();
-  const label = `${agentName(t, agent)} · ${model || t("sessionHistory.modelUnknown")}`;
+  const label = [
+    agentName(t, agent),
+    model || t("sessionHistory.modelUnknown"),
+    modelGateway && t("sessionHistory.modelGateway", { gateway: modelGateway }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const amount =
     costUsd && /^\d+(?:\.\d+)?$/.test(costUsd) ? Number(costUsd) : NaN;
   const priced = Number.isFinite(amount);
@@ -68,26 +83,36 @@ function HistoryCardMetadata({
     n.toLocaleString(i18n.language || "en", {
       style: "currency",
       currency: "USD",
+      currencyDisplay: "narrowSymbol",
       minimumFractionDigits: 2,
       maximumFractionDigits: 6,
     });
+  const credits =
+    costCredits && /^\d+(?:\.\d+)?$/.test(costCredits)
+      ? t("sessionHistory.costCredits", { amount: costCredits })
+      : undefined;
   const cost = priced
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
-    : "—";
+    : (credits ?? "—");
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
         {label}
       </span>
+      {!!redactions && (
+        <span className="history-redactions">
+          {t("sessionHistory.redactionCount", { count: redactions })}
+        </span>
+      )}
       <span
         className="history-card-cost"
-        data-priced={priced}
+        data-priced={priced || !!credits}
         title={
           priced
             ? t("sessionHistory.costRecorded", { amount: costUsd })
-            : t("sessionHistory.costUnknown")
+            : (credits ?? t("sessionHistory.costUnknown"))
         }
       >
         {priced && amount >= 0.000001 ? "≈" : ""}
@@ -153,9 +178,46 @@ function HistoryBrowserContent({
   }
   const input = useRef<HTMLInputElement>(null);
   const sources = useHistoryRows(stores);
+  const term = search.trim().toLowerCase();
+  const [debouncedTerm, setDebouncedTerm] = useState("");
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setDebouncedTerm(term), 250);
+    return () => window.clearTimeout(timeout);
+  }, [term]);
+  const searchActive = !!term && !bin && project.kind !== "gateway";
+  const ready = searchActive && term === debouncedTerm;
+  const query = ready
+    ? {
+        text: term,
+        project:
+          project.kind === "project"
+            ? project.path
+            : project.kind === "unfiled"
+              ? ""
+              : null,
+      }
+    : undefined;
+  const searchSources = useHistoryRows(
+    ready ? stores.filter((s) => !agent || agent === s.agent) : [],
+    query,
+  );
+  useEffect(() => {
+    for (const source of searchSources) {
+      if (source.next !== null) source.loadMore();
+    }
+  }, [searchSources]);
+  const searching =
+    searchActive &&
+    (term !== debouncedTerm ||
+      searchSources.some((s) => s.pending || s.next !== null));
+  const hits = searchSources.flatMap((s) => s.rows);
+  const matched = new Set(hits.map((r) => historyKey(r.reference)));
   const rows = Array.from(
     new Map(
-      sources.flatMap((s) => s.rows).map((r) => [historyKey(r.reference), r]),
+      [...sources.flatMap((s) => s.rows), ...hits].map((r) => [
+        historyKey(r.reference),
+        r,
+      ]),
     ).values(),
   ).sort((a, b) => b.updated - a.updated);
   const observations = useQuery({
@@ -198,7 +260,8 @@ function HistoryBrowserContent({
         (project.kind === "project"
           ? r.project === project.path
           : project.kind === "unfiled" && !r.project)) &&
-      matches(`${historyTitle(t, r)} ${r.project ?? ""}`),
+      (matched.has(historyKey(r.reference)) ||
+        matches(`${historyTitle(t, r)} ${r.project ?? ""}`)),
   );
   const via =
     project.kind === "all" || project.kind === "gateway"
@@ -216,11 +279,16 @@ function HistoryBrowserContent({
   const hasUnknownCount = (s: (typeof sources)[number]) =>
     s.next !== null || s.partial || s.pending || !!s.error;
   const more =
-    project.kind !== "gateway" && filteredSources.some((s) => s.next !== null);
+    !term &&
+    project.kind !== "gateway" &&
+    filteredSources.some((s) => s.next !== null);
   const localIncomplete = filteredSources.some(hasUnknownCount);
   const gatewayPending = observations.isLoading || observations.isError;
   const visibleIncomplete =
-    (project.kind !== "gateway" && localIncomplete) ||
+    (project.kind !== "gateway" &&
+      (term
+        ? searching || searchSources.some((s) => s.partial || !!s.error)
+        : localIncomplete)) ||
     ((project.kind === "all" || project.kind === "gateway") && gatewayPending);
   const unfiled = filteredRows.filter((r) => !r.project).length;
   const projectLabel =
@@ -282,16 +350,20 @@ function HistoryBrowserContent({
   const paused = stores[0]?.globalEnabled === false;
   const needsGrant = !paused && selectedStore?.scope && !selectedStore.granted;
   const availableStores = stores.filter((s) => !agent || s.agent === agent);
-  let status = "sessionHistory.empty";
+  let status = term ? "sessionHistory.searchEmpty" : "sessionHistory.empty";
   if (
     accessStatus === "loading" ||
+    searching ||
     filteredSources.some((s) => s.pending) ||
     observations.isLoading
   ) {
     status = "common.loading";
   } else if (accessStatus === "error") {
     status = "sessionHistory.error";
-  } else if (filteredSources.some((s) => s.error) || observations.isError) {
+  } else if (
+    [...filteredSources, ...searchSources].some((s) => s.error) ||
+    observations.isError
+  ) {
     status = "sessionHistory.readFailed";
   } else if (!filteredSources.length && !filteredGateway.length) {
     status = paused
@@ -325,17 +397,6 @@ function HistoryBrowserContent({
     if (cleaning) {
       endCleanup();
       return;
-    }
-    const anchor =
-      current && current.trashable !== false ? current : trashable[0];
-    if (project.kind === "all" && (currentGateway || (!anchor && via.length))) {
-      setProject({ kind: "gateway" });
-    } else if (project.kind === "all" && anchor) {
-      setProject(
-        anchor.project
-          ? { kind: "project", path: anchor.project }
-          : { kind: "unfiled" },
-      );
     }
     resetSelection();
     setCleaning(true);
@@ -640,6 +701,13 @@ function HistoryBrowserContent({
                     number: selectedCount,
                   })}
                 </button>
+                <button
+                  className="history-control"
+                  disabled={busy || (!scanning && !selectedCount)}
+                  onClick={resetSelection}
+                >
+                  {t("sessionHistory.cleanup.clearSelection")}
+                </button>
                 {trashable.length > 0 && (
                   <button
                     className="history-control"
@@ -661,7 +729,7 @@ function HistoryBrowserContent({
               {t(historyError(scanError ?? trash.change.error))}
             </p>
           ) : null}
-          {filteredSources
+          {(term ? searchSources : filteredSources)
             .filter((s) => s.error)
             .map((s) => (
               <p className="history-notice" role="alert" key={s.agent}>
@@ -673,8 +741,13 @@ function HistoryBrowserContent({
               {t("sessionHistory.observationsFailed")}
             </p>
           )}
-          {filteredSources.some((s) => s.partial) && (
+          {(term ? searchSources : filteredSources).some((s) => s.partial) && (
             <p className="history-notice">{t("sessionHistory.partialList")}</p>
+          )}
+          {searching && (
+            <p className="history-notice" role="status">
+              {t("sessionHistory.searching")}
+            </p>
           )}
           {visible.map((r) => {
             const route = r.matchKey
@@ -689,6 +762,7 @@ function HistoryBrowserContent({
                   ? "sessionHistory.observed"
                   : "sessionHistory.local",
             );
+            const model = historyModel(r, route);
             return (
               <div
                 key={historyKey(r.reference)}
@@ -727,13 +801,13 @@ function HistoryBrowserContent({
                   </span>
                   <HistoryCardMetadata
                     agent={r.reference.agent}
-                    model={
-                      route?.model &&
-                      (!r.model || route.updated >= r.updated * 1000)
-                        ? route.model
-                        : r.model
-                    }
+                    model={model.label}
+                    modelGateway={!model.provider ? r.modelGateway : undefined}
                     costUsd={r.costUsd ?? route?.costUsd}
+                    costCredits={r.costCredits}
+                    redactions={
+                      r.metrics?.redactions || route?.metrics?.redactions
+                    }
                   />
                 </button>
               </div>
@@ -777,8 +851,9 @@ function HistoryBrowserContent({
                 </span>
                 <HistoryCardMetadata
                   agent={o.agent}
-                  model={o.model}
+                  model={historyModel(undefined, o).label}
                   costUsd={o.costUsd}
+                  redactions={o.metrics?.redactions}
                 />
               </button>
               {!cleaning && (
@@ -800,7 +875,7 @@ function HistoryBrowserContent({
               )}
             </div>
           ))}
-          {!visible.length && !via.length && (
+          {!searching && !visible.length && !via.length && (
             <p className="history-notice" role="status">
               {t(status)}
             </p>
@@ -815,9 +890,14 @@ function HistoryBrowserContent({
             </button>
           )}
         </section>
-        <section
-          className="history-detail"
-          aria-label={t("sessionHistory.details")}
+        <HistoryDetailPane
+          sessionKey={
+            current
+              ? historyKey(current.reference)
+              : currentGateway
+                ? gatewaySelectionKey(currentGateway)
+                : undefined
+          }
         >
           {current ? (
             <HistoryTranscript
@@ -842,8 +922,10 @@ function HistoryBrowserContent({
             <div className="history-empty">
               <Zap />
               <h2>
-                {currentGateway.model || agentName(t, currentGateway.agent)}
+                {historyModel(undefined, currentGateway).label ||
+                  agentName(t, currentGateway.agent)}
               </h2>
+              <HistorySource route={currentGateway} />
               <p>{t("sessionHistory.metadataOnly")}</p>
               <small>
                 {agentName(t, currentGateway.agent)} ·{" "}
@@ -867,7 +949,7 @@ function HistoryBrowserContent({
                 )}
             </div>
           )}
-        </section>
+        </HistoryDetailPane>
       </div>
     </>
   );

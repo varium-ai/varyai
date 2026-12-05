@@ -3,9 +3,11 @@ pub(crate) mod export;
 #[cfg(test)]
 mod export_tests;
 mod handoff;
+mod journal;
 mod metadata_db;
 mod native;
 mod publish;
+pub(crate) mod redactions;
 mod shell;
 mod sources;
 #[cfg(test)]
@@ -34,7 +36,7 @@ const STALE: &str = "sessionHistory.changed";
 const MAX_BYTES: usize = 24 * 1024 * 1024;
 const HEAD: usize = 48 * 1024;
 const PAGE: usize = 60;
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 struct Turn {
     tool: Option<shell::Record>,
     role: String,
@@ -85,7 +87,16 @@ pub struct Row {
     archived: bool,
     trashable: bool,
     pub model: Option<String>,
+    pub provider: Option<String>,
+    pub model_gateway: Option<&'static str>,
+    #[serde(skip)]
+    model_alias: Option<String>,
     pub cost_usd: Option<String>,
+    #[serde(skip_serializing_if = "usage::HistoryMetrics::is_empty")]
+    metrics: usage::HistoryMetrics,
+    cost_credits: Option<String>,
+    #[serde(skip)]
+    native_usage: usage::NativeUsage,
     pub native_id: String,
     pub match_key: Option<String>,
 }
@@ -112,7 +123,11 @@ pub struct Detail {
     messages: Vec<Message>,
     next: Option<usize>,
     complete: bool,
+    handoff_unavailable: Option<&'static str>,
+    turn_count: Option<usize>,
     revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continuation_revision: Option<String>,
     project: Option<String>,
 }
 
@@ -280,15 +295,62 @@ fn locate(home: &Dir, root: &Path, r: &Reference) -> Result<FileEntry> {
     }
     rows.into_iter().nth(pos).ok_or(STALE)
 }
-pub fn list(agent: Agent, offset: usize) -> Result<Page> {
+#[derive(Deserialize)]
+pub struct HistorySearch {
+    text: String,
+    project: Option<String>,
+}
+
+impl HistorySearch {
+    fn matches(&self, row: &Row, root: &Path, home: &Dir, file: &FileEntry) -> Result<bool> {
+        if self
+            .project
+            .as_deref()
+            .is_some_and(|p| p != row.project.as_deref().unwrap_or(""))
+        {
+            return Ok(false);
+        }
+        let contains = |value: &str| value.to_lowercase().contains(&self.text);
+        if row.title.as_deref().is_some_and(contains)
+            || row.project.as_deref().is_some_and(contains)
+        {
+            return Ok(true);
+        }
+        let agent = row.reference.agent;
+        let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
+            let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
+            native::decode(agent, &file.id, &bytes, whole)?
+        } else {
+            sources::load(agent, root, home, file, None)?.0
+        };
+        Ok(parsed
+            .turns
+            .iter()
+            .any(|turn| matches!(turn.role.as_str(), "user" | "assistant") && contains(&turn.text)))
+    }
+}
+
+pub fn list(agent: Agent, offset: usize, search: Option<HistorySearch>) -> Result<Page> {
     let grant = Grant::acquire(agent)?;
     let roots = std::iter::once(&grant.root)
         .chain(&grant.additional_roots)
         .map(|root| Ok((root.as_path(), store(root)?)))
         .collect::<Result<Vec<_>>>()?;
     let hidden = trash::load(&grant)?;
-    let page = list_page(agent, offset, &roots, &hidden)?;
-    grant.finish(|| Ok(page))
+    let search = search
+        .map(|mut s| {
+            s.text = s.text.trim().to_lowercase();
+            s
+        })
+        .filter(|s| !s.text.is_empty());
+    let mut page = list_page(agent, offset, &roots, &hidden, search.as_ref())?;
+    grant.finish(|| {
+        if search.is_some() {
+            let hidden = trash::load(&grant)?;
+            page.rows.retain(|row| !hidden.contains_key(&row.native_id));
+        }
+        Ok(page)
+    })
 }
 
 fn duplicate_ids(files: &[FileEntry]) -> HashSet<String> {
@@ -305,6 +367,7 @@ fn list_page(
     offset: usize,
     roots: &[(&Path, Dir)],
     hidden: &trash::Index,
+    search: Option<&HistorySearch>,
 ) -> Result<Page> {
     let mut files = Vec::new();
     let mut partial = false;
@@ -325,16 +388,60 @@ fn list_page(
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
     let mut rows = Vec::new();
-    for (index, f) in files.into_iter().skip(offset).take(PAGE) {
+    let mut candidates = Vec::new();
+    let mut metadata_budget = 64 * 1024 * 1024;
+    for (index, mut f) in files.into_iter().skip(offset).take(PAGE) {
         let (root, home) = &roots[index];
-        match display_row(agent, root, home, &f) {
-            Ok(row) => rows.push(row),
+        if agent == Agent::Gemini && f.model.is_none() {
+            if let Some((title, model)) =
+                sources::readonly::gemini_card(home, &f, &mut metadata_budget)
+            {
+                f.summary.get_or_insert_with(Default::default).0 = title;
+                f.model = model;
+            }
+        }
+        match display_row(agent, root, home, &f, &mut metadata_budget) {
+            Ok(row) => {
+                rows.push(row);
+                candidates.push((index, f));
+            }
             Err(_) => partial = true,
         };
     }
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && !rows.is_empty() {
+        for (index, (root, home)) in roots.iter().enumerate() {
+            let scoped = rows
+                .iter_mut()
+                .zip(&candidates)
+                .filter_map(|(row, (i, _))| (*i == index).then_some(row));
+            sources::readonly::workbuddy_credits(agent, root, home, scoped);
+        }
+    }
     if agent == Agent::Codex && !rows.is_empty() {
-        let (root, home) = &roots[0];
-        titles::codex(home, root, &mut rows);
+        for (index, (root, home)) in roots.iter().enumerate() {
+            let scoped = rows
+                .iter_mut()
+                .zip(&candidates)
+                .filter_map(|(row, (i, _))| (*i == index).then_some(row));
+            titles::codex(home, root, scoped);
+        }
+    }
+    if let Some(search) = search {
+        rows = rows
+            .into_iter()
+            .zip(candidates)
+            .filter_map(|(row, (index, file))| {
+                let (root, home) = &roots[index];
+                match search.matches(&row, root, home, &file) {
+                    Ok(true) => Some(row),
+                    Ok(false) => None,
+                    Err(_) => {
+                        partial = true;
+                        None
+                    }
+                }
+            })
+            .collect();
     }
     Ok(Page {
         rows,
@@ -343,10 +450,17 @@ fn list_page(
     })
 }
 
-fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<Row> {
-    let mut model = f.model.as_deref().and_then(usage::model_name);
-    let mut cost_usd = None;
-    let (title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
+fn display_row(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    f: &FileEntry,
+    metadata_budget: &mut usize,
+) -> Result<Row> {
+    let mut model = f.model.as_deref().and_then(usage::recorded_model);
+    let (mut cost_usd, mut cost_credits) = (None, None);
+    let mut native_usage = usage::NativeUsage::new();
+    let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
         let tail = (!whole)
@@ -356,6 +470,9 @@ fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<R
         model = titles::model(agent, &f.id, &b, &tail);
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
+        } else {
+            native_usage =
+                usage::codex_journal(home, f, &b, whole, metadata_budget).unwrap_or_default();
         }
         (parsed.title, parsed.cwd)
     } else if let Some(summary) = &f.summary {
@@ -367,15 +484,41 @@ fn display_row(agent: Agent, root: &Path, home: &Dir, f: &FileEntry) -> Result<R
     if matches!(agent, Agent::Pi | Agent::Omp) {
         (model, cost_usd) = sources::pi::card_usage(agent, home, f).unwrap_or_default();
     }
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+        (cost_usd, cost_credits) =
+            sources::readonly::workbuddy_cost(home, f, metadata_budget).unwrap_or_default();
+    }
     if agent == Agent::Opencode {
-        if let Ok((name, cost)) = sources::opencode::card_usage(root, f) {
+        if let Ok((name, cost)) = sources::opencode::card_usage(root, home, f) {
             model = name;
             cost_usd = cost;
         }
     }
+    let mut provider = None;
+    let mut provider_alias = None;
+    let mut model_gateway = None;
+    if agent == Agent::DeepseekHarness {
+        if let Some(card) = sources::readonly::deepseek_card(home, f, metadata_budget) {
+            title = card.title.or(title);
+            native_usage = card.usage;
+            model = card.model.or(model);
+            provider = card.provider;
+            provider_alias = card.provider_alias;
+            model_gateway = card.gateway;
+        }
+    }
+    let model_alias = model
+        .as_deref()
+        .and_then(crate::services::usage_model_labels::history_alias);
     Ok(Row {
-        model,
+        model: model.filter(|_| model_alias.is_none()),
+        model_alias: model_alias.or(provider_alias),
+        provider,
+        model_gateway,
         cost_usd,
+        metrics: Default::default(),
+        cost_credits,
+        native_usage,
         reference: Reference {
             agent,
             key: f.key.clone(),
@@ -394,6 +537,42 @@ struct Snapshot {
     parsed: native::Parsed,
     revision: String,
     file: FileEntry,
+}
+impl Snapshot {
+    // Length and digest describe only what the user agreed to carry. A later
+    // append is allowed only if the current active branch still has this prefix.
+    fn continuation_revision(&self, count: usize) -> Result<String> {
+        let turns = self.parsed.turns.get(..count).ok_or(STALE)?;
+        let mut hash = Sha256::new();
+        serde_json::to_writer(
+            std::io::BufWriter::new(&mut hash),
+            &(
+                &self.file.key,
+                &self.parsed.cwd,
+                &self.parsed.provider,
+                &self.parsed.title,
+                turns,
+            ),
+        )
+        .map_err(|_| FAILED)?;
+        Ok(format!("turns/{count}/{:x}", hash.finalize()))
+    }
+
+    fn verify_continuation(&self, revision: &str) -> Result<usize> {
+        if revision == self.revision {
+            return Ok(self.parsed.turns.len());
+        }
+        let count = revision
+            .strip_prefix("turns/")
+            .and_then(|token| token.split_once('/'))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .ok_or(STALE)?;
+        if !self.parsed.complete || self.continuation_revision(count)? != revision {
+            return Err(STALE);
+        }
+        Ok(count)
+    }
 }
 fn snapshot(home: &Dir, grant: &Grant, r: &Reference) -> Result<Snapshot> {
     match snapshot_at(home, &grant.root, grant, r) {
@@ -430,15 +609,16 @@ fn load_snapshot(
     if !matches!(agent, Agent::Codex | Agent::Claude) {
         return sources::load(agent, root, home, file, export);
     }
-    let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
-    let mut parsed = native::decode_with_export(agent, &file.id, &bytes, whole, export)?;
+    let handle = home.open(&file.path).map_err(|_| STALE)?;
+    let (mut parsed, revision, size, current_size) =
+        native::stream(handle, agent, &file.id, export)?;
     if agent == Agent::Codex
         && parsed.complete
-        && !publish::verified_history(root, &file.id, &parsed, bytes.len())
+        && !publish::Verification::new(root).verified(&file.id, &parsed, size, current_size)
     {
         parsed.complete = false;
     }
-    Ok((parsed, digest(&bytes)))
+    Ok((parsed, revision))
 }
 
 fn decode_full(
@@ -451,7 +631,7 @@ fn decode_full(
     let mut parsed = native::decode(agent, &file.id, bytes, whole)?;
     if agent == Agent::Codex
         && parsed.complete
-        && !verifier.verified(&file.id, &parsed, bytes.len())
+        && !verifier.verified(&file.id, &parsed, bytes.len(), bytes.len() as u64)
     {
         parsed.complete = false;
     }
@@ -462,8 +642,17 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let s = snapshot(&store(&grant.root)?, &grant, &r)?;
     let end = offset.saturating_add(40);
     let next = (end < s.parsed.turns.len()).then_some(end);
-    let mut complete = s.parsed.complete && !s.parsed.turns.is_empty();
+    let complete = s.parsed.complete && !s.parsed.turns.is_empty();
+    let turn_count = (matches!(r.agent, Agent::Gemini | Agent::DeepseekHarness)
+        && s.parsed.countable_history)
+        .then(|| s.parsed.turns.iter().filter(|t| t.role == "user").count());
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
+    let continuation_revision =
+        if offset == 0 && complete && has_user && handoff::Target::for_source(r.agent).is_some() {
+            Some(s.continuation_revision(s.parsed.turns.len())?)
+        } else {
+            None
+        };
     let messages = s
         .parsed
         .turns
@@ -477,9 +666,6 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         })
         .collect();
     let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
-    if handoff::Target::for_source(r.agent).is_some() {
-        complete &= cwd.is_some();
-    }
     let source_target = handoff::Target::for_source(r.agent);
     let original = cwd.and_then(|cwd| {
         let target = source_target?;
@@ -505,10 +691,17 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         Vec::new()
     };
     let targets = cwd
-        .filter(|_| offset == 0 && complete && has_user)
+        .filter(|_| offset == 0 && has_user)
         .map(|path| handoff::options(r.agent, path))
         .unwrap_or_default();
     let desktop_available = offset == 0 && desktop::available(r.agent, &grant.root, &s.file.id);
+    let handoff_unavailable = if cwd.is_none() {
+        Some("sessionHistory.projectMissing")
+    } else if !has_user {
+        Some("sessionHistory.noReadableMessages")
+    } else {
+        None
+    };
     grant.finish(|| {
         trash::ensure_visible(&grant, &s.file.id)?;
         Ok(Detail {
@@ -520,7 +713,10 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
             messages,
             next,
             complete,
+            handoff_unavailable,
+            turn_count,
             revision: s.revision,
+            continuation_revision,
             project: s.parsed.cwd,
         })
     })

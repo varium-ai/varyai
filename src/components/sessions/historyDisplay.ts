@@ -1,12 +1,38 @@
 import type { TFunction } from "i18next";
 import { getAppLabel } from "@/config/appConfig";
-import type { HistoryAgent, HistoryRef, HistoryRow } from "@/lib/api/sessions";
+import type {
+  HistoryAgent,
+  HistoryRef,
+  HistoryRow,
+  HistoryRoute,
+} from "@/lib/api/sessions";
 
 export function agentName(t: TFunction, agent: HistoryAgent) {
   if (agent === "omp") return "oh-my-pi";
   if (agent === "claude") return "Claude Code";
   const app = agent === "grok" ? "grokbuild" : agent;
   return t(`apps.${app}`, { defaultValue: getAppLabel(app) });
+}
+
+export function historyModel(
+  row?: Pick<HistoryRow, "model" | "provider">,
+  route?: HistoryRoute | null,
+) {
+  const name = row?.model || route?.model || "";
+  const recordedProvider =
+    row?.provider ||
+    ((!row?.model || row.model === route?.model) && route?.provider) ||
+    "";
+  const delimiter = " · ";
+  const suffix = name.lastIndexOf(delimiter);
+  const provider =
+    recordedProvider ||
+    (suffix > 0 ? name.slice(suffix + delimiter.length) : "");
+  const label =
+    name && provider && !name.endsWith(delimiter + provider)
+      ? name + delimiter + provider
+      : name;
+  return { label, provider };
 }
 
 export function compareAgentNames(

@@ -167,7 +167,7 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
         let mut rows: Vec<_> = files
             .iter()
             .filter(|f| active.contains_key(&f.id) && !duplicates.contains(&f.id))
-            .filter_map(|f| display_row(agent, &grant.root, &home, f).ok())
+            .filter_map(|f| display_row(agent, &grant.root, &home, f, &mut 0).ok())
             .collect();
         if agent == Agent::Codex && !rows.is_empty() {
             titles::codex(&home, &grant.root, &mut rows);
@@ -207,7 +207,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }) {
                 return Err(UNSUPPORTED);
             }
-            display_row(agent, &grant.root, &home, file)?;
+            display_row(agent, &grant.root, &home, file, &mut 0)?;
             additions.insert(
                 file.id.clone(),
                 Some(Deleted {

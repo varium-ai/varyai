@@ -148,7 +148,14 @@ it("claims only the selected account and displays a confirmed result", async () 
     ...initial,
     accounts: initial.accounts.map((a) =>
       a.current
-        ? { ...a, outcome: "claimed", credit: 200, streak: 4, totalDays: 9 }
+        ? {
+            ...a,
+            outcome: "claimed",
+            credit: 200,
+            streak: 4,
+            totalDays: 9,
+            confirmedDates: ["2026-11-01", initial.day],
+          }
         : a,
     ),
   });
@@ -168,7 +175,7 @@ it("claims only the selected account and displays a confirmed result", async () 
     screen
       .getAllByRole("listitem")
       .filter((day) => day.dataset.state === "complete"),
-  ).toHaveLength(4);
+  ).toHaveLength(2);
   expect(screen.getAllByRole("listitem")[6]).toHaveAttribute(
     "data-state",
     "complete",
@@ -244,7 +251,7 @@ it.each(["claimed", "already_checked"] as const)(
   },
 );
 
-it("displays the computer's local date instead of the Beijing service day", async () => {
+it("uses the computer's local date in the summary and UTC+8 in the calendar", async () => {
   const localDate = vi
     .spyOn(Date.prototype, "toLocaleDateString")
     .mockReturnValue("local-calendar-date");
@@ -252,10 +259,34 @@ it("displays the computer's local date instead of the Beijing service day", asyn
     mount();
     expect(await screen.findByText("local-calendar-date")).toBeInTheDocument();
     expect(localDate).toHaveBeenCalledWith();
-    expect(screen.queryByText(/2026-11-03/)).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByRole("listitem")[6]).toHaveAttribute(
+        "data-date",
+        initial.day,
+      ),
+    );
   } finally {
     localDate.mockRestore();
   }
+});
+
+it("shows confirmed calendar dates for the selected Doubao account", async () => {
+  vi.mocked(doubaoCheckinApi.accounts).mockResolvedValue({
+    ...initial,
+    accounts: initial.accounts.map((account, index) => ({
+      ...account,
+      streak: 4,
+      confirmedDates: index === 0 ? ["2026-11-01"] : ["2026-11-02"],
+    })),
+  });
+  mount();
+  await screen.findByText("Account A (doubaowork.checkin.currentAccount)");
+  const days = screen.getAllByRole("listitem");
+  expect(days[4]).toHaveAttribute("data-state", "complete");
+  expect(days[5]).toHaveAttribute("data-state", "unknown");
+  selectAppOption(screen.getByRole("combobox"), "account-b");
+  expect(days[4]).toHaveAttribute("data-state", "unknown");
+  expect(days[5]).toHaveAttribute("data-state", "complete");
 });
 
 it("keeps the observed reward and updates only the account whose preference was saved", async () => {

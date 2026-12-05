@@ -130,11 +130,11 @@ pub(super) fn exists(root: &Path, id: &str, artifact: &Path) -> Result<bool> {
 }
 
 fn model_ref(raw: &str) -> Result<Value> {
-    let (provider, model) = raw.split_once('/').ok_or(UNSUPPORTED)?;
+    let (provider, model) = raw.split_once('/').ok_or(MODEL_REQUIRED)?;
     if [provider, model].iter().any(|part| {
-        part.is_empty() || part.contains(['{', '}']) || part.chars().any(char::is_whitespace)
+        part.trim().is_empty() || part.contains(['{', '}']) || part.chars().any(char::is_control)
     }) {
-        return Err(UNSUPPORTED);
+        return Err(MODEL_REQUIRED);
     }
     Ok(json!({"providerID":provider, "modelID":model}))
 }
@@ -174,6 +174,7 @@ fn settings(path: &Path) -> Result<Value> {
     json5::from_str(&raw).map_err(|_| UNSUPPORTED)
 }
 
+const CONFIG_INVALID: &str = "sessionHistory.openCodeConfigInvalid";
 const MODEL_REQUIRED: &str = "sessionHistory.openCodeModelRequired";
 
 // UserMessage.model is required on 1.x and becomes the next prompt's default.
@@ -214,7 +215,7 @@ fn preferred_model(cwd: &Path, mut cli: Command) -> Result<Value> {
     files.extend(["opencode.jsonc", "opencode.json", "config.json"].map(|name| config.join(name)));
     let inline = std::env::var("OPENCODE_CONFIG_CONTENT")
         .ok()
-        .map(|raw| json5::from_str(&raw).map_err(|_| UNSUPPORTED))
+        .map(|raw| json5::from_str(&raw).map_err(|_| CONFIG_INVALID))
         .transpose()?;
     let mut catalog = json!({});
     for config in inline
@@ -222,9 +223,9 @@ fn preferred_model(cwd: &Path, mut cli: Command) -> Result<Value> {
         .map(Ok)
         .chain(files.iter().map(|p| settings(p)))
     {
-        let config = config?;
+        let config = config.map_err(|_| CONFIG_INVALID)?;
         if let Some(model) = config.get("model") {
-            return model_ref(model.as_str().ok_or(UNSUPPORTED)?);
+            return model_ref(model.as_str().ok_or(MODEL_REQUIRED)?);
         }
         // Pass just availability filters and explicitly registered model names to
         // the offline catalog probe. The probe never loads the target's SDK or keys.
@@ -252,7 +253,7 @@ fn preferred_model(cwd: &Path, mut cli: Command) -> Result<Value> {
     }
     let state = env_path("XDG_STATE_HOME")
         .unwrap_or_else(|| crate::config::get_home_dir().join(".local/state"));
-    let state = settings(&state.join("opencode/model.json"))?;
+    let state = settings(&state.join("opencode/model.json")).map_err(|_| CONFIG_INVALID)?;
     // Models is the installed CLI's catalog-only command. An in-memory DB keeps
     // the probe from migrating or locking the destination DB ahead of its import.
     cli.arg("models")
@@ -321,7 +322,7 @@ fn export(
     let v1 = match version.split('.').next() {
         Some("1") => true,
         Some("2") => false,
-        _ => return Err(UNSUPPORTED),
+        _ => return Err("sessionHistory.openCodeVersionUnsupported"),
     };
     let provider = source.gateway_id();
     let tokens = json!({"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}});

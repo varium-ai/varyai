@@ -252,10 +252,19 @@ fn admit_with_ingress(
         let source_body =
             PayloadJson::try_from_value(body, state.budget.clone(), state.budget.limit())
                 .map_err(DlpForwardError::from_token_error)?;
-        let audit_state = Arc::new(
-            RequestAuditState::new(app, session, state.budget.clone())
-                .map_err(DlpForwardError::from_token_error)?,
-        );
+        let audit_session = super::super::history_audit_session(app, headers, body);
+        let mut audit = RequestAuditState::new(
+            app,
+            audit_session.as_ref().ok().and_then(|id| id.as_deref()),
+            state.budget.clone(),
+        )
+        .map_err(DlpForwardError::from_token_error)?;
+        if matches!(audit_session, Ok(None))
+            || (audit_session.is_ok() && matches!(app, AppType::Pi))
+        {
+            audit.history_turn = crate::session_manager::history::redactions::request_turn(body);
+        }
+        let audit_state = Arc::new(audit);
         let initial_audit = Arc::new(
             PendingRequestAudit::capture(
                 body,
