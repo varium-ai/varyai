@@ -168,6 +168,15 @@ export function GatewayKeysPanel({
       usageRef.current?.focus({ preventScroll: true });
     }
   }, [view, formOpen, editing, usageKey]);
+  useEffect(() => {
+    if (
+      formOpen &&
+      editing &&
+      !keys.some((key) => key.id === editing && !key.revoked)
+    ) {
+      reset();
+    }
+  }, [formOpen, editing, keys]);
   const valid =
     name.trim() &&
     (allModels || selectedModels.size > 0) &&
@@ -268,6 +277,16 @@ export function GatewayKeysPanel({
     <form
       ref={formRef}
       className="gateway-keys-surface gateway-form"
+      onKeyDown={(e) => {
+        if (
+          e.key === "Enter" &&
+          !e.nativeEvent.isComposing &&
+          e.target instanceof HTMLInputElement
+        ) {
+          e.preventDefault();
+          e.target.blur();
+        }
+      }}
       onSubmit={(e) => {
         e.preventDefault();
         if (!valid || pending) return;
@@ -736,6 +755,7 @@ export function GatewayKeysPanel({
                             void run(async () => {
                               clearSecret();
                               await gatewayApi.revoke(key.id);
+                              if (editing === key.id) reset();
                             })
                           }
                         >
@@ -1023,6 +1043,7 @@ export function GatewayKeysPanel({
             await gatewayApi.delete(id);
             setDeleting(null);
             clearSecret();
+            if (editing === id) reset();
             setHiddenSecrets((current) => {
               if (!current[id]) return current;
               const next = { ...current };

@@ -11,6 +11,8 @@ const safeError = (cause: unknown) =>
   typeof cause === "string" &&
   [
     "nativeSubscription.expired",
+    "nativeSubscription.timedOut",
+    "nativeSubscription.directAccessRequired",
     "nativeSubscription.clientRequired",
     "nativeSubscription.claudeMissing",
     "nativeSubscription.identityMismatch",
@@ -33,11 +35,13 @@ export function useNativeSubscriptionLogin(
   const [completion, setCompletion] = useState<string>();
   const generation = useRef(0);
   const active = useRef<string>();
+  const openedUrl = useRef<string>();
   const mounted = useRef(true);
   const cancel = useCallback(async () => {
     generation.current += 1;
     const id = active.current;
     active.current = undefined;
+    openedUrl.current = undefined;
     if (mounted.current) {
       setFlow(undefined);
       setStarting(false);
@@ -57,6 +61,7 @@ export function useNativeSubscriptionLogin(
   }, [cancel]);
   const reopen = useCallback(async (url?: string) => {
     if (!url) return;
+    openedUrl.current = url;
     const attempt = generation.current;
     try {
       await settingsApi.openExternal(url);
@@ -71,6 +76,7 @@ export function useNativeSubscriptionLogin(
     async (target?: string, proxy?: string) => {
       const previous = active.current;
       active.current = undefined;
+      openedUrl.current = undefined;
       const attempt = ++generation.current;
       setStarting(true);
       setError(undefined);
@@ -136,7 +142,13 @@ export function useNativeSubscriptionLogin(
           active.current = undefined;
           setFlow(next);
           setError(safeError(next.error));
-        } else timer = setTimeout(() => void poll(), 1000);
+        } else {
+          if (next.url && next.url !== openedUrl.current) {
+            setFlow(next);
+            void reopen(next.url);
+          }
+          timer = setTimeout(() => void poll(), 1000);
+        }
       } catch (cause) {
         if (stopped || attempt !== generation.current) return;
         void api.cancel(flow.id).catch(() => {});

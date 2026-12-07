@@ -122,6 +122,10 @@ export function NativeSubscriptionAccounts({
             if (next.error) setError(next.error);
           }
         } else {
+          if (next.url && !flow.url) {
+            setFlow(next);
+            void openLogin(next.url);
+          }
           timer = setTimeout(() => void poll(), 1000);
         }
       } catch {
@@ -366,7 +370,9 @@ export function NativeSubscriptionAccounts({
               {t(
                 provider === "claude"
                   ? "nativeSubscription.claudeWaiting"
-                  : "nativeSubscription.browserWaiting",
+                  : isWorkBuddySubscription(provider)
+                    ? "nativeSubscription.workbuddyWaiting"
+                    : "nativeSubscription.browserWaiting",
               )}
             </p>
             {flow.url && (
