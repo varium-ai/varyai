@@ -1261,69 +1261,87 @@ describe("Agent connections", () => {
       );
     },
   );
-  it.each([false, true])(
-    "shows connection errors below the affected Agent without a popup (compact: %s)",
-    async (compact) => {
+  it.each(MANAGED_APP_IDS)(
+    "toasts a connection failure for %s without replacing its state",
+    async (app) => {
+      const compact = MANAGED_APP_IDS.indexOf(app) % 2 === 0;
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
-        "workbuddy-ai": true,
-        claude: true,
+        [app]: true,
       });
-      vi.mocked(agentConnectionsApi.set).mockImplementation(async (app) => {
-        if (app === "workbuddy-ai") throw "agentConnections.conflict";
-      });
+      vi.mocked(agentConnectionsApi.set).mockRejectedValueOnce(
+        "agentConnections.conflict",
+      );
       mount(compact);
-      const international = await screen.findByRole("article", {
-        name: "apps.workbuddy-ai",
-      });
-      if (compact) fireEvent.click(international);
-      const toggle = within(international).getByRole("switch");
-      await waitFor(() => expect(toggle).toBeEnabled());
-      fireEvent.click(toggle);
-      expect(await within(international).findByRole("alert")).toHaveTextContent(
-        "agentConnections.conflict",
-      );
-      expect(toggle).not.toBeChecked();
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-      if (compact) fireEvent.click(international);
-      expect(within(international).getByRole("alert")).toBeVisible();
-      const claude = screen.getByRole("article", { name: "apps.claude" });
-      if (compact) fireEvent.click(claude);
-      fireEvent.click(within(claude).getByRole("switch"));
-      await waitFor(() =>
-        expect(agentConnectionsApi.set).toHaveBeenCalledTimes(2),
-      );
-      expect(within(claude).queryByRole("alert")).not.toBeInTheDocument();
-      expect(within(international).getByRole("alert")).toHaveTextContent(
-        "agentConnections.conflict",
-      );
-      vi.mocked(agentConnectionsApi.set).mockResolvedValue();
-      if (compact) fireEvent.click(international);
-      fireEvent.click(toggle);
-      await waitFor(() =>
-        expect(
-          within(international).queryByRole("alert"),
-        ).not.toBeInTheDocument(),
-      );
-    },
-  );
-
-  it.each([
-    ["agentConnections.noModels", "agentConnections.noModels"],
-    [new Error("synthetic-private-error"), "agentConnections.failed"],
-  ])(
-    "keeps safe connection failure details on the Agent row: %s",
-    async (cause, message) => {
-      vi.mocked(agentConnectionsApi.set).mockRejectedValueOnce(cause);
-      mount();
-      const row = await screen.findByRole("article", { name: "apps.claude" });
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      if (compact) fireEvent.click(row);
       const toggle = within(row).getByRole("switch");
       await waitFor(() => expect(toggle).toBeEnabled());
       fireEvent.click(toggle);
-      expect(await within(row).findByRole("alert")).toHaveTextContent(message);
-      expect(
-        screen.queryByText("synthetic-private-error"),
-      ).not.toBeInTheDocument();
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          `${within(row).getByRole("heading").textContent}: agentConnections.conflict`,
+        ),
+      );
+      expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(row).getByRole("status")).toHaveTextContent(
+        "agentConnections.states.off",
+      );
+      expect(toggle).not.toBeChecked();
+      expect(toggle).toBeEnabled();
+    },
+  );
+
+  it("keeps no-model connection guidance beside its Add Provider action", async () => {
+    vi.mocked(agentConnectionsApi.set).mockRejectedValueOnce(
+      "agentConnections.noModels",
+    );
+    const add = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AgentConnectionsPage onAddProvider={add} />
+      </QueryClientProvider>,
+    );
+    const row = await screen.findByRole("article", { name: "apps.claude" });
+    const toggle = within(row).getByRole("switch");
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(toggle);
+    expect(await within(row).findByRole("alert")).toHaveTextContent(
+      "agentConnections.noModels",
+    );
+    fireEvent.click(
+      within(row).getByRole("button", { name: "modelProviders.add" }),
+    );
+    expect(add).toHaveBeenCalledOnce();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "toasts a sanitized website-open failure (compact=%s)",
+    async (compact) => {
+      vi.mocked(settingsApi.openExternal).mockRejectedValueOnce(
+        "synthetic-private-website-detail",
+      );
+      const { container } = mount(compact);
+      if (compact)
+        fireEvent.click(
+          container.querySelector("details.mp-agent-more summary")!,
+        );
+      else
+        await userEvent.click(
+          screen.getByRole("tab", {
+            name: /^agentConnections.directory.notInstalled/,
+          }),
+        );
+      const row = await screen.findByRole("group", { name: "apps.gemini" });
+      fireEvent.click(
+        within(row).getByRole("button", { name: "agentConnections.website" }),
+      );
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "apps.gemini: agentConnections.failed",
+        ),
+      );
+      expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
     },
   );
   it.each(["workbuddy", "workbuddy-ai"] as const)(
@@ -1366,6 +1384,51 @@ describe("Agent connections", () => {
       expect(
         within(row).queryByRole("button", { name: "agentConnections.restart" }),
       ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+    "keeps a failed model consent for %s in the retryable dialog only",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(
+        agentConnectionsApi.authorizeModelControl,
+      ).mockRejectedValueOnce("synthetic-private-permission-detail");
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      const open = async () => {
+        fireEvent.click(
+          within(row).getByRole("button", {
+            name: `agentConnections.model apps.${app}`,
+          }),
+        );
+        fireEvent.click(
+          await screen.findByRole("radio", { name: /Shared group/ }),
+        );
+        return screen.findByRole("dialog", {
+          name: "agentConnections.modelControlTitle",
+        });
+      };
+      const dialog = await open();
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name: "agentConnections.modelControlAllow",
+        }),
+      );
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        "agentConnections.modelControlUnavailable",
+      );
+      expect(dialog).not.toHaveTextContent(
+        "synthetic-private-permission-detail",
+      );
+      expect(toast.error).not.toHaveBeenCalled();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "common.cancel" }),
+      );
+      expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(await open()).queryByRole("alert")).not.toBeInTheDocument();
     },
   );
 
@@ -1733,7 +1796,7 @@ describe("Agent connections", () => {
         within(dialog).getByRole("button", { name: "agentConnections.launch" }),
       );
       await waitFor(() =>
-        expect(within(row).getByRole("status")).toHaveTextContent(
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
           "agentConnections.launchFailed",
         ),
       );
@@ -3025,9 +3088,11 @@ describe("Agent connections", () => {
       "agentConnections.states.restarting",
     );
     expect(within(row).getByRole("status")).toHaveTextContent(
+      "agentConnections.states.restartRequired",
+    );
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
       "agentConnections.restartFailed",
     );
-    expect(notify).not.toHaveBeenCalled();
     expect(
       screen.queryByText(/synthetic private detail/),
     ).not.toBeInTheDocument();
@@ -3249,6 +3314,7 @@ describe("Agent connections", () => {
   );
 
   const restartableDesktopApps = [
+    "t3code",
     "claude-desktop",
     "workbuddy",
     "workbuddy-ai",
@@ -3267,7 +3333,7 @@ describe("Agent connections", () => {
       ),
     ),
   )(
-    "shows status-line restart guidance for $app on $userAgent (compact=$compact)",
+    "toasts restart guidance without replacing the row status for $app on $userAgent (compact=$compact)",
     async ({ app, userAgent, compact }) => {
       const ua = vi
         .spyOn(navigator, "userAgent", "get")
@@ -3301,19 +3367,18 @@ describe("Agent connections", () => {
             name: "agentConnections.restart",
           }),
         );
-        const guidance = await screen.findByText(
-          "agentConnections.restartBlocked",
+        await waitFor(() =>
+          expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+            "agentConnections.restartBlocked",
+          ),
         );
-        const status = guidance.closest('[role="status"]');
-        expect(status).toHaveClass("mp-agent-status");
-        expect(guidance).toHaveClass("agent-feedback");
-        expect(guidance).not.toHaveClass("err");
-        expect(status).not.toHaveClass("text-destructive");
-        expect(status?.closest("footer")).toBeNull();
-        expect(status?.closest("article")).toBe(row);
+        expect(within(row).getByRole("status")).toHaveTextContent(
+          app === "codex" || !compact
+            ? "agentConnections.states.restartRequired"
+            : "agentConnections.states.off",
+        );
+        expect(row).not.toHaveTextContent("agentConnections.restartBlocked");
         expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
-        expect(toast.info).not.toHaveBeenCalled();
-        expect(toast.error).not.toHaveBeenCalled();
         expect(agentConnectionsApi.restart).toHaveBeenCalledWith(app, true);
         expect(agentConnectionsApi.set).not.toHaveBeenCalled();
         expect(agentConnectionsApi.reapply).not.toHaveBeenCalled();
@@ -3340,7 +3405,7 @@ describe("Agent connections", () => {
       ].map((cause) => ({ app, cause })),
     ),
   )(
-    "guides manual restart for $app ($cause) in its status line without private details",
+    "guides manual restart for $app ($cause) in one toast without private details",
     async ({ app, cause }) => {
       vi.mocked(agentConnectionsApi.list).mockResolvedValue([
         {
@@ -3376,23 +3441,21 @@ describe("Agent connections", () => {
         ].includes(cause)
           ? cause
           : "agentConnections.restartFailed";
-      const guidance = await screen.findByText(key);
-      const status = guidance.closest('[role="status"]');
-      expect(status).toHaveClass("mp-agent-status");
-      expect(guidance).toHaveClass("agent-feedback");
-      expect(guidance).not.toHaveClass("err");
-      expect(status).toHaveTextContent(key);
-      expect(status).not.toHaveClass("text-destructive");
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(key),
+      );
+      expect(within(row).getByRole("status")).toHaveTextContent(
+        "agentConnections.states.restartRequired",
+      );
+      expect(row).not.toHaveTextContent(key);
       expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
-      expect(toast.info).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
       expect(
         screen.queryByText("private native error"),
       ).not.toBeInTheDocument();
     },
   );
 
-  it("reports restart failures on the row and prevents duplicate calls during a confirmed retry", async () => {
+  it("toasts restart failures and prevents duplicate calls during a confirmed retry", async () => {
     vi.mocked(agentConnectionsApi.list).mockResolvedValue([
       {
         app: "codex",
@@ -3423,11 +3486,11 @@ describe("Agent connections", () => {
       name: "agentConnections.restart",
     });
     fireEvent.click(confirm);
-    expect(
-      await screen.findByText("agentConnections.restartBlocked"),
-    ).toBeVisible();
-    expect(toast.info).not.toHaveBeenCalled();
-    expect(toast.error).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "agentConnections.restartBlocked",
+      ),
+    );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(agentConnectionsApi.restart).toHaveBeenCalledTimes(1);
     fireEvent.click(
@@ -3475,9 +3538,11 @@ describe("Agent connections", () => {
     fireEvent.click(
       within(dialog).getByRole("button", { name: "agentConnections.restart" }),
     );
-    expect(
-      await screen.findByText("agentConnections.restartFailed"),
-    ).toBeVisible();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "agentConnections.restartFailed",
+      ),
+    );
     expect(
       screen.queryByText("agentConnections.restartChanged"),
     ).not.toBeInTheDocument();
@@ -3605,7 +3670,7 @@ describe("Agent connections", () => {
         ).toBeDisabled();
         await act(async () => fail("agentConnections.restartBlocked"));
         await waitFor(() =>
-          expect(within(row).getByRole("status")).toHaveTextContent(
+          expect(toast.error).toHaveBeenCalledExactlyOnceWith(
             "agentConnections.restartBlocked",
           ),
         );
@@ -4069,9 +4134,12 @@ describe("Agent connections", () => {
     const toggle = await screen.findByRole("switch", { name: "apps.claude" });
     await waitFor(() => expect(toggle).toBeEnabled());
     fireEvent.click(toggle);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "agentConnections.failed",
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Claude Code: agentConnections.failed",
+      ),
     );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).not.toBeChecked();
     expect(screen.getByRole("switch", { name: "apps.codex" })).toBeEnabled();
@@ -5254,9 +5322,13 @@ describe("Agent connections", () => {
       fireEvent.click(
         within(row).getByRole("button", { name: "homeAudit.doubaoLaunch" }),
       );
-      const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent("homeAudit.doubaoLaunchFailed");
-      expect(alert).not.toHaveTextContent("synthetic-private-launch-detail");
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "homeAudit.doubaoLaunchFailed",
+        ),
+      );
+      expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
+      expect(row).not.toHaveTextContent("synthetic-private-launch-detail");
     },
   );
 
@@ -5965,7 +6037,11 @@ describe("Agent connections", () => {
         );
       };
       await confirmRestart();
-      await screen.findByText("agentConnections.restartOpenFailed");
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "agentConnections.restartOpenFailed",
+        ),
+      );
       await waitFor(() =>
         expect(tools.getByRole("button", restartButton)).toBeEnabled(),
       );
@@ -7139,7 +7215,7 @@ it("preserves a background disconnect across navigation and allows retry after f
   expect(agentConnectionsApi.set).toHaveBeenCalledTimes(1);
 });
 
-it("reports the failed disconnect action on its row without exposing the internal configuration conflict", async () => {
+it("toasts the failed disconnect action once without exposing the internal configuration conflict", async () => {
   vi.mocked(agentConnectionsApi.list).mockResolvedValue([
     {
       app: "codex",
@@ -7163,9 +7239,12 @@ it("reports the failed disconnect action on its row without exposing the interna
   );
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   const row = screen.getByRole("article", { name: "apps.codex" });
-  expect(await within(row).findByRole("alert")).toHaveTextContent(
-    "agentConnections.failed",
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "apps.codex: agentConnections.failed",
+    ),
   );
+  expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
   expect(row).not.toHaveTextContent("agentConnections.conflict");
   expect(within(row).getByRole("switch")).toBeEnabled();
   expect(agentConnectionsApi.set).toHaveBeenCalledExactlyOnceWith(
@@ -7276,9 +7355,12 @@ it("preserves specific invalidConfig and permissionDenied errors on connect and 
   mount();
   const claudeRow = await screen.findByRole("article", { name: "apps.claude" });
   fireEvent.click(within(claudeRow).getByRole("switch"));
-  expect(await within(claudeRow).findByRole("alert")).toHaveTextContent(
-    "agentConnections.invalidConfig",
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "Claude Code: agentConnections.invalidConfig",
+    ),
   );
+  expect(within(claudeRow).queryByRole("alert")).not.toBeInTheDocument();
 
   const codexRow = screen.getByRole("article", { name: "apps.codex" });
   fireEvent.click(within(codexRow).getByRole("switch"));
@@ -7288,9 +7370,14 @@ it("preserves specific invalidConfig and permissionDenied errors on connect and 
       name: "agentConnections.disconnectRestore",
     }),
   );
-  expect(await within(codexRow).findByRole("alert")).toHaveTextContent(
-    "agentConnections.permissionDenied",
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenNthCalledWith(
+      2,
+      "apps.codex: agentConnections.permissionDenied",
+    ),
   );
+  expect(toast.error).toHaveBeenCalledTimes(2);
+  expect(within(codexRow).queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("reports a failed explicit Desktop connection without exposing the backend error or retrying on render", async () => {
@@ -7317,9 +7404,12 @@ it("reports a failed explicit Desktop connection without exposing the backend er
   await waitFor(() => expect(toggle).toBeEnabled());
   expect(agentConnectionsApi.set).not.toHaveBeenCalled();
   fireEvent.click(toggle);
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "agentConnections.failed",
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "apps.claude-desktop: agentConnections.failed",
+    ),
   );
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(
     screen.queryByText(/synthetic-private-default-failure/),
   ).not.toBeInTheDocument();

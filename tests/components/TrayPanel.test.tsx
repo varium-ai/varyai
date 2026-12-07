@@ -88,7 +88,10 @@ vi.mock("@/lib/api/trayUsage", async (original) => ({
   trayUsageApi: { read: vi.fn(async () => []) },
 }));
 vi.mock("@/lib/api/security", () => ({
-  securityApi: { getSettings: vi.fn(async () => ({ enabled: true })) },
+  securityApi: {
+    getSettings: vi.fn(async () => ({ enabled: true })),
+    updateSettings: vi.fn(),
+  },
 }));
 vi.mock("@/lib/api/securityEvents", () => ({
   securityEventsApi: {
@@ -384,6 +387,46 @@ it("keeps the native panel height fixed when content and tabs change", async () 
     vi.unstubAllGlobals();
   }
 });
+it.each(["hide", "open", "quit"] as const)(
+  "reports a failed %s command once, without an inline error",
+  async (command) => {
+    vi.mocked(trayPanelApi[command]).mockRejectedValueOnce(
+      new Error("fixture"),
+    );
+    mount();
+    if (command === "hide") fireEvent.keyDown(window, { key: "Escape" });
+    else
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: command === "open" ? "trayPanel.openMain" : "trayPanel.quit",
+        }),
+      );
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith("trayPanel.failed"),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  },
+);
+
+it("reports a rejected protection change once and retains the saved setting", async () => {
+  vi.mocked(securityApi.updateSettings).mockRejectedValueOnce(
+    new Error("fixture"),
+  );
+  localStorage.setItem("vary:tray-tab", "security");
+  mount();
+  const toggle = screen.getByRole("switch");
+  await waitFor(() => expect(toggle).toBeChecked());
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "security.settingsUpdateFailed",
+    ),
+  );
+  expect(toggle).toBeEnabled();
+  expect(toggle).toBeChecked();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("shows configured protection separately from the stopped gateway", async () => {
   mount();
   fireEvent.click(screen.getByRole("tab", { name: "trayPanel.security" }));

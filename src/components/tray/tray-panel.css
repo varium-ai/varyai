@@ -1069,6 +1069,13 @@ body:has(.tray-panel),
   gap: 6px;
 }
 
+.tray-panel
+  .tray-agents
+  .mp-agent-install-actions:has(.mp-agent-download-progress) {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+}
+
 .tray-panel .tray-agents .mp-agent-more-body button {
   height: 24px;
   font-size: 12px;

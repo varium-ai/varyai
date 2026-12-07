@@ -435,6 +435,7 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DownloadState {
     Downloading,
+    Interrupted,
     Cancelled,
     #[cfg(any(target_os = "macos", target_os = "windows", test))]
     Finished,
@@ -452,7 +453,9 @@ impl CancelToken {
     // Both Stop and the handoff to verification compete for the same transition.
     fn finish_as(&self, next: DownloadState) -> bool {
         self.0.send_if_modified(|state| {
-            if *state != DownloadState::Downloading {
+            if *state != DownloadState::Downloading
+                && !(next == DownloadState::Cancelled && *state == DownloadState::Interrupted)
+            {
                 return false;
             }
             *state = next;
@@ -462,6 +465,34 @@ impl CancelToken {
 
     pub(super) fn cancel(&self) -> bool {
         self.finish_as(DownloadState::Cancelled)
+    }
+
+    pub(super) fn resume(&self) -> bool {
+        self.0.send_if_modified(|state| {
+            if *state != DownloadState::Interrupted {
+                return false;
+            }
+            *state = DownloadState::Downloading;
+            true
+        })
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    async fn wait_for_resume(&self, notify: impl FnOnce()) -> Result<(), String> {
+        let mut receiver = self.0.subscribe();
+        if !self.finish_as(DownloadState::Interrupted) {
+            return Err("cancelled".into());
+        }
+        notify();
+        let state = receiver
+            .wait_for(|state| *state != DownloadState::Interrupted)
+            .await
+            .map_err(|_| "cancelled".to_owned())?;
+        if *state == DownloadState::Downloading {
+            Ok(())
+        } else {
+            Err("cancelled".into())
+        }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -514,6 +545,38 @@ pub(super) struct ExpectedPackage<'a> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
+async fn retry_download(
+    attempt: &mut usize,
+    timed_out: bool,
+    downloaded: u64,
+    total: Option<u64>,
+    cancel: Option<&CancelToken>,
+    progress: &mut impl FnMut(DesktopInstallProgress),
+) -> Result<(), String> {
+    if let Some(token) =
+        cancel.filter(|_| downloaded > 0 && (timed_out || *attempt >= MAX_RESUME_ATTEMPTS))
+    {
+        let event = |stage| DesktopInstallProgress {
+            stage,
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+        };
+        token
+            .wait_for_resume(|| progress(event("interrupted")))
+            .await?;
+        progress(event("downloading"));
+        *attempt = 0;
+    } else {
+        if *attempt >= MAX_RESUME_ATTEMPTS {
+            return Err("download".into());
+        }
+        sleep_or_cancel(Duration::from_secs(1 << (*attempt).min(3)), cancel).await?;
+        *attempt += 1;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(super) async fn download_verified_file<F>(
     client: &reqwest::Client,
     url: &reqwest::Url,
@@ -524,7 +587,7 @@ pub(super) async fn download_verified_file<F>(
     mut on_progress: F,
 ) -> Result<u64, String>
 where
-    F: FnMut(u64, Option<u64>),
+    F: FnMut(DesktopInstallProgress),
 {
     let ExpectedPackage {
         size: expected_size,
@@ -547,7 +610,13 @@ where
     let mut last_emit = Instant::now();
     let mut last_emitted_bytes = 0u64;
 
-    for attempt in 0..=MAX_RESUME_ATTEMPTS {
+    let report = |downloaded_bytes| DesktopInstallProgress {
+        stage: "downloading",
+        downloaded_bytes,
+        total_bytes: expected_size,
+    };
+    let mut attempt = 0;
+    loop {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err("cancelled".to_owned());
         }
@@ -567,27 +636,24 @@ where
             tokio::select! {
                 biased;
                 _ = token.cancelled() => return Err("cancelled".to_owned()),
-                res = req.send() => match res {
-                    Ok(resp) => resp,
-                    Err(_) => {
-                        if attempt == MAX_RESUME_ATTEMPTS {
-                            return Err("download".to_owned());
-                        }
-                        sleep_or_cancel(Duration::from_secs(1 << attempt.min(3)), cancel).await?;
-                        continue;
-                    }
-                }
+                res = req.send() => res,
             }
         } else {
-            match req.send().await {
-                Ok(resp) => resp,
-                Err(_) => {
-                    if attempt == MAX_RESUME_ATTEMPTS {
-                        return Err("download".to_owned());
-                    }
-                    tokio::time::sleep(Duration::from_secs(1 << attempt.min(3))).await;
-                    continue;
-                }
+            req.send().await
+        };
+        let response = match response {
+            Ok(response) => response,
+            Err(err) => {
+                retry_download(
+                    &mut attempt,
+                    err.is_timeout(),
+                    downloaded,
+                    expected_size,
+                    cancel,
+                    &mut on_progress,
+                )
+                .await?;
+                continue;
             }
         };
 
@@ -606,10 +672,15 @@ where
 
         if downloaded == 0 {
             if status != reqwest::StatusCode::OK {
-                if attempt == MAX_RESUME_ATTEMPTS {
-                    return Err("download".to_owned());
-                }
-                sleep_or_cancel(Duration::from_secs(1 << attempt.min(3)), cancel).await?;
+                retry_download(
+                    &mut attempt,
+                    false,
+                    downloaded,
+                    expected_size,
+                    cancel,
+                    &mut on_progress,
+                )
+                .await?;
                 continue;
             }
             if let Some(len) = response.content_length() {
@@ -646,27 +717,39 @@ where
             file.set_len(0).map_err(|_| "download".to_owned())?;
             downloaded = 0;
             hasher = Sha256::new();
+            last_emitted_bytes = 0;
+            on_progress(report(0));
             etag = response
                 .headers()
                 .get(reqwest::header::ETAG)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
         } else {
-            if attempt == MAX_RESUME_ATTEMPTS {
-                return Err("download".to_owned());
+            if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+                return Err("download".into());
             }
-            sleep_or_cancel(Duration::from_secs(1 << attempt.min(3)), cancel).await?;
+            retry_download(
+                &mut attempt,
+                false,
+                downloaded,
+                expected_size,
+                cancel,
+                &mut on_progress,
+            )
+            .await?;
             continue;
         }
 
         let mut resp = response;
         let mut stream_failed = false;
+        let mut timed_out = false;
         loop {
             let next_chunk = if let Some(token) = cancel {
                 tokio::select! {
                     biased;
                     _ = token.cancelled() => return Err("cancelled".to_owned()),
                     res = resp.chunk() => res,
+                    _ = tokio::time::sleep(Duration::from_secs(30)), if downloaded > 0 => { timed_out = true; break; }
                 }
             } else {
                 resp.chunk().await
@@ -685,12 +768,13 @@ where
                     {
                         last_emit = Instant::now();
                         last_emitted_bytes = downloaded;
-                        on_progress(downloaded, expected_size);
+                        on_progress(report(downloaded));
                     }
                 }
                 Ok(None) => break,
-                Err(_) => {
+                Err(err) => {
                     stream_failed = true;
+                    timed_out = err.is_timeout();
                     break;
                 }
             }
@@ -699,13 +783,19 @@ where
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err("cancelled".to_owned());
         }
-        if !stream_failed && expected_size.is_none_or(|exp| downloaded == exp) {
+        if !stream_failed && !timed_out && expected_size.is_none_or(|exp| downloaded == exp) {
             break;
         }
-        if attempt == MAX_RESUME_ATTEMPTS {
-            return Err("download".to_owned());
-        }
-        sleep_or_cancel(Duration::from_secs(1 << attempt.min(3)), cancel).await?;
+        drop(resp);
+        retry_download(
+            &mut attempt,
+            timed_out,
+            downloaded,
+            expected_size,
+            cancel,
+            &mut on_progress,
+        )
+        .await?;
     }
 
     if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -715,7 +805,7 @@ where
         return Err("download".to_owned());
     }
     file.sync_all().map_err(|_| "download".to_owned())?;
-    on_progress(downloaded, expected_size);
+    on_progress(report(downloaded));
 
     if let Some(expected_hex) = expected_sha256 {
         let actual_hex = encode_hex_lower(&hasher.finalize());
@@ -897,7 +987,7 @@ mod tests {
             },
             &dest,
             None,
-            |done, _| last_progress = done,
+            |event| last_progress = event.downloaded_bytes,
         )
         .await
         .expect("resumed download succeeds");
@@ -934,11 +1024,106 @@ mod tests {
             },
             &dest2,
             None,
-            |_, _| {},
+            |_| {},
         )
         .await
         .unwrap_err();
         assert_eq!(err, "checksum");
+    }
+
+    #[tokio::test]
+    async fn stopping_an_interrupted_install_wakes_the_waiter_and_prevents_resume() {
+        let token = CancelToken::new();
+        assert!(!token.resume());
+        let result = token.wait_for_resume(|| assert!(token.cancel())).await;
+        assert_eq!(result, Err("cancelled".into()));
+        assert!(!token.resume());
+    }
+
+    #[tokio::test]
+    async fn timed_out_install_waits_for_resume_and_requests_only_the_missing_bytes() {
+        assert_resume_after_timeout(true).await;
+    }
+
+    #[tokio::test]
+    async fn resume_replaces_the_partial_file_when_the_server_ignores_range() {
+        assert_resume_after_timeout(false).await;
+    }
+
+    async fn assert_resume_after_timeout(supports_range: bool) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = reqwest::Url::parse(&format!(
+            "http://{}/package",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("package");
+        let token = CancelToken::new();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .read_timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let digest = encode_hex_lower(&Sha256::digest(b"abcdefgh"));
+        let (paused, wait_paused) = tokio::sync::oneshot::channel();
+        let mut paused = Some(paused);
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 1024]).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nETag: \"v1\"\r\n\r\nabcd")
+                .await
+                .unwrap();
+            wait_paused.await.unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"abcd");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), listener.accept())
+                    .await
+                    .is_err()
+            );
+            assert!(token.resume());
+            assert!(!token.resume());
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            let size = socket.read(&mut buf).await.unwrap();
+            let headers = String::from_utf8_lossy(&buf[..size]).to_ascii_lowercase();
+            assert!(headers.contains("range: bytes=4-\r\n"));
+            assert!(headers.contains("if-range: \"v1\"\r\n"));
+            let response: &[u8] = if supports_range {
+                b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 4-7/8\r\n\r\nefgh"
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabcdefgh"
+            };
+            socket.write_all(response).await.unwrap();
+        };
+        let mut restarted = false;
+        let download = download_verified_file(
+            &client,
+            &url,
+            &["127.0.0.1"],
+            ExpectedPackage {
+                size: Some(8),
+                sha256: Some(&digest),
+            },
+            &dest,
+            Some(&token),
+            |event| {
+                restarted |= event.stage == "downloading" && event.downloaded_bytes == 0;
+                if event.stage == "interrupted" {
+                    assert_eq!((event.downloaded_bytes, event.total_bytes), (4, Some(8)));
+                    paused.take().unwrap().send(()).unwrap();
+                }
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(download, server);
+            assert_eq!(result, Ok(8));
+        })
+        .await
+        .unwrap();
+        assert_eq!(restarted, !supports_range);
+        assert_eq!(std::fs::read(dest).unwrap(), b"abcdefgh");
     }
 
     #[tokio::test]
@@ -987,8 +1172,8 @@ mod tests {
                 },
                 &dest,
                 Some(&token),
-                |bytes, _| {
-                    if bytes > 0 {
+                |event| {
+                    if event.downloaded_bytes > 0 {
                         if let Some(tx) = progress_tx.take() {
                             tx.send(()).unwrap();
                         }

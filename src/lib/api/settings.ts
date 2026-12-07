@@ -24,7 +24,7 @@ export interface DesktopAgentInstallerInfo {
 }
 
 export interface DesktopInstallProgress {
-  stage: "downloading" | "verifying" | "installing";
+  stage: "downloading" | "interrupted" | "verifying" | "installing";
   downloadedBytes: number;
   totalBytes: number | null;
 }
@@ -326,6 +326,10 @@ export const settingsApi = {
 
   async cancelDesktopAgentInstall(app: AppId): Promise<boolean> {
     return await invoke("cancel_desktop_agent_install", { app });
+  },
+
+  async resumeDesktopAgentInstall(app: AppId): Promise<boolean> {
+    return await invoke("resume_desktop_agent_install", { app });
   },
 
   async runToolLifecycleAction(

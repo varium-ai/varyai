@@ -6065,6 +6065,8 @@
     "installDesktop": "Download & install",
     "downloading": "Downloading",
     "stopDownload": "Stop download",
+    "interrupted": "Download interrupted",
+    "resumeDownload": "Resume download",
     "stopping": "Stopping…",
     "cancelled": "Download stopped for {{app}}.",
     "verifying": "Verifying…",
@@ -6082,6 +6084,7 @@
   "subscriptionLogin": {
     "title": "Finish signing in to {{name}} in your browser",
     "copyCode": "Copy verification code",
+    "copyCodeFailed": "Could not copy the verification code. Select and copy it manually.",
     "signedIn": "Signed in"
   },
   "codexBrowser": {
