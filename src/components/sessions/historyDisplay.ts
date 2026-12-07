@@ -63,9 +63,27 @@ export function historyTitle(t: TFunction, row: HistoryRow) {
 }
 export const basename = (path: string) =>
   path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+const historyErrors = new Set([
+  "sessionHistory.changed",
+  "sessionHistory.cliMissing",
+  "sessionHistory.copyCommandFailed",
+  "sessionHistory.denied",
+  "sessionHistory.duplicate",
+  "sessionHistory.error",
+  "sessionHistory.gatewayActive",
+  "sessionHistory.incomplete",
+  "sessionHistory.limit",
+  "sessionHistory.openCodeBusy",
+  "sessionHistory.openCodeModelRequired",
+  "sessionHistory.originalUnavailable",
+  "sessionHistory.projectMissing",
+  "sessionHistory.providerChanged",
+  "sessionHistory.readOnly",
+  "sessionHistory.readFailed",
+  "sessionHistory.terminalUnavailable",
+]);
 export function historyError(error: unknown) {
-  const key = String(error);
-  return /^sessionHistory\.[a-zA-Z]+$/.test(key)
-    ? key
+  return typeof error === "string" && historyErrors.has(error)
+    ? error
     : "sessionHistory.readFailed";
 }
