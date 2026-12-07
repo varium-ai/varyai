@@ -92,6 +92,8 @@ pub struct Row {
     pub model_gateway: Option<&'static str>,
     #[serde(skip)]
     model_alias: Option<String>,
+    #[serde(skip)]
+    response_id: Option<String>,
     pub cost_usd: Option<String>,
     #[serde(skip_serializing_if = "usage::HistoryMetrics::is_empty")]
     metrics: usage::HistoryMetrics,
@@ -509,6 +511,7 @@ fn display_row(
     }
     let mut provider = None;
     let mut provider_alias = None;
+    let mut response_id = None;
     let mut model_gateway = None;
     if agent == Agent::DeepseekHarness {
         if let Some(card) = sources::readonly::deepseek_card(home, f, metadata_budget) {
@@ -517,6 +520,7 @@ fn display_row(
             model = card.model.or(model);
             provider = card.provider;
             provider_alias = card.provider_alias;
+            response_id = card.response_id;
             model_gateway = card.gateway;
         }
     }
@@ -526,6 +530,7 @@ fn display_row(
     Ok(Row {
         model: model.filter(|_| model_alias.is_none()),
         model_alias: model_alias.or(provider_alias),
+        response_id,
         provider,
         model_gateway,
         cost_usd,

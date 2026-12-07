@@ -163,6 +163,33 @@ fn desktop_lists_code_and_cowork_metadata_without_using_config_or_audit_files() 
 }
 
 #[test]
+fn cowork_reads_assistant_replies_from_short_session_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let local = "45e50000-0000-4000-8000-000000000001";
+    let cli = "10000000-0000-4000-8000-000000000002";
+    let base = "local-agent-mode-sessions/acct/org";
+    fixture(root, &format!("{base}/local_{local}.json"),
+        serde_json::json!({"sessionId":format!("local_{local}"),"cliSessionId":cli,"initialMessage":"Question"}).to_string());
+    fixture(root, &format!("{base}/45e50000/.claude/projects/project/{cli}.jsonl"),
+        ["user","assistant"].iter().enumerate().map(|(i,role)| serde_json::json!({"sessionId":cli,"type":role,"uuid":i.to_string(),"parentUuid":if i==0 {None} else {Some("0")},"message":{"role":role,"content":role}}).to_string()).collect::<Vec<_>>().join("\n"));
+    let (rows, _) = entries(Agent::ClaudeDesktop, root, &home).unwrap();
+    assert_eq!(rows.len(), 1);
+    let detail = load(Agent::ClaudeDesktop, root, &home, &rows[0], None)
+        .unwrap()
+        .0;
+    assert_eq!(
+        detail
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["user", "assistant"]
+    );
+}
+
+#[test]
 fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -422,6 +449,27 @@ fn deepseek_suppliers_belong_to_the_selected_reply_or_model_selection() {
             Some("Vary AI"),
         ),
         (
+            vec![selection.clone(), reply("", "selected", "served")],
+            "served",
+            Some("Direct Provider"),
+            None,
+        ),
+        (
+            vec![
+                json!({"type":"model/selection","data":{"model":"selected","provider":"varyai-shared-catalog"}}),
+                reply("", "selected", "served"),
+            ],
+            "served",
+            None,
+            Some("Vary AI"),
+        ),
+        (
+            vec![selection.clone(), reply("", "different", "served")],
+            "served",
+            None,
+            None,
+        ),
+        (
             vec![selection, reply("magpie-responses", "asked", "served")],
             "served",
             None,
@@ -525,6 +573,32 @@ fn session_models_use_agent_owned_records_and_preserve_the_provider() {
         assert_eq!(page.rows.len(), 1, "{agent:?}");
         assert_eq!(page.rows[0].model.as_deref(), Some(name), "{agent:?}");
     }
+}
+
+#[test]
+fn openclaw_history_prefers_an_explicit_state_directory_and_lists_a_new_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let fallback = root.join("fallback");
+    let chosen = openclaw_home(None, Some(root.clone()), fallback.clone()).unwrap();
+    assert_eq!(chosen, root);
+    assert_eq!(
+        openclaw_home(Some(fallback.clone()), Some(root.clone()), fallback.clone()),
+        Some(fallback.clone())
+    );
+    assert!(openclaw_home(None, Some(PathBuf::from("relative")), fallback).is_none());
+    fixture(&chosen,"agents/team/sessions/one.jsonl",concat!(
+        "{\"type\":\"session\",\"id\":\"one\"}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"New question\"}]}}\n"));
+    let page = list_page(
+        Agent::Openclaw,
+        0,
+        &[(&chosen, store(&chosen).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows[0].title.as_deref(), Some("New question"));
 }
 
 #[test]
@@ -946,6 +1020,56 @@ fn edition_log_titles_need_identified_events_and_never_return_log_bodies() {
 }
 
 #[test]
+fn hermes_export_survives_without_the_index_and_excludes_private_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let doc = serde_json::json!({"session_id":"one","model":"fixture","system_prompt":"excluded","messages":[
+        {"role":"system","content":"excluded"},{"role":"user","content":"A question"},{"role":"tool","content":"excluded"},
+        {"role":"assistant","content":[{"type":"text","text":"Reply"}],"reasoning":"excluded"}]});
+    let bytes = serde_json::to_string_pretty(&doc).unwrap();
+    fixture(root, "sessions/session_one.json", &bytes);
+    fixture(root, "sessions/session_other.json", &bytes);
+    let (rows, partial) = entries(Agent::Hermes, root, &home).unwrap();
+    assert!(partial);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "one");
+    assert_eq!(
+        load(Agent::Hermes, root, &home, &rows[0], None)
+            .unwrap()
+            .0
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["A question", "Reply"]
+    );
+}
+
+#[test]
+fn hermes_active_session_uses_native_message_timestamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions(id,title,started_at REAL,ended_at REAL);
+        INSERT INTO sessions VALUES ('chat','Chat',1700000000.5,NULL);
+        CREATE TABLE messages(session_id,role,content,timestamp REAL, active);
+        INSERT INTO messages VALUES ('chat','assistant','Reply',1700000001.2,1),('chat','user','Question',1700000000.5,1),('chat','assistant','Replaced',1,0);").unwrap();
+    let (rows, _) = entries(Agent::Hermes, &root, &home).unwrap();
+    assert_eq!(rows[0].modified, 1700000000);
+    let detail = load(Agent::Hermes, &root, &home, &rows[0], None).unwrap().0;
+    assert_eq!(
+        detail
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Question", "Reply"]
+    );
+}
+
+#[test]
 fn active_hermes_wal_and_t3_projection_read_only_the_requested_thread() {
     for (agent, filename) in [(Agent::Hermes, "state.db"), (Agent::T3code, "state.sqlite")] {
         let tmp = tempfile::tempdir().unwrap();
@@ -1286,4 +1410,60 @@ fn doubao_exposes_only_task_dialogue_across_real_profile_layouts() {
     );
     let (rows, _) = entries(Agent::DoubaoWork, root, &home).unwrap();
     assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn edition_history_keeps_dated_turns_across_rotations_without_promoting_idle_logs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let task = serde_json::json!({"sessionId":"one","session_id":"one","message_type":"task","user_message_context":{"query":"[{\"type\":\"text\",\"data\":{\"content\":\"Fixture question\"}}]","model_info":{"model":"fixture"}}});
+        fixture(root,"20261126T100000/window1/renderer.1.log",format!("2026-11-26T10:00:00Z [info] [trae-chat-core] [MetadataHandler] received metadata {task}\n"));
+        let list = || entries(agent, root, &home).unwrap().0;
+        assert_eq!(list().len(), 1);
+        let title = serde_json::json!({"chat_session_id":"one","title":"New title","updated_at":1795687201000_i64});
+        fixture(root,"20261126T100000/window1/renderer.log",format!("2026-11-26T10:00:01Z [info] [trae-chat-core] [RealtimeEventService] Session updated: one local {title}\n2026-12-07T10:00:00Z [info] idle\n"));
+        let rows = list();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].modified, 1795687201);
+        let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
+        assert_eq!(parsed.title.as_deref(), Some("New title"));
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Fixture question"]
+        );
+        fs::remove_file(root.join("20261126T100000/window1/renderer.log")).unwrap();
+    }
+}
+
+#[test]
+fn edition_session_inventory_has_no_fabricated_activity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let line = r#"2026-12-07T12:00:00Z [info] [trae-chat-core] [SessionStatusTrace] Session status changed {"source":"core.set","sessionId":"685cf837cfaa001122334455","nextStatus":5}"#;
+    fixture(
+        root,
+        "20261207T120000/window1/renderer.log",
+        format!(
+            "{line}\n{}\n{}",
+            line.replace("core.set", "other"),
+            line.replace("685cf837cfaa001122334455", "draft")
+        ),
+    );
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let (rows, _) = entries(agent, root, &home).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].modified, 0);
+        assert!(load(agent, root, &home, &rows[0], None)
+            .unwrap()
+            .0
+            .turns
+            .is_empty());
+    }
 }

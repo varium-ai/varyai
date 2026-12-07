@@ -5401,6 +5401,7 @@
       "unavailable": "状態を取得できません",
       "inactive": "接続の再開が必要です",
       "orphaned": "接続の復元記録がありません",
+      "bridgeSetupRequired": "接続を再適用して {{app}} の起動設定を復元してください",
       "bridgePending": "{{app}} への接続待ち · モデル同期または削除が未完了",
       "bridgeCleanupPending": "切断済み · {{app}} のモデル削除が未完了",
       "bridgeModelRejected": "{{app}} のモデル設定が未完了です · 再接続して再試行してください",

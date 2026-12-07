@@ -356,6 +356,7 @@ pub(crate) enum ReloadState {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RecoveryReason {
     BridgePending,
+    BridgeSetupRequired,
     BridgeModelRejected,
     BridgeSelectionPending,
     ConfigurationChanged,

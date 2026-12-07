@@ -3795,6 +3795,37 @@ describe("Agent connections", () => {
     );
   });
 
+  it.each(["trae", "trae-intl"] as const)(
+    "offers to restore missing %s launch settings",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: false,
+          recoveryPending: true,
+          recoveryReason: "bridge_setup_required",
+          model: null,
+          restartRequired: false,
+          desktopState: "current",
+        },
+      ]);
+      mount(false);
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      expect(
+        await within(row).findByText(
+          "agentConnections.states.bridgeSetupRequired",
+        ),
+      ).toBeVisible();
+      expect(
+        within(row).getByRole("button", { name: "agentConnections.reapply" }),
+      ).toBeEnabled();
+    },
+  );
+
   it.each([false, true])(
     "keeps TRAE bridge waiting free of reapply while honoring required restarts (compact: %s)",
     async (compact) => {

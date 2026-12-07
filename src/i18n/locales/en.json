@@ -5480,6 +5480,7 @@
       "unavailable": "Status unavailable",
       "inactive": "Connection needs to be resumed",
       "orphaned": "Connection recovery record is missing",
+      "bridgeSetupRequired": "Reapply the connection to restore {{app}} launch settings",
       "bridgePending": "Waiting for {{app}} connection · delivery or cleanup pending",
       "bridgeCleanupPending": "Disconnected · {{app}} model cleanup pending",
       "bridgeModelRejected": "{{app}} model configuration is incomplete · Reconnect to retry",

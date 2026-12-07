@@ -369,3 +369,43 @@ fn redaction_identity_rejects_conflicts_and_accepts_the_two_trae_bridge_spelling
         Ok(Some("oauth-session"))
     );
 }
+
+#[test]
+fn deepseek_reply_supplier_requires_one_successful_matching_response() {
+    let store = Arc::new(Store::default());
+    let record = |session: &str, reply: &str| {
+        let r = store.begin(
+            "deepseek-harness",
+            "model",
+            "group",
+            "ordered",
+            Instant::now(),
+        );
+        r.observe_history(
+            "deepseek-harness",
+            &HeaderMap::new(),
+            &json!({"session_id":session}),
+        );
+        let provider = crate::provider::Provider::with_id(
+            "p".into(),
+            "Recorded Supplier".into(),
+            json!({}),
+            None,
+        );
+        r.plan(vec![Candidate::direct(&provider, "served")], None);
+        r.response_id(reply);
+        r.step(Kind::Connected, Some(0), Some(200));
+        r.finish(200, State::Completed);
+    };
+    record("one", "reply-one");
+    assert_eq!(
+        store.deepseek_reply_supplier("one", "reply-one").as_deref(),
+        Some("Recorded Supplier")
+    );
+    assert!(store
+        .deepseek_reply_supplier("other", "reply-one")
+        .is_none());
+    assert!(store.deepseek_reply_supplier("one", "different").is_none());
+    record("one", "reply-one");
+    assert!(store.deepseek_reply_supplier("one", "reply-one").is_none());
+}
