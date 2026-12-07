@@ -949,3 +949,76 @@ it("preserves client protocol choices and request examples with the shared Selec
   expect(gatewayApi.bind).not.toHaveBeenCalled();
   expect(gatewayApi.create).not.toHaveBeenCalled();
 });
+
+it("restores the create button when an edited key is revoked and deleted", async () => {
+  let current = [
+    { id: "fixture", policy, revoked: false, usedTokens: 0, resetsAt: null },
+  ];
+  vi.mocked(gatewayApi.list).mockImplementation(async () => current);
+  vi.mocked(gatewayApi.revoke).mockImplementation(async (id) => {
+    current = current.map((key) =>
+      key.id === id ? { ...key, revoked: true } : key,
+    );
+  });
+  vi.mocked(gatewayApi.delete).mockImplementation(async (id) => {
+    current = current.filter((key) => key.id !== id);
+  });
+
+  mount();
+  await screen.findByText(policy.name);
+
+  fireEvent.click(screen.getByRole("button", { name: "gatewayKeys.edit" }));
+  expect(screen.getByLabelText("gatewayKeys.name")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "gatewayKeys.create" }),
+  ).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "gatewayKeys.revoke" }));
+  await waitFor(() =>
+    expect(screen.queryByLabelText("gatewayKeys.name")).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.getByRole("button", { name: "gatewayKeys.create" }),
+  ).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "common.delete" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "common.delete" }));
+  await waitFor(() =>
+    expect(screen.queryByText(policy.name)).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.getByRole("button", { name: "gatewayKeys.create" }),
+  ).toBeInTheDocument();
+});
+
+it("blurs form inputs on Enter without creating the key until Add is clicked", async () => {
+  mount();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "gatewayKeys.create" }),
+  );
+
+  const nameInput = screen.getByLabelText("gatewayKeys.name");
+  expect(nameInput).toHaveFocus();
+  fireEvent.change(nameInput, { target: { value: "Draft Key" } });
+  const enterPrevented = !fireEvent.keyDown(nameInput, { key: "Enter" });
+  expect(enterPrevented).toBe(true);
+  expect(nameInput).not.toHaveFocus();
+  expect(nameInput).toHaveValue("Draft Key");
+  expect(gatewayApi.create).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByLabelText("gatewayKeys.allModels"));
+  const searchInput = screen.getByLabelText("gatewayKeys.searchModels");
+  searchInput.focus();
+  expect(searchInput).toHaveFocus();
+  fireEvent.change(searchInput, { target: { value: "claude" } });
+  fireEvent.keyDown(searchInput, { key: "Enter", isComposing: true });
+  expect(searchInput).toHaveFocus();
+  const searchEnterPrevented = !fireEvent.keyDown(searchInput, {
+    key: "Enter",
+  });
+  expect(searchEnterPrevented).toBe(true);
+  expect(searchInput).not.toHaveFocus();
+  expect(searchInput).toHaveValue("claude");
+  expect(gatewayApi.create).not.toHaveBeenCalled();
+});

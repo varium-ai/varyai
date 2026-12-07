@@ -701,9 +701,15 @@ pub(crate) async fn start(
             .as_ref()
             .map(|pending| Arc::clone(&pending.callback));
     }
+    let (claude_url_tx, claude_url_rx) = if provider == SubscriptionProvider::Claude {
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
     let flow_id = id.clone();
     let task = tokio::spawn(async move {
-        let result = tokio::time::timeout(Duration::from_secs(300), async {
+        let result = tokio::time::timeout(Duration::from_secs(600), async {
             match (pending, workbuddy_state) {
                 (_, Some(state)) => {
                     workbuddy::finish(provider, &state, &login_client, target.as_ref(), &flow_id)
@@ -712,11 +718,13 @@ pub(crate) async fn start(
                 (Some(pending), None) => {
                     finish_oauth(provider, pending, target.as_ref(), &flow_id, &login_client).await
                 }
-                (None, None) => claude_login(&flow_id, target.as_ref(), proxy.as_deref()).await,
+                (None, None) => {
+                    claude_login(&flow_id, target.as_ref(), proxy.as_deref(), claude_url_tx).await
+                }
             }
         })
         .await
-        .unwrap_or_else(|_| Err(EXPIRED.into()));
+        .unwrap_or_else(|_| Err("nativeSubscription.timedOut".into()));
         if let Some(flow) = flows().lock().await.get_mut(&flow_id) {
             flow.task = None;
             flow.callback = None;
@@ -732,9 +740,18 @@ pub(crate) async fn start(
             }
         }
     });
+    let claude_url = match claude_url_rx {
+        Some(rx) => tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .ok()
+            .and_then(|res| res.ok()),
+        None => None,
+    };
     let mut registry = flows().lock().await;
     let flow = registry.get_mut(&id).ok_or(FAILED)?;
-    flow.url = url;
+    if flow.url.is_none() {
+        flow.url = url.or(claude_url);
+    }
     if flow.state == "waiting" {
         flow.task = Some(task.abort_handle());
     }
@@ -989,7 +1006,7 @@ async fn finish_oauth_query(
             s.split_whitespace()
                 .any(|s| s == "chatgpt.tokens.use.direct")
         }) {
-            return Err(EXPIRED.into());
+            return Err("nativeSubscription.directAccessRequired".into());
         }
         let claims = validate_openai_id(
             &account.id_token,
@@ -1131,19 +1148,35 @@ fn check_claims(claims: &Value, client_id: &str, nonce: &str) -> Result<(), Stri
 }
 
 pub(crate) fn claude_command() -> tokio::process::Command {
-    let home = crate::config::get_home_dir();
-    let candidates = [
-        home.join(".local/bin/claude"),
-        home.join(".npm-global/bin/claude"),
-        PathBuf::from("/opt/homebrew/bin/claude"),
-        PathBuf::from("/usr/local/bin/claude"),
-    ];
-    let binary = candidates
-        .into_iter()
+    let search_paths = crate::commands::misc::build_tool_search_paths("claude");
+    let binary = search_paths
+        .iter()
+        .flat_map(|dir| crate::commands::misc::tool_executable_candidates("claude", dir))
         .find(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from("claude"));
-    let mut command = tokio::process::Command::new(binary);
+    let mut command = tokio::process::Command::new(&binary);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     command.kill_on_drop(true);
+    let mut path_entries: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) {
+        path_entries.push(parent.to_path_buf());
+    }
+    for dir in search_paths {
+        if !path_entries.contains(&dir) {
+            path_entries.push(dir);
+        }
+    }
+    if let Some(existing) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&existing) {
+            if !path_entries.contains(&dir) {
+                path_entries.push(dir);
+            }
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(path_entries) {
+        command.env("PATH", joined);
+    }
     for key in [
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_API_KEY",
@@ -1190,10 +1223,58 @@ async fn claude_profile(account: &Account) -> Result<(String, Option<String>), S
         plan,
     ))
 }
+fn extract_claude_authorize_url(line: &str) -> Option<String> {
+    for token in line.split_whitespace() {
+        let trimmed = token.trim_matches(|ch: char| {
+            matches!(
+                ch,
+                '(' | ')' | '<' | '>' | '[' | ']' | '"' | '\'' | ',' | ';'
+            )
+        });
+        let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+            continue;
+        };
+        if parsed.scheme() == "https"
+            && parsed.host_str().is_some()
+            && parsed.path().contains("/oauth/authorize")
+        {
+            return Some(parsed.to_string());
+        }
+    }
+    None
+}
+
+fn spawn_claude_url_reader<R>(
+    reader: R,
+    flow_id: String,
+    tx: Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<String>>>>,
+) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(url) = extract_claude_authorize_url(&line) {
+                if let Some(sender) = tx.lock().await.take() {
+                    let _ = sender.send(url.clone());
+                }
+                if let Some(flow) = flows().lock().await.get_mut(&flow_id) {
+                    if flow.url.is_none() {
+                        flow.url = Some(url);
+                    }
+                }
+            }
+        }
+    })
+}
+
 async fn claude_login(
     id: &str,
     target: Option<&Account>,
     proxy: Option<&str>,
+    url_tx: Option<tokio::sync::oneshot::Sender<String>>,
 ) -> Result<AccountSummary, String> {
     let mut account = Account {
         id: id.into(),
@@ -1218,6 +1299,10 @@ async fn claude_login(
         .map_err(|_| FAILED)?
         .map_err(|_| FAILED)?;
     let mut command = claude_command();
+    #[cfg(unix)]
+    if std::path::Path::new("/usr/bin/true").is_file() {
+        command.env("BROWSER", "/usr/bin/true");
+    }
     if let Some(proxy) = proxy.filter(|proxy| !proxy.is_empty()) {
         for name in [
             "HTTP_PROXY",
@@ -1240,14 +1325,33 @@ async fn claude_login(
                 .env("ALL_PROXY", proxy);
         }
     }
-    let output = command
+    let mut child = command
         .env("CLAUDE_CONFIG_DIR", account.claude_dir())
         .args(["auth", "login", "--claudeai"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|_| "nativeSubscription.claudeMissing")?;
+    let shared_tx = Arc::new(tokio::sync::Mutex::new(url_tx));
+    let stdout_task = child
+        .stdout
+        .take()
+        .map(|stdout| spawn_claude_url_reader(stdout, id.to_owned(), Arc::clone(&shared_tx)));
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|stderr| spawn_claude_url_reader(stderr, id.to_owned(), Arc::clone(&shared_tx)));
+    let output = child
+        .wait()
         .await
         .map_err(|_| "nativeSubscription.claudeMissing")?;
+    if let Some(task) = stdout_task {
+        let _ = task.await;
+    }
+    if let Some(task) = stderr_task {
+        let _ = task.await;
+    }
     if !output.success() {
         return Err(EXPIRED.into());
     }
@@ -2768,5 +2872,27 @@ mod claude_usage_tests {
         assert_eq!(quota.tiers[0].utilization, 13.0);
         assert_eq!(quota.tiers[1].name, "seven_day");
         assert!(parse_claude_cli_usage(&json!({"result":"Loading usage data…"})).is_none());
+    }
+
+    #[test]
+    fn claude_authorize_url_extraction_accepts_https_oauth_authorize_lines() {
+        assert_eq!(
+            extract_claude_authorize_url(
+                "https://claude.ai/oauth/authorize?client_id=test&state=abc"
+            )
+            .as_deref(),
+            Some("https://claude.ai/oauth/authorize?client_id=test&state=abc")
+        );
+        assert_eq!(
+            extract_claude_authorize_url(
+                "Visit (https://platform.claude.com/oauth/authorize?code_challenge=xyz),"
+            )
+            .as_deref(),
+            Some("https://platform.claude.com/oauth/authorize?code_challenge=xyz")
+        );
+        assert!(extract_claude_authorize_url("Opening browser to sign in…").is_none());
+        assert!(
+            extract_claude_authorize_url("http://claude.ai/oauth/authorize?insecure=1").is_none()
+        );
     }
 }
