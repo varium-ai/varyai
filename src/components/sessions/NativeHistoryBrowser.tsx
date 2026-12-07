@@ -101,22 +101,24 @@ function HistoryCardMetadata({
       <span className="history-card-model" title={label}>
         {label}
       </span>
-      {!!redactions && (
-        <span className="history-redactions">
-          {t("sessionHistory.redactionCount", { count: redactions })}
+      <span className="history-card-metrics">
+        {!!redactions && (
+          <span className="history-redactions">
+            {t("sessionHistory.redactionCount", { count: redactions })}
+          </span>
+        )}
+        <span
+          className="history-card-cost"
+          data-priced={priced || !!credits}
+          title={
+            priced
+              ? t("sessionHistory.costRecorded", { amount: costUsd })
+              : (credits ?? t("sessionHistory.costUnknown"))
+          }
+        >
+          {priced && amount >= 0.000001 ? "≈" : ""}
+          {cost}
         </span>
-      )}
-      <span
-        className="history-card-cost"
-        data-priced={priced || !!credits}
-        title={
-          priced
-            ? t("sessionHistory.costRecorded", { amount: costUsd })
-            : (credits ?? t("sessionHistory.costUnknown"))
-        }
-      >
-        {priced && amount >= 0.000001 ? "≈" : ""}
-        {cost}
       </span>
     </span>
   );

@@ -66,3 +66,26 @@ it("contains absolute screen-reader labels in each history scroll pane", () => {
     expect(positioned.has(pane)).toBe(true);
   }
 });
+
+it("stacks history card metrics below the model line instead of beside it", () => {
+  const history = postcss.parse(
+    readFileSync("src/components/sessions/native-history.css", "utf8"),
+  );
+  const decls = (selector: string) => {
+    const map = new Map<string, string>();
+    history.walkRules(selector, (rule) => {
+      rule.walkDecls((declaration) => {
+        map.set(declaration.prop, declaration.value);
+      });
+    });
+    return map;
+  };
+  const meta = decls(".history-card-meta");
+  expect(meta.get("display")).toBe("flex");
+  expect(meta.get("flex-direction")).toBe("column");
+  const model = decls(".history-card-model");
+  expect(model.get("flex")).toBeUndefined();
+  const metrics = decls(".history-card-metrics");
+  expect(metrics.get("display")).toBe("flex");
+  expect(metrics.get("flex-wrap")).toBe("wrap");
+});
