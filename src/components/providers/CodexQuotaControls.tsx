@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronUp, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -44,19 +45,19 @@ export function CodexQuotaControls({
     retry: boolean;
   }>();
   const confirm = !!confirmation;
-  const [error, setError] = useState<string>();
-  const [message, setMessage] = useState<string>();
+  const [resetError, setResetError] = useState<string>();
   const save = useMutation({
     mutationFn: (policy: QuotaPolicy) =>
       quotaPanelApi.policy(account, query.data!.identity, policy),
-    onMutate: () => setError(undefined),
     onSuccess: async (policy) => {
       await client.cancelQueries({ queryKey: key });
       client.setQueryData<QuotaControls>(key, (previous) =>
         previous ? { ...previous, policy } : previous,
       );
     },
-    onError: (error) => setError(safeError(error)),
+    onError: (error) => {
+      toast.error(t(safeError(error)));
+    },
   });
   const consume = useMutation({
     mutationFn: () =>
@@ -65,10 +66,7 @@ export function CodexQuotaControls({
         confirmation!.identity,
         confirmation!.credit,
       ),
-    onMutate: () => {
-      setError(undefined);
-      setMessage(undefined);
-    },
+    onMutate: () => setResetError(undefined),
     onSuccess: (outcome) => {
       setConfirmation(undefined);
       const code = [
@@ -79,13 +77,18 @@ export function CodexQuotaControls({
       ].includes(outcome.code)
         ? outcome.code
         : "unknown";
-      setMessage(t(`quotaPanel.outcomes.${code}`, { count: outcome.windows }));
+      const message = t(`quotaPanel.outcomes.${code}`, {
+        count: outcome.windows,
+      });
+      if (code === "reset") toast.success(message);
+      else if (code === "unknown") toast.warning(message);
+      else toast.info(message);
       void client.invalidateQueries({ queryKey: key });
       void client.invalidateQueries({
         queryKey: ["codex-provider-quota", account],
       });
     },
-    onError: (error) => setError(safeError(error)),
+    onError: (error) => setResetError(safeError(error)),
   });
   const data = query.data;
   const busy = save.isPending || consume.isPending || query.isFetching;
@@ -159,7 +162,7 @@ export function CodexQuotaControls({
                 credit: data.pendingCredit ?? data.resets[0].id,
                 retry: data.pending,
               });
-              setError(undefined);
+              setResetError(undefined);
             }}
           >
             {t(data.pending ? "quotaPanel.retryReset" : "quotaPanel.useReset")}
@@ -205,8 +208,6 @@ export function CodexQuotaControls({
         </div>
       )}
       {data.pending && <p role="status">{t("quotaPanel.pending")}</p>}
-      {error && !confirm && <p role="alert">{t(error)}</p>}
-      {message && <p role="status">{message}</p>}
       <ConfirmDialog
         isOpen={confirm}
         title={`${t("quotaPanel.confirmReset")} · ${name}`}
@@ -218,10 +219,10 @@ export function CodexQuotaControls({
         )}
         confirmText={t("quotaPanel.confirmReset")}
         pending={consume.isPending}
-        errorMessage={error ? t(error) : undefined}
+        errorMessage={resetError ? t(resetError) : undefined}
         onCancel={() => {
           setConfirmation(undefined);
-          setError(undefined);
+          setResetError(undefined);
         }}
         onConfirm={() => consume.mutate()}
       />

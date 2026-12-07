@@ -42,6 +42,10 @@ alignment and text inset stay consistent when control heights change.
 
 Renderer UI text uses the shared `--mp-font` stack: PingFang SC on macOS, Microsoft YaHei on Windows, and system UI fonts elsewhere. Keep code and structured-data editors monospace.
 
+### One-time operation feedback
+
+Use the shared Sonner toaster for the result of a user action. Emit one localized toast when the operation finishes, not from a render or mount effect that can replay an old result. Use success for verified completion, info for neutral outcomes, warning for an unverified result and error for a failed operation. Never include raw native errors, credentials or clipboard contents. Keep progress, connection health, field validation, consent and recovery controls in context; do not duplicate a toast as a persistent page message.
+
 ## Native file dialog languages
 
 macOS chooses the language of native Open and Save panels using the app's

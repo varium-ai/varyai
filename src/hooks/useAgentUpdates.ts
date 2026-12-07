@@ -15,6 +15,7 @@ import { compareVersions, isUpdateAvailable } from "@/lib/version";
 import type { AppId } from "@/lib/api";
 import { proxyApi } from "@/lib/api/proxy";
 import { updatePromptState } from "@/components/agents/updatePrompts";
+import { trackDownloadSpeed } from "@/lib/downloadProgress";
 
 const cliTools: Partial<Record<AppId, string>> = {
   claude: "claude",
@@ -66,7 +67,7 @@ const desktopInstallFailures = new Map([
   ["failed", "install"],
 ]);
 
-type InstallResult = {
+export type InstallResult = {
   app: AppId;
   outcome:
     | "installed"
@@ -85,7 +86,9 @@ type InstallResult = {
 type InstallTask = {
   attempt: symbol;
   progress: DesktopInstallProgress | null;
+  bytesPerSecond: number;
   stopping: boolean;
+  resuming?: boolean;
 };
 type LifecycleState = {
   reserved: AppId[];
@@ -104,7 +107,6 @@ type LifecycleState = {
     repair: boolean;
   } | null;
   installTasks: Partial<Record<AppId, InstallTask>>;
-  installResults: InstallResult[];
 };
 function aggregateBusy(state: LifecycleState) {
   return (
@@ -124,7 +126,6 @@ function createLifecycleStore() {
     barShown: false,
     installTarget: null,
     installTasks: {},
-    installResults: [],
   };
   const listeners = new Set<() => void>();
   function patch(changes: Partial<LifecycleState>) {
@@ -153,7 +154,7 @@ const lifecycleStores = new WeakMap<
 
 export function useAgentUpdates(
   installed: AppId[],
-  onDownloadStopped: (app: AppId) => void,
+  onInstallResult: (result: InstallResult) => void,
 ) {
   const client = useQueryClient();
   let existingStore = lifecycleStores.get(client);
@@ -172,7 +173,6 @@ export function useAgentUpdates(
     barShown,
     installTarget,
     installTasks,
-    installResults,
   } = state;
   function isBusy(app: AppId | null) {
     const current = store.snapshot();
@@ -463,12 +463,7 @@ export function useAgentUpdates(
   function requestInstall(app: AppId, website: string, repair = false) {
     const current = store.snapshot();
     if (current.installTarget || isBusy(app)) return;
-    store.patch({
-      installTarget: { app, website, repair },
-      installResults: current.installResults.filter(
-        (result) => result.app !== app,
-      ),
-    });
+    setInstallTarget({ app, website, repair });
   }
   function takeInstallTarget() {
     const { installTarget: target, installTasks } = store.snapshot();
@@ -479,7 +474,12 @@ export function useAgentUpdates(
       installTarget: null,
       installTasks: {
         ...installTasks,
-        [target.app]: { attempt, progress: null, stopping: false },
+        [target.app]: {
+          attempt,
+          progress: null,
+          bytesPerSecond: 0,
+          stopping: false,
+        },
       },
     });
     return { ...target, attempt };
@@ -487,7 +487,7 @@ export function useAgentUpdates(
   function updateTask(
     app: AppId,
     attempt: symbol,
-    changes: Partial<Pick<InstallTask, "progress" | "stopping">>,
+    changes: Partial<Omit<InstallTask, "attempt">>,
   ) {
     const tasks = store.snapshot().installTasks;
     const task = tasks[app];
@@ -500,7 +500,8 @@ export function useAgentUpdates(
       !task ||
       task.attempt !== installTasks[app]?.attempt ||
       task.stopping ||
-      task.progress?.stage !== "downloading"
+      (task.progress?.stage !== "downloading" &&
+        task.progress?.stage !== "interrupted")
     )
       return;
     updateTask(app, task.attempt, { stopping: true });
@@ -512,18 +513,30 @@ export function useAgentUpdates(
     updateTask(app, task.attempt, { stopping: false });
   }
   function finishInstall(attempt: symbol, result: InstallResult) {
-    const { installTasks, installResults } = store.snapshot();
+    const { installTasks } = store.snapshot();
     if (installTasks[result.app]?.attempt !== attempt) return;
     const tasks = { ...installTasks };
     delete tasks[result.app];
-    store.patch({
-      installTasks: tasks,
-      installResults:
-        result.outcome === "cancelled"
-          ? installResults
-          : [...installResults, result],
-    });
-    if (result.outcome === "cancelled") onDownloadStopped(result.app);
+    store.set("installTasks", tasks);
+    onInstallResult(result);
+  }
+  async function resumeDownload(app: AppId) {
+    const task = store.snapshot().installTasks[app];
+    if (
+      !task ||
+      task.attempt !== installTasks[app]?.attempt ||
+      task.stopping ||
+      task.resuming ||
+      task.progress?.stage !== "interrupted"
+    )
+      return;
+    updateTask(app, task.attempt, { resuming: true });
+    try {
+      if (await settingsApi.resumeDesktopAgentInstall(app)) return;
+    } catch {
+      // Leave the retained download available for another attempt.
+    }
+    updateTask(app, task.attempt, { resuming: false });
   }
   const canInstallCli = (app: AppId) => !!cliTools[app] && app !== "codex";
   const desktopInstaller = (app: AppId): DesktopAgentInstallerInfo | null =>
@@ -592,9 +605,24 @@ export function useAgentUpdates(
         let failureReason: string | undefined;
         let alreadyInstalled = false;
         let receivingProgress = true;
+        let meter: ReturnType<typeof trackDownloadSpeed> | undefined;
         try {
           await settingsApi.installDesktopAgent(app, (progress) => {
-            if (receivingProgress) updateTask(app, attempt, { progress });
+            if (!receivingProgress) return;
+            if (progress.stage === "downloading") {
+              meter ??= trackDownloadSpeed((bytesPerSecond) =>
+                updateTask(app, attempt, { bytesPerSecond }),
+              );
+              meter.record(progress.downloadedBytes);
+            } else {
+              meter?.stop();
+              meter = undefined;
+            }
+            updateTask(app, attempt, {
+              progress,
+              resuming: false,
+              ...(progress.stage === "interrupted" && { bytesPerSecond: 0 }),
+            });
           });
         } catch (cause) {
           if (cause === "cancelled") {
@@ -611,6 +639,7 @@ export function useAgentUpdates(
           }
         } finally {
           receivingProgress = false;
+          meter?.stop();
           updateTask(app, attempt, { progress: null, stopping: false });
         }
         const [presence, desktopVersions] = await Promise.allSettled([
@@ -709,8 +738,8 @@ export function useAgentUpdates(
     recheck,
     installTarget,
     installTasks,
-    installResults,
     stopDownload,
+    resumeDownload,
     requestInstall,
     confirmInstall,
     openInstallWebsite,

@@ -48,7 +48,6 @@ export function TrayPanel() {
     panelTab(localStorage.getItem("vary:tray-tab")),
   );
   const [active, setActive] = useState(true);
-  const [error, setError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const quotaFetching =
     useIsFetching({
@@ -133,15 +132,15 @@ export function TrayPanel() {
         )
       )
         return;
-      void trayPanelApi.hide().catch(() => setError(true));
+      void trayPanelApi.hide().catch(() => toast.error(t("trayPanel.failed")));
     }
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, []);
+  }, [t]);
   function open(view: PanelTab | "settings" | "providers") {
     void trayPanelApi
       .open(view === "quota" ? "providers" : view === "usage" ? "stats" : view)
-      .catch(() => setError(true));
+      .catch(() => toast.error(t("trayPanel.failed")));
   }
   const selectedApps = MANAGED_APP_IDS.filter((app) =>
     connections.data?.some(
@@ -249,11 +248,6 @@ export function TrayPanel() {
           </button>
         ))}
       </div>
-      {error && (
-        <p className="tray-error" role="alert">
-          {t("trayPanel.failed")}
-        </p>
-      )}
       <main
         ref={body}
         className="tray-body"
@@ -295,7 +289,11 @@ export function TrayPanel() {
             </button>
           )}
           <button
-            onClick={() => void trayPanelApi.quit().catch(() => setError(true))}
+            onClick={() =>
+              void trayPanelApi
+                .quit()
+                .catch(() => toast.error(t("trayPanel.failed")))
+            }
           >
             {t("trayPanel.quit")}
           </button>

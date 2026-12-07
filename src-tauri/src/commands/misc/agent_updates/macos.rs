@@ -70,7 +70,7 @@ async fn download(
             },
             path,
             None,
-            |_, _| {},
+            |_| {},
         )
         .await?;
         return Ok(());
@@ -384,12 +384,10 @@ pub(super) fn install(
         },
         &package,
         Some(cancel),
-        |downloaded, total| {
-            let _ = on_progress.send(DesktopInstallProgress {
-                stage: "downloading",
-                downloaded_bytes: downloaded,
-                total_bytes: total,
-            });
+        |progress| {
+            if on_progress.send(progress).is_err() {
+                cancel.cancel();
+            }
         },
     ))?;
     cancel.finish_download()?;

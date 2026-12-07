@@ -38,6 +38,10 @@ pub async fn cancel_desktop_agent_install(app: String) -> Result<bool, String> {
     agent_updates::cancel_desktop_agent_install(app)
 }
 #[tauri::command]
+pub async fn resume_desktop_agent_install(app: String) -> Result<bool, String> {
+    agent_updates::resume_desktop_agent_install(app)
+}
+#[tauri::command]
 pub async fn update_desktop_agent(app: String) -> Result<(), String> {
     agent_updates::update_desktop_agent(app).await
 }

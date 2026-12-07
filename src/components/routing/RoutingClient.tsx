@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,6 @@ export function RoutingClient({ disabled = false }: { disabled?: boolean }) {
   });
   const [confirm, setConfirm] = useState<"enable" | "cleanup" | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const active = !!(status.data?.enabled || status.data?.providerEnabled);
   const native = status.data?.nativeCompatibility;
   const nativeMessage = native
@@ -31,12 +31,8 @@ export function RoutingClient({ disabled = false }: { disabled?: boolean }) {
         recovery_pending: "intentRouting.nativeRecovery",
       }[native]
     : null;
-  const showError =
-    error &&
-    !(error === "intentRouting.clientConflict" && status.data?.recoveryPending);
   async function apply(action: "enable" | "disable" | "cleanup") {
     setBusy(true);
-    setError(null);
     try {
       if (action === "enable") await intentRoutingClientApi.connect(true);
       else if (action === "cleanup") await intentRoutingClientApi.cleanup();
@@ -44,16 +40,15 @@ export function RoutingClient({ disabled = false }: { disabled?: boolean }) {
     } catch (cause) {
       const code =
         typeof cause === "string" ? cause.replace(/^intentRouting\./, "") : "";
-      setError(
-        [
-          "clientConflict",
-          "proxyRequired",
-          "providerUnavailable",
-          "modeRecoveryRequired",
-        ].includes(code)
-          ? `intentRouting.${code}`
-          : "intentRouting.clientFailed",
-      );
+      const message = [
+        "clientConflict",
+        "proxyRequired",
+        "providerUnavailable",
+        "modeRecoveryRequired",
+      ].includes(code)
+        ? `intentRouting.${code}`
+        : "intentRouting.clientFailed";
+      toast.error(t(message));
     } finally {
       setConfirm(null);
       await Promise.all([
@@ -121,9 +116,9 @@ export function RoutingClient({ disabled = false }: { disabled?: boolean }) {
           )}
         </>
       )}
-      {(showError || status.isError) && (
+      {status.isError && (
         <p role="alert" className="text-xs text-destructive">
-          {t(error ?? "intentRouting.clientFailed")}
+          {t("intentRouting.clientFailed")}
         </p>
       )}
       {status.data?.enabled && !status.data.recoveryPending && (

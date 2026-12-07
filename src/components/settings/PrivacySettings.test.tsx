@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PrivacySettings } from "./PrivacySettings";
+import { toast } from "sonner";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 
 const api = vi.hoisted(() => ({
   getPreferences: vi.fn(),
@@ -92,7 +95,21 @@ describe("installation statistics preferences", () => {
     const toggle = screen.getByRole("switch");
     await waitFor(() => expect(toggle).toBeChecked());
     await userEvent.click(toggle);
-    await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith("privacy.failed"),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(toggle).toBeChecked();
+    expect(toggle).toBeEnabled();
+  });
+
+  it("keeps a preference load failure inline without a toast", async () => {
+    api.getPreferences.mockRejectedValueOnce(new Error("fixture"));
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "privacy.failed",
+    );
+    expect(screen.getByRole("switch")).toBeDisabled();
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

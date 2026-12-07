@@ -355,13 +355,22 @@ impl Drop for DesktopInstallCancelGuard {
 }
 
 pub(super) fn cancel_desktop_agent_install(app: String) -> Result<bool, String> {
+    signal_desktop_install(app, agent_packages::CancelToken::cancel)
+}
+
+pub(super) fn resume_desktop_agent_install(app: String) -> Result<bool, String> {
+    signal_desktop_install(app, agent_packages::CancelToken::resume)
+}
+
+fn signal_desktop_install(
+    app: String,
+    signal: fn(&agent_packages::CancelToken) -> bool,
+) -> Result<bool, String> {
     let guard = match ACTIVE_DESKTOP_INSTALLS.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    Ok(guard
-        .get(&app)
-        .is_some_and(agent_packages::CancelToken::cancel))
+    Ok(guard.get(&app).is_some_and(signal))
 }
 
 pub(super) async fn install_desktop_agent(

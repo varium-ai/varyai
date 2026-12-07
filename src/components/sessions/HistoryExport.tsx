@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileDown, X } from "lucide-react";
+import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
 import { AppDialog } from "@/components/ui/app-dialog";
 import { Button } from "@/components/ui/button";
@@ -104,8 +105,6 @@ function ExportDialog({
       current = false;
     };
   }, [agent, key, revision, tools, attempt]);
-  const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
   const active = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
@@ -116,8 +115,6 @@ function ExportDialog({
   async function run(save: boolean) {
     if (pending || count === null) return;
     setPending(true);
-    setError("");
-    setStatus("");
     const args = { reference, revision, includeTools: tools };
     try {
       if (save) {
@@ -125,15 +122,15 @@ function ExportDialog({
           "save_native_history_markdown",
           args,
         );
-        if (active.current && saved) setStatus(menu + "saved");
+        if (active.current && saved) toast.success(t(menu + "saved"));
       } else {
         const text = await invoke<string>("native_history_markdown", args);
         if (!active.current) return;
         await copyText(text);
-        if (active.current) setStatus(menu + "copied");
+        if (active.current) toast.success(t(menu + "copied"));
       }
     } catch (cause) {
-      if (active.current) setError(exportError(cause));
+      if (active.current) toast.error(t(exportError(cause)));
     } finally {
       if (active.current) setPending(false);
     }
@@ -208,8 +205,6 @@ function ExportDialog({
                     setTools(full);
                     setCount(null);
                     setPreviewError("");
-                    setError("");
-                    setStatus("");
                   }}
                 />
                 <span
@@ -246,30 +241,23 @@ function ExportDialog({
           );
         })}
       </fieldset>
-      {(previewError || error) && (
+      {previewError && (
         <div className="mt-3 flex items-center gap-2">
           <p className="text-sm text-destructive" role="alert">
-            {t(previewError || error)}
+            {t(previewError)}
           </p>
-          {previewError && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setPreviewError("");
-                setAttempt((value) => value + 1);
-              }}
-            >
-              {t("common.retry")}
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setPreviewError("");
+              setAttempt((value) => value + 1);
+            }}
+          >
+            {t("common.retry")}
+          </Button>
         </div>
-      )}
-      {status && (
-        <p className="mt-3 text-sm text-[var(--success)]" role="status">
-          {t(status)}
-        </p>
       )}
     </AppDialog>
   );
