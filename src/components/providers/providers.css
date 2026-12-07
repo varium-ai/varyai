@@ -2588,7 +2588,7 @@
   color: var(--mp-amber, #b45309);
 }
 
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing {
   display: flex;
   gap: 14px;
   padding: 16px;
@@ -2596,39 +2596,39 @@
   background: var(--mp-card-2, #f8f8fa);
   font-size: 12px;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-spinner {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-spinner {
   flex: none;
   margin-top: 2px;
   color: var(--mp-muted, #898a94);
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-content {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-content {
   flex: 1;
   min-width: 0;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-head,
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-url,
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-callback {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-head,
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-url,
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-callback {
   display: flex;
   align-items: center;
   gap: 12px;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-head {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-head {
   justify-content: space-between;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-head b {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-head b {
   font-weight: 600;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-note {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-note {
   color: var(--mp-muted, #898a94);
   line-height: 1.6;
   margin: 5px 0 10px;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-url input {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-url input {
   font-family: ui-monospace, monospace;
   text-overflow: ellipsis;
   min-width: 0;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-actions {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2679,42 +2679,46 @@
   outline: 2px solid var(--mp-accent);
   outline-offset: 2px;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-callback input {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-callback input {
   min-width: 0;
   flex: 1;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-callback button {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-callback button {
   flex: none;
   border-radius: 8px;
   padding: 8px 12px;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-code {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-code {
   display: block;
   font-size: 17px;
   margin: 8px 0;
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing button:disabled {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing button:disabled {
   opacity: 0.5;
 }
 
-.pv-sheet .cx-signing {
+:is(.pv-sheet, .ob-content) .cx-signing {
   border: 1px solid var(--mp-line);
   border-radius: 10px;
   margin-top: 14px;
   color: var(--mp-fg);
 }
-.pv-sheet .cx-signing button {
+:is(.pv-sheet, .ob-content) .cx-signing button {
   font-size: inherit;
 }
-.pv-sheet .cx-signing .mp-primary {
+:is(.pv-sheet, .ob-content) .cx-signing .mp-primary {
   background: var(--mp-action);
   color: #fff;
 }
-.pv-sheet .cx-signing input {
+:is(.pv-sheet, .ob-content) .cx-signing input {
   height: var(--control-height);
   border-radius: 7px;
   font-size: 12px;
   background: var(--mp-card);
+}
+.ob-content .cx-signing .pv-error {
+  color: var(--mp-red);
+  margin: 8px 0 0;
 }
 .pv-sheet .pv-tile.on {
   background: var(--mp-pill);
@@ -2726,7 +2730,7 @@
   border-radius: 50%;
   background: var(--mp-green);
 }
-:is(.pv-provider-dialog, .pv-sheet) .cx-signing-code {
+:is(.pv-provider-dialog, .pv-sheet, .ob-content) .cx-signing-code {
   display: flex;
   align-items: center;
   gap: 8px;
