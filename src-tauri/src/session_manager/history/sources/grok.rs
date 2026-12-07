@@ -2,22 +2,11 @@
 use super::*;
 use native::field;
 use serde_json::{json, Value};
-use std::io::ErrorKind;
 use std::path::Component;
 
-fn snapshot_file(dir: &Dir, name: &str, limit: usize) -> Result<Vec<u8>> {
-    let f = pi::regular(dir, Path::new(name))?;
-    if f.metadata().map_err(|_| STALE)?.len() > limit as u64 {
-        return Err(UNSUPPORTED);
-    }
-    let mut bytes = Vec::new();
-    f.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| FAILED)?;
-    if bytes.len() > limit {
-        return Err(UNSUPPORTED);
-    }
-    Ok(bytes)
+fn snapshot_file(dir: &Dir, name: &Path, limit: usize) -> Result<Vec<u8>> {
+    let (bytes, whole) = compression::prefix(pi::regular(dir, name)?, name, limit)?;
+    whole.then_some(bytes).ok_or(UNSUPPORTED)
 }
 
 fn summary(bytes: &[u8], id: &str) -> Result<Value> {
@@ -96,29 +85,24 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
             }
             let indexed = (|| {
                 let session = pi::child(&dir, Path::new(id))?;
-                let len = session
-                    .symlink_metadata("summary.json")
-                    .map_err(|_| STALE)?
-                    .len();
-                if len > 1 << 20 {
+                let summary_path =
+                    compression::find(&session, Path::new("summary.json"))?.ok_or(STALE)?;
+                let (bytes, whole) = compression::prefix(
+                    pi::regular(&session, &summary_path)?,
+                    &summary_path,
+                    (1 << 20).min(remaining),
+                )?;
+                remaining -= bytes.len();
+                if !whole {
                     return Err(UNSUPPORTED);
                 }
-                if len > remaining as u64 {
-                    remaining = 0;
-                    return Err(UNSUPPORTED);
-                }
-                remaining -= len as usize;
-                let bytes = snapshot_file(&session, "summary.json", len as usize)?;
                 let s = summary(&bytes, id)?;
                 if field(&s, "session_kind").starts_with("subagent") {
                     return Ok(None);
                 }
-                let meta = session
-                    .symlink_metadata("updates.jsonl")
-                    .map_err(|_| STALE)?;
-                if !meta.is_file() {
-                    return Err(STALE);
-                }
+                let updates_path =
+                    compression::find(&session, Path::new("updates.jsonl"))?.ok_or(STALE)?;
+                let meta = session.symlink_metadata(&updates_path).map_err(|_| STALE)?;
                 let modified = [&s["updated_at"], &s["last_active_at"]]
                     .iter()
                     .filter_map(|v| {
@@ -134,7 +118,7 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
                     agent,
                     root,
                     id.into(),
-                    slug.join(id).join("updates.jsonl"),
+                    slug.join(id).join(updates_path),
                     modified,
                 );
                 file.model = pi::label(&s["current_model_id"]);
@@ -540,30 +524,48 @@ pub(super) fn load(
     else {
         return Err(STALE);
     };
-    if id.to_str() != Some(&file.id) || !canonical_id(&file.id) || name != "updates.jsonl" {
+    if id.to_str() != Some(&file.id)
+        || !canonical_id(&file.id)
+        || compression::logical(Path::new(name)) != Path::new("updates.jsonl")
+    {
         return Err(STALE);
     }
     let dir = pi::child(&pi::child(home, Path::new(project))?, Path::new(id))?;
-    let metadata = || {
+    let snapshot = || {
         ["summary.json", "updates.jsonl", "chat_history.jsonl"]
             .into_iter()
-            .map(|n| match dir.symlink_metadata(n) {
-                Ok(m) if m.is_file() => Ok(Some((m.len(), m.modified().map_err(|_| STALE)?))),
-                Err(e) if n == "chat_history.jsonl" && e.kind() == ErrorKind::NotFound => Ok(None),
-                _ => Err(STALE),
+            .map(|name| {
+                let Some(path) = compression::find(&dir, Path::new(name))? else {
+                    return if name == "chat_history.jsonl" {
+                        Ok(None)
+                    } else {
+                        Err(STALE)
+                    };
+                };
+                let meta = dir.symlink_metadata(&path).map_err(|_| STALE)?;
+                Ok(Some((
+                    path,
+                    meta.len(),
+                    meta.modified().map_err(|_| STALE)?,
+                )))
             })
             .collect::<Result<Vec<_>>>()
     };
-    let before = metadata()?;
-    let summary_bytes = snapshot_file(&dir, "summary.json", 1 << 20)?;
+    let before = snapshot()?;
+    let summary_path = &before[0].as_ref().ok_or(STALE)?.0;
+    let events_path = &before[1].as_ref().ok_or(STALE)?.0;
+    if events_path.as_os_str() != name {
+        return Err(STALE);
+    }
+    let summary_bytes = snapshot_file(&dir, summary_path, 1 << 20)?;
     let s = summary(&summary_bytes, &file.id)?;
     if field(&s, "session_kind").starts_with("subagent")
         || s.get("chat_format_version").is_some_and(|v| v != 1)
     {
         return Err(UNSUPPORTED);
     }
-    let open = |name: &str| journal::Journal::open(pi::regular(&dir, Path::new(name))?);
-    let mut events = open("updates.jsonl")?;
+    let open = |path: &Path| journal::Journal::open(pi::regular(&dir, path)?, path);
+    let mut events = open(events_path)?;
     let mut out = native::Parsed::empty(true, export);
     out.cwd = pi::label(&s["info"]["cwd"]);
     out.title = title(&s);
@@ -579,8 +581,8 @@ pub(super) fn load(
     let (event_hash, _, whole, _) = events.finish()?;
     out.complete &= whole;
     let mut history_hash = String::new();
-    if has_history {
-        let mut history = open("chat_history.jsonl")?;
+    if let Some((path, _, _)) = &before[2] {
+        let mut history = open(path)?;
         let count = chat(
             &mut out,
             history.by_ref().map(journal::require_record),
@@ -611,7 +613,7 @@ pub(super) fn load(
             .find(|t| t.role == "user" && !t.text.is_empty())
             .map(|t| t.text.chars().take(96).collect());
     }
-    if before != metadata()? {
+    if before != snapshot()? {
         return Err(STALE);
     }
     let revision =

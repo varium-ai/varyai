@@ -211,6 +211,7 @@ impl Database {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let extension = Connection::open_with_flags(&ext_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let id = Self::native_storage_id(&conn)?;
+        let main_version = Self::get_user_version(&conn)?;
         let extension_identity: (String, String, String) = extension
             .query_row(
                 "SELECT storage_id, product, role FROM varyai_extension_identity",
@@ -220,7 +221,7 @@ impl Database {
             .map_err(|_| invalid())?;
         if !Self::is_native_connection(&extension)?
             || extension_identity != (id.clone(), "varyai".into(), "extension".into())
-            || Self::get_user_version(&conn)? != NATIVE_MAIN_SCHEMA_VERSION
+            || !matches!(main_version, 24 | NATIVE_MAIN_SCHEMA_VERSION)
             || !matches!(
                 Self::get_user_version(&extension)?,
                 6 | 7 | 8 | 9 | NATIVE_EXTENSION_SCHEMA_VERSION
@@ -236,6 +237,12 @@ impl Database {
             return Err(invalid());
         }
         Self::validate_shared_columns(&conn)?;
+        if main_version == NATIVE_MAIN_SCHEMA_VERSION
+            && !(Self::has_column(&conn, "proxy_request_logs", "classification_outcome")?
+                && Self::has_column(&conn, "proxy_request_logs", "classification_result")?)
+        {
+            return Err(invalid());
+        }
         let extension_version = Self::get_user_version(&extension)?;
         Self::validate_extension_schema(&extension)?;
         let manifest_path = path.with_file_name("storage.json");
@@ -258,7 +265,9 @@ impl Database {
             .map_err(|_| invalid())?;
             crate::config::atomic_write_private(&manifest_path, &bytes)?;
         }
-        if extension_version < NATIVE_EXTENSION_SCHEMA_VERSION {
+        if main_version < NATIVE_MAIN_SCHEMA_VERSION
+            || extension_version < NATIVE_EXTENSION_SCHEMA_VERSION
+        {
             Self::storage_migration_backup(&conn, path)?;
             Self::storage_migration_backup(&extension, &ext_path)?;
         }
@@ -284,6 +293,10 @@ impl Database {
         let extension = Connection::open_with_flags(&ext_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let tx = conn.unchecked_transaction()?;
+        if main_version < NATIVE_MAIN_SCHEMA_VERSION {
+            Self::ensure_usage_classification_columns(&tx)?;
+            Self::set_user_version(&tx, NATIVE_MAIN_SCHEMA_VERSION)?;
+        }
         Self::migrate_native_proxy_port(&tx)?;
         tx.commit()?;
         #[cfg(unix)]

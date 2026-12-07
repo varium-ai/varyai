@@ -208,7 +208,7 @@ pub(super) fn rows(
         // against the same snapshot used for titles before opening any such transcripts.
         let ids: Vec<_> = files
             .iter()
-            .filter_map(|(p, _)| p.file_stem()?.to_str())
+            .filter_map(|(p, _)| compression::logical(p).file_stem()?.to_str())
             .collect();
         let mut deleted = db.conn.prepare(
             "SELECT id FROM sessions WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?1))"
@@ -221,7 +221,8 @@ pub(super) fn rows(
             .collect::<rusqlite::Result<HashSet<String>>>()
             .map_err(|_| UNSUPPORTED)?;
         files.retain(|(p, _)| {
-            p.file_stem()
+            compression::logical(p)
+                .file_stem()
                 .and_then(|s| s.to_str())
                 .is_some_and(|id| !deleted.contains(id))
         });
@@ -314,7 +315,7 @@ pub(super) fn load(
 }
 
 fn log_path(path: &Path) -> bool {
-    let parts: Vec<_> = path
+    let parts: Vec<_> = compression::logical(path)
         .components()
         .filter_map(|p| p.as_os_str().to_str())
         .collect();
@@ -322,7 +323,28 @@ fn log_path(path: &Path) -> bool {
         && window.strip_prefix("window").is_some_and(|s|!s.is_empty() && s.bytes().all(|b|b.is_ascii_digit())) && trae::renderer_log(log))
 }
 
-fn log_tail(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
+fn log_tail(home: &Dir, path: &Path, limit: usize, budget: &mut usize) -> Result<(Vec<u8>, bool)> {
+    if compression::packed(path) {
+        let available = MAX_BYTES.min(*budget);
+        let read = bytes(home, path, available);
+        *budget -= read.as_ref().map_or(available, |(decoded, _)| {
+            decoded.len().max(1).min(available)
+        });
+        let (mut decoded, complete) = read?;
+        if !complete {
+            return Err(UNSUPPORTED);
+        }
+        let truncated = decoded.len() > limit;
+        if truncated {
+            let start = decoded.len() - limit;
+            let skip = decoded[start..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(limit, |at| at + 1);
+            decoded.drain(..start + skip);
+        }
+        return Ok((decoded, truncated));
+    }
     let size = checked(home, path)?.len();
     let mut file = home.open(path).map_err(|_| STALE)?;
     let start = size.saturating_sub(limit as u64);
@@ -338,6 +360,7 @@ fn log_tail(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
             .map_or(bytes.len(), |n| n + 1);
         bytes.drain(..end);
     }
+    *budget = budget.saturating_sub(if start > 0 { limit } else { bytes.len().max(1) });
     Ok((bytes, start > 0))
 }
 
@@ -390,13 +413,10 @@ pub(super) fn logs(
             break;
         }
         let limit = LOG_TAIL.min(scan.remaining);
-        let Ok((bytes, truncated)) = log_tail(home, &p, limit) else {
+        let Ok((bytes, truncated)) = log_tail(home, &p, limit, &mut scan.remaining) else {
             scan.partial = true;
             continue;
         };
-        scan.remaining =
-            scan.remaining
-                .saturating_sub(if truncated { limit } else { bytes.len().max(1) });
         scan.partial |= truncated;
         for (id, time, model) in bytes
             .split(|b| *b == b'\n')
@@ -440,7 +460,8 @@ pub(super) fn load_log(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, 
     if !log_path(&file.path) {
         return Err(STALE);
     }
-    let (buf, _) = log_tail(home, &file.path, LOG_TAIL)?;
+    let mut budget = MAX_BYTES;
+    let (buf, _) = log_tail(home, &file.path, LOG_TAIL, &mut budget)?;
     let event = updates(&buf)
         .filter(|u| u.chat_session_id == file.id)
         .max_by_key(|u| u.updated_at)

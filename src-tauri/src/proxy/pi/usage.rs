@@ -102,6 +102,7 @@ pub(crate) struct Job {
     pub status: u16,
     pub streaming: bool,
     pub error_message: Option<String>,
+    pub classification: Option<super::super::usage::logger::Classification>,
 }
 static SENDER: OnceLock<Mutex<Option<tokio::sync::mpsc::Sender<Job>>>> = OnceLock::new();
 pub(crate) fn emit(job: Job) {
@@ -126,7 +127,7 @@ fn start_worker() -> Option<tokio::sync::mpsc::Sender<Job>> {
         .name("pi-usage".into())
         .spawn(move || {
             while let Some(job) = rx.blocking_recv() {
-                let logger = UsageLogger::new(&job.db);
+                let logger = UsageLogger::new(&job.db).with_classification(job.classification);
                 let model = job
                     .usage
                     .model
@@ -206,6 +207,7 @@ mod tests {
         drop(runtime);
         sender
             .try_send(Job {
+                classification: None,
                 app_type: "intent_classifier",
                 db: db.clone(),
                 request_id: "pi-usage-survival-1".into(),
@@ -224,6 +226,7 @@ mod tests {
             })
             .map_err(|_| "pi usage worker stopped with its creator runtime")?;
         emit(Job {
+            classification: None,
             app_type: "intent_classifier",
             db: db.clone(),
             request_id: "pi-usage-survival-2".into(),

@@ -162,6 +162,7 @@ impl Database {
             }
             Self::ensure_upstream_shared_columns(&tx)?;
             Self::validate_shared_columns(&tx)?;
+            Self::ensure_usage_classification_columns(&tx)?;
             let template = Connection::open_in_memory()?;
             Self::create_extension_tables_on_conn(&template)?;
             Self::create_attached_extension_tables(&tx, &template)?;
@@ -529,6 +530,7 @@ impl Database {
             Self::set_user_version(conn, SCHEMA_VERSION)?;
         }
         Self::ensure_upstream_shared_columns(conn)?;
+        Self::ensure_usage_classification_columns(conn)?;
         Self::normalize_imported_routing_upstreams(conn)?;
         Self::normalize_imported_intent_routing(conn)?;
         conn.execute_batch("DROP TABLE IF EXISTS routing_upstream_origins;")?;

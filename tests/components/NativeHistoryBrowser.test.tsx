@@ -265,6 +265,89 @@ it("shows recent gateway metadata with no native scan, transcript or continuatio
   }
 });
 
+it("places redactions and cost in a dedicated metrics row after the model in native and gateway cards", async () => {
+  vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+    rows: [
+      {
+        reference: { agent: "claude", key: "redacted-native" },
+        nativeId: "redacted-native",
+        model: "zai-org/GLM-5-FP8",
+        provider: "bosapi",
+        costUsd: "0.020836",
+        metrics: { redactions: 4 },
+        title: "Native redacted session",
+        project: "/fixture",
+        updated: 2,
+        archived: false,
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([
+    {
+      agent: "codex",
+      key: "redacted-gateway",
+      model: "zai-org/GLM-5.1-FP8",
+      costUsd: "0.001261",
+      metrics: { redactions: 1 },
+      updated: 1000,
+    },
+  ]);
+  vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
+    messages: [],
+    next: null,
+    complete: true,
+    revision: "r1",
+    project: "/fixture",
+    terminals: [],
+    desktopAvailable: false,
+    targets: [],
+    commandPreview: null,
+  });
+  vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+    entries: [],
+    hiddenMatchKeys: [],
+    expiredCount: 0,
+  });
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <NativeHistoryBrowser
+        stores={[
+          {
+            agent: "claude",
+            scope: "home",
+            home: "/home",
+            granted: true,
+            hasSavedGrant: true,
+          },
+        ]}
+      />
+    </QueryClientProvider>,
+  );
+
+  const nativeCard = await screen.findByRole("button", {
+    name: /Native redacted session/,
+  });
+  const gatewayCard = await screen.findByRole("button", {
+    name: /zai-org\/GLM-5\.1-FP8/,
+  });
+
+  for (const card of [nativeCard, gatewayCard]) {
+    const meta = card.querySelector(".history-card-meta");
+    expect(meta).not.toBeNull();
+    const children = Array.from(meta!.children);
+    expect(children.map((el) => el.className)).toEqual([
+      "history-card-model",
+      "history-card-metrics",
+    ]);
+    const metrics = children[1];
+    expect(metrics.querySelector(".history-redactions")).not.toBeNull();
+    expect(metrics.querySelector(".history-card-cost")).not.toBeNull();
+  }
+});
+
 it.each(["codex", "claude"] as const)(
   "confirms handoff from %s and never publishes on cancellation",
   async (agent) => {

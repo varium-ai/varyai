@@ -13,7 +13,7 @@ mod concurrency_tests;
 mod continuation;
 pub(super) mod identity;
 pub(super) mod length;
-pub(crate) use codex_replay::is_page_context as is_codex_page_context;
+pub(crate) use codex_replay::{is_instruction_message, is_page_context as is_codex_page_context};
 pub(crate) use compaction::is_anthropic_compaction;
 pub(crate) use length::{empty_reasoning, visible_reasoning};
 pub(crate) mod native;
@@ -1722,6 +1722,7 @@ pub(crate) fn emit_failed_usage_log(
     streaming: bool,
 ) {
     super::pi::usage::emit(super::pi::usage::Job {
+        classification: None,
         app_type,
         db,
         request_id,
@@ -2433,6 +2434,11 @@ async fn execute(
         started,
         kind,
     );
+    let log_classification = session.group.uses_classifier()
+        || session.group.template == Some(crate::services::intent_routing::RoutingTemplate::Smart);
+    if let Some(diag) = diag.as_ref().filter(|_| log_classification) {
+        diag.set_route_trace(&trace.id);
+    }
     let count_tokens =
         protocol == Protocol::Anthropic && parts.uri.path() == "/v1/messages/count_tokens";
     if should_count_group_request(
@@ -3227,8 +3233,6 @@ async fn execute(
             .as_ref()
             .is_some_and(|target| policy.allows(&target.provider_id, &target.model_id))
     });
-    let log_classification = session.group.uses_classifier()
-        || session.group.template == Some(crate::services::intent_routing::RoutingTemplate::Smart);
     let skip_reason = if !session.group.uses_classifier() {
         Some("disabled")
     } else if inspected_projection["_group_projection_incomplete"] == true {
@@ -3250,20 +3254,17 @@ async fn execute(
     };
     let (classified, matched_classification) = if let Some(reason) = skip_reason {
         if log_classification {
-            log::info!(
-                "[Intent] classification trace_id={} agent={agent} classified=false reason={reason}",
+            super::request_diagnostics::emit_log(log::Level::Info, format!(
+                "[Intent] classification trace_id={} agent={agent} classified=false outcome=skipped reason={reason}",
                 trace.id
-            );
+            ));
         }
         (None, None)
     } else {
-        let text = if closed_tool_turn {
-            classifier::extract_user_text_after_closed_tools(inspected_projection, responses_replay)
-        } else {
-            classifier::extract_user_text(inspected_projection, responses_replay)
-        };
+        let text =
+            classifier::extract_user_text(inspected_projection, responses_replay, closed_tool_turn);
         match (text, session.classifier.clone()) {
-            (Some(text), Some(provider)) => {
+            (Ok(text), Some(provider)) => {
                 let mut eligible = session.group.clone();
                 eligible
                     .rules
@@ -3294,21 +3295,21 @@ async fn execute(
                                 .unwrap_or(0);
                             if result.outcome == "matched" {
                                 let difficulty_label = difficulty.unwrap_or("custom");
-                                log::info!(
+                                super::request_diagnostics::emit_log(log::Level::Info, format!(
                                     "[Intent] classification trace_id={} agent={agent} classified=true outcome=matched difficulty={difficulty_label} latency_ms={} status={} input_tokens={in_tok} output_tokens={out_tok}",
                                     trace.id,
                                     telemetry.latency_ms,
                                     telemetry.status
-                                );
+                                ));
                             } else if result.outcome == "no_match" {
-                                log::info!(
+                                super::request_diagnostics::emit_log(log::Level::Info, format!(
                                     "[Intent] classification trace_id={} agent={agent} classified=true outcome=no_match difficulty=none latency_ms={} status={} input_tokens={in_tok} output_tokens={out_tok}",
                                     trace.id,
                                     telemetry.latency_ms,
                                     telemetry.status
-                                );
+                                ));
                             } else {
-                                log::warn!(
+                                super::request_diagnostics::emit_log(log::Level::Warn, format!(
                                     "[Intent] classification trace_id={} agent={agent} classified={} outcome={} reason={} latency_ms={} status={}",
                                     trace.id,
                                     telemetry.dispatched,
@@ -3316,7 +3317,7 @@ async fn execute(
                                     telemetry.detail,
                                     telemetry.latency_ms,
                                     telemetry.status
-                                );
+                                ));
                             }
                             if !external && telemetry.dispatched {
                                 let app_type = consumer_app.unwrap_or("codex");
@@ -3331,6 +3332,10 @@ async fn execute(
                                     || result.outcome == "request_failed")
                                     .then(|| format!("classification_{}", result.outcome));
                                 super::pi::usage::emit(super::pi::usage::Job {
+                                    classification: Some(super::usage::logger::Classification {
+                                        outcome: result.outcome,
+                                        difficulty,
+                                    }),
                                     app_type,
                                     db: state.db.clone(),
                                     request_id: format!("{}:classifier", trace.id),
@@ -3356,28 +3361,33 @@ async fn execute(
                     }
                     Err(_) => {
                         trace.classification("unavailable", None);
-                        log::warn!(
+                        super::request_diagnostics::emit_log(log::Level::Warn, format!(
                             "[Intent] classification trace_id={} agent={agent} classified=false outcome=unavailable reason=classifier_unavailable",
                             trace.id
-                        );
+                        ));
                         (None, None)
                     }
                 }
             }
-            (None, _) => {
-                trace.classification("no_user_text", None);
-                log::info!(
-                    "[Intent] classification trace_id={} agent={agent} classified=false outcome=no_user_text reason=no_user_text",
+            (Err(reason), _) => {
+                let outcome = if reason == "input_limit" {
+                    "input_limit"
+                } else {
+                    "no_user_text"
+                };
+                trace.classification(outcome, None);
+                super::request_diagnostics::emit_log(log::Level::Info, format!(
+                    "[Intent] classification trace_id={} agent={agent} classified=false outcome={outcome} reason={reason}",
                     trace.id
-                );
+                ));
                 (None, None)
             }
             (_, None) => {
                 trace.classification("unavailable", None);
-                log::warn!(
+                super::request_diagnostics::emit_log(log::Level::Warn, format!(
                     "[Intent] classification trace_id={} agent={agent} classified=false outcome=unavailable reason=classifier_unavailable",
                     trace.id
-                );
+                ));
                 (None, None)
             }
         }
@@ -3624,6 +3634,31 @@ async fn execute(
             (states[*index].cooling(now), credits_last)
         });
     }
+    if let Some(diag) = diag.as_ref().filter(|_| log_classification) {
+        let rule = matched_rules
+            .first()
+            .and_then(|id| session.group.rules.iter().find(|rule| &rule.id == id));
+        let rule_target = rule.and_then(|rule| {
+            session
+                .group
+                .members
+                .iter()
+                .find(|member| member.id == rule.target_member_id)
+                .map(|member| (member.provider_id.as_str(), member.model_id.as_str()))
+        });
+        let first_target = candidates
+            .first()
+            .and_then(|index| session.targets.get(*index))
+            .map(|target| (target.provider_id.as_str(), target.model.as_str()));
+        diag.record_route_plan(
+            kind,
+            rule.map(|rule| rule.id.as_str()),
+            rule_target,
+            first_target,
+            candidates.len(),
+            pinned.is_some(),
+        );
+    }
     trace.plan(
         pinned_trace_candidates
             .as_deref()
@@ -3750,6 +3785,11 @@ async fn execute(
                 "routing_invalid_target",
             );
         };
+        let log_skip = |reason| {
+            if let Some(diag) = &diag {
+                diag.record_route_candidate_skipped(&target.provider_id, &target.model, reason);
+            }
+        };
         let retry_bad_request = session.group.enabled
             && pinned.is_none()
             && !count_tokens
@@ -3763,6 +3803,7 @@ async fn execute(
                     && (target.scheduling.weekly_exhausted(now)
                         || crate::services::quota_panel::observed_week_full(&identity))
                 {
+                    log_skip("weekly_quota_reset_pending");
                     reset_deferred.push_back((candidate, index, identity));
                     continue;
                 }
@@ -3771,6 +3812,7 @@ async fn execute(
                     target.scheduling.exhausted(now),
                 ) == crate::services::quota_panel::CreditsMode::Off
                 {
+                    log_skip("credits_disabled");
                     continue;
                 }
             }
@@ -3785,10 +3827,12 @@ async fn execute(
             })
         {
             trace.step(trace::Kind::Context, Some(candidate), None);
+            log_skip("context_window");
             continue;
         }
         if has_images && target.effort.images == Some(false) {
             trace.step(trace::Kind::Images, Some(candidate), None);
+            log_skip("images_unsupported");
             last_failed = Some(FailedAttempt {
                 provider_id: target.provider_id.clone(),
                 model: target.model.clone(),
@@ -3939,6 +3983,7 @@ async fn execute(
                     });
                     if pinned.is_none() {
                         last_bad_request = Some(code);
+                        log_skip(code);
                         continue;
                     }
                     rollback_speculative_session(
@@ -4029,6 +4074,7 @@ async fn execute(
                     });
                     if pinned.is_none() {
                         conversion_rejected = true;
+                        log_skip("request_conversion_failed");
                         continue;
                     }
                     rollback_speculative_session(
@@ -4055,6 +4101,7 @@ async fn execute(
             });
             if pinned.is_none() {
                 dlp_restore_unsupported = true;
+                log_skip("dlp_restore_unsupported");
                 continue;
             }
             rollback_speculative_session(
@@ -4092,6 +4139,7 @@ async fn execute(
                     });
                     if pinned.is_none() {
                         trace.step(trace::Kind::Rejected, Some(candidate), Some(401));
+                        log_skip("account_changed_or_expired");
                         continue;
                     }
                     return fail(
@@ -4123,6 +4171,7 @@ async fn execute(
                     upstream_status: Some(401),
                 });
                 if pinned.is_none() {
+                    log_skip("account_transport_unavailable");
                     continue;
                 }
                 return fail(
@@ -4166,6 +4215,7 @@ async fn execute(
                         upstream_status: Some(401),
                     });
                     if pinned.is_none() {
+                        log_skip("account_credentials_unavailable");
                         continue;
                     }
                     rollback_speculative_session(
@@ -4188,6 +4238,7 @@ async fn execute(
                         upstream_status: Some(401),
                     });
                     if pinned.is_none() {
+                        log_skip("account_credentials_unavailable");
                         continue;
                     }
                     rollback_speculative_session(
@@ -4260,12 +4311,12 @@ async fn execute(
         trace.observe_account(candidate, &target.scheduling);
         trace.step(trace::Kind::Attempt, Some(candidate), None);
         if let Some(diag) = &diag {
-            diag.record_attempt();
             diag.set_route_target(
                 Some(&target.provider_id),
                 Some(&target.model),
                 Some(protocol_pair_label(protocol, output)),
             );
+            diag.record_attempt();
             diag.set_stage("upstream_send");
         }
         let attempt_started = Instant::now();
@@ -5647,6 +5698,7 @@ async fn execute(
             Protocol::Gemini => crate::services::pi_routing::catalog::Protocol::Gemini,
         });
         let job = super::pi::usage::Job {
+            classification: None,
             app_type: if external {
                 "external"
             } else {
@@ -6265,7 +6317,7 @@ fn ends_with_user_message(projection: &Value) -> bool {
         items
             .iter()
             .rev()
-            .find(|item| !codex_replay::is_page_context(item))
+            .find(|item| !codex_replay::is_page_context(item) && !is_instruction_message(item))
             .is_some_and(|item| {
                 (item["type"].is_null() || item["type"] == "message") && item["role"] == "user"
             })

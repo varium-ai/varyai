@@ -412,6 +412,7 @@ pub struct ProxyService {
     switch_locks: SwitchLockManager,
     /// Reconnection may wait for a closed client; it must not queue local configuration writes.
     trae_audit_lock: Arc<tokio::sync::Mutex<()>>,
+    trae_refresh: Arc<[tokio::sync::Notify; 2]>,
     qoder: Arc<super::qoder_proxy::Manager>,
     doubaowork: Arc<super::doubao_work::Manager>,
     pub(crate) pi_routing: Arc<super::pi_routing::Manager>,
@@ -561,6 +562,7 @@ impl ProxyService {
             app_handle: Arc::new(RwLock::new(None)),
             switch_locks: SwitchLockManager::new(),
             trae_audit_lock: Arc::new(tokio::sync::Mutex::new(())),
+            trae_refresh: Arc::default(),
             upstream_protocol_backfill_inflight: Arc::default(),
         }
     }
@@ -1980,7 +1982,16 @@ impl ProxyService {
         if enabled && !self.intent_runtime.connections.active(edition.app()) {
             self.prepare_shared_trae(edition).await;
         }
-        // The worker applies or removes native models after the local choice is saved.
+        self.trae_refresh[edition as usize].notify_one();
+    }
+
+    pub(crate) async fn wait_for_trae_refresh(&self, edition: super::trae_bridge::shared::Edition) {
+        // A notification arriving during delivery is retained for the next iteration.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.trae_refresh[edition as usize].notified(),
+        )
+        .await;
     }
 
     pub(crate) async fn prepare_shared_trae(
@@ -7151,6 +7162,11 @@ mod tests {
             )
             .await?;
             tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                service.wait_for_trae_refresh(edition),
+            )
+            .await?;
+            tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 service.set_shared_trae_intent(edition, true, Some("selected".into())),
             )
@@ -7162,6 +7178,12 @@ mod tests {
                 Ok::<_, String>(())
             })
             .await??;
+            // A completed choice wakes this edition even if its worker is between polls.
+            tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                service.wait_for_trae_refresh(edition),
+            )
+            .await?;
             assert!(!service.intent_runtime.connections.active(edition.app()));
         }
         Ok(())

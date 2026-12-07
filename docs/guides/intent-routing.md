@@ -191,13 +191,32 @@ one model per supplier.
   the same editor. New drafts use a 15,000 ms deadline; the maximum is 60,000 ms.
   The built-in hard and easy rule descriptions follow the interface language.
   The classifier uses the saved rule descriptions, including any custom text.
+  Claude Desktop can append system context after the user's question. Routing
+  skips trailing text-only system or developer messages when selecting the
+  question for classification. The task request retains those instructions.
+  A tool result or assistant reply still ends the search for a new question.
   Each intent-classification attempt emits a privacy-safe structured runtime
   log stating whether classification ran (`classified=true`/`false`), the
   difficulty result (`easy`, `hard`, `custom`, or `none`) or skip/failure reason,
   and records dispatched classifier usage and failure status into Statistics
-  (`proxy_request_logs`) without blocking request forwarding. The live route
+  (`proxy_request_logs`) without blocking request forwarding. In **Statistics → Request logs**, the
+  **Source** column labels this call **Intent classification** and shows its
+  easy or hard verdict, custom intent match, no match, timeout or failure.
+  Its model, tokens, latency and cost belong to that call. A timeout that routes
+  to a hard-task model still displays as a timeout. Older successful calls
+  display **Result not recorded**. The live route
   graph displays the classification difficulty or failure badge directly on the
   stage and in the footer. Concurrent Agents using the same group share destination rows. When their outcomes differ, the stage shows badges on the corresponding destinations instead of repeating one request's result on the group header. A skipped classification shows its recorded reason, not a timeout.
+
+  To investigate a live request, search the exported `logs/varyai.log` for its
+  `trace_id`. The classification line gives the verdict or failure reason.
+  `ROUTE_PLAN` shows the matched rule's configured target and the first model
+  after scheduling. `ROUTE_ATTEMPT`, `ROUTE_SKIP`, and `RETRY` show model
+  attempts, local skips, and upstream failures. `HTTP_OK` or `HTTP_ERROR`
+  reports the final result. An easy verdict followed by a 401 from the easy
+  target and a 200 from the fallback is a model failover. A classifier timeout
+  appears on the classification line before the first model attempt.
+  Diagnostic fields omit request text, credentials and raw upstream errors.
 - **Most capable first.** The initial list follows the template's recommendation.
   Replacing a model keeps its position. Select **Apply recommended order** to
   rank the current members again.

@@ -17,6 +17,8 @@ mod agent_updates;
 mod agent_versions;
 mod codex_cli;
 mod desktop_apps;
+#[cfg(target_os = "macos")]
+pub(crate) use desktop_apps::excluded_desktop_bundle_path;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
 mod tool_lifecycle;
@@ -1431,7 +1433,7 @@ fn valid_user_shell_path(shell: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn is_executable_file(path: &std::path::Path) -> bool {
+pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     path.metadata()
@@ -2154,6 +2156,9 @@ pub(crate) fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
         }
     }
     if !home.as_os_str().is_empty() {
+        if tool == "t3" {
+            push_unique_path(&mut search_paths, home.join(".t3/bin"));
+        }
         if tool == "kimi" {
             push_unique_path(&mut search_paths, home.join(".kimi-code/bin"));
         }
@@ -4180,6 +4185,8 @@ fn agent_cli_tool(app: &str) -> Option<&str> {
         "claude" | "gemini" | "workbuddy" | "kimi" | "qwen" | "opencode" | "pi" | "openclaw"
         | "hermes" | "omp" => Some(app),
         "grokbuild" => Some("grok"),
+        "deepseek-harness" => Some("dsh"),
+        "t3code" => Some("t3"),
         "qoder" => Some("qoderclicn"),
         _ => None,
     }

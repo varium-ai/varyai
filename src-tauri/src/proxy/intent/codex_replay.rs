@@ -146,7 +146,9 @@ fn inline_tool_history_inner(
         }
     }
     let current = &items[start + 1..];
-    let new_user_turn = current.iter().all(is_page_context);
+    let new_user_turn = current
+        .iter()
+        .all(|item| is_page_context(item) || is_instruction_message(item));
     let live_tools = per_turn_intent
         && current.iter().any(|item| {
             matches!(
@@ -354,6 +356,11 @@ pub(super) fn legacy_inline_assistant_id(item: &Value, id: &str) -> bool {
         && visible_message(item)
 }
 
+/// Desktop can append runtime instructions after the user's message.
+pub(crate) fn is_instruction_message(item: &Value) -> bool {
+    matches!(item["role"].as_str(), Some("system" | "developer")) && visible_message(item)
+}
+
 fn visible_message(item: &Value) -> bool {
     let allow_media = item["role"] == "user";
     (item["type"].is_null() || item["type"] == "message")
@@ -502,15 +509,18 @@ mod tests {
         ];
         for (protocol, endpoint, body) in fixtures {
             assert!(!opaque_continuation(protocol, &body), "{endpoint}");
-            let projection = canonical_request(protocol, &body, endpoint).unwrap();
+            let mut projection = canonical_request(protocol, &body, endpoint).unwrap();
+            projection["input"].as_array_mut().unwrap().push(json!({
+                "type":"message","role":"system","content":[{"type":"input_text","text":"Synthetic runtime context"}]
+            }));
             let replay = inline_tool_history(&projection, true).unwrap();
             assert!(
                 replay.closed_tool_calls && replay.new_user_turn,
                 "{endpoint}"
             );
             assert_eq!(
-                classifier::extract_user_text_after_closed_tools(&projection, false).as_deref(),
-                Some(follow_up),
+                classifier::extract_user_text(&projection, false, true).as_deref(),
+                Ok(follow_up),
                 "{endpoint}"
             );
         }

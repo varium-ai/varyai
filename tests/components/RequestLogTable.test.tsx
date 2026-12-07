@@ -77,7 +77,7 @@ describe("RequestLogTable", () => {
     i18n.addResourceBundle(
       "en",
       "translation",
-      { usage: en.usage },
+      { usage: en.usage, routingPage: en.routingPage },
       true,
       true,
     );
@@ -94,6 +94,53 @@ describe("RequestLogTable", () => {
         isLoading: false,
       }),
     );
+  });
+
+  it("shows the classifier's verdict on its own usage row", () => {
+    const decisions = [
+      ["matched", "easy", "Easy task"],
+      ["matched", "hard", "Hard task"],
+      ["matched", undefined, "Intent matched"],
+      ["no_match", undefined, en.routingPage.classificationBadge.no_match],
+      ["timeout", undefined, en.routingPage.classificationBadge.timeout],
+      ["invalid_output", undefined, en.routingPage.classificationBadge.failed],
+      ["unknown", undefined, "Result not recorded"],
+    ] as const;
+    const data = [...decisions, [undefined, undefined, "proxy"]].map(
+      ([classificationOutcome, classificationResult], index) => ({
+        requestId: String(index),
+        providerId: "provider",
+        appType: "codex",
+        model: "shared-model",
+        classificationOutcome,
+        classificationResult,
+        inputTokens: 10,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        totalCostUsd: "0.01",
+        latencyMs: 100,
+        statusCode: classificationOutcome === "timeout" ? 504 : 200,
+        createdAt: 1000,
+      }),
+    );
+    useRequestLogsMock.mockReturnValue({ data: { data, total: data.length } });
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        refreshIntervalMs={0}
+      />,
+    );
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(data.length);
+    for (const [index, [, , label]] of decisions.entries()) {
+      expect(rows[index]).toHaveTextContent("Intent classification");
+      expect(rows[index]).toHaveTextContent(label);
+      expect(rows[index]).toHaveTextContent("shared-model");
+    }
+    expect(rows.at(-1)).toHaveTextContent("proxy");
+    expect(rows.at(-1)).not.toHaveTextContent("Intent classification");
   });
 
   it("uses readable names for billing/request/response fields and unknown historical aliases", () => {

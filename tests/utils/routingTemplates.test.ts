@@ -355,6 +355,32 @@ it("keeps a same-model alternate route when models are scarce", () => {
   }
 });
 
+it("prefers a distinct easy model when the only cheaper offer mirrors the hard model", () => {
+  const [smart] = routingTemplates([
+    {
+      ...providers[0],
+      models: [
+        { id: "fixture-pro", name: "Pro", outputPrice: 15, reasoning: true },
+        { id: "fixture-basic", name: "Basic", outputPrice: 15 },
+      ],
+    },
+    {
+      ...providers[1],
+      models: [
+        { id: "relay", name: "Mirror", sameAs: "fixture-pro", outputPrice: 2 },
+      ],
+    },
+  ]);
+  const targets = smart.group.rules
+    .slice(1)
+    .map(
+      (rule) =>
+        smart.group.members.find((member) => member.id === rule.targetMemberId)
+          ?.modelId,
+    );
+  expect(targets).toEqual(["fixture-pro", "fixture-basic"]);
+});
+
 it("suggests a distinct easy-task target when there is no cheaper model", () => {
   const primary = { id: "fixture-main", name: "Primary", outputPrice: 15 };
   const [smart] = routingTemplates([

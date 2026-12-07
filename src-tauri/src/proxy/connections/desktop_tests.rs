@@ -489,6 +489,12 @@ async fn desktop_titles_follow_lead_model_instead_of_first_sonnet_alias(
             json!({"model":qwen,"max_tokens":1,"messages":[{"role":"user","content":"."}]}),
             false,
             false,
+            "synthetic-qwen",
+        ),
+        (
+            json!({"model":chat,"max_tokens":1,"messages":[{"role":"user","content":"."}]}),
+            false,
+            false,
             "synthetic-chat",
         ),
     ] {
@@ -637,7 +643,7 @@ fn desktop_sessions_and_restart_preferences_do_not_store_session_identifiers(
 }
 
 #[test]
-fn desktop_probe_uses_native_menu_choice_and_ignores_stale_lead(
+fn desktop_probe_checks_explicit_routes_before_native_menu_choices(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let home = tempfile::tempdir()?;
     let root = home.path().join("Claude-3p");
@@ -645,8 +651,13 @@ fn desktop_probe_uses_native_menu_choice_and_ignores_stale_lead(
         "local-agent-mode-sessions/synthetic-account/synthetic-org/cowork_account_settings.json",
     );
     std::fs::create_dir_all(settings.parent().ok_or("fixture")?)?;
-    let menu = menu("http://127.0.0.1:1/v1/messages")?;
+    let mut menu = menu("http://127.0.0.1:1/v1/messages")?;
     let mut connection = connection(&menu);
+    let group = "vary-auto/fixture";
+    let wire = crate::claude_desktop_config::shared_reasoning_model_name(group);
+    menu.groups
+        .insert(group.into(), menu.groups["vary-provider/chat"].clone());
+    connection.model_map.insert(wire.clone(), group.into());
     let qwen = crate::claude_desktop_config::shared_plain_model_name("vary-provider/qwen");
     std::fs::write(
         &settings,
@@ -660,26 +671,32 @@ fn desktop_probe_uses_native_menu_choice_and_ignores_stale_lead(
         .remember(&HeaderMap::new(), "vary-provider/worker");
     let body = json!({"max_tokens":1,"messages":[{"role":"user","content":"."}]});
     let choices = router.desktop.chosen();
-    assert_eq!(
+    let resolve = |asked: &str| {
         router
             .desktop
             .resolve(
                 &connection,
                 &menu,
-                &qwen,
+                asked,
                 &body,
                 &HeaderMap::new(),
-                &choices
+                &choices,
             )
-            .alias,
-        "vary-provider/qwen"
-    );
+            .alias
+    };
+    for asked in [&wire, &format!("{wire}[1m]"), group] {
+        assert_eq!(resolve(asked), group);
+    }
+    let removed = crate::claude_desktop_config::shared_reasoning_model_name("vary-auto/removed");
+    assert_eq!(resolve(&removed), removed);
+    let native = "claude-haiku-4-5";
+    assert_eq!(resolve(native), "vary-provider/qwen");
     std::fs::write(settings, "synthetic invalid JSON")?;
     assert!(router.desktop.chosen().is_empty());
     assert_eq!(
         router
             .desktop
-            .resolve(&connection, &menu, &qwen, &body, &HeaderMap::new(), &[])
+            .resolve(&connection, &menu, native, &body, &HeaderMap::new(), &[])
             .alias,
         "vary-provider/chat"
     );
@@ -830,12 +847,10 @@ async fn desktop_electron_probe_keeps_authentication_and_real_upstream_failures(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-    let rejected = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let upstream_rejected = rejected.clone();
     let task = tokio::spawn(async move {
         axum::serve(listener, Router::new().route("/v1/messages", post(move |headers: HeaderMap, Json(body): Json<Value>| {
             let tx = tx.clone();
-            let rejected = upstream_rejected.load(std::sync::atomic::Ordering::SeqCst);
+            let rejected = body["model"] == "synthetic-worker";
             async move {
                 let _ = tx.send((headers, body)).await;
                 if rejected {
@@ -952,13 +967,31 @@ async fn desktop_electron_probe_keeps_authentication_and_real_upstream_failures(
         .await?;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(rx.try_recv().is_err());
-    rejected.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut unavailable_probe = probe.clone();
+    unavailable_probe["model"] = json!(crate::claude_desktop_config::shared_reasoning_model_name(
+        "vary-auto/removed"
+    ));
+    let response = client
+        .post(format!("{root}/messages"))
+        .bearer_auth(&receipt.token)
+        .json(&unavailable_probe)
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response.json::<Value>().await?["error"]["code"],
+        "routing_model_unavailable"
+    );
+    assert!(rx.try_recv().is_err());
+    unavailable_probe["model"] = json!(crate::claude_desktop_config::shared_reasoning_model_name(
+        "vary-provider/worker"
+    ));
     let response = client
         .post(format!("{root}/messages"))
         .bearer_auth(&receipt.token)
         .header("origin", "null")
         .header("sec-fetch-site", "none")
-        .json(&probe)
+        .json(&unavailable_probe)
         .send()
         .await?;
     // The shared router sanitizes upstream rejection into its existing 502 response.
@@ -967,10 +1000,12 @@ async fn desktop_electron_probe_keeps_authentication_and_real_upstream_failures(
         response.json::<Value>().await?["error"]["code"],
         "routing_candidates_unavailable"
     );
-    assert!(
+    assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
             .await?
-            .is_some()
+            .ok_or("missing rejected probe")?
+            .1["model"],
+        "synthetic-worker"
     );
     runtime.connections.revoke("claude-desktop");
     let response = client

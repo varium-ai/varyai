@@ -318,7 +318,7 @@ fn expected_macos_identity(app: &str) -> Result<(&'static str, &'static str), St
 fn writable_applications_dir() -> Result<(PathBuf, tempfile::TempDir), String> {
     let system_apps = PathBuf::from("/Applications");
     if let Ok(stage) = tempfile::Builder::new()
-        .prefix(".varyai-agent-install-")
+        .prefix(desktop_apps::INSTALL_STAGE_PREFIX)
         .tempdir_in(&system_apps)
     {
         return Ok((system_apps, stage));
@@ -328,7 +328,7 @@ fn writable_applications_dir() -> Result<(PathBuf, tempfile::TempDir), String> {
         .ok_or_else(|| "install".to_owned())?;
     std::fs::create_dir_all(&user_apps).map_err(|_| "install".to_owned())?;
     let stage = tempfile::Builder::new()
-        .prefix(".varyai-agent-install-")
+        .prefix(desktop_apps::INSTALL_STAGE_PREFIX)
         .tempdir_in(&user_apps)
         .map_err(|_| "install".to_owned())?;
     Ok((user_apps, stage))
@@ -457,7 +457,7 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
     verify_app(&candidate, &id, &team, &release.version)?;
     let parent = target.parent().ok_or_else(|| "replace".to_owned())?;
     let stage = tempfile::Builder::new()
-        .prefix(".varyai-agent-update-")
+        .prefix(desktop_apps::UPDATE_STAGE_PREFIX)
         .tempdir_in(parent)
         .map_err(|_| "replace".to_owned())?;
     let staged = stage.path().join("updated.app");

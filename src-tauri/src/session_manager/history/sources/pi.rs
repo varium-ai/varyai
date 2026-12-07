@@ -74,8 +74,11 @@ fn index_file(
     remaining: &mut usize,
 ) -> Result<FileEntry> {
     let f = regular(dir, Path::new(path.file_name().ok_or(STALE)?))?;
-    let modified = modified(&f.metadata().map_err(|_| STALE)?);
-    let mut reader = BufReader::new(f.take(HEAD.min(*remaining) as u64));
+    let meta = f.metadata().map_err(|_| STALE)?;
+    let modified = modified(&meta);
+    let mut reader = BufReader::new(
+        compression::reader(f, &path, meta.len())?.take(HEAD.min(*remaining) as u64),
+    );
     let mut lines = Vec::new();
     reader.read_until(b'\n', &mut lines).map_err(|_| FAILED)?;
     if agent == Agent::Omp
@@ -90,7 +93,7 @@ fn index_file(
         agent,
     )?;
     let id = field(&h, "id");
-    if path
+    if compression::logical(&path)
         .file_stem()
         .and_then(|s| s.to_str())
         .and_then(|s| s.rsplit_once('_'))
@@ -112,7 +115,7 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
     let mut partial = false;
     let mut visited = 0;
     let mut remaining = 64 << 20;
-    while let Some((prefix, dir)) = dirs.pop() {
+    'scan: while let Some((prefix, dir)) = dirs.pop() {
         let Ok(children) = dir.entries() else {
             partial = true;
             continue;
@@ -139,9 +142,14 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
                     Ok(d) => dirs.push((name, d)),
                     Err(_) => partial = true,
                 }
-            } else if ty.is_file() && name.extension().is_some_and(|s| s == "jsonl") {
+            } else if ty.is_file()
+                && compression::logical(&name)
+                    .extension()
+                    .is_some_and(|s| s == "jsonl")
+            {
                 if remaining == 0 {
-                    return Ok((files, true));
+                    partial = true;
+                    break 'scan;
                 }
                 match index_file(agent, root, &dir, prefix.join(name), &mut remaining) {
                     Ok(row) => files.push(row),
@@ -150,6 +158,7 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
             }
         }
     }
+    compression::prefer_plain(&mut files, |file| &file.path);
     Ok((files, partial))
 }
 
@@ -369,15 +378,31 @@ pub(in crate::session_manager::history) fn card_usage(
     agent: Agent,
     home: &Dir,
     file: &FileEntry,
+    budget: &mut usize,
 ) -> Result<(Option<String>, Option<String>)> {
     use std::io::{Seek, SeekFrom};
     let mut f = session_file(home, file)?;
     let size = f.metadata().map_err(|_| STALE)?.len();
-    let mut head = Vec::new();
-    (&mut f)
-        .take(HEAD as u64)
-        .read_to_end(&mut head)
-        .map_err(|_| FAILED)?;
+    let packed = compression::packed(&file.path);
+    let (head, whole, tail) = if packed {
+        let (head, whole) = compression::prefix(f, &file.path, MAX_BYTES.min(*budget))?;
+        *budget -= head.len();
+        (head, whole, Vec::new())
+    } else {
+        let mut head = Vec::new();
+        (&mut f)
+            .take(HEAD as u64)
+            .read_to_end(&mut head)
+            .map_err(|_| FAILED)?;
+        let mut tail = Vec::new();
+        if size > HEAD as u64 {
+            f.seek(SeekFrom::End(-(HEAD as i64))).map_err(|_| FAILED)?;
+            f.take(HEAD as u64)
+                .read_to_end(&mut tail)
+                .map_err(|_| FAILED)?;
+        }
+        (head, true, tail)
+    };
     let mut rows = head.split(|b| *b == b'\n');
     if header(
         || serde_json::from_slice(rows.next().ok_or(UNSUPPORTED)?).map_err(|_| UNSUPPORTED),
@@ -387,13 +412,6 @@ pub(in crate::session_manager::history) fn card_usage(
         != file.id
     {
         return Err(STALE);
-    }
-    let mut tail = Vec::new();
-    if size > HEAD as u64 {
-        f.seek(SeekFrom::End(-(HEAD as i64))).map_err(|_| FAILED)?;
-        f.take(HEAD as u64)
-            .read_to_end(&mut tail)
-            .map_err(|_| FAILED)?;
     }
     let mut selection = None;
     let mut model = None;
@@ -432,7 +450,7 @@ pub(in crate::session_manager::history) fn card_usage(
     }
     Ok((
         model.or(selection),
-        (cost > rust_decimal::Decimal::ZERO).then(|| cost.normalize().to_string()),
+        (whole && cost > rust_decimal::Decimal::ZERO).then(|| cost.normalize().to_string()),
     ))
 }
 
@@ -444,7 +462,7 @@ pub(super) fn load(
     export: Option<bool>,
 ) -> Result<(native::Parsed, String)> {
     let f = session_file(home, file)?;
-    let mut journal = journal::Journal::open(f)?;
+    let mut journal = journal::Journal::open(f, &file.path)?;
     let mut rows = journal.by_ref().map(journal::require_record);
     let (h, slot) = header(|| rows.next().ok_or(UNSUPPORTED)?, agent)?;
     if h["id"] != file.id {
@@ -781,8 +799,9 @@ pub(super) mod tests {
             )
             .unwrap();
             let f = entry(agent, tmp.path(), id.clone(), path, 1);
+            let mut budget = MAX_BYTES;
             assert_eq!(
-                card_usage(agent, &home, &f).unwrap(),
+                card_usage(agent, &home, &f, &mut budget).unwrap(),
                 (Some("served · Fixture".into()), Some("0.0012".into()))
             );
         }

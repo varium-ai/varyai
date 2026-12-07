@@ -238,6 +238,16 @@ impl Desktop {
         chosen: &[String],
     ) -> Decision {
         let alias = connection.resolve(asked);
+        let native = unmapped_native_model(asked, &alias);
+        let missing = !menu.groups.contains_key(&alias);
+        let probe = probe(body);
+        // Desktop displays the result against the model it named in the check.
+        if probe && !(native && missing) {
+            return Decision {
+                alias,
+                purpose: Some(Purpose::Probe),
+            };
+        }
         let available = |id: &str| {
             menu.groups.contains_key(id) && connection.model_map.values().any(|known| known == id)
         };
@@ -246,7 +256,7 @@ impl Desktop {
             None => menu.listed_aliases().find(|id| available(id)).cloned(),
         };
         let picked = self.picked(headers).filter(|id| available(id));
-        if probe(body) {
+        if probe {
             let choices = chosen
                 .iter()
                 .map(|id| connection.resolve(id))
@@ -287,8 +297,6 @@ impl Desktop {
                             || asked.starts_with("anthropic/")
                             || asked.starts_with("mythos-")))
             };
-        let native = !asked.contains('/') && claude_model(asked).is_some() && alias == asked;
-        let missing = !menu.groups.contains_key(&alias);
         let target = if title {
             picked.clone().or_else(default)
         } else if native && (missing || !tools || subagent) {
@@ -341,6 +349,10 @@ fn title(body: &Value) -> bool {
                         .is_some_and(|text| text.starts_with(TITLE))
             })
         })
+}
+
+pub(super) fn unmapped_native_model(asked: &str, resolved: &str) -> bool {
+    asked == resolved && !asked.contains('/') && claude_model(asked).is_some()
 }
 
 fn claude_model(model: &str) -> Option<String> {

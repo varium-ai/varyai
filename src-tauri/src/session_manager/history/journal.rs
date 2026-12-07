@@ -1,42 +1,51 @@
 //! Incremental, revision-bound reads of a native JSONL file.
 use super::*;
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Take};
+use std::io::{BufRead, BufReader};
 
 pub(super) struct Journal {
-    reader: BufReader<Take<cap_std::fs::File>>,
+    reader: BufReader<Box<dyn Read>>,
+    file: cap_std::fs::File,
+    packed: bool,
     hash: Sha256,
     line: Vec<u8>,
     size: usize,
     expected: u64,
     modified: cap_std::time::SystemTime,
     terminated: bool,
+    eof: bool,
 }
 
 impl Journal {
-    pub fn open(file: cap_std::fs::File) -> Result<Self> {
+    pub fn open(file: cap_std::fs::File, path: &Path) -> Result<Self> {
         let meta = file.metadata().map_err(|_| STALE)?;
         if !meta.is_file() {
             return Err(STALE);
         }
         let expected = meta.len();
+        let packed = compression::packed(path);
+        let mut reader = compression::reader(file.try_clone().map_err(|_| STALE)?, path, expected)?;
+        if packed {
+            reader = Box::new(reader.take(compression::MAX_STREAM + 1));
+        }
         Ok(Self {
-            reader: BufReader::with_capacity(64 * 1024, file.take(expected)),
+            reader: BufReader::with_capacity(64 * 1024, reader),
+            file,
+            packed,
             hash: Sha256::new(),
             line: Vec::new(),
             size: 0,
             expected,
             modified: meta.modified().map_err(|_| STALE)?,
             terminated: true,
+            eof: false,
         })
     }
     pub fn finish(self) -> Result<(String, usize, bool, u64)> {
-        let after = self
-            .reader
-            .get_ref()
-            .get_ref()
-            .metadata()
-            .map_err(|_| STALE)?;
+        let after = self.file.metadata().map_err(|_| STALE)?;
+        if self.packed && after.len() != self.expected {
+            return Err(STALE);
+        }
         if after.len() < self.expected
             || (after.len() == self.expected
                 && after.modified().map_err(|_| STALE)? != self.modified)
@@ -46,8 +55,17 @@ impl Journal {
         Ok((
             format!("{:x}", self.hash.finalize()),
             self.size,
-            self.terminated && self.size as u64 == self.expected,
-            after.len(),
+            self.terminated
+                && if self.packed {
+                    self.eof && (self.size as u64) <= compression::MAX_STREAM
+                } else {
+                    self.size as u64 == self.expected
+                },
+            if self.packed {
+                self.size as u64
+            } else {
+                after.len()
+            },
         ))
     }
 }
@@ -64,6 +82,10 @@ impl Iterator for Journal {
                     Err(_) => return Some(Err(FAILED)),
                 };
                 if buf.is_empty() {
+                    self.eof = true;
+                    if self.packed && self.size as u64 > compression::MAX_STREAM {
+                        return Some(Err(UNSUPPORTED));
+                    }
                     if self.line.is_empty() && !oversized {
                         return None;
                     }

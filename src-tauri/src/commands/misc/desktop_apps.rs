@@ -4,6 +4,20 @@ use super::*;
 #[cfg(any(windows, test))]
 pub(super) mod windows;
 
+pub(super) const UPDATE_STAGE_PREFIX: &str = ".varyai-agent-update-";
+pub(super) const INSTALL_STAGE_PREFIX: &str = ".varyai-agent-install-";
+
+pub(crate) fn excluded_desktop_bundle_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        let name = component.as_os_str();
+        name == ".Trash"
+            || name == ".Trashes"
+            || [UPDATE_STAGE_PREFIX, INSTALL_STAGE_PREFIX]
+                .iter()
+                .any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
+    })
+}
+
 fn ids(app: &str) -> &'static [&'static str] {
     match app {
         "workbuddy" => &["com.tencent.workbuddy.mac"],
@@ -38,7 +52,8 @@ pub(super) fn find_in(app: &str, roots: &[PathBuf]) -> Option<PathBuf> {
                 .flatten()
                 .map(|entry| entry.path())
                 .filter(|path| {
-                    path.is_dir()
+                    !excluded_desktop_bundle_path(path)
+                        && path.is_dir()
                         && !path.is_symlink()
                         && path.extension().is_none_or(|ext| ext != "app")
                 })
@@ -75,11 +90,7 @@ fn matches(app: &str, path: &Path, named: bool) -> bool {
     let Ok(resolved) = path.canonicalize() else {
         return false;
     };
-    if !resolved.is_dir()
-        || resolved.components().any(|component| {
-            component.as_os_str() == ".Trash" || component.as_os_str() == ".Trashes"
-        })
-    {
+    if !resolved.is_dir() || excluded_desktop_bundle_path(&resolved) {
         return false;
     }
     match field(path, "CFBundleIdentifier") {
@@ -295,6 +306,34 @@ mod tests {
                 ids(app).first().copied().unwrap_or("test.synthetic"),
             );
             assert_eq!(find_in(app, &[dir.path().into()]), Some(path), "{app}");
+        }
+    }
+
+    #[test]
+    fn discovery_skips_update_backups_with_a_matching_name_or_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join(".varyai-agent-update-fixture");
+        for (app, name) in [
+            ("claude-desktop", "Claude.app"),
+            ("codex", "Codex.app"),
+            ("workbuddy", "WorkBuddy.app"),
+            ("workbuddy-ai", "WorkBuddy AI.app"),
+            ("doubaowork", "DoubaoWork.app"),
+            ("qoder", "Qoder CN.app"),
+            ("trae", "Trae CN.app"),
+            ("trae-intl", "Trae.app"),
+            ("kimi", "Kimi Code.app"),
+            ("zcode", "ZCode.app"),
+            ("qwen", "Qwen Code Desktop.app"),
+            ("deepseek-harness", "DeepSeek Harness.app"),
+            ("t3code", "T3 Code.app"),
+        ] {
+            let id = ids(app).first().copied().unwrap_or("test.synthetic");
+            let backup = bundle(&stage, name, id);
+            assert!(!matches(app, &backup, true), "{app}");
+            assert!(find_in(app, &[dir.path().into()]).is_none(), "{app}");
+            let installed = bundle(&dir.path().join("Tools"), name, id);
+            assert_eq!(find_in(app, &[dir.path().into()]), Some(installed), "{app}");
         }
     }
 

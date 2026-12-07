@@ -71,7 +71,7 @@ impl Drop for TestLogCapture {
 }
 
 fn record_recent_agent_diag(line: &str) {
-    if !line.starts_with("[AgentDiag] ") {
+    if !line.starts_with("[AgentDiag] ") && !line.starts_with("[Intent] classification ") {
         return;
     }
     let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
@@ -96,7 +96,7 @@ pub(crate) fn snapshot_recent_agent_diagnostics() -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn emit_log(level: log::Level, line: String) {
+pub(super) fn emit_log(level: log::Level, line: String) {
     record_recent_agent_diag(&line);
     #[cfg(test)]
     if let Some(sink) = TEST_LOG_SINK.get() {
@@ -166,6 +166,7 @@ impl RequestDiagnosticsRegistry {
         let now = Instant::now();
         let state = Arc::new(Mutex::new(RequestDiagState {
             req_id: format!("req-{id:06x}"),
+            route_trace_id: None,
             agent,
             method,
             route,
@@ -428,6 +429,7 @@ pub(crate) struct ActiveRequestSnapshot {
 
 struct RequestDiagState {
     req_id: String,
+    route_trace_id: Option<uuid::Uuid>,
     agent: &'static str,
     method: &'static str,
     route: String,
@@ -448,6 +450,13 @@ struct RequestDiagState {
     stall_tier: u8,
 }
 
+impl RequestDiagState {
+    fn trace_suffix(&self) -> String {
+        self.route_trace_id
+            .map_or_else(String::new, |id| format!(" trace_id={id}"))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RequestDiagnosticHandle {
     state: Arc<Mutex<RequestDiagState>>,
@@ -462,6 +471,56 @@ impl RequestDiagnosticHandle {
         if let Ok(mut s) = self.state.lock() {
             s.agent = agent;
         }
+    }
+
+    pub(super) fn set_route_trace(&self, id: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            s.route_trace_id = uuid::Uuid::parse_str(id).ok();
+        }
+    }
+
+    pub(super) fn record_route_plan(
+        &self,
+        kind: Option<&str>,
+        rule_id: Option<&str>,
+        rule_target: Option<(&str, &str)>,
+        first_target: Option<(&str, &str)>,
+        candidate_count: usize,
+        pinned: bool,
+    ) {
+        let Ok(s) = self.state.lock() else {
+            return;
+        };
+        if s.route_trace_id.is_none() {
+            return;
+        }
+        let (rule_provider, rule_model) = route_target_fields(rule_target);
+        let (first_provider, first_model) = route_target_fields(first_target);
+        emit_log(log::Level::Info, format!(
+            "[AgentDiag] ROUTE_PLAN req_id={} agent={} kind={} rule={} rule_provider={rule_provider} rule_model={rule_model} first_provider={first_provider} first_model={first_model} candidates={candidate_count} pinned={pinned}{}",
+            s.req_id, s.agent, kind.unwrap_or("chat"),
+            rule_id.and_then(sanitize_identifier).as_deref().unwrap_or("none"),
+            s.trace_suffix()
+        ));
+    }
+
+    pub(super) fn record_route_candidate_skipped(
+        &self,
+        provider: &str,
+        model: &str,
+        reason: &'static str,
+    ) {
+        let Ok(s) = self.state.lock() else {
+            return;
+        };
+        if s.route_trace_id.is_none() {
+            return;
+        }
+        let (provider, model) = route_target_fields(Some((provider, model)));
+        emit_log(log::Level::Info, format!(
+            "[AgentDiag] ROUTE_SKIP req_id={} agent={} provider={provider} model={model} reason={reason}{}",
+            s.req_id, s.agent, s.trace_suffix()
+        ));
     }
 
     pub(crate) fn set_stage(&self, stage: &'static str) {
@@ -480,11 +539,11 @@ impl RequestDiagnosticHandle {
         protocol: Option<&'static str>,
     ) {
         if let Ok(mut s) = self.state.lock() {
-            if let Some(provider_id) = provider_id.and_then(sanitize_identifier) {
-                s.provider_id = Some(provider_id);
+            if let Some(provider_id) = provider_id {
+                s.provider_id = sanitize_identifier(provider_id);
             }
-            if let Some(model) = model.and_then(sanitize_identifier) {
-                s.model = Some(model);
+            if let Some(model) = model {
+                s.model = sanitize_identifier(model);
             }
             if let Some(protocol) = protocol {
                 s.protocol = Some(protocol);
@@ -495,6 +554,14 @@ impl RequestDiagnosticHandle {
     pub(crate) fn record_attempt(&self) {
         if let Ok(mut s) = self.state.lock() {
             s.attempts = s.attempts.saturating_add(1);
+            if s.route_trace_id.is_some() {
+                emit_log(log::Level::Info, format!(
+                    "[AgentDiag] ROUTE_ATTEMPT req_id={} agent={} attempt={} provider={} model={} proto={}{}",
+                    s.req_id, s.agent, s.attempts,
+                    s.provider_id.as_deref().unwrap_or("none"), s.model.as_deref().unwrap_or("none"),
+                    s.protocol.unwrap_or("unknown"), s.trace_suffix()
+                ));
+            }
         }
     }
 
@@ -595,7 +662,7 @@ impl RequestDiagnosticHandle {
         emit_log(
             log::Level::Warn,
             format!(
-                "[AgentDiag] RETRY req_id={} agent={} attempt={} provider={} model={} proto={} reason={} upstream_status={} elapsed_ms={} hints=[{}]",
+                "[AgentDiag] RETRY req_id={} agent={} attempt={} provider={} model={} proto={} reason={} upstream_status={} elapsed_ms={} hints=[{}]{}",
                 s.req_id,
                 s.agent,
                 s.attempts,
@@ -606,6 +673,7 @@ impl RequestDiagnosticHandle {
                 upstream_status.map_or_else(|| "none".to_string(), |v| v.to_string()),
                 elapsed_ms,
                 joined_hints,
+                s.trace_suffix(),
             ),
         );
     }
@@ -617,6 +685,14 @@ pub(crate) fn from_extensions(extensions: &http::Extensions) -> Option<RequestDi
 
 pub(crate) fn from_request(request: &Request) -> Option<RequestDiagnosticHandle> {
     from_extensions(request.extensions())
+}
+
+fn route_target_fields(target: Option<(&str, &str)>) -> (String, String) {
+    let (provider, model) = target.unwrap_or(("none", "none"));
+    (
+        sanitize_identifier(provider).unwrap_or_else(|| "none".to_owned()),
+        sanitize_identifier(model).unwrap_or_else(|| "none".to_owned()),
+    )
 }
 
 pub(crate) fn sanitize_identifier(raw: &str) -> Option<String> {
@@ -933,7 +1009,7 @@ impl http_body::Body for DiagBody {
                     emit_log(
                         log::Level::Warn,
                         format!(
-                            "[AgentDiag] STREAM_ERROR req_id={} agent={} route={} provider={} model={} status={} chunks={} elapsed_ms={}",
+                            "[AgentDiag] STREAM_ERROR req_id={} agent={} route={} provider={} model={} status={} chunks={} elapsed_ms={}{}",
                             s.req_id,
                             s.agent,
                             s.route,
@@ -942,6 +1018,7 @@ impl http_body::Body for DiagBody {
                             self.status,
                             s.chunks,
                             elapsed_ms,
+                            s.trace_suffix(),
                         ),
                     );
                 }
@@ -966,11 +1043,12 @@ impl http_body::Body for DiagBody {
                                 elapsed_ms,
                             ),
                         );
-                    } else {
+                    }
+                    if s.stall_tier == 0 || s.route_trace_id.is_some() {
                         emit_log(
-                            log::Level::Debug,
+                            if s.route_trace_id.is_some() { log::Level::Info } else { log::Level::Debug },
                             format!(
-                                "[AgentDiag] HTTP_OK req_id={} agent={} route={} status={} provider={} model={} proto={} attempts={} chunks={} elapsed_ms={}",
+                                "[AgentDiag] HTTP_OK req_id={} agent={} route={} status={} provider={} model={} proto={} attempts={} chunks={} elapsed_ms={}{}",
                                 s.req_id,
                                 s.agent,
                                 s.route,
@@ -981,6 +1059,7 @@ impl http_body::Body for DiagBody {
                                 s.attempts,
                                 s.chunks,
                                 elapsed_ms,
+                                s.trace_suffix(),
                             ),
                         );
                     }
@@ -1021,17 +1100,19 @@ impl Drop for DiagBody {
                             elapsed_ms,
                         ),
                     );
-                } else {
+                }
+                if s.stall_tier == 0 || s.route_trace_id.is_some() {
                     emit_log(
-                        log::Level::Debug,
+                        if s.route_trace_id.is_some() { log::Level::Info } else { log::Level::Debug },
                         format!(
-                            "[AgentDiag] STREAM_DROPPED req_id={} agent={} route={} status={} chunks={} elapsed_ms={}",
+                            "[AgentDiag] STREAM_DROPPED req_id={} agent={} route={} status={} chunks={} elapsed_ms={}{}",
                             s.req_id,
                             s.agent,
                             s.route,
                             self.status,
                             s.chunks,
                             elapsed_ms,
+                            s.trace_suffix(),
                         ),
                     );
                 }
@@ -1093,7 +1174,7 @@ pub(crate) async fn observe(
                 .map_or_else(|| "none".to_string(), |v| v.to_string());
             let hints = format_hints(&s.upstream_hints);
             let line = format!(
-                "[AgentDiag] HTTP_ERROR req_id={} agent={} method={} route={} status={} upstream_status={} stage={} code={} detail={} provider={} model={} proto={} attempts={} elapsed_ms={} stage_elapsed_ms={} hints=[{}]",
+                "[AgentDiag] HTTP_ERROR req_id={} agent={} method={} route={} status={} upstream_status={} stage={} code={} detail={} provider={} model={} proto={} attempts={} elapsed_ms={} stage_elapsed_ms={} hints=[{}]{}",
                 s.req_id,
                 s.agent,
                 s.method,
@@ -1110,6 +1191,7 @@ pub(crate) async fn observe(
                 elapsed_ms,
                 stage_elapsed_ms,
                 hints,
+                s.trace_suffix(),
             );
             if status >= 500 {
                 emit_log(log::Level::Error, line);
@@ -1120,13 +1202,14 @@ pub(crate) async fn observe(
                 emit_log(
                     log::Level::Info,
                     format!(
-                        "[AgentDiag] STALL_RESOLVED req_id={} agent={} route={} status={} chunks={} elapsed_ms={} outcome=error",
+                        "[AgentDiag] STALL_RESOLVED req_id={} agent={} route={} status={} chunks={} elapsed_ms={} outcome=error{}",
                         s.req_id,
                         s.agent,
                         s.route,
                         status,
                         s.chunks,
                         elapsed_ms,
+                        s.trace_suffix(),
                     ),
                 );
             }

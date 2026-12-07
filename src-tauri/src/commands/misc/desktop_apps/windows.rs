@@ -26,6 +26,28 @@ pub(crate) struct Snapshot {
 const WORKBUDDY_AI_EXE: &str = "WorkBuddyAI.exe";
 
 impl Snapshot {
+    fn collect_doubaowork_app_path(&mut self, read: impl FnOnce(&str, &str) -> Option<String>) {
+        let Some(raw) = read(
+            r"Software\Microsoft\Windows\CurrentVersion\App Paths\DoubaoWork.exe",
+            "",
+        ) else {
+            return;
+        };
+        let path = Path::new(raw.trim().trim_matches('"'));
+        if path.is_absolute()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("DoubaoWork.exe"))
+        {
+            self.registrations.push(Registration {
+                name: "DoubaoWork".into(),
+                icon: raw,
+                ..Registration::default()
+            });
+        }
+    }
+
     fn collect_workbuddy_ai_location(&mut self, read: impl FnOnce(&str, &str) -> Option<String>) {
         // The international NSIS installer stores its chosen directory outside Uninstall.
         if let Some(location) = read(
@@ -189,7 +211,7 @@ fn registration_matches(app: &str, name: &str) -> bool {
         ),
         "qoder" => matches_prefix_family(name, &["qoder cn", "qodercn", "qoder-cn"]),
         "doubaowork" => matches_prefix_family(
-            name,
+            name.split([':', '：']).next().unwrap_or(name).trim_end(),
             &[
                 "doubaowork",
                 "doubao work",
@@ -488,6 +510,7 @@ pub(crate) fn snapshot() -> Snapshot {
                     .ok()
                     .map(|raw| super::super::expand_env_chars(&raw))
             };
+            snapshot.collect_doubaowork_app_path(read_location);
             snapshot.collect_workbuddy_ai_location(read_location);
             snapshot.collect_nsis_registrations(read_location);
         }

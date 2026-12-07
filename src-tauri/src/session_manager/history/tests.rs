@@ -698,7 +698,7 @@ fn selected_long_native_journals_keep_the_last_message_for_each_file_adapter() {
         };
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut f = std::io::BufWriter::new(fs::File::create(path).unwrap());
+        let mut f = std::io::BufWriter::new(fs::File::create(&path).unwrap());
         writeln!(f, "{head}").unwrap();
         let noise = noise.to_string();
         for _ in 0..25 {
@@ -713,6 +713,20 @@ fn selected_long_native_journals_keep_the_last_message_for_each_file_adapter() {
         let (parsed, _) = load_snapshot(agent, &root, &home, &file, None).unwrap();
         assert!(parsed.complete, "{agent:?}");
         assert_eq!(parsed.turns.last().unwrap().text, "last fact", "{agent:?}");
+        let packed_path = path.with_extension("jsonl.zst");
+        zstd::stream::copy_encode(
+            fs::File::open(&path).unwrap(),
+            fs::File::create(&packed_path).unwrap(),
+            1,
+        )
+        .unwrap();
+        fs::remove_file(&path).unwrap();
+        let files = walk(&home, agent, &root).unwrap().0;
+        assert_eq!(files.len(), 1, "{agent:?}");
+        let (packed, revision) = load_snapshot(agent, &root, &home, &files[0], None).unwrap();
+        assert!(packed.complete, "{agent:?}");
+        assert_eq!(packed.turns.last().unwrap().text, "last fact", "{agent:?}");
+        assert_eq!(revision.len(), 64);
     }
 }
 
@@ -725,11 +739,16 @@ fn inspect_latest_codex_handoff_readiness() {
         .unwrap();
     let home = store(&root).unwrap();
     let selected = std::env::var("VARY_CHECK_CODEX_ID").ok();
+    let include_packed = std::env::var_os("VARY_CHECK_CODEX_PACKED").is_some();
     let file = walk(&home, Agent::Codex, &root)
         .unwrap()
         .0
         .into_iter()
-        .filter(|file| !file.archived && selected.as_ref().is_none_or(|id| id == &file.id))
+        .filter(|file| {
+            (!file.archived || include_packed)
+                && (!include_packed || compression::packed(&file.path))
+                && selected.as_ref().is_none_or(|id| id == &file.id)
+        })
         .max_by_key(|file| file.modified)
         .unwrap();
     let (parsed, revision) = load_snapshot(Agent::Codex, &root, &home, &file, None).unwrap();
@@ -779,7 +798,11 @@ fn live_codex_reader_pins_eof_and_checks_projection_growth() {
     );
     let path = root.join("rollout.jsonl");
     fs::write(&path, &initial).unwrap();
-    let mut reader = journal::Journal::open(home.open("rollout.jsonl").unwrap()).unwrap();
+    let mut reader = journal::Journal::open(
+        home.open("rollout.jsonl").unwrap(),
+        Path::new("rollout.jsonl"),
+    )
+    .unwrap();
     fs::OpenOptions::new()
         .append(true)
         .open(path)
@@ -1247,4 +1270,49 @@ fn aggregate_redactions_reach_each_session_for_every_history_agent() {
             }
         }
     }
+}
+
+#[test]
+fn compressed_codex_history_discovers_archives_and_matches_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let home = store(root).unwrap();
+    std::fs::create_dir(root.join("archived_sessions")).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let name = format!("archived_sessions/rollout-{id}.jsonl.zst");
+    let data = native::encode(
+        Agent::Codex,
+        &id,
+        "/synthetic",
+        "synthetic",
+        &[
+            Turn::text("user", "synthetic first question", ""),
+            Turn::text("assistant", "unique matching answer", ""),
+        ],
+    )
+    .unwrap();
+    let compressed = zstd::stream::encode_all(data.as_slice(), 1).unwrap();
+    std::fs::write(root.join(&name), &compressed).unwrap();
+    let page = list_page(
+        Agent::Codex,
+        0,
+        &[(root, home.try_clone().unwrap())],
+        &trash::Index::new(),
+        Some(&HistorySearch {
+            text: "unique matching answer".into(),
+            project: None,
+        }),
+    )
+    .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert!(!page.partial);
+    let (files, _) = walk(&home, Agent::Codex, root).unwrap();
+    let (parsed, _) = load_snapshot(Agent::Codex, root, &home, &files[0], Some(false)).unwrap();
+    assert!(parsed.complete);
+    assert_eq!(parsed.turns[1].text, "unique matching answer");
+    assert_eq!(std::fs::read(root.join(&name)).unwrap(), compressed);
+    std::fs::write(root.join(name.strip_suffix(".zst").unwrap()), data).unwrap();
+    let (files, _) = walk(&home, Agent::Codex, root).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path.extension().unwrap(), "jsonl");
 }

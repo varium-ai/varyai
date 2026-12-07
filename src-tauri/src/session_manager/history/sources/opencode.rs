@@ -823,21 +823,8 @@ fn read_json(dir: &Dir, name: &str, limit: usize) -> Result<Vec<u8>> {
         return Err(STALE);
     }
     let file = dir.open_with(name, &options).map_err(|_| STALE)?;
-    let meta = file.metadata().map_err(|_| FAILED)?;
-    if !meta.is_file() {
-        return Err(STALE);
-    }
-    if meta.len() > limit as u64 {
-        return Err(LIMIT);
-    }
-    let mut bytes = Vec::new();
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| FAILED)?;
-    if bytes.len() > limit {
-        return Err(LIMIT);
-    }
-    Ok(bytes)
+    let (bytes, whole) = compression::prefix(file, Path::new(name), limit)?;
+    whole.then_some(bytes).ok_or(LIMIT)
 }
 
 fn legacy_list(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
@@ -873,10 +860,14 @@ fn legacy_list(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>,
             }
             let f = f.map_err(|_| FAILED)?;
             let filename = f.file_name();
-            let Some((filename, id)) = filename
-                .to_str()
-                .and_then(|n| Some((n, n.strip_suffix(".json")?)))
-            else {
+            let Some((filename, id)) = filename.to_str().and_then(|n| {
+                Some((
+                    n,
+                    compression::logical(Path::new(n))
+                        .to_str()?
+                        .strip_suffix(".json")?,
+                ))
+            }) else {
                 continue;
             };
             if !valid_id(id) || !f.file_type().map_err(|_| FAILED)?.is_file() {
@@ -911,6 +902,7 @@ fn legacy_list(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>,
             files.push(file);
         }
     }
+    compression::prefer_plain(&mut files, |file| &file.path);
     Ok((files, partial))
 }
 
@@ -952,14 +944,17 @@ impl Legacy<'_> {
         let Some(dir) = directory(self.home, path)? else {
             return Ok(vec![]);
         };
-        let mut ids = vec![];
+        let mut entries = vec![];
         for (n, item) in dir.entries().map_err(|_| FAILED)?.enumerate() {
             if n >= MAX_ROWS {
                 return Err(LIMIT);
             }
             let item = item.map_err(|_| FAILED)?;
             let name = item.file_name();
-            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+            let Some(id) = compression::logical(Path::new(&name))
+                .to_str()
+                .and_then(|n| n.strip_suffix(".json"))
+            else {
                 continue;
             };
             if !id.strip_prefix(prefix).is_some_and(safe_name)
@@ -967,11 +962,12 @@ impl Legacy<'_> {
             {
                 return Err(STALE);
             }
-            ids.push(id.to_owned());
+            entries.push((id.to_owned(), path.join(name)));
         }
-        ids.sort_unstable();
-        ids.into_iter()
-            .map(|id| self.doc(&dir, &path.join(format!("{id}.json")), &id, s))
+        compression::prefer_plain(&mut entries, |(_, file)| file);
+        entries
+            .into_iter()
+            .map(|(id, file)| self.doc(&dir, &file, &id, s))
             .collect()
     }
 }
@@ -986,7 +982,7 @@ fn legacy_load(home: &Dir, file: &FileEntry, s: &mut Snapshot) -> Result<()> {
         .and_then(Path::to_str)
         .filter(|p| safe_name(p))
         .ok_or(STALE)?;
-    if file.path != base.join(project).join(format!("{sid}.json")) {
+    if compression::logical(&file.path) != base.join(project).join(format!("{sid}.json")) {
         return Err(STALE);
     }
     let mut legacy = Legacy {
@@ -1335,6 +1331,19 @@ mod tests {
         assert_eq!(read().unwrap().0.turns[0].text, "legacy question");
         fs::write(&part, body(B)).unwrap();
         assert!(read().is_err());
+        fs::write(&part, body(A)).unwrap();
+        compression::pack_fixture(&session.join(format!("{A}.json")));
+        compression::pack_fixture(&messages.join("msg_a.json"));
+        compression::pack_fixture(&part);
+        let packed = list(root, &home).pop().unwrap();
+        assert_eq!(
+            load(Agent::Opencode, root, &home, &packed, None)
+                .unwrap()
+                .0
+                .turns[0]
+                .text,
+            "legacy question"
+        );
         let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
         db.execute_batch(V1).unwrap();
         assert!(list(root, &home).is_empty());

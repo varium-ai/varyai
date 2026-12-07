@@ -284,6 +284,7 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
             return;
         }
         usage::emit(usage::Job {
+            classification: None,
             app_type: "pi",
             db: state.db.clone(),
             provider_id: target.provider_id.clone(),
@@ -637,6 +638,7 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
     strip_hop_headers(&mut response_headers);
     response_headers.remove("set-cookie");
     let job = usage::Job {
+        classification: None,
         app_type: "pi",
         db: state.db.clone(),
         provider_id: target.provider_id.clone(),

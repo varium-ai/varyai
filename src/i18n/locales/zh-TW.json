@@ -2181,6 +2181,8 @@
     "realTotalHint": "Input + Output + 快取建立 + 快取命中",
     "freshInput": "新增輸入",
     "cacheHitRate": "快取命中率",
+    "intentClassification": "意圖判斷",
+    "classificationNotRecorded": "結果未記錄",
     "requestLogs": "請求日誌",
     "providerStats": "來源統計",
     "modelStats": "模型統計",

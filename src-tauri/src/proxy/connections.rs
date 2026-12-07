@@ -503,7 +503,8 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
             return intent::catalog_stale();
         }
         if let Ok(Some(menu)) = state.intent_runtime.global_snapshot() {
-            let choices = if desktop::probe(&body) {
+            let choices = if desktop::probe(&body) && desktop::unmapped_native_model(model, &alias)
+            {
                 let runtime = state.intent_runtime.clone();
                 tokio::task::spawn_blocking(move || runtime.connections.desktop.chosen())
                     .await

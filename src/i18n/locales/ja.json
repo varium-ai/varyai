@@ -2180,6 +2180,8 @@
     "realTotalHint": "Input + Output + キャッシュ書込 + キャッシュ命中",
     "freshInput": "新規入力",
     "cacheHitRate": "キャッシュヒット率",
+    "intentClassification": "意図判定",
+    "classificationNotRecorded": "結果の記録なし",
     "requestLogs": "リクエストログ",
     "providerStats": "ソース統計",
     "modelStats": "モデル統計",

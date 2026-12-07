@@ -1,5 +1,19 @@
 # Agent feature coverage
 
+## December 4 open tracker follow-up
+
+| Agent inventory | Entry points and behavior under review | Verification |
+| --- | --- | --- |
+| TRAE China, TRAE International | Shared native model bridge for connecting and disconnecting. Wake the edition worker on connection changes. Reuse the initial catalog until a mutation, persist ownership before renames, and verify deletions against a fresh native list. | Native-service fixtures for both editions. Large-catalog timing on the affected machines remains pending. |
+| T3 Code, DeepSeek Harness | Agent directory and history installation checks on macOS and Windows. Recognize a standalone CLI and distinguish it from a launchable desktop application. | CLI-only and desktop fixtures. Native Windows acceptance pending. |
+| Codex, WorkBuddy China, WorkBuddy AI, DeepSeek Harness | Session cost from recorded billing or priceable usage. | Existing billing fixtures; session-specific acceptance requires its usage and price data. |
+| TRAE China | Local check-in receipts across account refresh and day rollover. | Existing calendar regression. |
+| Doubao Work | Read the installed macOS bundle identity. Windows also checks the registered DoubaoWork.exe App Path and localized installer titles. | Native macOS bundle metadata and synthetic Windows registration, stale-file and consumer-app fixtures. The affected installation remains unverified. |
+| Claude Code, Claude Desktop, Codex, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi, WorkBuddy China and international, Qoder CN, TRAE China and international, Kimi Code, Qwen Code, ZCode, DeepSeek Harness, T3 Code | New smart groups prefer a distinct easy-task model over a cheaper alias of the hard-task model. Agent-specific forwarding and timeout policy continue to use the saved group. | Template fixtures and existing per-Agent routing matrix. |
+| Doubao Work, historical GLM, history-only oh-my-pi | No selectable smart group in these management entries. | Inventory review. |
+
+Local verification used the working tree based on `ca2856ae` on macOS 26.6.2 arm64, Node 22.12.0 and Rust 1.98.1. Type checking, renderer build, formatting, the production dependency audit, Cargo check and Clippy passed. Vitest passed 5,338 tests, the Node helper suites passed 167, and Cargo passed 8,244 library tests and 167 additional tests with 33 library tests ignored. Both installation IPC modes returned present for the installed T3 Code, DeepSeek Harness and Doubao Work on this Mac. The 177-model fixtures measured at most two ownership writes per reconnect in each TRAE edition, down from 178. This count measures local storage writes. Wall-clock latency with the reporter's model catalog and native Windows installations still require retesting.
+
 ## Local daily check-in history
 
 Inventory cross-checked against `APP_IDS`, the backend connection registry, and the history-only IDs. The date window and named account come from each reward adapter. The timestamp records when Vary AI confirmed the check-in on this device.
@@ -150,6 +164,34 @@ This matrix covers the 20 managed Agent IDs and the separately supported oh-my-p
 | `zcode` | ZCode desktop and associated CLI data | No | Explicit session ID |
 | `deepseek-harness` | DeepSeek Harness CLI and desktop | Eligible under upstream `dsh` for an owned writable session | Harness session header or explicit session metadata |
 | `t3code` | T3 Code desktop and provider instances | No | Explicit thread/session ID in the T3 gateway namespace |
+
+### Compressed native history
+
+The history reader applies the following coverage on macOS and Windows. Supported
+file adapters use the existing source paths, permissions, identity checks and
+UI. Test coverage uses synthetic compressed journals or snapshots. Installed
+client coverage is tracked separately.
+
+| Agents | Native source and compression scope |
+| --- | --- |
+| Codex CLI and Desktop, Claude Code | Local rollout and project JSONL. |
+| Claude Desktop Code and Cowork | Embedded or linked JSONL and desktop metadata JSON. |
+| Gemini, Hermes, OpenClaw, Qwen | Native JSON snapshots and JSONL where the adapter already accepts them. |
+| WorkBuddy CN and international, Qoder CN | Native file transcripts. Existing SQLite metadata remains a database source. |
+| DeepSeek Harness | Versioned step journals, including native `.zstd` variants. |
+| Pi, oh-my-pi, Grok Build | Native JSONL streams and Grok's JSON summary. |
+| Kimi, Doubao Work | Kimi state and wire files, and Doubao task journals. |
+| TRAE CN and international | Recognized renderer log files. |
+| OpenCode CLI and Desktop | Legacy JSON session, message and part files. Modern SQLite remains a database source. |
+| ZCode, T3 Code | Database sources and gateway metadata. These adapters have no file-transcript compression path. |
+| GLM | Historical accounting identity. |
+
+The macOS arm64 history suite passed 104 tests with 12 ignored. The synthetic
+checks cover compressed discovery, search, transcript reads, source identity,
+duplicate copies and invalid frames. A manual read-only run used the native
+reader on two existing Codex Zstandard rollouts, including an archive above
+64 MiB. Both verified complete reads and stable revisions. Installed-client
+checks for the other Agents and native Windows verification remain pending.
 
 The gateway index retains the device salt and explicit trash or restore actions. General observations live in bounded memory. Reads project the Agent, opaque key, last-observed milliseconds and, when available, the connected model. Moving a row checks its last observation and the one-minute activity guard. A later observation reappears. Restore preserves its later timestamp and expired receipts remain counted until cleared. [Observation projection](../../src-tauri/src/proxy/intent/trace/session_history.rs) · [Cutoff and restore](../../src-tauri/src/proxy/intent/trace/gateway_trash.rs)
 
@@ -504,6 +546,41 @@ bounded difficulty (`easy` / `hard`) + failure indicators on the live routing
 stage across all supported Agents. Active tool
 continuations and opaque/signed provider state remain pinned to their observed
 upstream owner, and unknown tool-call continuations fail closed.
+
+Smart routing extracts the latest explicit user task from the inspected input
+at every executable entry point in this matrix. Claude Desktop and Claude Code
+can append separate system instructions after the user message. Verify both difficulty choices at the
+Desktop HTTP entry point, including the selected upstream and the matching
+Statistics row. Tool continuations, opaque history and privacy checks retain
+their existing routing contracts. The December 7 Desktop regression uses the
+role order and content types confirmed in a Cowork request index, with
+synthetic text and loopback upstreams. Both task difficulties, selected targets
+and classifier usage records passed. On macOS arm64, Cargo check, formatting,
+strict Clippy, 8,249 library tests and 167 integration tests passed, with 33
+library tests ignored. A live post-fix Desktop conversation remains unverified.
+
+The same Agent and protocol matrix applies to exported intent-routing logs.
+Every path using the intent classifier shares the request trace ID across
+classification, route selection, attempts and the final outcome. Loopback
+coverage exercises classifier failure and successful classification followed by
+an upstream rejection and fallback. On macOS arm64, strict Clippy and the
+final loopback regression passed. The regression checked a classifier 500,
+a successful easy verdict followed by upstream 401 and fallback 200, and
+classifier timeouts across the executable Agent and protocol matrix.
+Native client runs and Windows verification remain pending. Doubao Work and
+historical GLM have no intent-classification path.
+
+The matrix below also applies to the Statistics request log on macOS and Windows.
+Each connected Agent uses its existing protocol adapter and consumer attribution.
+A dispatched classifier has one usage row with a localized verdict. Skipping
+classification produces no row. Doubao Work and the inactive GLM identity have
+no routing classifier. On the working tree based on `b93dce0d`, macOS arm64
+verified the loopback Agent/protocol matrix, v24 usage migration and request-log
+renderer. Type checking, renderer build, formatting, helper tests, production
+dependency audit, Cargo check and strict Clippy passed. The suites passed
+5,416 renderer tests, 8,248 Rust library tests and 167 integration tests,
+with 33 library tests ignored. Installed clients and Windows WebView still
+require native acceptance.
 
 | Agent ID           | Entry point and protocol adapter                                                                      | Runtime and template behavior                                                                                                                               | Verification                                                                                                                                      |
 | ------------------ | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -3033,6 +3110,24 @@ See [the update feedback report](2026-11-17-desktop-update-feedback.md).
 
 ## Desktop startup probe compatibility
 
+The December 7 follow-up uses the same per-Agent matrix. Claude Desktop on
+macOS and Windows checks the model or group named in its startup request.
+An unmapped bare native Claude name can still use a saved Code, Cowork or Chat
+selection. Only the Claude Desktop Messages adapter makes this selection.
+
+On macOS 26.6.2 arm64, the original backend sent the startup probe to the
+saved Code selection and received HTTP 400. A synthetic regression reproduced
+the wrong destination. All 22 connection tests passed on the revised working
+tree based on `86455078`, including explicit group and model aliases, the
+`[1m]` suffix, a removed alias, upstream rejection and native fallback.
+In Claude Desktop 18.35363.2, **Check again** sent the request to a member of
+the configured group and received HTTP 200. The warning and retry button
+disappeared. This was a native recheck in an open window. A fresh process
+launch and native Windows acceptance were not exercised.
+The full macOS checks passed with 8,418 Rust tests passed, 33 ignored and
+5,418 renderer tests passed. TypeScript, renderer build, formatting, Clippy,
+CI helper tests and the production dependency audit also passed.
+
 Assessment started on 2026-11-17 before implementation. The exact authenticated
 Claude Desktop startup probe must be isolated from saved conversation ownership
 and may retry once after an explicit upstream requirement to enable thinking. Actual upstream success remains required. Ordinary requests,
@@ -4795,6 +4890,8 @@ Scope: `desktop_apps` (macOS `ids`), `desktop_apps::windows` (`layouts`, `regist
 | `t3code` | Desktop bundle / Uninstall registry | Unchanged existing desktop detection | `desktop_apps::windows::tests` on macOS; native Windows pending |
 
 ## Stopped and first-launch desktop restart discovery parity
+
+The December 7 update-backup regression applies to each macOS desktop launch entry in the matrix below. The launcher must skip updater staging directories even when their bundles are executable, reject incomplete launch candidates and continue to the installed app. Installation and version discovery must also ignore staged copies, including Qwen Code Desktop. CLI detection uses separate executable probes. Windows uses its own executable discovery and has no macOS updater staging directory. The two macOS regression tests reproduced the old selection and passed after the fix across 12 launch identities and 13 installation identities. On macOS 26.6.2 arm64 at 15:22 UTC+8 on December 7, the Tools/Agent audit-launch button opened the installed Doubao Work 2.38.21 while its 2.36.3 backup was still present. Vary AI then reported the official session audit connected. Other desktop clients and native Windows execution were not tested in this run.
 
 2026-12-01
 

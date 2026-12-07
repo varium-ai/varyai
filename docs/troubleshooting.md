@@ -1036,12 +1036,16 @@ refreshes connection status. If restart fails, VaryAI shows a sanitized error
 notification and unlocks the agent so you can retry. This applies on macOS and
 Windows.
 
-Like Magpie, the local gateway recognizes Desktop's one-token `.` connection
-probe, routes it to the current menu choice or the first visible model, and
-requests at least 16 output tokens for compatible GPT endpoints. The probe still
-calls the real upstream; an authentication failure is not replaced with a
-successful response. Encrypted-profile refresh and disconnect recovery retain
-user settings and the original restoration baseline.
+**Configured model not available** can appear when Desktop checks its configured
+model or routing group at startup. Earlier versions of Vary AI could test the
+model last selected in Code or Cowork and report its failure under the name of
+the configured model. The gateway now follows the explicit alias in Desktop's
+one-token `.` request. Only an unmapped native Claude model name can use the
+saved selection or first visible model. The gateway requests at least 16 output
+tokens for the check and reports the upstream result. After the updated Vary AI
+backend is running, click **Check again**. Expand **Details** if the requested
+route still returns an error. Encrypted-profile refresh and disconnect recovery
+retain user settings and the original restoration baseline.
 
 TRAE CN does not need to be open to select or edit a provider. Vary AI saves the selection locally and shows that client delivery is pending; keep Vary AI running and connect TRAE to apply it automatically. Switching to Official while offline also queues withdrawal of previously managed models. A successful local selection does not mean the closed client has already received it. Connection setup and auditing retain their existing consent requirements.
 

@@ -87,14 +87,29 @@ pub struct RequestLog {
     pub cost_multiplier: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Classification {
+    pub outcome: &'static str,
+    pub difficulty: Option<&'static str>,
+}
+
 /// 使用量记录器
 pub struct UsageLogger<'a> {
     db: &'a Database,
+    classification: Option<Classification>,
 }
 
 impl<'a> UsageLogger<'a> {
     pub fn new(db: &'a Database) -> Self {
-        Self { db }
+        Self {
+            db,
+            classification: None,
+        }
+    }
+
+    pub(crate) fn with_classification(mut self, classification: Option<Classification>) -> Self {
+        self.classification = classification;
+        self
     }
 
     /// 记录成功的请求
@@ -173,8 +188,8 @@ impl<'a> UsageLogger<'a> {
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+                provider_type, is_streaming, cost_multiplier, created_at, classification_outcome, classification_result
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)"
         );
         let affected_rows = conn
             .execute(
@@ -205,6 +220,8 @@ impl<'a> UsageLogger<'a> {
                     log.is_streaming as i64,
                     log.cost_multiplier,
                     created_at,
+                    self.classification.map(|c| c.outcome),
+                    self.classification.and_then(|c| c.difficulty),
                 ],
             )
             .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;

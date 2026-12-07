@@ -6,7 +6,7 @@ pub(in crate::session_manager::history) fn journal_cost(
     file: &FileEntry,
     budget: &mut usize,
 ) -> Option<(Option<String>, Option<String>)> {
-    if file.path.extension()?.to_str()? != "jsonl" || *budget == 0 {
+    if compression::logical(&file.path).extension()?.to_str()? != "jsonl" || *budget == 0 {
         return None;
     }
     let (buf, whole) = bytes(home, &file.path, MAX_BYTES.min(*budget)).ok()?;

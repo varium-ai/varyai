@@ -50,6 +50,8 @@ export interface RequestLog {
   errorMessage?: string;
   createdAt: number;
   dataSource?: string;
+  classificationOutcome?: string;
+  classificationResult?: string;
 }
 
 export interface SessionSyncResult {

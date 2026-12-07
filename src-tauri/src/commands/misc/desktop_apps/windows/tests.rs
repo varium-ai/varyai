@@ -6,6 +6,32 @@ fn file(path: &Path) {
 }
 
 #[test]
+fn doubaowork_shell_registration_requires_the_installed_work_executable() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("Custom Location").join("Application");
+    let exe = dir.join("DoubaoWork.exe");
+    file(&exe);
+    let mut snapshot = Snapshot::default();
+    for path in [dir.join("Doubao.exe"), dir.join("DoubaoWork Browser.exe")] {
+        file(&path);
+        snapshot.collect_doubaowork_app_path(|_, _| Some(path.display().to_string()));
+        assert!(detect("doubaowork", &snapshot).is_none());
+    }
+    snapshot.collect_doubaowork_app_path(|key, field| {
+        assert!(key.ends_with(r"App Paths\DoubaoWork.exe"));
+        assert!(field.is_empty());
+        Some(format!("\"{}\"", exe.display()))
+    });
+    assert!(detect("doubaowork", &snapshot).is_some());
+    assert_eq!(
+        registered_executables("doubaowork", &snapshot),
+        std::slice::from_ref(&exe)
+    );
+    std::fs::remove_file(exe).unwrap();
+    assert!(detect("doubaowork", &snapshot).is_none());
+}
+
+#[test]
 fn every_desktop_has_presence_without_running_it_or_requiring_metadata() {
     for app in [
         "claude-desktop",
@@ -826,6 +852,7 @@ fn doubaowork_detects_application_subdir_local_appdata_and_chinese_registrations
     for display_name in [
         "豆包工作",
         "豆包工作 2.39.13",
+        "豆包工作：你的工作型 AI 助手",
         "豆包工作版",
         "DoubaoWork",
         "DoubaoWork 2.39.13 (User)",

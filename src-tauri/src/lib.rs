@@ -1396,7 +1396,7 @@ pub fn run() {
                     let trae_proxy = state.proxy_service.clone();
                     tauri::async_runtime::spawn(async move {
                         loop {
-                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                            trae_proxy.wait_for_trae_refresh(edition).await;
                             trae_proxy.refresh_shared_trae(edition).await;
                         }
                     });

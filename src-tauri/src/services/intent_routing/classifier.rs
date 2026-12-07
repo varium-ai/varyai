@@ -88,94 +88,93 @@ fn extract_usage(
     Some(parsed)
 }
 
-/// Unknown continuations never become new classification opportunities.
-pub(crate) fn extract_user_text(body: &Value, codex_responses: bool) -> Option<String> {
-    if !body["previous_response_id"].is_null()
-        || (codex_responses && !body["conversation"].is_null())
-    {
-        return None;
-    }
-    let input = body.get("input")?;
-    if let Some(text) = input.as_str() {
-        return bounded_text(text);
-    }
-    let items = input.as_array()?;
-    // Codex adds browser context as unsolicited output items without a call ID,
-    // and replays empty reasoning placeholders when switching from non-encrypted models.
-    // Classification uses only the new user text, while forwarding keeps those items.
-    let is_codex_auxiliary = |item: &Value| {
-        codex_responses
-            && (crate::proxy::intent::is_codex_page_context(item)
-                || crate::proxy::intent::empty_reasoning(item))
-    };
-    if items.len() > 1024
-        || items
-            .iter()
-            .filter(|item| !is_codex_auxiliary(item))
-            .any(|item| {
-                !crate::proxy::intent::visible_reasoning(item)
-                    && (!matches!(
-                        item.get("type").and_then(Value::as_str),
-                        None | Some("message")
-                    ) || !matches!(
-                        item.get("role").and_then(Value::as_str),
-                        Some("user" | "assistant" | "system" | "developer")
-                    ))
-            })
-    {
-        return None;
-    }
-    let last = items.iter().rfind(|item| !is_codex_auxiliary(item))?;
-    user_message_text(last)
-}
-
-/// The router has already checked that preceding tool rounds are closed.
-pub(crate) fn extract_user_text_after_closed_tools(
+/// The caller may admit completed tool history only after verifying a new user turn.
+pub(crate) fn extract_user_text(
     body: &Value,
     codex_responses: bool,
-) -> Option<String> {
-    let items = body["input"].as_array()?;
+    closed_tool_turn: bool,
+) -> Result<String, &'static str> {
+    if !closed_tool_turn
+        && (!body["previous_response_id"].is_null()
+            || (codex_responses && !body["conversation"].is_null()))
+    {
+        return Err("continuation");
+    }
+    let input = &body["input"];
+    if let Some(text) = input.as_str() {
+        return checked_task_text(text).map(str::to_owned);
+    }
+    let items = input.as_array().ok_or("missing_input")?;
     if items.len() > 1024 {
-        return None;
+        return Err("input_limit");
     }
-    let last = items.iter().rfind(|item| {
+    let mut visible = items.iter().filter(|item| {
         !codex_responses
-            || (!crate::proxy::intent::is_codex_page_context(item)
-                && !crate::proxy::intent::empty_reasoning(item))
-    })?;
-    user_message_text(last)
-}
-
-fn user_message_text(last: &Value) -> Option<String> {
-    if last.get("role")?.as_str()? != "user" {
-        return None;
+            || !(crate::proxy::intent::is_codex_page_context(item)
+                || crate::proxy::intent::empty_reasoning(item))
+    });
+    if !closed_tool_turn
+        && visible.clone().any(|item| {
+            !crate::proxy::intent::visible_reasoning(item)
+                && (!matches!(
+                    item.get("type").and_then(Value::as_str),
+                    None | Some("message")
+                ) || !matches!(
+                    item.get("role").and_then(Value::as_str),
+                    Some("user" | "assistant" | "system" | "developer")
+                ))
+        })
+    {
+        return Err("unresolved_history");
     }
-    let content = last.get("content")?;
+    let last = visible
+        .rfind(|item| !crate::proxy::intent::is_instruction_message(item))
+        .ok_or("no_user_text")?;
+    if last["role"] != "user"
+        || !matches!(
+            last.get("type").and_then(Value::as_str),
+            None | Some("message")
+        )
+    {
+        return Err("not_new_user_turn");
+    }
+    let content = &last["content"];
     if let Some(text) = content.as_str() {
-        return bounded_text(text);
+        return checked_task_text(text).map(str::to_owned);
     }
     let mut text = String::new();
-    for part in content.as_array()? {
-        match part.get("type")?.as_str()? {
-            "input_text" => {
-                let next = part.get("text")?.as_str()?;
-                if text.len() + next.len() + 1 > MAX_TEXT_BYTES {
-                    return None;
+    for part in content.as_array().ok_or("unsupported_user_content")? {
+        match part["type"].as_str() {
+            Some("input_text") => {
+                let next = part["text"].as_str().ok_or("unsupported_user_content")?;
+                if text.len() + usize::from(!text.is_empty()) + next.len() > MAX_TEXT_BYTES {
+                    return Err("input_limit");
                 }
                 if !text.is_empty() {
                     text.push('\n');
                 }
                 text.push_str(next);
             }
-            "input_image" | "input_file" => {}
-            _ => return None,
+            Some("input_image" | "input_file") => {}
+            _ => return Err("unsupported_user_content"),
         }
     }
-    bounded_text(&text)
+    checked_task_text(&text)?;
+    Ok(text)
+}
+
+fn checked_task_text(text: &str) -> Result<&str, &'static str> {
+    if text.len() > MAX_TEXT_BYTES {
+        Err("input_limit")
+    } else if text.trim().is_empty() {
+        Err("no_user_text")
+    } else {
+        Ok(text)
+    }
 }
 
 fn bounded_text(text: &str) -> Option<String> {
-    (!text.trim().is_empty() && text.len() <= MAX_TEXT_BYTES).then(|| text.to_owned())
+    checked_task_text(text).ok().map(str::to_owned)
 }
 
 fn gemini_thinking_level(provider: &Provider, model: &str) -> Option<&'static str> {
@@ -606,7 +605,7 @@ async fn trial_with_runtime(
             });
             return Ok((None, "no_rules"));
         }
-        let text = extract_user_text(&json!({"input":text}), false).ok_or_else(|| {
+        let text = bounded_text(&text).ok_or_else(|| {
             update_tracker(&tracker, |state| {
                 state.detail = Some("input_limit_exceeded".into());
             });
@@ -1120,9 +1119,10 @@ mod tests {
         assert_eq!(
             extract_user_text(
                 &json!({"input":"hello", "instructions":"private system"}),
+                false,
                 false
             ),
-            Some("hello".into())
+            Ok("hello".into())
         );
         assert_eq!(
             extract_user_text(
@@ -1130,9 +1130,10 @@ mod tests {
                     {"role":"system", "content":"private"},
                     {"role":"user", "content":[{"type":"input_text", "text":"hello"}, {"type":"input_image", "image_url":"private"}]}
                 ]}),
+                false,
                 false
             ),
-            Some("hello".into())
+            Ok("hello".into())
         );
         for body in [
             json!({"input":"hello", "previous_response_id":"response-fixture"}),
@@ -1140,7 +1141,7 @@ mod tests {
             json!({"input":[{"role":"user","content":"hello"},{"type":"reasoning","encrypted_content":"private"}]}),
             json!({"input":[{"role":"user","content":[{"type":"unknown","text":"ambiguous"}]}]}),
         ] {
-            assert!(extract_user_text(&body, false).is_none());
+            assert!(extract_user_text(&body, false, false).is_err());
         }
     }
 
@@ -1152,10 +1153,10 @@ mod tests {
             {"type":"function_call_output","namespace":"agent","name":"codex_apps_selected_page_part_1_of_1","output":"Synthetic browser context"}
         ]});
         assert_eq!(
-            extract_user_text(&body, true).as_deref(),
-            Some("Synthetic question")
+            extract_user_text(&body, true, false).as_deref(),
+            Ok("Synthetic question")
         );
-        assert!(extract_user_text(&body, false).is_none());
+        assert!(extract_user_text(&body, false, false).is_err());
 
         for (key, value) in [
             ("call_id", json!("live-tool-call")),
@@ -1165,13 +1166,13 @@ mod tests {
         ] {
             let mut invalid = body.clone();
             invalid["input"][0][key] = value;
-            assert!(extract_user_text(&invalid, true).is_none());
+            assert!(extract_user_text(&invalid, true, false).is_err());
         }
         body["conversation"] = json!({"id":"conversation-cursor"});
-        assert!(extract_user_text(&body, true).is_none());
+        assert!(extract_user_text(&body, true, false).is_err());
         body["conversation"] = Value::Null;
         body["previous_response_id"] = json!("cursor");
-        assert!(extract_user_text(&body, true).is_none());
+        assert!(extract_user_text(&body, true, false).is_err());
     }
 
     #[test]
@@ -1185,14 +1186,54 @@ mod tests {
             {"role":"user","content":[{"type":"input_text","text":"Synthetic arithmetic"}]}
         ]});
         assert_eq!(
-            extract_user_text(&body, false).as_deref(),
-            Some("Synthetic arithmetic")
+            extract_user_text(&body, false, false).as_deref(),
+            Ok("Synthetic arithmetic")
         );
         body["input"][1]["encrypted_content"] = json!("synthetic-sealed");
-        assert!(extract_user_text(&body, false).is_none());
+        assert!(extract_user_text(&body, false, false).is_err());
         body["input"][1]["encrypted_content"] = Value::Null;
         body["input"][1]["status"] = json!("in_progress");
-        assert!(extract_user_text(&body, false).is_none());
+        assert!(extract_user_text(&body, false, false).is_err());
+    }
+
+    #[test]
+    fn classifier_only_skips_textual_instruction_messages_at_the_turn_boundary() {
+        let task = json!({"role":"user","content":"current question"});
+        let context = json!({"role":"system","content":"Desktop context"});
+        let developer = json!({"role":"developer","content":[{"type":"input_text","text":"additional instructions"}]});
+        for closed in [true, false] {
+            assert_eq!(
+                extract_user_text(&json!({"input":[task,context,developer]}), false, closed)
+                    .as_deref(),
+                Ok("current question")
+            );
+            for boundary in [
+                json!({"role":"assistant","content":"already answered"}),
+                json!({"type":"function_call_output","call_id":"synthetic","output":"tool result"}),
+                json!({"role":"system","content":[{"type":"unknown","text":"unsupported"}]}),
+                json!({"type":"reasoning","encrypted_content":"synthetic-opaque"}),
+                json!({"role":"user","content":[{"type":"input_image"}]}),
+            ] {
+                assert!(extract_user_text(
+                    &json!({"input":[task,boundary,context]}),
+                    false,
+                    closed
+                )
+                .is_err());
+            }
+            assert_eq!(
+                extract_user_text(&json!({"input":[context,developer]}), false, closed),
+                Err("no_user_text")
+            );
+            assert_eq!(
+                extract_user_text(
+                    &json!({"input":[{"role":"user","content":"x".repeat(MAX_TEXT_BYTES+1)},context]}),
+                    false,
+                    closed
+                ),
+                Err("input_limit")
+            );
+        }
     }
 
     #[test]
