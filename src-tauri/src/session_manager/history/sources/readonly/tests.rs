@@ -509,6 +509,239 @@ fn deepseek_suppliers_belong_to_the_selected_reply_or_model_selection() {
 }
 
 #[test]
+fn zcode_history_displays_catalog_suppliers_and_preserves_unmapped_selectors() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    let manager = crate::services::agent_connections::Manager { root: root.clone() };
+    let direct = format!("model-{}", "a".repeat(64));
+    let key = "vendor/demo · Supplier";
+    let unmapped = "varyai-removed/demo";
+    fixture(&root,"runtime/provider/platform/version/endpoint-sample/zcode-builtin.json",
+        json!({"config":{"providerConfigRules":{"providerRules":[{"providerId":"account:plan","providerName":"Official supplier"}]}}}).to_string());
+    let selectors = [
+        (
+            "account:plan/vendor/demo".to_owned(),
+            "vendor/demo · Official supplier".to_owned(),
+            None,
+        ),
+        (
+            format!("varyai-shared-catalog/{key}"),
+            "Catalog name".to_owned(),
+            Some("Supplier"),
+        ),
+        (
+            format!("varyai-shared-catalog/{key} · VaryAI"),
+            "Catalog name".to_owned(),
+            Some("Supplier"),
+        ),
+        (
+            "varyai-local/vendor/demo".to_owned(),
+            "vendor/demo".to_owned(),
+            Some("Local supplier"),
+        ),
+        (unmapped.to_owned(), unmapped.to_owned(), None),
+    ];
+    let source = rusqlite::Connection::open(root.join("tasks-index.sqlite")).unwrap();
+    source.execute_batch("CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES (1,'local'); CREATE TABLE tasks(task_id,title,host_id,deleted,cli_deleted,model,provider);").unwrap();
+    for (i, (selector, _, _)) in selectors.iter().enumerate() {
+        source
+            .execute(
+                "INSERT INTO tasks VALUES (?1,'Title',1,0,0,?2,'glm')",
+                rusqlite::params![format!("sess_{i}"), selector],
+            )
+            .unwrap();
+    }
+    drop(source);
+    std::fs::write(root.join("zcode.json"), json!({
+        "app":"zcode","model":"demo","token":"synthetic","model_map":{(key):format!("vary-provider/{direct}")},
+        "files":[{"path":root.join("fixture.json"),"original":null,"installed":{},"fields":[]}]
+    }).to_string()).unwrap();
+    db.remember_usage_model_labels(&[crate::services::usage_model_labels::UsageModelLabel {
+        id: direct,
+        model: "vendor/demo".into(),
+        display_name: "Catalog name".into(),
+        provider_name: "Supplier".into(),
+    }])
+    .unwrap();
+    db.save_provider(
+        "zcode",
+        &crate::provider::Provider::with_id(
+            "local".into(),
+            "Local supplier".into(),
+            json!({}),
+            None,
+        ),
+    )
+    .unwrap();
+    let agent = Agent::Zcode;
+    let mut page = list_page(
+        agent,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    usage::native(&db, &Default::default(), agent, &mut page.rows, None);
+    usage::zcode(
+        &db,
+        &manager,
+        page.rows
+            .iter_mut()
+            .filter_map(|r| Some((r.model.as_mut()?, &mut r.provider))),
+    );
+    assert_eq!(page.rows.len(), selectors.len());
+    for row in page.rows {
+        let (_, name, supplier) = &selectors[row.native_id.parse::<usize>().unwrap()];
+        assert_eq!(row.model.as_ref(), Some(name));
+        assert_eq!(row.provider.as_deref(), *supplier);
+    }
+}
+
+#[test]
+fn desktop_history_resolves_shared_model_ids_for_code_and_cowork() {
+    use crate::claude_desktop_config as desktop;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    let id = "e44ea5a8-b978-42de-b350-0427d58dfe82";
+    let group = json!({
+        "id":id, "name":"Fixture routing group", "enabled":true, "revision":0,
+        "members":[{"id":"m","providerId":"fixture","modelId":"demo"}],
+        "defaultMemberId":"m", "fallbackMemberIds":[], "intentRecognitionEnabled":false,
+        "classifierTarget":null, "classificationBudgetMs":1000, "rules":[]
+    });
+    db.extension_connection()
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO intent_routing_groups(id,revision,config) VALUES (?1,0,?2)",
+            rusqlite::params![id, group.to_string()],
+        )
+        .unwrap();
+    let alias = format!("vary-auto/{id}");
+    let direct = format!("model-{}", "3".repeat(64));
+    db.remember_usage_model_labels(&[crate::services::usage_model_labels::UsageModelLabel {
+        id: direct.clone(),
+        model: "demo".into(),
+        display_name: "Fixture model".into(),
+        provider_name: "Fixture supplier".into(),
+    }])
+    .unwrap();
+    let unknown = desktop::legacy_shared_model_name("missing");
+    for (base, wire, expected) in [
+        (
+            "local-agent-mode-sessions",
+            desktop::shared_reasoning_model_name(&alias),
+            Some("Fixture routing group"),
+        ),
+        (
+            "claude-code-sessions",
+            desktop::shared_model_name(&alias),
+            Some("Fixture routing group"),
+        ),
+        (
+            "local-agent-mode-sessions",
+            desktop::shared_plain_model_name(&format!("vary-provider/{direct}")),
+            Some("Fixture model · Fixture supplier"),
+        ),
+        (
+            "claude-code-sessions",
+            unknown.clone(),
+            Some(unknown.as_str()),
+        ),
+        (
+            "local-agent-mode-sessions",
+            "claude-mythos-5".into(),
+            Some("claude-mythos-5"),
+        ),
+    ] {
+        let root = tempfile::tempdir_in(dir.path()).unwrap();
+        fixture(
+            root.path(),
+            &format!("{base}/acct/org/local_demo.json"),
+            json!({
+                "sessionId":"local_demo","cliSessionId":"fixture","model":wire,"title":"Demo"
+            })
+            .to_string(),
+        );
+        let agent = Agent::ClaudeDesktop;
+        let mut page = list_page(
+            agent,
+            0,
+            &[(root.path(), store(root.path()).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        usage::native(&db, &Default::default(), agent, &mut page.rows, None);
+        assert_eq!(page.rows[0].model.as_deref(), expected);
+        if expected != Some(wire.as_str()) {
+            assert!(!serde_json::to_string(&page).unwrap().contains(&wire));
+        }
+    }
+}
+
+#[test]
+fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
+    let db = crate::database::Database::memory().unwrap();
+    let direct = format!("model-{}", "1".repeat(64));
+    let alias = format!("vary-provider/{direct}");
+    db.remember_usage_model_labels(&[crate::services::usage_model_labels::UsageModelLabel {
+        id: direct,
+        model: "demo".into(),
+        display_name: "Public model".into(),
+        provider_name: "Fixture".into(),
+    }])
+    .unwrap();
+    let unknown = format!(
+        "varyai/{}",
+        crate::services::agent_connections::wire_id("retired")
+    );
+    for agent in Agent::ALL {
+        for (recorded, expected) in [
+            (Some(alias.as_str()), Some("Public model · Fixture")),
+            (Some(unknown.as_str()), Some(unknown.as_str())),
+            (None, None),
+        ] {
+            let mut row = Row {
+                reference: Reference {
+                    agent,
+                    key: "fixture".into(),
+                },
+                title: None,
+                project: None,
+                updated: 0,
+                archived: false,
+                trashable: false,
+                model: None,
+                model_alias: recorded.and_then(crate::services::usage_model_labels::history_alias),
+                provider: None,
+                model_gateway: None,
+                response_id: None,
+                cost_usd: None,
+                cost_credits: None,
+                metrics: Default::default(),
+                native_usage: Default::default(),
+                native_id: "fixture".into(),
+                match_key: None,
+            };
+            usage::native(
+                &db,
+                &Default::default(),
+                agent,
+                std::slice::from_mut(&mut row),
+                None,
+            );
+            assert_eq!(row.model.as_deref(), expected, "{agent:?}");
+        }
+    }
+}
+
+#[test]
 fn direct_model_aliases_resolve_from_the_catalog_without_exposing_the_id() {
     let root = tempfile::tempdir().unwrap();
     let db = crate::database::Database::memory().unwrap();
@@ -538,7 +771,7 @@ fn direct_model_aliases_resolve_from_the_catalog_without_exposing_the_id() {
         provider_name: "Fixture".into(),
     }])
     .unwrap();
-    usage::native(&db, &Default::default(), agent, &mut page.rows);
+    usage::native(&db, &Default::default(), agent, &mut page.rows, None);
     assert_eq!(page.rows[0].model.as_deref(), Some("Demo/2 · Fixture"));
     assert_eq!(page.rows[0].provider.as_deref(), Some("Fixture"));
 }

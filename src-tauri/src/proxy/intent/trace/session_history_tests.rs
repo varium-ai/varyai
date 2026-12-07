@@ -313,7 +313,7 @@ fn gateway_cards_resolve_only_admitted_usage_across_agents() {
         }
     }
     let mut rows = store.history_observations().unwrap();
-    crate::session_manager::history::usage::gateway(&db, &store, &mut rows);
+    crate::session_manager::history::usage::gateway(&db, &store, &mut rows, None);
     assert_eq!(rows.len(), Agent::ALL.len());
     for r in rows {
         let redactions = serde_json::to_value(&r).unwrap()["metrics"]["redactions"]
@@ -338,11 +338,51 @@ fn gateway_cards_resolve_only_admitted_usage_across_agents() {
     db.conn.lock().unwrap().execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,total_cost_usd,latency_ms,status_code,created_at)
         VALUES('direct','fixture','qoder','qoder_direct-fixture','direct-model','0.008',0,200,2)",[]).unwrap();
     let mut rows = store.history_observations().unwrap();
-    crate::session_manager::history::usage::gateway(&db, &store, &mut rows);
+    crate::session_manager::history::usage::gateway(&db, &store, &mut rows, None);
     let key = store.history_match_key("qoder", "direct-fixture");
     let row = rows.iter().find(|r| r.key == key).unwrap();
     assert_eq!(row.cost_usd.as_deref(), Some("0.008"));
     assert_eq!(row.model, "direct-model");
+}
+
+#[test]
+fn history_model_ids_resolve_or_keep_the_original_for_every_agent() {
+    use crate::services::usage_model_labels::UsageModelLabel;
+    let store = Store::default();
+    let db = crate::database::Database::memory().unwrap();
+    let id = format!("model-{}", "a".repeat(64));
+    db.remember_usage_model_labels(&[UsageModelLabel {
+        id: id.clone(),
+        model: "demo".into(),
+        display_name: "Fixture model".into(),
+        provider_name: "Fixture supplier".into(),
+    }])
+    .unwrap();
+    let known = format!("varyai/vary-provider/{id}");
+    let original = format!("varyai/vary-provider/model-{}[1m]", "c".repeat(64));
+    for recorded in [&known, &original, ""] {
+        for agent in Agent::ALL {
+            store.observe_direct_history(
+                agent.gateway_id(),
+                &HeaderMap::new(),
+                &json!({"metadata":{"session_id":"fixture"}}),
+            );
+            let key = store.history_match_key(agent.gateway_id(), "fixture");
+            let mut direct = store.direct_history.write().unwrap();
+            direct.iter_mut().find(|row| row.key == key).unwrap().model = recorded.to_string();
+        }
+        let mut rows = store.history_observations().unwrap();
+        crate::session_manager::history::usage::gateway(&db, &store, &mut rows, None);
+        assert_eq!(rows.len(), Agent::ALL.len());
+        for row in rows {
+            let expected = if recorded == known {
+                "Fixture model · Fixture supplier"
+            } else {
+                recorded
+            };
+            assert_eq!(row.model, expected, "{:?}", row.agent);
+        }
+    }
 }
 
 #[test]

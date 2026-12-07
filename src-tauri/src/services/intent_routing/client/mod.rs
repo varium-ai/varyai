@@ -633,6 +633,16 @@ impl Manager {
         ));
         crate::config::atomic_write_private(&backup, current.as_bytes()).map_err(|_| FAILED.into())
     }
+    pub(crate) fn history_model_map(&self) -> Result<BTreeMap<String, String>, String> {
+        if let Some(receipt) = self.load()? {
+            return Ok(receipt.model_map);
+        }
+        Ok(self
+            .connection_identity()?
+            .map(|identity| identity.model_map)
+            .unwrap_or_default())
+    }
+
     /// Recognize saved shared selectors only through retained ownership metadata.
     pub(crate) fn profile_model(&self, wire: &str) -> Result<Option<String>, String> {
         if let Some(receipt) = self.load()? {

@@ -7,7 +7,8 @@ use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
-use crate::services::usage_model_labels::history_alias;
+use crate::services::intent_routing::client::Manager;
+use crate::services::usage_model_labels::{history_alias, history_key, is_codex_reference};
 
 pub(super) fn model_name(value: &str) -> Option<String> {
     let model = public_model(value, &crate::proxy::security::get_security_runtime());
@@ -253,13 +254,13 @@ fn lookup(
     let mut saved = Some(Decimal::ZERO);
     let mut rates = HashMap::new();
     while let Some(record) = records.next()? {
-        if model.is_none() {
+        if model.is_none() && model_alias.is_none() {
             let name: String = record.get(0)?;
             let safe = public_model(&name, &policy);
             if !safe.is_empty() {
                 provider = Some((record.get(9)?, record.get(10)?));
                 model = Some(safe);
-            } else if model_alias.is_none() {
+            } else {
                 model_alias = history_alias(&name);
             }
         }
@@ -387,8 +388,23 @@ fn lookup(
 fn resolved_labels(
     db: &Database,
     aliases: Vec<String>,
+    client: Option<&Manager>,
 ) -> HashMap<String, (String, Option<String>)> {
-    db.get_usage_model_labels(&aliases)
+    let mut keys = aliases
+        .into_iter()
+        .filter_map(|raw| Some((raw.clone(), history_key(&raw)?)))
+        .collect::<HashMap<_, _>>();
+    if keys.values().any(|key| is_codex_reference(key)) {
+        if let Some(map) = client.and_then(|c| c.history_model_map().ok()) {
+            for key in keys.values_mut() {
+                if let Some(canonical) = map.get(key).and_then(|id| history_key(id)) {
+                    *key = canonical;
+                }
+            }
+        }
+    }
+    let labels: HashMap<_, _> = db
+        .get_usage_model_labels(&keys.values().cloned().collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
         .filter_map(|label| {
@@ -402,7 +418,95 @@ fn resolved_labels(
             }
             Some((label.id, (name, provider)))
         })
+        .collect();
+    let policy = crate::proxy::security::get_security_runtime();
+    keys.into_iter()
+        .filter_map(|(raw, key)| {
+            let display = labels.get(&key).cloned().or_else(|| {
+                let text = crate::proxy::intent::trace::safe_history_text(&raw, &policy);
+                (!text.is_empty()).then_some((text, None))
+            })?;
+            Some((raw, display))
+        })
         .collect()
+}
+
+// ZCode saves "providerId/modelId" in tasks.model, including the picker label on shared routes.
+pub(crate) fn zcode<'a>(
+    db: &Database,
+    connections: &crate::services::agent_connections::Manager,
+    rows: impl Iterator<Item = (&'a mut String, &'a mut Option<String>)>,
+) {
+    let rows: Vec<_> = rows
+        .filter(|(model, _)| model.starts_with("varyai-") && model.contains('/'))
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let mut selectors = HashMap::new();
+    if rows
+        .iter()
+        .any(|(model, _)| model.starts_with("varyai-shared-catalog/"))
+    {
+        if let Ok(Some(receipt)) = connections.load("zcode") {
+            for (model, _) in &rows {
+                let Some(wire) = model.strip_prefix("varyai-shared-catalog/") else {
+                    continue;
+                };
+                // Older ZCode versions appended the gateway name to an already qualified picker ID.
+                let alias = receipt.model_map.get(wire).or_else(|| {
+                    wire.strip_suffix(" · VaryAI")
+                        .or_else(|| wire.strip_suffix(" · Vary AI"))
+                        .and_then(|key| receipt.model_map.get(key))
+                });
+                if let Some(id) = alias.and_then(|value| history_key(value)) {
+                    selectors.insert(model.to_string(), id);
+                }
+            }
+        }
+    }
+    let requested = selectors.values().cloned().collect::<Vec<_>>();
+    let labels: HashMap<_, _> = db
+        .get_usage_model_labels(&requested)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|label| (label.id.clone(), label))
+        .collect();
+    for (model, provider) in rows {
+        if let Some(label) = selectors.get(model.as_str()).and_then(|id| labels.get(id)) {
+            if let Some(name) = model_name(&label.display_name).or_else(|| model_name(&label.model))
+            {
+                *model = name;
+                if let Some(supplier) = provider_name(&label.provider_name) {
+                    *provider = Some(supplier);
+                }
+            }
+        } else if let Some((source, wire)) = model
+            .strip_prefix("varyai-")
+            .and_then(|s| s.split_once('/'))
+        {
+            if source == "shared-catalog" {
+                continue;
+            }
+            let supplier = db
+                .conn
+                .lock()
+                .ok()
+                .and_then(|conn| {
+                    conn.query_row(
+                        "SELECT name FROM providers WHERE app_type='zcode' AND id=?1",
+                        [source],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                })
+                .and_then(|name| provider_name(&name));
+            if let (Some(supplier), Some(name)) = (supplier, model_name(wire)) {
+                *model = name;
+                *provider = Some(supplier);
+            }
+        }
+    }
 }
 
 fn ledger_provider(
@@ -418,7 +522,13 @@ fn ledger_provider(
     provider_name(recorded.as_ref().or_else(|| routing.get(id))?)
 }
 
-pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row]) {
+pub(crate) fn native(
+    db: &Database,
+    store: &Store,
+    agent: Agent,
+    rows: &mut [Row],
+    client: Option<&Manager>,
+) {
     let routing = db.routing_usage_names().unwrap_or_default();
     let requests = store.history_request_ids();
     // Matching and browsing remain available when accounting is unavailable.
@@ -431,36 +541,39 @@ pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row
         }
         row.match_key = Some(store.history_match_key(agent.gateway_id(), &row.native_id));
     }
-    let Ok(conn) = db.conn.lock() else { return };
-    for row in &mut *rows {
-        let Some(key) = row.match_key.as_deref() else {
-            continue;
-        };
-        if let Ok(usage) = lookup(
-            &conn,
-            agent,
-            key,
-            Some(&row.native_id),
-            requests.get(key).map_or(&[], Vec::as_slice),
-            true,
-        ) {
-            row.provider = row
-                .provider
-                .take()
-                .or_else(|| ledger_provider(&usage, row.model.as_deref(), &routing));
-            row.model = row.model.take().or(usage.model);
-            row.model_alias = row.model_alias.take().or(usage.model_alias);
-            row.metrics = usage.metrics;
-            row.cost_usd = usage.cost.or(row.cost_usd.take());
-        }
-        if row.cost_usd.is_none() {
-            row.cost_usd = estimate(&conn, &row.native_usage);
+    if let Ok(conn) = db.conn.lock() {
+        for row in &mut *rows {
+            let Some(key) = row.match_key.as_deref() else {
+                continue;
+            };
+            if let Ok(usage) = lookup(
+                &conn,
+                agent,
+                key,
+                Some(&row.native_id),
+                requests.get(key).map_or(&[], Vec::as_slice),
+                true,
+            ) {
+                row.provider = row
+                    .provider
+                    .take()
+                    .or_else(|| ledger_provider(&usage, row.model.as_deref(), &routing));
+                if row.model_alias.is_none() {
+                    row.model = row.model.take().or(usage.model);
+                }
+                row.model_alias = row.model_alias.take().or(usage.model_alias);
+                row.metrics = usage.metrics;
+                row.cost_usd = usage.cost.or(row.cost_usd.take());
+            }
+            if row.cost_usd.is_none() {
+                row.cost_usd = estimate(&conn, &row.native_usage);
+            }
         }
     }
-    drop(conn);
     let labels = resolved_labels(
         db,
         rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+        client,
     );
     for row in rows.iter_mut() {
         if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
@@ -513,42 +626,48 @@ fn direct_ids(
     Ok(result)
 }
 
-pub(crate) fn gateway(db: &Database, store: &Store, rows: &mut [HistoryObservation]) {
+pub(crate) fn gateway(
+    db: &Database,
+    store: &Store,
+    rows: &mut [HistoryObservation],
+    client: Option<&Manager>,
+) {
     if !rows.iter().any(|r| r.live) {
         return;
     }
     let routing = db.routing_usage_names().unwrap_or_default();
     let requests = store.history_request_ids();
-    let Ok(conn) = db.conn.lock() else { return };
-    let direct = direct_ids(&conn, store, rows).unwrap_or_default();
-    for r in rows.iter_mut().filter(|r| r.live) {
-        if let Ok(usage) = lookup(
-            &conn,
-            r.agent,
-            &r.key,
-            direct.get(&r.key).map(String::as_str),
-            requests.get(&r.key).map_or(&[], Vec::as_slice),
-            false,
-        ) {
-            r.provider = r.provider.take().or_else(|| {
-                ledger_provider(
-                    &usage,
-                    (!r.model.is_empty()).then_some(r.model.as_str()),
-                    &routing,
-                )
-            });
-            if r.model.is_empty() {
-                r.model = usage.model.unwrap_or_default();
-                r.model_alias = r.model_alias.take().or(usage.model_alias);
+    if let Ok(conn) = db.conn.lock() {
+        let direct = direct_ids(&conn, store, rows).unwrap_or_default();
+        for r in rows.iter_mut().filter(|r| r.live) {
+            if let Ok(usage) = lookup(
+                &conn,
+                r.agent,
+                &r.key,
+                direct.get(&r.key).map(String::as_str),
+                requests.get(&r.key).map_or(&[], Vec::as_slice),
+                false,
+            ) {
+                r.provider = r.provider.take().or_else(|| {
+                    ledger_provider(
+                        &usage,
+                        (!r.model.is_empty()).then_some(r.model.as_str()),
+                        &routing,
+                    )
+                });
+                if r.model.is_empty() && r.model_alias.is_none() {
+                    r.model = usage.model.unwrap_or_default();
+                    r.model_alias = r.model_alias.take().or(usage.model_alias);
+                }
+                r.cost_usd = usage.cost;
+                r.metrics = usage.metrics;
             }
-            r.cost_usd = usage.cost;
-            r.metrics = usage.metrics;
         }
     }
-    drop(conn);
     let labels = resolved_labels(
         db,
         rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+        client,
     );
     for row in rows.iter_mut().filter(|r| r.model.is_empty()) {
         if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
@@ -564,6 +683,44 @@ pub(crate) fn gateway(db: &Database, store: &Store, rows: &mut [HistoryObservati
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_model_labels_use_retained_codex_ownership_and_exact_fallbacks() {
+        use crate::services::usage_model_labels::UsageModelLabel;
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config.toml");
+        let receipt = root.path().join("receipt.json");
+        let client = Manager::new(config.clone(), receipt.clone(), Default::default());
+        let db = Database::memory().unwrap();
+        let id = format!("model-{}", "a".repeat(64));
+        let alias = format!("vary-provider/{id}");
+        db.remember_usage_model_labels(&[UsageModelLabel {
+            id,
+            model: "demo".into(),
+            display_name: "Fixture model".into(),
+            provider_name: "Supplier".into(),
+        }])
+        .unwrap();
+        let key = "87d05bbd-0221-4633-af00-47b0d4e39bbb/vendor/model";
+        let unknown = "varyai/vary-provider/retired-selector[1m]";
+        let sensitive = "vary-provider/sk-fixture";
+        std::fs::write(
+            receipt.with_extension("identity.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "config": config, "token":"synthetic", "catalogs":[], "model_map":{(key):alias}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let labels = resolved_labels(
+            &db,
+            [key, unknown, sensitive].map(str::to_owned).into(),
+            Some(&client),
+        );
+        assert_eq!(labels[key].0, "Fixture model · Supplier");
+        assert_eq!(labels[unknown].0, unknown);
+        assert!(!labels.contains_key(sensitive));
+    }
+
     #[test]
     fn recorded_labels_preserve_display_separators_and_reject_sensitive_values() {
         for label in [

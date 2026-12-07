@@ -210,6 +210,42 @@ fn fields(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fields> {
     ))
 }
 
+// Official account selectors have a separate display name in ZCode's bundled public catalog.
+fn zcode_official_names(home: &Dir) -> Option<HashMap<String, String>> {
+    let mut scan = Scan::new();
+    scan.walk(
+        home,
+        Path::new(""),
+        &[
+            "runtime",
+            "provider",
+            "*",
+            "*",
+            "endpoint-*",
+            "zcode-builtin.json",
+        ],
+    )
+    .ok()?;
+    let (path, _) = scan.paths.iter().max_by_key(|(p, time)| (time, p))?;
+    let (bytes, true) = bytes(home, path, 4 * 1024 * 1024).ok()? else {
+        return None;
+    };
+    let catalog: Value = serde_json::from_slice(&bytes).ok()?;
+    Some(
+        catalog
+            .pointer("/config/providerConfigRules/providerRules")?
+            .as_array()?
+            .iter()
+            .filter_map(|rule| {
+                Some((
+                    rule["providerId"].as_str()?.to_string(),
+                    usage::provider_name(rule["providerName"].as_str()?)?,
+                ))
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn rows(
     agent: Agent,
     root: &Path,
@@ -250,6 +286,7 @@ pub(super) fn rows(
     let mapped = stmt
         .query_map(params![Option::<String>::None, ROW_LIMIT + 1], fields)
         .map_err(|_| UNSUPPORTED)?;
+    let official = std::cell::OnceCell::new();
     let mut rows = Vec::new();
     for row in mapped {
         let (id, title, cwd, updated, model) = row.map_err(|_| UNSUPPORTED)?;
@@ -259,7 +296,20 @@ pub(super) fn rows(
         if valid_id(&id) {
             let time = updated.as_deref().and_then(seconds).unwrap_or(modified);
             let mut file = entry(agent, root, id, path.to_owned(), time);
-            file.model = model;
+            file.model = model.map(|model| {
+                if agent == Agent::Zcode && model.starts_with("account:") {
+                    if let Some((source, wire)) = model.split_once('/') {
+                        let names = official.get_or_init(|| zcode_official_names(home));
+                        if let (Some(provider), Some(name)) = (
+                            names.as_ref().and_then(|map| map.get(source)),
+                            usage::model_name(wire),
+                        ) {
+                            return format!("{name} · {provider}");
+                        }
+                    }
+                }
+                model
+            });
             file.summary = Some((label(title.as_deref()), cwd));
             rows.push(file);
         }

@@ -100,15 +100,13 @@ pub(super) fn codex<'a>(home: &Dir, root: &Path, rows: impl IntoIterator<Item = 
     });
     for row in rows {
         let id = &row.native_id;
-        if row.model.is_none() {
+        if row.model.is_none() && row.model_alias.is_none() {
             if let Some(name) = models
                 .as_mut()
                 .and_then(|s| s.query_row([id], |r| r.get::<_, String>(0)).ok())
             {
                 row.model = super::usage::model_name(&name);
-                if row.model_alias.is_none() {
-                    row.model_alias = crate::services::usage_model_labels::history_alias(&name);
-                }
+                row.model_alias = crate::services::usage_model_labels::history_alias(&name);
             }
         }
         let (explicit, generated) = stmt

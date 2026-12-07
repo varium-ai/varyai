@@ -5317,3 +5317,21 @@ On macOS, read-only native inspection found 5 OpenClaw sessions and 11 Hermes se
 The installed TRAE clients emitted recognized session inventory events for 71 CN and 9 international sessions. Their retained renderer logs contained no user task payloads or assistant text. The tests cover typed user task text on versions that emit it, log rotation and ordering without activity timestamps. Automatic retrieval of assistant replies from those installed clients remains open. The connection repair has isolated two-edition coverage. A live reconnect and Windows native verification remain pending.
 
 Local verification of the history changes over `058aaf5b` used arm64 macOS 26.6.2, Rust 1.98.1, Node 22.22.0 and pnpm 10.12.3. Renderer type checking, formatting, the production build and all 5,430 unit tests passed. Cargo formatting, checking, strict Clippy and the integration suites passed. The final Rust library run passed 8,266 tests and ignored 35. The CI helper suites and production dependency audit passed locally. Linux and Windows CI have not been run for this working tree.
+
+### History model labels across Agents
+
+History cards and details resolve recorded Vary model IDs against the local model catalog. An unmapped selection keeps its original recorded ID, including its client prefix. An absent model uses the existing unknown-model state. Normal text safety checks still apply. The following entry points use the shared history display on macOS and Windows.
+
+| Agents | History source and model identity | Verification |
+| --- | --- | --- |
+| Claude Desktop Code and Cowork | Session metadata, current and historical Desktop model IDs | Native-format fixtures for both entry points. The reported macOS selection matched the local routing group and Desktop model map. |
+| Claude Code, Codex CLI and Desktop, Gemini, Grok | Native journals, CLI selection suffixes and Codex retained selectors | Shared native and gateway label regression for each Agent |
+| OpenCode, OpenClaw, Pi, OMP, Qwen | Journals or native index, provider-qualified references | Shared native and gateway label regression for each Agent |
+| Hermes, Kimi, T3 Code, ZCode | Native index or journal model field. ZCode stores the provider namespace in the selector. | Shared native and gateway regression for each Agent, plus a ZCode SQLite task fixture with current, legacy and unmapped selectors |
+| Qoder, WorkBuddy China and International, DeepSeek Harness | Native session fields, catalog selectors and earlier hashed IDs | Shared native and gateway label regression for each Agent |
+| TRAE China and International, Doubao Work | Available session metadata and gateway observations | Shared native and gateway label regression for each Agent |
+| GLM | Inactive identity with no standalone history adapter | Inventory review |
+
+On macOS, all seven inspected ZCode shared-catalog task records matched a saved model and supplier, including the three records with a legacy gateway suffix. All nine official-account records matched a supplier in ZCode's bundled catalog. Eleven older provider-scoped selectors had no corresponding configured supplier and kept their recorded IDs. Native Windows verification and a live selection in each other client remain pending.
+
+The working tree based on `4ca9de08` passed the renderer build, type and format checks, 5,105 frontend tests, CI helper tests and production dependency audit on arm64 macOS 26.6.2 with Node 22.22.0 and pnpm 10.12.3. Rust 1.98.1 passed formatting, Cargo check, strict Clippy and the integration suites. The library run passed 8,271 tests and ignored 35. Linux and Windows CI results are unavailable for this revision.

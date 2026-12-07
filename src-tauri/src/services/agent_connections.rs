@@ -16,6 +16,7 @@ pub(crate) mod native;
 mod parity_tests;
 mod picker;
 mod projections;
+pub(crate) use projections::wire_id;
 #[cfg(test)]
 mod readable_tests;
 mod reasoning;

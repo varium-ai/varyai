@@ -183,6 +183,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         &crate::proxy::intent::trace::Store::default(),
         Agent::Gemini,
         &mut rows,
+        None,
     );
     let card = rows.iter().find(|row| row.native_id == "correct").unwrap();
     assert_eq!(
