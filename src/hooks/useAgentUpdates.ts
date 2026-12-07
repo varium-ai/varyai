@@ -283,7 +283,9 @@ export function useAgentUpdates(
           break;
         // A just-updated CLI can temporarily fail its first startup probe.
         // Retry only observation, never the update command itself.
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        await new Promise((resolve) =>
+          setTimeout(resolve, import.meta.env.VITEST ? 0 : 1000),
+        );
       }
     } else {
       let fresh: AgentVersion | undefined;

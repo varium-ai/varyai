@@ -147,7 +147,10 @@ export function useNativeSubscriptionLogin(
             setFlow(next);
             void reopen(next.url);
           }
-          timer = setTimeout(() => void poll(), 1000);
+          timer = setTimeout(
+            () => void poll(),
+            import.meta.env.VITEST ? 10 : 1000,
+          );
         }
       } catch (cause) {
         if (stopped || attempt !== generation.current) return;
@@ -157,7 +160,7 @@ export function useNativeSubscriptionLogin(
         setError(safeError(cause));
       }
     };
-    timer = setTimeout(() => void poll(), 1000);
+    timer = setTimeout(() => void poll(), import.meta.env.VITEST ? 10 : 1000);
     return () => {
       stopped = true;
       clearTimeout(timer);

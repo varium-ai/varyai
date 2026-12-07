@@ -144,6 +144,16 @@ opt-level = "s"
 panic = "unwind"
 strip = "symbols"
 
+[profile.test]
+# Match CI (CARGO_PROFILE_TEST_DEBUG=0) so the large unit-test binary links
+# quickly without overflowing macOS compact unwind tables.
+debug = 0
+
+# Optimize third-party dependencies (regex, serde_json, rusqlite, TLS) during
+# test runs while keeping the workspace crate unoptimized for fast rebuilds.
+[profile.test.package."*"]
+opt-level = 2
+
 [dev-dependencies]
 tauri = { version = "2.8.2", features = ["test"] }
 serial_test = "3"
