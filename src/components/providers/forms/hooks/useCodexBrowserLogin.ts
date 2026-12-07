@@ -129,7 +129,10 @@ export function useCodexBrowserLogin() {
           setError(safeError(next.error));
           setFlow(next);
         } else {
-          timer = setTimeout(() => void poll(), 1000);
+          timer = setTimeout(
+            () => void poll(),
+            import.meta.env.VITEST ? 10 : 1000,
+          );
         }
       } catch (cause) {
         if (stopped || attempt !== generation.current) return;
@@ -137,7 +140,7 @@ export function useCodexBrowserLogin() {
         setFlow((old) => (old ? { ...old, status: "failed" } : old));
       }
     };
-    timer = setTimeout(() => void poll(), 1000);
+    timer = setTimeout(() => void poll(), import.meta.env.VITEST ? 10 : 1000);
     return () => {
       stopped = true;
       clearTimeout(timer);

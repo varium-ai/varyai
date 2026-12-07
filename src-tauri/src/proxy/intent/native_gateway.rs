@@ -19,7 +19,10 @@ use std::{
 
 const OFFICIAL_ORIGIN: &str = "https://chatgpt.com/backend-api/codex";
 const CATALOG_LIMIT: usize = 16 * 1024 * 1024;
+#[cfg(not(test))]
 const CATALOG_WAIT: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const CATALOG_WAIT: Duration = Duration::from_millis(150);
 const CATALOG_FRESH: Duration = Duration::from_secs(60);
 const CATALOG_FETCH: Duration = Duration::from_secs(30);
 
@@ -885,7 +888,7 @@ mod tests {
                 axum::Router::new().fallback(move || {
                     observed.fetch_add(1, Ordering::Relaxed);
                     async {
-                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        tokio::time::sleep(Duration::from_millis(300)).await;
                         axum::Json(json!({"models":[{"slug":"synthetic-native"}]}))
                     }
                 }),
@@ -896,14 +899,14 @@ mod tests {
         let headers = HeaderMap::new();
         let vary = json!({"models":[{"slug":"vary-auto/synthetic"}]});
         let first = tokio::time::timeout(
-            Duration::from_millis(3500),
+            Duration::from_millis(1000),
             merged_catalog(&headers, None, vary.clone(), CatalogPolicy::default()),
         )
         .await?;
         let body: Value =
             serde_json::from_slice(&axum::body::to_bytes(first.into_body(), CATALOG_LIMIT).await?)?;
         assert_eq!(body, vary);
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
         let cached = merged_catalog(&headers, None, vary.clone(), CatalogPolicy::default()).await;
         let body: Value = serde_json::from_slice(
             &axum::body::to_bytes(cached.into_body(), CATALOG_LIMIT).await?,

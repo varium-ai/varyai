@@ -61,7 +61,10 @@ const TOKEN_REFRESH_BUFFER_MS: i64 = 60_000;
 
 /// OAuth token/device 端点的单请求超时。共享 HTTP client 默认 600s 超时是给
 /// 大模型流式响应用的，对认证请求过长；网络卡住时应尽快失败而非长时间阻塞。
+#[cfg(not(test))]
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Device Code 默认有效时长（秒），OpenAI 文档约定 15 分钟
 const DEVICE_CODE_DEFAULT_EXPIRES_IN: u64 = 900;

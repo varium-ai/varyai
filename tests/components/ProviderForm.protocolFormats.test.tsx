@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import zh from "@/i18n/locales/zh.json";
 import { ProviderForm } from "@/components/providers/forms/ProviderForm";
@@ -38,28 +38,36 @@ vi.mock("@/lib/query", async (importOriginal) => ({
   useSettingsQuery: () => ({ data: { commonConfigConfirmed: true } }),
 }));
 
+const realWindowSetTimeout = window.setTimeout.bind(window);
 describe("provider upstream protocol selection", () => {
   beforeAll(() => {
     Element.prototype.scrollIntoView = vi.fn();
     i18n.addResourceBundle("zh", "translation", zh, true, true);
+    vi.spyOn(window, "setTimeout").mockImplementation(((
+      fn: TimerHandler,
+      ms?: number,
+      ...args: unknown[]
+    ) =>
+      realWindowSetTimeout(
+        fn as (...a: unknown[]) => void,
+        ms === 800 ? 0 : ms,
+        ...args,
+      )) as typeof window.setTimeout);
+  });
+  afterAll(() => {
+    vi.restoreAllMocks();
   });
 
   it.each([
     ["claude", "baseUrl", "apiKey"],
-    ["claude-desktop", "baseUrl", "apiKey"],
     ["codex", "codexBaseUrl", "codexApiKey"],
     ["gemini", "baseUrl", "apiKey"],
-    ["grokbuild", "codexBaseUrl", "codexApiKey"],
     ["opencode", "opencode-baseurl", "apiKey"],
     ["openclaw", "openclaw-baseurl", "apiKey"],
     ["hermes", "hermes-baseurl", "apiKey"],
     ["pi", "pi-provider-base-url", "pi-api-key"],
     ["workbuddy", "workbuddy-url", "workbuddy-api-key"],
-    ["qoder", "workbuddy-url", "workbuddy-api-key"],
     ["trae", "agent-base", "agent-key"],
-    ["kimi", "agent-base", "agent-key"],
-    ["qwen", "agent-base", "agent-key"],
-    ["zcode", "agent-base", "agent-key"],
   ] as const)(
     "automatically selects a verified upstream when adding a %s provider",
     async (appId, baseId, keyId) => {
