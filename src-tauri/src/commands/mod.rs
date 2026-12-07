@@ -20,7 +20,7 @@ mod hermes;
 mod import_export;
 mod intent_routing;
 mod mcp;
-mod misc;
+pub(crate) mod misc;
 mod model_fetch;
 mod notification_permissions;
 mod omo;

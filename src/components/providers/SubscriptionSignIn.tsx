@@ -240,7 +240,11 @@ function NativeSignIn({
       starting={login.starting}
       openFailed={login.openFailed}
       waitingMessage={
-        provider === "claude" ? "nativeSubscription.claudeWaiting" : undefined
+        provider === "claude"
+          ? "nativeSubscription.claudeWaiting"
+          : isWorkBuddySubscription(provider)
+            ? "nativeSubscription.workbuddyWaiting"
+            : undefined
       }
       error={login.error ?? importError}
       submitting={login.submitting}
