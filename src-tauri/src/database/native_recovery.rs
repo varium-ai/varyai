@@ -68,6 +68,7 @@ pub(super) fn recover_owned_journals(path: &Path, initializing: bool) -> Result<
         if &header[..16] != b"SQLite format 3\0"
             || !(application == APPLICATION_ID
                 && (version == supported
+                    || *file == path && version == 24
                     || *file == extension.as_path() && (6..supported).contains(&version))
                 || initializing && application == 0 && (0..supported).contains(&version))
         {

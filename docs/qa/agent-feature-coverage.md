@@ -519,6 +519,41 @@ stage across all supported Agents. Active tool
 continuations and opaque/signed provider state remain pinned to their observed
 upstream owner, and unknown tool-call continuations fail closed.
 
+Smart routing extracts the latest explicit user task from the inspected input
+at every executable entry point in this matrix. Claude Desktop and Claude Code
+can append separate system instructions after the user message. Verify both difficulty choices at the
+Desktop HTTP entry point, including the selected upstream and the matching
+Statistics row. Tool continuations, opaque history and privacy checks retain
+their existing routing contracts. The December 7 Desktop regression uses the
+role order and content types confirmed in a Cowork request index, with
+synthetic text and loopback upstreams. Both task difficulties, selected targets
+and classifier usage records passed. On macOS arm64, Cargo check, formatting,
+strict Clippy, 8,249 library tests and 167 integration tests passed, with 33
+library tests ignored. A live post-fix Desktop conversation remains unverified.
+
+The same Agent and protocol matrix applies to exported intent-routing logs.
+Every path using the intent classifier shares the request trace ID across
+classification, route selection, attempts and the final outcome. Loopback
+coverage exercises classifier failure and successful classification followed by
+an upstream rejection and fallback. On macOS arm64, strict Clippy and the
+final loopback regression passed. The regression checked a classifier 500,
+a successful easy verdict followed by upstream 401 and fallback 200, and
+classifier timeouts across the executable Agent and protocol matrix.
+Native client runs and Windows verification remain pending. Doubao Work and
+historical GLM have no intent-classification path.
+
+The matrix below also applies to the Statistics request log on macOS and Windows.
+Each connected Agent uses its existing protocol adapter and consumer attribution.
+A dispatched classifier has one usage row with a localized verdict. Skipping
+classification produces no row. Doubao Work and the inactive GLM identity have
+no routing classifier. On the working tree based on `b93dce0d`, macOS arm64
+verified the loopback Agent/protocol matrix, v24 usage migration and request-log
+renderer. Type checking, renderer build, formatting, helper tests, production
+dependency audit, Cargo check and strict Clippy passed. The suites passed
+5,416 renderer tests, 8,248 Rust library tests and 167 integration tests,
+with 33 library tests ignored. Installed clients and Windows WebView still
+require native acceptance.
+
 | Agent ID           | Entry point and protocol adapter                                                                      | Runtime and template behavior                                                                                                                               | Verification                                                                                                                                      |
 | ------------------ | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `claude`           | Claude Code CLI `/connections/claude/v1/messages` (Anthropic)                                         | Per-turn reselection after closed `tool_use`/`tool_result` rounds, inline image + unsigned thinking classification, and Anthropic prompt compaction routing (including billing-header prefixes and preamble leads) | Loopback cross-Agent template matrix and unit fixtures. Native macOS and Windows client verification pending. |

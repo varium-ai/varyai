@@ -20,6 +20,8 @@ A data-directory override relocates data assets, not device files. A new pointer
 
 Historical files named `cc-switch.db` and `vary-ai.db` may already exist in VaryAI's own default `~/.varyai` directory. Their presence does not block startup or trigger conversion. VaryAI creates/opens its separate native filenames and leaves the historical files untouched. This exception requires the actual product-owned default directory; a symlink or junction from that directory into a CC Switch source remains rejected.
 
+Native main version 25 adds nullable classification outcome and difficulty fields to individual usage records. Native version 24 upgrades after backup. Both fields contain fixed classification codes.
+
 Native extension version 7 introduces independent global providers in
 `routing_upstreams`. Provider imports create private copies with stable identities
 and revision checks. Catalog reads and startup never import client configurations
@@ -45,7 +47,7 @@ not prevent allowance reads. See [tray allowance behavior](tray-panel.md).
 
 | Format                      | Main                         | Extension             | Use                                             |
 | --------------------------- | ---------------------------- | --------------------- | ----------------------------------------------- |
-| Native VaryAI               | 24                           | 10                    | Live independent storage                        |
+| Native VaryAI               | 25                           | 10                    | Live independent storage                        |
 | Internal staging layout     | 23                           | 10                    | Backup normalization and compatibility fixtures |
 | Portable database transport | Combined monolithic snapshot | Included in transport | Current VaryAI database backup/restore          |
 

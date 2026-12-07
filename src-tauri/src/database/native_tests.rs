@@ -135,6 +135,51 @@ async fn legacy_restore_moves_the_old_default_but_keeps_custom_ports() {
 }
 
 #[test]
+fn native_v24_usage_keeps_existing_logs_and_identifies_legacy_classifier_results(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("varyai.db");
+    drop(Database::init_native_at(&path)?);
+    let conn = Connection::open(&path)?;
+    conn.execute_batch(
+        "ALTER TABLE proxy_request_logs DROP COLUMN classification_outcome;
+         ALTER TABLE proxy_request_logs DROP COLUMN classification_result;
+         PRAGMA user_version = 24;",
+    )?;
+    let old_classifier = format!("{}:classifier", uuid::Uuid::new_v4());
+    let old_timeout = format!("{}:classifier", uuid::Uuid::new_v4());
+    let ordinary = format!("{}:classifier", uuid::Uuid::new_v4());
+    for (key, source, status, error) in [
+        (&old_classifier, "proxy", 200, None),
+        (&old_timeout, "proxy", 504, Some("classification_timeout")),
+        (&ordinary, "codex_session", 200, None),
+    ] {
+        conn.execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, latency_ms,
+                status_code, error_message, created_at, data_source)
+             VALUES (?1, 'provider', 'codex', 'shared-model', 10, ?2, ?3, 1234, ?4)",
+            rusqlite::params![key, status, error, source],
+        )?;
+    }
+    drop(conn);
+    let upgraded = Database::init_native_at(&path)?;
+    for (id, outcome) in [
+        (old_classifier, Some("unknown")),
+        (old_timeout, Some("timeout")),
+        (ordinary, None),
+    ] {
+        let row = upgraded.get_request_detail(&id)?.ok_or("usage row lost")?;
+        assert_eq!(row.classification_outcome.as_deref(), outcome);
+        assert!(row.classification_result.is_none());
+    }
+    assert_eq!(
+        Database::get_user_version(&Connection::open(&path)?)?,
+        super::NATIVE_MAIN_SCHEMA_VERSION
+    );
+    Ok(())
+}
+
+#[test]
 fn native_storage_uses_a_private_identified_pair() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("varyai.db");
@@ -163,7 +208,10 @@ fn native_storage_uses_a_private_identified_pair() {
         )
         .unwrap();
     assert_eq!(main_id, extension_id);
-    assert_eq!(Database::get_user_version(&main).unwrap(), 24);
+    assert_eq!(
+        Database::get_user_version(&main).unwrap(),
+        super::NATIVE_MAIN_SCHEMA_VERSION
+    );
     assert_eq!(
         Database::get_user_version(&extension).unwrap(),
         super::NATIVE_EXTENSION_SCHEMA_VERSION

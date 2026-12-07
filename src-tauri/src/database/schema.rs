@@ -23,7 +23,15 @@ impl Database {
     /// 在指定连接上创建表（供迁移和测试使用）
     pub(crate) fn create_tables_on_conn(conn: &Connection) -> Result<(), AppError> {
         Self::create_shared_tables_on_conn(conn)?;
+        Self::ensure_usage_classification_columns(conn)?;
         Self::create_extension_tables_on_conn(conn)
+    }
+
+    pub(super) fn ensure_usage_classification_columns(conn: &Connection) -> Result<(), AppError> {
+        for column in ["classification_outcome", "classification_result"] {
+            Self::add_column_if_missing(conn, "proxy_request_logs", column, "TEXT")?;
+        }
+        Ok(())
     }
 
     pub(crate) fn create_shared_tables_on_conn(conn: &Connection) -> Result<(), AppError> {

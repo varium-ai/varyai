@@ -2254,6 +2254,8 @@
     "realTotalHint": "Input + Output + 缓存写入 + 缓存命中",
     "freshInput": "新增输入",
     "cacheHitRate": "缓存命中率",
+    "intentClassification": "意图判断",
+    "classificationNotRecorded": "结果未记录",
     "requestLogs": "请求日志",
     "providerStats": "来源统计",
     "modelStats": "模型统计",

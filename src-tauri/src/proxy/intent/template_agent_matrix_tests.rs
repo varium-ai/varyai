@@ -1218,10 +1218,12 @@ async fn smart_template_compaction_and_multimodal_classification_apply_across_al
 #[serial_test::serial]
 async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_across_agents(
 ) -> TestResult {
-    use rusqlite::OptionalExtension;
     let _security = disable_security();
     let cls_mode = Arc::new(Mutex::new("normal"));
     let mode_ref = cls_mode.clone();
+
+    let reject_easy_upstream = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reject_in_upstream = reject_easy_upstream.clone();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
@@ -1245,7 +1247,13 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
                         )
                         .unwrap_or_default();
                         let text = payload["text"].as_str().unwrap_or("");
-                        let intent = if text.contains("easy") {
+                        let intent = if mode == "no_match" {
+                            Value::Null
+                        } else if mode == "invalid" {
+                            json!("nonexistent-rule")
+                        } else if mode == "custom" {
+                            json!("translation")
+                        } else if text.contains("easy") {
                             json!("easy")
                         } else {
                             json!("hard")
@@ -1272,32 +1280,41 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
                     }
                 }),
             )
-            .fallback(post(move |req: Request| async move {
-                let uri = req.uri().clone();
-                let bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
-                    .await
-                    .unwrap_or_default();
-                let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-                let model = body["model"]
-                    .as_str()
-                    .unwrap_or_else(|| {
-                        uri.path()
-                            .split("/models/")
-                            .nth(1)
-                            .and_then(|rest| rest.split(':').next())
-                            .unwrap_or("unknown")
-                    })
-                    .to_owned();
-                let protocol = if uri.path().ends_with("/messages") {
-                    Protocol::Anthropic
-                } else if uri.path().ends_with("/responses") {
-                    Protocol::Responses
-                } else if uri.path().contains("/models/") {
-                    Protocol::Gemini
-                } else {
-                    Protocol::Chat
-                };
-                Json(upstream_reply(protocol, &model, None, "Synthetic ok")).into_response()
+            .fallback(post(move |req: Request| {
+                let reject_in_upstream = reject_in_upstream.clone();
+                async move {
+                    let uri = req.uri().clone();
+                    let bytes = axum::body::to_bytes(req.into_body(), 4 * 1024 * 1024)
+                        .await
+                        .unwrap_or_default();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    let model = body["model"]
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            uri.path()
+                                .split("/models/")
+                                .nth(1)
+                                .and_then(|rest| rest.split(':').next())
+                                .unwrap_or("unknown")
+                        })
+                        .to_owned();
+                    if model == "backup-model"
+                        && reject_in_upstream.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        return (StatusCode::UNAUTHORIZED, "synthetic-private-upstream-body")
+                            .into_response();
+                    }
+                    let protocol = if uri.path().ends_with("/messages") {
+                        Protocol::Anthropic
+                    } else if uri.path().ends_with("/responses") {
+                        Protocol::Responses
+                    } else if uri.path().contains("/models/") {
+                        Protocol::Gemini
+                    } else {
+                        Protocol::Chat
+                    };
+                    Json(upstream_reply(protocol, &model, None, "Synthetic ok")).into_response()
+                }
             }));
         let _ = axum::serve(listener, app).await;
     });
@@ -1328,6 +1345,13 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
                 "enabled": true,
                 "targetMemberId": "primary",
                 "conditions": { "compact": true }
+            },
+            {
+                "id": "translation",
+                "name": "Translation",
+                "description": "Translate prose",
+                "enabled": true,
+                "targetMemberId": "backup"
             },
             {
                 "id": "hard",
@@ -1403,32 +1427,8 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
             let key = format!("{trace_id}:classifier");
             tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 loop {
-                    let row = db
-                        .conn
-                        .lock()
-                        .unwrap()
-                        .query_row(
-                            "SELECT provider_id, app_type, model, request_model, input_tokens, output_tokens, cache_read_tokens, input_token_semantics, status_code, error_message
-                             FROM proxy_request_logs WHERE request_id = ?1",
-                            [&key],
-                            |row| {
-                                Ok((
-                                    row.get::<_, String>(0)?,
-                                    row.get::<_, String>(1)?,
-                                    row.get::<_, String>(2)?,
-                                    row.get::<_, String>(3)?,
-                                    row.get::<_, u32>(4)?,
-                                    row.get::<_, u32>(5)?,
-                                    row.get::<_, u32>(6)?,
-                                    row.get::<_, i64>(7)?,
-                                    row.get::<_, u16>(8)?,
-                                    row.get::<_, Option<String>>(9)?,
-                                ))
-                            },
-                        )
-                        .optional()?;
-                    if let Some(row) = row {
-                        return Ok::<_, rusqlite::Error>(row);
+                    if let Some(row) = db.get_request_detail(&key)? {
+                        return Ok::<_, crate::error::AppError>(row);
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(15)).await;
                 }
@@ -1504,17 +1504,150 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
         );
 
         let row = wait_for_classifier_row(trace.id.clone()).await??;
-        assert_eq!(row.0, "classifier-provider");
-        assert_eq!(row.1, agent);
-        assert_eq!(row.2, "cls-upstream-model");
-        assert_eq!(row.3, "cls-model");
-        assert_eq!(row.4, expected_input, "{agent} input_tokens");
-        assert_eq!(row.5, 16);
-        assert_eq!(row.6, 30);
-        assert_eq!(row.7, expected_sem);
-        assert_eq!(row.8, 200);
-        assert_eq!(row.9, None);
+        assert_eq!(row.provider_id, "classifier-provider");
+        assert_eq!(row.app_type, agent);
+        assert_eq!(row.model, "cls-upstream-model");
+        assert_eq!(row.request_model.as_deref(), Some("cls-model"));
+        assert_eq!(row.input_tokens, expected_input, "{agent} input_tokens");
+        assert_eq!(row.output_tokens, 16);
+        assert_eq!(row.cache_read_tokens, 30);
+        assert_eq!(row.input_token_semantics, expected_sem);
+        assert_eq!(row.status_code, 200);
+        assert_eq!(row.error_message, None);
+        let detail = serde_json::to_value(&row)?;
+        assert_eq!(detail["classificationOutcome"], "matched");
+        assert_eq!(detail["classificationResult"], expected_diff);
+        let list = db.get_request_logs(&Default::default(), 0, 100)?;
+        let listed = list
+            .data
+            .iter()
+            .find(|log| log.request_id == row.request_id)
+            .ok_or("classifier missing from Statistics")?;
+        assert_eq!(serde_json::to_value(listed)?, detail);
     }
+
+    // Cowork replays the user message followed by a separate system context message.
+    for (prompt, difficulty, target) in [
+        ("easy synthetic question", "easy", "backup-model"),
+        ("hard synthetic question", "hard", "strong-model"),
+    ] {
+        let context = "easy synthetic runtime context ".repeat(300);
+        let response = client
+            .post(format!("{origin}/connections/claude-desktop/v1/messages"))
+            .bearer_auth(AGENT_TOKEN)
+            .json(&json!({
+                "model": alias, "max_tokens": 8192,
+                "system": [{"type":"text", "text":"Synthetic Desktop system instructions"}],
+                "tools": [{"name":"synthetic_tool","input_schema":{"type":"object","properties":{}}}],
+                "messages": [
+                    {"role":"user","content":[{"type":"text","text":prompt,"cache_control":{"type":"ephemeral"}}]},
+                    {"role":"system","content":context}
+                ]
+            }))
+            .send().await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = response.bytes().await?;
+        let trace = runtime
+            .traces
+            .snapshot()
+            .into_iter()
+            .next()
+            .ok_or("missing Desktop trace")?;
+        assert_eq!(
+            trace.classification_result.as_deref(),
+            Some(difficulty),
+            "Desktop {prompt}"
+        );
+        let seat = trace
+            .steps
+            .iter()
+            .find(|s| s.kind == trace::Kind::Completed)
+            .and_then(|s| s.candidate)
+            .ok_or("missing completed Desktop target")?;
+        assert_eq!(trace.candidates[seat].model, target);
+        let row = wait_for_classifier_row(trace.id).await??;
+        assert_eq!(row.app_type, "claude-desktop");
+        assert_eq!(row.classification_result.as_deref(), Some(difficulty));
+    }
+
+    for (mode, outcome) in [
+        ("no_match", "no_match"),
+        ("invalid", "invalid_output"),
+        ("custom", "matched"),
+    ] {
+        *cls_mode.lock().unwrap_or_else(|e| e.into_inner()) = mode;
+        let resp =
+            send_agent_prompt("codex", Protocol::Responses, "classify this question").await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = resp.bytes().await?;
+        let trace = runtime
+            .traces
+            .snapshot()
+            .into_iter()
+            .next()
+            .ok_or("missing trace")?;
+        let row = wait_for_classifier_row(trace.id).await??;
+        assert_eq!(
+            row.classification_outcome.as_deref(),
+            Some(outcome),
+            "{mode}"
+        );
+        assert!(row.classification_result.is_none(), "{mode}");
+    }
+
+    *cls_mode.lock().unwrap_or_else(|e| e.into_inner()) = "normal";
+    let capture = crate::proxy::request_diagnostics::TestLogCapture::start();
+    reject_easy_upstream.store(true, std::sync::atomic::Ordering::Relaxed);
+    let response = client
+        .post(format!("{origin}/connections/claude-desktop/v1/messages"))
+        .bearer_auth(AGENT_TOKEN)
+        .header("session_id", "synthetic-diagnostics-fallback")
+        .json(&json!({
+            "model": alias, "max_tokens": 8192,
+            "tools": [{"name":"synthetic_tool","input_schema":{"type":"object","properties":{}}}],
+            "messages": [
+                {"role":"user","content":[{"type":"text","text":"easy synthetic-private-question"}]},
+                {"role":"system","content":"Synthetic Desktop context"}
+            ]
+        }))
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = response.bytes().await?;
+    reject_easy_upstream.store(false, std::sync::atomic::Ordering::Relaxed);
+    let fallback_trace = runtime
+        .traces
+        .snapshot()
+        .into_iter()
+        .next()
+        .ok_or("missing failover trace")?;
+    assert_eq!(
+        fallback_trace.classification_result.as_deref(),
+        Some("easy"),
+        "classification outcome: {:?}",
+        fallback_trace.classification_outcome,
+    );
+    let correlation = format!("trace_id={}", fallback_trace.id);
+    let logs = capture.take();
+    let lines = logs
+        .iter()
+        .filter(|line| line.contains(&correlation))
+        .collect::<Vec<_>>();
+    let mut ordered = lines.iter();
+    for (event, expected) in [
+        ("[Intent] classification", "outcome=matched difficulty=easy"),
+        ("ROUTE_PLAN", "rule_model=backup-model"),
+        ("ROUTE_ATTEMPT", "model=backup-model"),
+        ("RETRY", "upstream_status=401"),
+        ("ROUTE_ATTEMPT", "model=strong-model"),
+        ("HTTP_OK", "model=strong-model"),
+    ] {
+        assert!(
+            ordered.any(|line| line.contains(event) && line.contains(expected)),
+            "missing ordered {event} / {expected} for {correlation}: {lines:?}"
+        );
+    }
+    assert!(lines.iter().all(|line| !line.contains("synthetic-private")));
 
     // 2. Classifier HTTP 500 failure records error stats and trace outcome while task request succeeds.
     *cls_mode.lock().unwrap_or_else(|e| e.into_inner()) = "fail_500";
@@ -1533,8 +1666,24 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
     );
     assert_eq!(fail_trace.classification_result, None);
     let fail_row = wait_for_classifier_row(fail_trace.id.clone()).await??;
-    assert_eq!(fail_row.8, 500);
-    assert_eq!(fail_row.9.as_deref(), Some("classification_request_failed"));
+    let detail = serde_json::to_value(&fail_row)?;
+    assert_eq!(detail["classificationOutcome"], "request_failed");
+    assert!(detail.get("classificationResult").is_none());
+    assert_eq!(fail_row.status_code, 500);
+    assert_eq!(
+        fail_row.error_message.as_deref(),
+        Some("classification_request_failed")
+    );
+
+    let correlation = format!("trace_id={}", fail_trace.id);
+    let logs = capture.take();
+    assert!(logs.iter().any(|line| line.contains(&correlation)
+        && line.contains("[Intent] classification")
+        && line.contains("outcome=request_failed")
+        && line.contains("status=500")));
+    assert!(logs.iter().any(|line| line.contains(&correlation)
+        && line.contains("HTTP_OK")
+        && line.contains("status=200")));
 
     // 3. Classifier timeout records 504 error stats and timeout outcome.
     *cls_mode.lock().unwrap_or_else(|e| e.into_inner()) = "timeout";
@@ -1564,8 +1713,29 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
             "{agent} {protocol:?}"
         );
         let timeout_row = wait_for_classifier_row(timeout_trace.id.clone()).await??;
-        assert_eq!(timeout_row.8, 504);
-        assert_eq!(timeout_row.9.as_deref(), Some("classification_timeout"));
+        let detail = serde_json::to_value(&timeout_row)?;
+        assert_eq!(detail["classificationOutcome"], "timeout");
+        assert!(detail.get("classificationResult").is_none());
+        assert_eq!(timeout_row.status_code, 504);
+        assert_eq!(
+            timeout_row.error_message.as_deref(),
+            Some("classification_timeout")
+        );
+        let correlation = format!("trace_id={}", timeout_trace.id);
+        let logs = capture.take();
+        for (event, expected) in [
+            ("[Intent] classification", "outcome=timeout"),
+            ("ROUTE_PLAN", "rule_model=strong-model"),
+            ("ROUTE_ATTEMPT", "model=strong-model"),
+            ("HTTP_OK", "status=200"),
+        ] {
+            assert!(
+                logs.iter().any(|line| line.contains(&correlation)
+                    && line.contains(event)
+                    && line.contains(expected)),
+                "{agent} {protocol:?} missing {event} / {expected}"
+            );
+        }
     }
 
     // 4. Compaction skips classification and writes NO classifier row.

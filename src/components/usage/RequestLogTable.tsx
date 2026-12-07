@@ -29,6 +29,7 @@ import {
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
+import { resolveRoutingClassification } from "@/components/routing/routingClassification";
 import { UsageSourceLabel } from "./UsageSourceLabel";
 import {
   formatOutputTokensPerSecond,
@@ -271,6 +272,7 @@ export function RequestLogTable({
                   </TableRow>
                 ) : (
                   logs.map((log) => {
+                    const classification = resolveRoutingClassification(log);
                     const unpriced = isUnpricedUsage(log);
                     return (
                       <TableRow key={log.requestId} className="h-14">
@@ -400,7 +402,20 @@ export function RequestLogTable({
                           </Badge>
                         </TableCell>
                         <TableCell className="text-left text-xs text-muted-foreground">
-                          {log.dataSource || "proxy"}
+                          {classification ? (
+                            <>
+                              <div className="font-medium text-foreground">
+                                {t("usage.intentClassification")}
+                              </div>
+                              <div>
+                                {log.classificationOutcome === "unknown"
+                                  ? t("usage.classificationNotRecorded")
+                                  : t(classification.badgeKey)}
+                              </div>
+                            </>
+                          ) : (
+                            log.dataSource || "proxy"
+                          )}
                         </TableCell>
                       </TableRow>
                     );

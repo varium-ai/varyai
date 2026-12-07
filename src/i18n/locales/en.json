@@ -2255,6 +2255,8 @@
     "realTotalHint": "Input + Output + Cache Write + Cache Read",
     "freshInput": "Fresh Input",
     "cacheHitRate": "Cache Hit Rate",
+    "intentClassification": "Intent classification",
+    "classificationNotRecorded": "Result not recorded",
     "requestLogs": "Request Logs",
     "providerStats": "Source Stats",
     "modelStats": "Model Stats",
