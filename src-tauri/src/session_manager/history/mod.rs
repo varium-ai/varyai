@@ -485,6 +485,14 @@ fn display_row(
         let (parsed, _) = sources::load(agent, root, home, f, None)?;
         (parsed.title, parsed.cwd)
     };
+    if matches!(agent, Agent::Kimi | Agent::Qwen)
+        && title
+            .as_deref()
+            .and_then(|s| titles::label(s, &f.id))
+            .is_none()
+    {
+        title = sources::readonly::prompt_title(agent, home, f, metadata_budget);
+    }
     if matches!(agent, Agent::Pi | Agent::Omp) {
         (model, cost_usd) =
             sources::pi::card_usage(agent, home, f, metadata_budget).unwrap_or_default();

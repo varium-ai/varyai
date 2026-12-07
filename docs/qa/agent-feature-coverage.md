@@ -199,6 +199,26 @@ Before the legacy GLM entry was removed from Conversation History, the macOS arm
 
 These are synthetic request and storage checks. This gateway review collected no native-client traffic from installed apps, and Windows runtime verification remains pending. Gateway attribution for oh-my-pi requires a separately identified request. GLM requests remain available to historical usage accounting and produce no history row. [Gateway observation rules](../../src-tauri/src/proxy/intent/trace/session_history.rs)
 
+### December 7 Conversation History reports
+
+The following cases apply to both macOS and Windows. The per-client inventory above identifies the native stores and gateway identities.
+
+| Agents and entry points | Adapter and runtime | UI and verification case |
+| --- | --- | --- |
+| Gemini CLI | Gemini API-key request and granted JSON / JSONL history | Check the redaction count after a committed finding, including a journal with a multipart user turn. |
+| DeepSeek Harness CLI and desktop | Versioned Harness journals and committed gateway audit | Match the user prompt before trailing runtime notices and use its recorded event time even after an assistant reply. Reject stale and ambiguous matches. |
+| Qwen Code CLI and desktop sessions using its project chat store | Project chat JSONL | Open a normal chat containing system bookkeeping and tool results. Read its user and assistant text. Keep unsupported branches out of the transcript. |
+| Kimi Code CLI and desktop sessions using the main wire journal | Session state and main-agent wire | Prefer the saved title. If absent, show the first user prompt on the card and in the detail header. |
+| Claude Code, Codex CLI / desktop, Grok Build, OpenCode CLI / desktop, Pi and oh-my-pi | Existing native handoff writers and shared clipboard operation | Show a partial-history notice when applicable. Either create button confirms the copy. Keep the popover open with the active button spinning and both actions disabled until completion. Show a toast after opening the terminal or copying the command. |
+| Claude Desktop, OpenClaw, Hermes, WorkBuddy China and international, Qoder, Doubao Work, TRAE China and international, ZCode and T3 Code | Existing native or gateway readers | Read-only history has no conversion action. Existing redaction and read-permission regressions cover the shared paths. |
+| Historical GLM | No history entry point | No card or continuation action. |
+
+On macOS arm64, isolated Qwen Code 0.26.0 and 0.27.2 and Kimi Code 2.4.1 conversations with a loopback model produced readable user and assistant turns and a first-prompt title. Replays of a Gemini CLI 0.71 request and a DeepSeek Harness 0.2.2-rc.2 headless request each matched one native session. The Harness journal was compressed and already contained the assistant reply. A separate synthetic gateway regression verifies persistence and counts after reopening the database. Clipboard guidance was verified in component tests. Desktop GUI and native Windows acceptance remain pending.
+
+The working tree based on `ab796800` passed the [development checks](../development.md#checks) on macOS 26.6.2 arm64 with Node 22.22.0, pnpm 10.12.3 and Rust 1.98.1. Vitest passed 5,420 tests. The full Cargo run passed 8,257 library tests and 167 integration tests, with 35 library tests ignored by default. Three native capture tests were also run explicitly. The dev launcher helper passed all eight cases on retry after a temporary-directory cleanup error on its first run.
+
+After moving handoff progress onto the create buttons and success feedback into a toast, all 5,425 frontend tests, type checking, formatting and the renderer build passed. The tests cover partial history and clipboard retry for all six source Agents. Delayed creation and clipboard writes verify the popover stays open, repeat clicks issue one request, and a creation error allows retry. A clipboard retry reuses the existing converted session.
+
 ### Session attribution of gateway redactions
 
 All 21 entries in the history inventory above use the same per-session count on cards and in the detail header. A committed `redact` or `redact_restore` finding contributes once to each identified conversation in which it occurred. A repeat notification can therefore stay aggregated while two separate conversations each show one redaction. The query also reads older audit rows that already have a session ID.

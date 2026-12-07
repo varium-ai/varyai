@@ -1684,8 +1684,10 @@ fn admit_http_request_for_actor(
         ) {
             Ok(mut state) => {
                 if matches!(audit_session, Ok(None)) {
-                    state.history_turn =
-                        crate::session_manager::history::redactions::request_turn(body);
+                    state.history_turn = crate::session_manager::history::redactions::request_turn(
+                        body,
+                        &super::extractor::CurrentTurn::for_agent(body, app_type.as_str()),
+                    );
                 }
                 std::sync::Arc::new(state)
             }
@@ -1835,6 +1837,7 @@ fn admit_http_request_for_actor(
                 authority.lease(),
                 budget.clone(),
                 candidate.as_ref(),
+                app_type.as_str(),
             ) {
                 Ok(summary) => summary,
                 Err(err) => {
@@ -2792,6 +2795,7 @@ impl DlpHttpRequest {
                 &attempt_lease,
                 self.authority.budget(),
                 projection.as_ref(),
+                self.audit_state.app.as_str(),
             )
             .map_err(|error| {
                 DlpForwardError::from_plan_error(error)

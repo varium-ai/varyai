@@ -12,6 +12,7 @@ mod desktop_index;
 mod doubao;
 mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
+pub(in crate::session_manager::history) use files::prompt_title;
 pub(in crate::session_manager::history) use indexes::workbuddy_credits;
 mod indexes;
 mod workbuddy_usage;

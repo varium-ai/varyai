@@ -68,7 +68,7 @@ fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
 }
 
 // Gemini CLI combines its separately journaled setup turn with the prompt on the wire.
-fn is_gemini_context(text: &str) -> bool {
+pub(super) fn is_gemini_context(text: &str) -> bool {
     let text = text.trim();
     [
         ("<session_context>", "</session_context>"),
@@ -78,12 +78,15 @@ fn is_gemini_context(text: &str) -> bool {
     .any(|(open, close)| text.starts_with(open) && text.ends_with(close))
 }
 
-pub(crate) fn request_turn(body: &Value) -> Option<ContentFingerprint> {
+pub(crate) fn request_turn(
+    body: &Value,
+    turn: &crate::proxy::security::extractor::CurrentTurn,
+) -> Option<ContentFingerprint> {
     for name in ["contents", "messages", "input"] {
         let Some(items) = body[name].as_array() else {
             continue;
         };
-        if let Some(msg) = items.iter().rev().find(|v| v["role"] == "user") {
+        if let Some(msg) = turn.index(name).and_then(|index| items.get(index)) {
             return content_key(
                 msg.get("parts").or_else(|| msg.get("content"))?,
                 name == "contents",

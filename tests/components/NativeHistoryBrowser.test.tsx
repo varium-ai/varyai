@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, it, expect, vi } from "vitest";
+import { toast } from "sonner";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
 import { HistoryDetailPane } from "@/components/sessions/HistoryDetailPane";
 import { historyTrashApi, nativeHistoryApi } from "@/lib/api/sessions";
@@ -351,6 +352,7 @@ it("places redactions and cost in a dedicated metrics row after the model in nat
 it.each(["codex", "claude"] as const)(
   "confirms handoff from %s and never publishes on cancellation",
   async (agent) => {
+    const success = vi.spyOn(toast, "success").mockReturnValue("toast");
     const other = agent === "codex" ? "claude" : "codex";
     const ref = { agent, key: "fixture-key" } as const;
     const observations = vi
@@ -510,7 +512,19 @@ it.each(["codex", "claude"] as const)(
         if (!open) {
           const pending = vi.mocked(copyPendingText).mock.lastCall?.[0];
           await expect(pending).resolves.toBe("converted target command");
-          expect(screen.getByText("sessionHistory.copied")).toBeVisible();
+          expect(success).toHaveBeenCalledExactlyOnceWith(
+            "sessionHistory.convertedCommandCopied",
+            expect.objectContaining({ duration: 6000 }),
+          );
+          expect(
+            screen.queryByText("sessionHistory.convertedCommandCopied"),
+          ).toBeNull();
+        } else {
+          expect(
+            await screen.findByText("sessionHistory.openFailed"),
+          ).toBeVisible();
+          expect(screen.getByText("converted target command")).toBeVisible();
+          expect(success).toHaveBeenCalledTimes(1);
         }
       }
       fireEvent.click(

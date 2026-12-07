@@ -1020,6 +1020,98 @@ fn kimi_main_wire_and_qwen_linear_chat_exclude_internal_and_sibling_content() {
 }
 
 #[test]
+fn qwen_bookkeeping_preserves_visible_turns_and_keeps_rewinds_private() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let home = store(root.path()).unwrap();
+    let path = "projects/p/chats/chat.jsonl";
+    let journal = [
+        json!({"type":"system","subtype":"ui_telemetry","uuid":"root","parentUuid":null}),
+        json!({"type":"user","provenance":"real_user","uuid":"u","parentUuid":"root","message":{"parts":[{"text":"Question"}]}}),
+        json!({"type":"system","subtype":"file_history_snapshot","uuid":"meta","parentUuid":"u"}),
+        json!({"type":"tool_result","uuid":"tool","parentUuid":"meta","message":{"parts":[{"text":"Internal result"}]}}),
+        json!({"type":"assistant","provenance":"assistant_output","uuid":"a","parentUuid":"tool","message":{"role":"model","parts":[{"thought":true,"text":"Hidden"},{"text":"Answer"}]}}),
+    ].map(|mut r| { r["sessionId"] = json!("chat"); r.to_string() }).join("\n");
+    fixture(root.path(), path, &journal);
+    let read = || {
+        let (rows, partial) = entries(Agent::Qwen, root.path(), &home).unwrap();
+        assert!(!partial);
+        load(Agent::Qwen, root.path(), &home, &rows[0], None)
+            .unwrap()
+            .0
+            .turns
+    };
+    assert_eq!(
+        read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+        ["Question", "Answer"]
+    );
+    let rewind = json!({"sessionId":"chat","uuid":"r","parentUuid":"root","type":"system","subtype":"rewind"});
+    fixture(root.path(), path, format!("{journal}\n{rewind}"));
+    assert!(read().is_empty());
+}
+
+#[test]
+fn kimi_cards_without_a_saved_title_use_the_main_user_prompt() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    fixture(
+        root.path(),
+        "sessions/w/s/state.json",
+        r#"{"sessionId":"s","workDir":"/project"}"#,
+    );
+    fixture(root.path(), "sessions/w/s/agents/main/wire.jsonl", [
+        json!({"type":"turn.prompt","origin":{"kind":"agent"},"input":"Internal"}),
+        json!({"type":"turn.prompt","origin":{"kind":"user"},"input":[{"type":"text","text":"First question"}]}),
+        json!({"type":"turn.prompt","origin":{"kind":"user"},"input":"Second question"}),
+    ].map(|row|row.to_string()).join("\n"));
+    let roots = [(root.path(), store(root.path()).unwrap())];
+    let card = || {
+        list_page(Agent::Kimi, 0, &roots, &Default::default(), None)
+            .unwrap()
+            .rows
+            .remove(0)
+    };
+    assert_eq!(card().title.as_deref(), Some("First question"));
+    fixture(
+        root.path(),
+        "sessions/w/s/state.json",
+        r#"{"sessionId":"s","title":"Saved title"}"#,
+    );
+    assert_eq!(card().title.as_deref(), Some("Saved title"));
+}
+
+/// Replay a disposable Qwen and Kimi CLI conversation produced by a loopback model.
+#[test]
+#[ignore = "requires isolated CLI histories for the synthetic question and reply"]
+fn replay_qwen_and_kimi_native_chats() {
+    let capture = PathBuf::from(std::env::var_os("VARY_HISTORY_CLIENT_CAPTURE").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(capture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for (agent, dir) in [(Agent::Qwen, ".qwen"), (Agent::Kimi, ".kimi-code")] {
+        let root = capture.join(dir);
+        let home = store(&root).unwrap();
+        let roots = [(root.as_path(), home)];
+        let page = list_page(agent, 0, &roots, &Default::default(), None).unwrap();
+        let row = page
+            .rows
+            .iter()
+            .find(|row| row.title.as_deref() == Some("Synthetic history question"))
+            .expect("missing synthetic chat title");
+        let file = locate(&roots[0].1, &root, &row.reference).unwrap();
+        let (parsed, _) = load(agent, &root, &roots[0].1, &file, None).unwrap();
+        assert!(parsed
+            .turns
+            .iter()
+            .any(|t| t.role == "user" && t.text == "Synthetic history question"));
+        assert!(parsed
+            .turns
+            .iter()
+            .any(|t| t.role == "assistant" && t.text == "Synthetic history reply"));
+    }
+}
+
+#[test]
 fn deepseek_chooses_highest_compressed_version_and_uses_a_bounded_header() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
