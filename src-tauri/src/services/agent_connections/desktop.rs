@@ -499,9 +499,7 @@ fn installed_bundle_in(ids: &[&str], roots: &[PathBuf]) -> Result<PathBuf, Strin
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.components().any(|component| {
-                component.as_os_str() == ".Trash" || component.as_os_str() == ".Trashes"
-            }) {
+            if crate::commands::excluded_desktop_bundle_path(&path) {
                 continue;
             }
             if macos::bundle_matches(&path, ids, roots) {
@@ -621,6 +619,7 @@ mod macos {
             NSData, NSDictionary, NSPropertyListMutabilityOptions, NSPropertyListSerialization,
         };
         if !roots.iter().any(|root| path.starts_with(root))
+            || crate::commands::excluded_desktop_bundle_path(path)
             || path.extension().is_none_or(|ext| ext != "app")
             || path.canonicalize().ok().as_deref() != Some(path)
             || !path.is_dir()
@@ -644,15 +643,32 @@ mod macos {
         }) else {
             return false;
         };
-        value
-            .downcast_ref::<NSDictionary>()
-            .and_then(|dict| dict.objectForKey(&NSString::from_str("CFBundleIdentifier")))
-            .and_then(|value| {
-                value
-                    .downcast_ref::<NSString>()
-                    .map(|id| ids.contains(&id.to_string().as_str()))
+        let Some(dict) = value.downcast_ref::<NSDictionary>() else {
+            return false;
+        };
+        let field = |key| {
+            dict.objectForKey(&NSString::from_str(key))
+                .and_then(|value| {
+                    value
+                        .downcast_ref::<NSString>()
+                        .map(|text| text.to_string())
+                })
+        };
+        if !field("CFBundleIdentifier").is_some_and(|id| ids.contains(&id.as_str())) {
+            return false;
+        }
+        let Some(name) = field("CFBundleExecutable") else {
+            return false;
+        };
+        if std::path::Path::new(&name).file_name() != Some(std::ffi::OsStr::new(&name)) {
+            return false;
+        }
+        path.join("Contents/MacOS")
+            .join(name)
+            .canonicalize()
+            .is_ok_and(|executable| {
+                executable.starts_with(path) && crate::commands::is_executable_file(&executable)
             })
-            .unwrap_or(false)
     }
     pub(super) fn process_launched_ms(pid: i32) -> Option<i64> {
         if pid <= 0 {
@@ -1264,18 +1280,70 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn write_bundle(parent: &std::path::Path, name: &str, id: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bundle = parent.join(name);
+        let executable = bundle.join("Contents/MacOS/Agent");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"synthetic fixture").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            bundle.join("Contents/Info.plist"),
+            format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>Agent</string></dict></plist>"#),
+        )
+        .unwrap();
+        bundle
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launch_skips_update_backups_and_incomplete_bundles() {
+        use std::os::unix::fs::PermissionsExt;
+        for app in [
+            "claude-desktop",
+            "codex",
+            "workbuddy",
+            "workbuddy-ai",
+            "qoder",
+            "doubaowork",
+            "trae",
+            "trae-intl",
+            "kimi",
+            "zcode",
+            "deepseek-harness",
+            "t3code",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let roots = [dir.path().canonicalize().unwrap()];
+            let ids = bundle_ids(app);
+            let stage = roots[0].join(".varyai-agent-update-fixture");
+            write_bundle(&stage, "previous.app", ids[0]);
+            write_bundle(&stage, "updated.app", ids[0]);
+            write_bundle(
+                &roots[0].join(".varyai-agent-install-fixture"),
+                "staged.app",
+                ids[0],
+            );
+            let installed = write_bundle(&roots[0], "Installed.app", ids[0]);
+            assert_eq!(
+                installed_bundle_in(ids, &roots),
+                Ok(installed.clone()),
+                "{app}"
+            );
+            let executable = installed.join("Contents/MacOS/Agent");
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(installed_bundle_in(ids, &roots).is_err(), "{app}");
+            std::fs::remove_file(executable).unwrap();
+            assert!(installed_bundle_in(ids, &roots).is_err(), "{app}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn bundle_identity_is_read_from_disk_again_before_reopen() {
         let root = tempfile::tempdir().unwrap();
-        let bundle = root.path().join("Renamed.app");
-        std::fs::create_dir_all(bundle.join("Contents")).unwrap();
-        let plist = bundle.join("Contents/Info.plist");
-        let write_id = |id: &str| {
-            std::fs::write(&plist, format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"#)).unwrap()
-        };
         let roots = [root.path().canonicalize().unwrap()];
-        let bundle = bundle.canonicalize().unwrap();
-        write_id("com.workbuddy.workbuddy-ai");
+        let bundle = write_bundle(&roots[0], "Renamed.app", "com.workbuddy.workbuddy-ai");
         assert!(macos::bundle_matches(
             &bundle,
             &["com.workbuddy.workbuddy-ai"],
@@ -1286,7 +1354,7 @@ mod tests {
             &["com.tencent.workbuddy.mac"],
             &roots
         ));
-        write_id("test.replacement");
+        write_bundle(&roots[0], "Renamed.app", "test.replacement");
         assert!(!macos::bundle_matches(
             &bundle,
             &["com.workbuddy.workbuddy-ai"],
@@ -1303,19 +1371,6 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         let canonical_apps = apps.canonicalize().unwrap();
         let roots = [canonical_apps.clone()];
-
-        let write_bundle = |parent: &std::path::Path, name: &str, id: &str| {
-            let bundle = parent.join(name);
-            std::fs::create_dir_all(bundle.join("Contents")).unwrap();
-            std::fs::write(
-                bundle.join("Contents/Info.plist"),
-                format!(
-                    r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"#
-                ),
-            )
-            .unwrap();
-            bundle
-        };
 
         // Trashed and mismatched bundles must be ignored.
         let trash = canonical_apps.join(".Trash");

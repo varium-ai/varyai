@@ -259,12 +259,13 @@
 }
 .history-card-meta {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
   margin-top: 8px;
 }
 .history-card-model {
+  flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -274,8 +275,10 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  flex: 0 1 auto;
   gap: 4px 8px;
   min-width: 0;
+  max-width: 100%;
 }
 .history-source,
 .history-empty h2 {

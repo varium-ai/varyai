@@ -35,6 +35,29 @@ fn native_files_validate_identity_and_never_follow_sibling_paths() {
         assert_eq!(parsed.turns.len(), 1);
         assert_eq!(parsed.turns[0].text, "Hello");
         assert_eq!(rev.len(), 64);
+        use std::io::Write;
+        let suffix = if agent == Agent::DeepseekHarness {
+            "zstd"
+        } else {
+            "gz"
+        };
+        let packed_path = format!("{path}.{suffix}");
+        let compressed = if suffix == "zstd" {
+            zstd::stream::encode_all(bytes.as_bytes(), 1).unwrap()
+        } else {
+            let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            writer.write_all(bytes.as_bytes()).unwrap();
+            writer.finish().unwrap()
+        };
+        fs::remove_file(root.join(path)).unwrap();
+        fixture(&root, &packed_path, &compressed);
+        let (packed, partial) = entries(agent, &root, &home).unwrap();
+        assert!(!partial, "{agent:?}");
+        assert_eq!(packed.len(), 1, "{agent:?}");
+        let (parsed, _) = load(agent, &root, &home, &packed[0], None).unwrap();
+        assert_eq!(parsed.turns[0].text, "Hello", "{agent:?}");
+        assert_eq!(fs::read(root.join(packed_path)).unwrap(), compressed);
+        fixture(&root, path, bytes);
         let sibling = tempfile::tempdir().unwrap();
         fixture(sibling.path(), path, bytes);
         assert!(load(
@@ -173,6 +196,21 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
         "Cowork text"
     );
     assert!(!recycle_eligible(Agent::ClaudeDesktop, &rows[0].path));
+    compression::pack_fixture(&root.join(embedded));
+    compression::pack_fixture(&root.join("local-agent-mode-sessions/acct/org/local_fixture.json"));
+    let (packed, partial) = entries(Agent::ClaudeDesktop, &root, &home).unwrap();
+    assert!(!partial);
+    assert_eq!(packed.len(), 1);
+    assert_eq!(packed[0].model.as_deref(), Some("Desktop · Provider"));
+    assert_eq!(
+        load(Agent::ClaudeDesktop, &root, &home, &packed[0], None)
+            .unwrap()
+            .0
+            .turns[0]
+            .text,
+        "Cowork text"
+    );
+
     let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
     db.execute_batch("CREATE TABLE sessions(id,title,custom_title,deleted_at); INSERT INTO sessions VALUES ('one','DB title',NULL,NULL),('two','DB only',NULL,NULL);").unwrap();
     drop(db);
@@ -189,6 +227,8 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
         "projects/p/removed.jsonl",
         r#"{"type":"message","sessionId":"removed","role":"user","content":"Removed"}"#,
     );
+    compression::pack_fixture(&root.join("projects/p/one.jsonl"));
+    compression::pack_fixture(&root.join("projects/p/removed.jsonl"));
     for a in [Agent::Workbuddy, Agent::WorkbuddyAi] {
         let (rows, _) = entries(a, &root, &home).unwrap();
         assert_eq!(rows.len(), 2);
@@ -477,6 +517,13 @@ fn session_models_use_agent_owned_records_and_preserve_the_provider() {
         fixture(root.path(),path,format!("{header}\n{reply}\n{tool}\n"));
         let page=list_page(agent,0,&[(root.path(),store(root.path()).unwrap())],&Default::default(),None).unwrap();
         assert_eq!(page.rows.first().and_then(|r| r.model.as_deref()),Some(name),"{agent:?}");
+        compression::pack_fixture(&root.path().join(path));
+        if agent == Agent::Kimi {
+            compression::pack_fixture(&root.path().join("sessions/w/one/state.json"));
+        }
+        let page = list_page(agent, 0, &[(root.path(), store(root.path()).unwrap())], &Default::default(), None).unwrap();
+        assert_eq!(page.rows.len(), 1, "{agent:?}");
+        assert_eq!(page.rows[0].model.as_deref(), Some(name), "{agent:?}");
     }
 }
 
@@ -888,6 +935,13 @@ fn edition_log_titles_need_identified_events_and_never_return_log_bodies() {
         let (p, _) = load(agent, &root, &home, &rows[0], None).unwrap();
         assert_eq!(p.title.as_deref(), Some("updated"));
         assert!(p.turns.is_empty() && !p.complete);
+        compression::pack_fixture(&root.join("20261126T100000/window1/renderer.log"));
+        let (rows, partial) = entries(agent, &root, &home).unwrap();
+        assert!(!partial);
+        assert_eq!(rows.len(), 1);
+        let (parsed, _) = load(agent, &root, &home, &rows[0], None).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("updated"));
+        assert!(parsed.turns.is_empty());
     }
 }
 

@@ -313,11 +313,12 @@ pub(super) fn decode_with_export(
 // records, so confirmation cannot be reused for a different transcript.
 pub(super) fn stream(
     file: cap_std::fs::File,
+    path: &Path,
     agent: Agent,
     id: &str,
     export: Option<bool>,
 ) -> Result<(Parsed, String, usize, u64)> {
-    let mut journal = super::journal::Journal::open(file)?;
+    let mut journal = super::journal::Journal::open(file, path)?;
     let mut parsed = decode_records(agent, id, journal.by_ref(), true, export)?;
     let (revision, size, whole, current_size) = journal.finish()?;
     parsed.complete &= whole;

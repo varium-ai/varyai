@@ -17,6 +17,8 @@ mod agent_updates;
 mod agent_versions;
 mod codex_cli;
 mod desktop_apps;
+#[cfg(target_os = "macos")]
+pub(crate) use desktop_apps::excluded_desktop_bundle_path;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
 mod tool_lifecycle;
@@ -1431,7 +1433,7 @@ fn valid_user_shell_path(shell: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn is_executable_file(path: &std::path::Path) -> bool {
+pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     path.metadata()

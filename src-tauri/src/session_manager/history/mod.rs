@@ -1,3 +1,4 @@
+mod compression;
 mod desktop;
 pub(crate) mod export;
 #[cfg(test)]
@@ -222,10 +223,10 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
             let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let Some(stem) = name.strip_suffix(".jsonl") else {
-                if name.ends_with(".jsonl.zst") {
-                    partial = true;
-                }
+            let Some(stem) = compression::logical(Path::new(name))
+                .to_str()
+                .and_then(|name| name.strip_suffix(".jsonl"))
+            else {
                 continue;
             };
             let id = match agent {
@@ -261,28 +262,16 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
             });
         }
     }
+    compression::prefer_plain(&mut rows, |row| &row.path);
     Ok((rows, partial))
 }
 fn canonical_id(s: &str) -> bool {
     Uuid::parse_str(s).is_ok_and(|u| u.to_string() == s)
 }
 fn read(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
-    let file = home.open(path).map_err(|_| STALE)?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err(STALE);
-    }
-    let mut b = Vec::new();
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut b)
-        .map_err(|_| FAILED)?;
-    let whole = b.len() <= limit;
+    let (mut b, whole) = compression::prefix(home.open(path).map_err(|_| STALE)?, path, limit)?;
     if !whole {
-        b.truncate(
-            b[..limit]
-                .iter()
-                .rposition(|c| *c == b'\n')
-                .map_or(0, |n| n + 1),
-        );
+        b.truncate(b.iter().rposition(|c| *c == b'\n').map_or(0, |n| n + 1));
     }
     Ok((b, whole))
 }
@@ -463,14 +452,29 @@ fn display_row(
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
-        let tail = (!whole)
-            .then(|| titles::tail(home, &f.path, HEAD))
-            .flatten()
-            .unwrap_or_default();
+        let mut expanded_whole = false;
+        let tail = if whole {
+            Vec::new()
+        } else if compression::packed(&f.path) {
+            let limit = MAX_BYTES.min(*metadata_budget);
+            let (bytes, complete) = if limit > 0 {
+                read(home, &f.path, limit).unwrap_or_default()
+            } else {
+                (Vec::new(), false)
+            };
+            *metadata_budget = metadata_budget.saturating_sub(bytes.len());
+            expanded_whole = complete;
+            bytes
+        } else {
+            titles::tail(home, &f.path, HEAD).unwrap_or_default()
+        };
         model = titles::model(agent, &f.id, &b, &tail);
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
-        } else {
+        } else if expanded_whole {
+            native_usage =
+                usage::codex_journal(home, f, &tail, true, metadata_budget).unwrap_or_default();
+        } else if whole || !compression::packed(&f.path) {
             native_usage =
                 usage::codex_journal(home, f, &b, whole, metadata_budget).unwrap_or_default();
         }
@@ -482,7 +486,8 @@ fn display_row(
         (parsed.title, parsed.cwd)
     };
     if matches!(agent, Agent::Pi | Agent::Omp) {
-        (model, cost_usd) = sources::pi::card_usage(agent, home, f).unwrap_or_default();
+        (model, cost_usd) =
+            sources::pi::card_usage(agent, home, f, metadata_budget).unwrap_or_default();
     }
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
         (cost_usd, cost_credits) =
@@ -611,7 +616,7 @@ fn load_snapshot(
     }
     let handle = home.open(&file.path).map_err(|_| STALE)?;
     let (mut parsed, revision, size, current_size) =
-        native::stream(handle, agent, &file.id, export)?;
+        native::stream(handle, &file.path, agent, &file.id, export)?;
     if agent == Agent::Codex
         && parsed.complete
         && !publish::Verification::new(root).verified(&file.id, &parsed, size, current_size)

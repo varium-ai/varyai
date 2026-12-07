@@ -125,24 +125,7 @@ fn modified(meta: &cap_std::fs::Metadata) -> u64 {
 
 fn bytes(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
     checked(home, path)?;
-    let file = home.open(path).map_err(|_| STALE)?;
-    let mut buf = Vec::new();
-    if path.extension().is_some_and(|e| e == "zstd") {
-        let mut decoder = zstd::stream::read::Decoder::new(file.take((MAX_BYTES + 1) as u64))
-            .map_err(|_| UNSUPPORTED)?;
-        decoder.window_log_max(25).map_err(|_| UNSUPPORTED)?;
-        decoder
-            .take(limit as u64 + 1)
-            .read_to_end(&mut buf)
-            .map_err(|_| UNSUPPORTED)?;
-    } else {
-        file.take(limit as u64 + 1)
-            .read_to_end(&mut buf)
-            .map_err(|_| FAILED)?;
-    }
-    let whole = buf.len() <= limit;
-    buf.truncate(limit);
-    Ok((buf, whole))
+    compression::prefix(home.open(path).map_err(|_| STALE)?, path, limit)
 }
 
 // Only descend directories at these exact depths, and only through regular directory entries.
@@ -191,12 +174,12 @@ fn matches_path(agent: Agent, path: &Path) -> bool {
                 && path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .and_then(deepseek_harness::parse_session_filename)
+                    .and_then(files::deepseek_version)
                     .is_some()
         }
         Agent::Gemini | Agent::Hermes => {
             pattern_matches(layout(agent), path)
-                && path
+                && compression::logical(path)
                     .extension()
                     .is_some_and(|e| e == "json" || e == "jsonl")
         }
@@ -204,9 +187,17 @@ fn matches_path(agent: Agent, path: &Path) -> bool {
     }
 }
 
+fn matches_file(pattern: &str, name: &str) -> bool {
+    compression::logical(Path::new(name))
+        .to_str()
+        .is_some_and(|name| matches_part(pattern, name))
+}
+
 fn pattern_matches(layout: &[&str], path: &Path) -> bool {
     let mut components = path.components();
-    !layout.is_empty() && layout.iter().all(|pattern| matches!(components.next(), Some(Component::Normal(n)) if n.to_str().is_some_and(|s| matches_part(pattern,s))))
+    !layout.is_empty() && layout.iter().enumerate().all(|(index, pattern)| matches!(components.next(), Some(Component::Normal(n)) if n.to_str().is_some_and(|s| {
+        if index + 1 == layout.len() { matches_file(pattern, s) } else { matches_part(pattern, s) }
+    })))
         && components.next().is_none()
 }
 
@@ -253,11 +244,19 @@ impl Scan {
         };
         if !part.contains('*') {
             let child = dir.join(part);
-            match home.symlink_metadata(&child) {
-                Ok(meta) if rest.is_empty() && meta.is_file() => {
-                    self.paths.push((child, modified(&meta)))
+            if rest.is_empty() {
+                match compression::find(home, &child) {
+                    Ok(Some(path)) => match checked(home, &path) {
+                        Ok(meta) => self.paths.push((path, modified(&meta))),
+                        Err(_) => self.partial = true,
+                    },
+                    Ok(None) => (),
+                    Err(_) => self.partial = true,
                 }
-                Ok(meta) if !rest.is_empty() && meta.is_dir() => self.walk(home, &child, rest)?,
+                return Ok(());
+            }
+            match home.symlink_metadata(&child) {
+                Ok(meta) if meta.is_dir() => self.walk(home, &child, rest)?,
                 Err(e) if e.kind() == ErrorKind::NotFound => (),
                 _ => self.partial = true,
             }
@@ -282,7 +281,13 @@ impl Scan {
                 continue;
             };
             let name = entry.file_name();
-            if !name.to_str().is_some_and(|s| matches_part(part, s)) {
+            if !name.to_str().is_some_and(|s| {
+                if rest.is_empty() {
+                    matches_file(part, s)
+                } else {
+                    matches_part(part, s)
+                }
+            }) {
                 continue;
             }
             let child = dir.join(name);
@@ -347,6 +352,7 @@ pub(in crate::session_manager::history) fn recent_entries(
     }
     let mut paths = std::mem::take(&mut scan.paths);
     paths.retain(|(_, modified)| *modified >= since);
+    compression::prefer_plain(&mut paths, |(path, _)| path);
     if agent == Agent::DeepseekHarness {
         files::latest_versions(&mut paths);
     }
@@ -394,19 +400,26 @@ pub(in crate::session_manager::history) fn gemini_card(
     file: &FileEntry,
     budget: &mut usize,
 ) -> Option<(Option<String>, Option<String>)> {
-    let size = usize::try_from(checked(home, &file.path).ok()?.len()).ok()?;
+    let size = if compression::packed(&file.path) {
+        MAX_BYTES.min(*budget)
+    } else {
+        usize::try_from(checked(home, &file.path).ok()?.len()).ok()?
+    };
     if !(HEAD + 1..=MAX_BYTES.min(*budget)).contains(&size) {
         return None;
     }
-    *budget -= size;
-    let (buf, true) = bytes(home, &file.path, size).ok()? else {
+    let (buf, complete) = bytes(home, &file.path, size).ok()?;
+    *budget -= buf.len();
+    if !complete {
         return None;
-    };
+    }
     let mut parsed = native::Parsed::empty(false, None);
     let model = files::gemini_metadata(
         &buf,
         &file.id,
-        file.path.extension().is_some_and(|e| e == "jsonl"),
+        compression::logical(&file.path)
+            .extension()
+            .is_some_and(|e| e == "jsonl"),
         &mut parsed,
     )
     .ok()?;

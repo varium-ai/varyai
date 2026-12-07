@@ -191,9 +191,11 @@ in `claude-desktop.model`; caller session identifiers and prompts are not saved
 there. Before a lead model exists, auxiliary calls use the first visible model.
 Subagent turns do not replace the lead preference.
 
-Connection checks use the current Code, Cowork or Chat model menu choice read
-from Desktop's local settings, falling back to the first visible model rather
-than an old session choice. The exact one-token check receives an output-token
+Connection checks resolve the model or routing group named by Desktop, including
+previously published aliases. A removed alias returns a model-unavailable error.
+Only a bare native Claude model name without a mapped route uses the current
+Code, Cowork or Chat selection, falling back to the first visible model.
+The exact one-token check receives an output-token
 floor of 16 for OpenAI-compatible upstreams and bypasses paid routing
 classification. Title and connection-check requests are labeled in route
 history. Other protocol fields and explicit model mappings retain their values.

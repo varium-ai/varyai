@@ -11,7 +11,10 @@ fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn stem(p: &Path) -> Result<&str> {
-    p.file_stem().and_then(|s| s.to_str()).ok_or(STALE)
+    compression::logical(p)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or(STALE)
 }
 
 fn cwd(v: &Value) -> Option<String> {
@@ -22,13 +25,20 @@ fn cwd(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub(super) fn deepseek_version(name: &str) -> Option<(u32, bool)> {
+    let path = Path::new(name);
+    let (version, _) =
+        deepseek_harness::parse_session_filename(compression::logical(path).to_str()?)?;
+    Some((version, compression::packed(path)))
+}
+
 pub(super) fn latest_versions(paths: &mut Vec<(PathBuf, u64)>) {
     let mut latest = HashMap::new();
     for (p, time) in paths.drain(..) {
         let Some((version, compressed)) = p
             .file_name()
             .and_then(|n| n.to_str())
-            .and_then(deepseek_harness::parse_session_filename)
+            .and_then(deepseek_version)
         else {
             continue;
         };
@@ -244,7 +254,9 @@ pub(super) fn summary(
     }
     let (buf, whole) = scan.prefix(home, path, HEAD)?;
     if agent == Agent::Gemini {
-        let journal = path.extension().is_some_and(|ext| ext == "jsonl");
+        let journal = compression::logical(path)
+            .extension()
+            .is_some_and(|ext| ext == "jsonl");
         let identify = if journal {
             gemini::journal_id
         } else {
@@ -278,7 +290,7 @@ pub(super) fn summary(
     }
     let (id, mut title, mut dir) = if agent == Agent::Kimi {
         let parent = path.parent().ok_or(STALE)?;
-        if checked(home, &parent.join("agents/main/wire.jsonl")).is_err() {
+        if compression::find(home, &parent.join("agents/main/wire.jsonl"))?.is_none() {
             return Ok(None);
         }
         let v: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
@@ -287,10 +299,13 @@ pub(super) fn summary(
         identity(agent, path, &buf, whole)?
     };
     if dir.is_none() && matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-        if let Ok((buf, true)) = scan.prefix(home, &path.with_extension("meta.json"), HEAD) {
-            if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
-                if field(&v, "sessionId").is_none_or(|s| s == id) {
-                    dir = cwd(&v);
+        let metadata = compression::logical(path).with_extension("meta.json");
+        if let Ok(Some(metadata)) = compression::find(home, &metadata) {
+            if let Ok((buf, true)) = scan.prefix(home, &metadata, HEAD) {
+                if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+                    if field(&v, "sessionId").is_none_or(|s| s == id) {
+                        dir = cwd(&v);
+                    }
                 }
             }
         }
@@ -299,13 +314,15 @@ pub(super) fn summary(
     if agent == Agent::ClaudeDesktop {
         let container = path.ancestors().nth(4).ok_or(STALE)?;
         let meta = container.with_extension("json");
-        if let Ok((b, true)) = scan.prefix(home, &meta, HEAD) {
-            if let Ok(v) = serde_json::from_slice::<Value>(&b) {
-                if field(&v, "sessionId") == container.file_name().and_then(|n| n.to_str())
-                    && field(&v, "cliSessionId") == Some(&id)
-                {
-                    title = label(field(&v, "title")).or(title);
-                    index_model = field(&v, "model").and_then(usage::recorded_model);
+        if let Ok(Some(meta)) = compression::find(home, &meta) {
+            if let Ok((b, true)) = scan.prefix(home, &meta, HEAD) {
+                if let Ok(v) = serde_json::from_slice::<Value>(&b) {
+                    if field(&v, "sessionId") == container.file_name().and_then(|n| n.to_str())
+                        && field(&v, "cliSessionId") == Some(&id)
+                    {
+                        title = label(field(&v, "title")).or(title);
+                        index_model = field(&v, "model").and_then(usage::recorded_model);
+                    }
                 }
             }
         }
@@ -347,7 +364,11 @@ pub(super) fn summary(
     let model = if agent == Agent::DeepseekHarness {
         None // Its card reader handles both plain and compressed step journals.
     } else if agent == Agent::Kimi {
-        let wire = path.parent().ok_or(STALE)?.join("agents/main/wire.jsonl");
+        let wire = compression::find(
+            home,
+            &path.parent().ok_or(STALE)?.join("agents/main/wire.jsonl"),
+        )?
+        .ok_or(STALE)?;
         scan.prefix(home, &wire, HEAD)
             .ok()
             .and_then(|(buf, whole)| journal_model(agent, &id, home, &wire, &buf, whole, scan))
@@ -367,7 +388,10 @@ pub(super) fn journal_model(
     scan: &mut Scan,
 ) -> Option<String> {
     let limit = HEAD.min(scan.remaining);
-    let tail = if !whole && limit > 0 {
+    let tail = if !whole && compression::packed(path) {
+        scan.prefix(home, path, MAX_BYTES)
+            .map_or_else(|_| Vec::new(), |(bytes, _)| bytes)
+    } else if !whole && limit > 0 {
         scan.remaining -= limit;
         titles::tail(home, path, limit).unwrap_or_default()
     } else {
@@ -631,7 +655,9 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     let mut parsed = native::Parsed::empty(false, None);
     (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
     if agent == Agent::Gemini {
-        let journal = file.path.extension().is_some_and(|ext| ext == "jsonl");
+        let journal = compression::logical(&file.path)
+            .extension()
+            .is_some_and(|ext| ext == "jsonl");
         if whole {
             gemini_metadata(&buf, &file.id, journal, &mut parsed)?;
         } else {
@@ -650,18 +676,16 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     if agent == Agent::Kimi {
         let v: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
         let (id, title, cwd) = header(agent, &file.path, &v)?;
-        if id != file.id
-            || checked(
-                home,
-                &file.path.with_file_name("agents").join("main/wire.jsonl"),
-            )
-            .is_err()
-        {
+        if id != file.id {
             return Err(STALE);
         }
         parsed.title = title;
         parsed.cwd = cwd;
-        let wire = file.path.with_file_name("agents").join("main/wire.jsonl");
+        let wire = compression::find(
+            home,
+            &file.path.with_file_name("agents").join("main/wire.jsonl"),
+        )?
+        .ok_or(STALE)?;
         let (wire_bytes, wire_whole) = bytes(home, &wire, MAX_BYTES)?;
         kimi_wire(&mut parsed, &wire_bytes, wire_whole)?;
         let mut hash = Sha256::new();

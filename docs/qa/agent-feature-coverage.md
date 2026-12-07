@@ -165,6 +165,34 @@ This matrix covers the 20 managed Agent IDs and the separately supported oh-my-p
 | `deepseek-harness` | DeepSeek Harness CLI and desktop | Eligible under upstream `dsh` for an owned writable session | Harness session header or explicit session metadata |
 | `t3code` | T3 Code desktop and provider instances | No | Explicit thread/session ID in the T3 gateway namespace |
 
+### Compressed native history
+
+The history reader applies the following coverage on macOS and Windows. Supported
+file adapters use the existing source paths, permissions, identity checks and
+UI. Test coverage uses synthetic compressed journals or snapshots. Installed
+client coverage is tracked separately.
+
+| Agents | Native source and compression scope |
+| --- | --- |
+| Codex CLI and Desktop, Claude Code | Local rollout and project JSONL. |
+| Claude Desktop Code and Cowork | Embedded or linked JSONL and desktop metadata JSON. |
+| Gemini, Hermes, OpenClaw, Qwen | Native JSON snapshots and JSONL where the adapter already accepts them. |
+| WorkBuddy CN and international, Qoder CN | Native file transcripts. Existing SQLite metadata remains a database source. |
+| DeepSeek Harness | Versioned step journals, including native `.zstd` variants. |
+| Pi, oh-my-pi, Grok Build | Native JSONL streams and Grok's JSON summary. |
+| Kimi, Doubao Work | Kimi state and wire files, and Doubao task journals. |
+| TRAE CN and international | Recognized renderer log files. |
+| OpenCode CLI and Desktop | Legacy JSON session, message and part files. Modern SQLite remains a database source. |
+| ZCode, T3 Code | Database sources and gateway metadata. These adapters have no file-transcript compression path. |
+| GLM | Historical accounting identity. |
+
+The macOS arm64 history suite passed 104 tests with 12 ignored. The synthetic
+checks cover compressed discovery, search, transcript reads, source identity,
+duplicate copies and invalid frames. A manual read-only run used the native
+reader on two existing Codex Zstandard rollouts, including an archive above
+64 MiB. Both verified complete reads and stable revisions. Installed-client
+checks for the other Agents and native Windows verification remain pending.
+
 The gateway index retains the device salt and explicit trash or restore actions. General observations live in bounded memory. Reads project the Agent, opaque key, last-observed milliseconds and, when available, the connected model. Moving a row checks its last observation and the one-minute activity guard. A later observation reappears. Restore preserves its later timestamp and expired receipts remain counted until cleared. [Observation projection](../../src-tauri/src/proxy/intent/trace/session_history.rs) · [Cutoff and restore](../../src-tauri/src/proxy/intent/trace/gateway_trash.rs)
 
 Before the legacy GLM entry was removed from Conversation History, the macOS arm64 native policy regression exercised all 22 IDs with the CLI present and absent, including the refusal to trash WorkBuddy database-only rows in both editions. The gateway identity fixtures exercised all 22 namespaces, ambiguity, edition separation, and the absence of a row without a client ID. Synthetic HTTP requests through the dedicated Kimi, Qwen, ZCode, historical GLM and TRAE CN adapters preserved the forwarded request and usage accounting. Qwen Responses also succeeded with history storage unavailable. The final SQLite index passed a standalone test in the macOS system temporary directory covering read-only listing during a competing writer reservation, unrelated-session exclusion, restart, restoration with newer traffic, and expiry. [Native policy fixtures](../../src-tauri/src/session_manager/history/trash_tests.rs) · [Gateway fixtures](../../src-tauri/src/proxy/intent/trace/session_history_tests.rs) · [HTTP fixtures](../../src-tauri/src/proxy/agent_clients.rs)
@@ -3082,6 +3110,24 @@ See [the update feedback report](2026-11-17-desktop-update-feedback.md).
 
 ## Desktop startup probe compatibility
 
+The December 7 follow-up uses the same per-Agent matrix. Claude Desktop on
+macOS and Windows checks the model or group named in its startup request.
+An unmapped bare native Claude name can still use a saved Code, Cowork or Chat
+selection. Only the Claude Desktop Messages adapter makes this selection.
+
+On macOS 26.6.2 arm64, the original backend sent the startup probe to the
+saved Code selection and received HTTP 400. A synthetic regression reproduced
+the wrong destination. All 22 connection tests passed on the revised working
+tree based on `86455078`, including explicit group and model aliases, the
+`[1m]` suffix, a removed alias, upstream rejection and native fallback.
+In Claude Desktop 18.35363.2, **Check again** sent the request to a member of
+the configured group and received HTTP 200. The warning and retry button
+disappeared. This was a native recheck in an open window. A fresh process
+launch and native Windows acceptance were not exercised.
+The full macOS checks passed with 8,418 Rust tests passed, 33 ignored and
+5,418 renderer tests passed. TypeScript, renderer build, formatting, Clippy,
+CI helper tests and the production dependency audit also passed.
+
 Assessment started on 2026-11-17 before implementation. The exact authenticated
 Claude Desktop startup probe must be isolated from saved conversation ownership
 and may retry once after an explicit upstream requirement to enable thinking. Actual upstream success remains required. Ordinary requests,
@@ -4844,6 +4890,8 @@ Scope: `desktop_apps` (macOS `ids`), `desktop_apps::windows` (`layouts`, `regist
 | `t3code` | Desktop bundle / Uninstall registry | Unchanged existing desktop detection | `desktop_apps::windows::tests` on macOS; native Windows pending |
 
 ## Stopped and first-launch desktop restart discovery parity
+
+The December 7 update-backup regression applies to each macOS desktop launch entry in the matrix below. The launcher must skip updater staging directories even when their bundles are executable, reject incomplete launch candidates and continue to the installed app. Installation and version discovery must also ignore staged copies, including Qwen Code Desktop. CLI detection uses separate executable probes. Windows uses its own executable discovery and has no macOS updater staging directory. The two macOS regression tests reproduced the old selection and passed after the fix across 12 launch identities and 13 installation identities. On macOS 26.6.2 arm64 at 15:22 UTC+8 on December 7, the Tools/Agent audit-launch button opened the installed Doubao Work 2.38.21 while its 2.36.3 backup was still present. Vary AI then reported the official session audit connected. Other desktop clients and native Windows execution were not tested in this run.
 
 2026-12-01
 

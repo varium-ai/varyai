@@ -25,7 +25,10 @@ impl Metadata {
             return Err("sessionHistory.limit");
         }
         let meta: Self = serde_json::from_slice(bytes).map_err(|_| UNSUPPORTED)?;
-        if path.file_stem().and_then(|s| s.to_str()) != Some(&meta.session_id)
+        if compression::logical(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            != Some(&meta.session_id)
             || !valid_id(&meta.session_id)
             || meta
                 .cli_session_id
@@ -74,7 +77,7 @@ pub(super) fn append(
             continue;
         };
         let id = meta.id().to_owned();
-        if embedded.contains(&(path.clone(), id.clone())) {
+        if embedded.contains(&(compression::logical(&path).to_owned(), id.clone())) {
             continue;
         }
         let updated = meta
@@ -114,10 +117,10 @@ fn code_file(home: &Dir, id: &str) -> Result<PathBuf> {
         let path = Path::new("projects")
             .join(project.file_name())
             .join(format!("{id}.jsonl"));
-        match home.symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() && found.is_none() => found = Some(path),
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            _ => return Err(STALE),
+        if let Some(path) = compression::find(home, &path)? {
+            if found.replace(path).is_some() {
+                return Err(STALE);
+            }
         }
     }
     found.ok_or(STALE)
