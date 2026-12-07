@@ -423,6 +423,12 @@ pub(crate) fn native(db: &Database, store: &Store, agent: Agent, rows: &mut [Row
     let requests = store.history_request_ids();
     // Matching and browsing remain available when accounting is unavailable.
     for row in rows.iter_mut() {
+        if row.provider.is_none() && row.model_gateway == Some("Vary AI") {
+            row.provider = row
+                .response_id
+                .as_deref()
+                .and_then(|response| store.deepseek_reply_supplier(&row.native_id, response));
+        }
         row.match_key = Some(store.history_match_key(agent.gateway_id(), &row.native_id));
     }
     let Ok(conn) = db.conn.lock() else { return };

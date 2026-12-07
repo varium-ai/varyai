@@ -67,6 +67,13 @@ fn sample(path: &Path, value: Value, initial_ms: i64, now_ms: i64) -> Result<Sna
     Ok(next)
 }
 
+pub(super) fn launch_configured(argv: &Path) -> Option<bool> {
+    let text = read(argv).ok()?;
+    let json: Value = json5::from_str(text.as_deref().unwrap_or("{}")).ok()?;
+    let port = json.as_object()?.get("remote-debugging-port");
+    Some(port.is_some_and(|v| v.as_str() == Some("0") || v.as_u64() == Some(0)))
+}
+
 pub(super) fn record(directory: &Path, argv: &Path) -> Option<i64> {
     // Status reads and bridge preparation can overlap; serialize read/compare/write.
     let _guard = OBSERVATION.lock().ok()?;
@@ -106,6 +113,21 @@ pub(super) fn applied_at_ms(directory: &Path, argv: &Path) -> Option<i64> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn missing_launch_setting_can_be_distinguished_from_an_offline_client() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("argv.json");
+        assert_eq!(launch_configured(&path), Some(false));
+        for (input, expected) in [
+            ("{}", Some(false)),
+            ("{'remote-debugging-port':'0'}", Some(true)),
+            ("{'remote-debugging-port':0}", Some(true)),
+            ("broken", None),
+        ] {
+            std::fs::write(&path, input).unwrap();
+            assert_eq!(launch_configured(&path), expected);
+        }
+    }
     #[test]
     fn preferences_json_order_and_zero_representation_preserve_launch_time() {
         let dir = tempfile::tempdir().unwrap();

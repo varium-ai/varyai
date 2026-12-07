@@ -139,6 +139,9 @@ impl Client {
     pub(super) fn request_all(self, command: &Value) -> Result<Value, AppError> {
         request_in(&self.directory()?, command, true)
     }
+    pub(crate) fn launch_configured(self) -> Option<bool> {
+        super::freshness::launch_configured(&self.argv_path().ok()?)
+    }
     pub(crate) fn applied_at_ms(self) -> Option<i64> {
         super::freshness::applied_at_ms(&self.directory().ok()?, &self.argv_path().ok()?)
     }

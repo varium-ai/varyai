@@ -178,6 +178,28 @@ impl Store {
         }
     }
 
+    pub(crate) fn deepseek_reply_supplier(&self, session: &str, response: &str) -> Option<String> {
+        let rows = self.rows.try_read().ok()?;
+        let mut matches = rows.iter().filter(|row| {
+            row.agent == "deepseek-harness"
+                && row.kind.is_none()
+                && row.state == State::Completed
+                && row.response_id.as_deref() == Some(response)
+        });
+        let row = matches.next()?;
+        if matches.next().is_some()
+            || row
+                .history_session
+                .is_some_and(|digest| digest != self.history_digest(&row.agent, session))
+        {
+            return None;
+        }
+        let connected = row.steps.iter().rev().find(|s| s.kind == Kind::Connected)?;
+        crate::session_manager::history::usage::provider_name(
+            &row.candidates.get(connected.candidate?)?.provider_name,
+        )
+    }
+
     pub(crate) fn history_request_ids(&self) -> BTreeMap<String, Vec<String>> {
         let mut sessions = BTreeMap::<_, Vec<_>>::new();
         if let Ok(rows) = self.rows.try_read() {

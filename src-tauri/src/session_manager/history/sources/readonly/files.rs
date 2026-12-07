@@ -243,6 +243,36 @@ pub(super) fn gemini_metadata(
     }
 }
 
+fn hermes_export_id(path: &Path) -> Option<&str> {
+    let file = compression::logical(path);
+    (file.extension()? == "json").then_some(())?;
+    file.file_stem()?
+        .to_str()?
+        .strip_prefix("session_")
+        .filter(|id| valid_id(id))
+}
+
+fn hermes_export(buf: &[u8], whole: bool, id: &str) -> Result<(native::Parsed, Option<String>)> {
+    if !whole {
+        return Err("sessionHistory.limit");
+    }
+    let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
+    if field(&doc, "session_id") != Some(id) {
+        return Err(STALE);
+    }
+    let messages = doc["messages"].as_array().ok_or(UNSUPPORTED)?;
+    let mut parsed = native::Parsed::empty(false, None);
+    for msg in messages.iter().take(MAX_RECORDS) {
+        message(
+            &mut parsed,
+            field(msg, "role"),
+            &msg["content"],
+            field(msg, "timestamp"),
+        );
+    }
+    Ok((parsed, field(&doc, "model").and_then(usage::recorded_model)))
+}
+
 pub(super) fn summary(
     agent: Agent,
     home: &Dir,
@@ -251,6 +281,14 @@ pub(super) fn summary(
 ) -> Result<Option<(Summary, Option<String>)>> {
     if !matches_path(agent, path) {
         return Ok(None);
+    }
+    if let Some(id) = (agent == Agent::Hermes)
+        .then(|| hermes_export_id(path))
+        .flatten()
+    {
+        let (buf, whole) = scan.prefix(home, path, MAX_BYTES)?;
+        let (parsed, model) = hermes_export(&buf, whole, id)?;
+        return Ok(Some(((id.to_owned(), parsed.title, parsed.cwd), model)));
     }
     let (buf, whole) = scan.prefix(home, path, HEAD)?;
     if agent == Agent::Gemini {
@@ -352,6 +390,21 @@ pub(super) fn summary(
         if let Some(card) = scan.names.get(&index).and_then(|m| m.get(&id)) {
             title = label(card.display_name.as_deref()).or(title);
             index_model = card.model.as_deref().and_then(usage::recorded_model);
+        }
+    }
+    if agent == Agent::Openclaw && title.is_none() {
+        for row in records(&buf, whole)
+            .flatten()
+            .take_while(|r| r["type"] != "session" || r["id"] == id)
+        {
+            if row["type"] == "message" && row["message"]["role"] == "user" {
+                let mut parsed = native::Parsed::empty(false, None);
+                message(&mut parsed, Some("user"), &row["message"]["content"], None);
+                if parsed.title.is_some() {
+                    title = parsed.title;
+                    break;
+                }
+            }
         }
     }
     if agent == Agent::DeepseekHarness {
@@ -730,6 +783,15 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     let revision = digest(&buf);
     let mut parsed = native::Parsed::empty(false, None);
     (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
+    if let Some(id) = (agent == Agent::Hermes)
+        .then(|| hermes_export_id(&file.path))
+        .flatten()
+    {
+        if id != file.id {
+            return Err(STALE);
+        }
+        return Ok((hermes_export(&buf, whole, id)?.0, revision));
+    }
     if agent == Agent::Gemini {
         let journal = compression::logical(&file.path)
             .extension()

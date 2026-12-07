@@ -56,7 +56,15 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
         }
         Agent::ClaudeDesktop => return cowork_home(),
         Agent::DoubaoWork => return dirs::data_dir().map(|d| d.join("DoubaoWork")),
-        Agent::Openclaw => return Some(crate::openclaw_config::get_openclaw_dir()),
+        Agent::Openclaw => {
+            return openclaw_home(
+                crate::settings::get_openclaw_override_dir(),
+                std::env::var_os("OPENCLAW_STATE_DIR")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from),
+                crate::config::get_home_dir().join(".openclaw"),
+            )
+        }
         Agent::Gemini => return Some(crate::gemini_config::get_gemini_dir()),
         Agent::DeepseekHarness => return Some(deepseek_harness::dsh_home()),
         Agent::Hermes => return Some(crate::hermes_config::get_hermes_dir()),
@@ -79,6 +87,15 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
         }
     }
     Some(path)
+}
+
+fn openclaw_home(
+    configured: Option<PathBuf>,
+    state: Option<PathBuf>,
+    fallback: PathBuf,
+) -> Option<PathBuf> {
+    let path = configured.or(state).unwrap_or(fallback);
+    is_local_absolute(&path).then_some(path)
 }
 
 fn cowork_home() -> Option<PathBuf> {
@@ -230,6 +247,15 @@ struct Scan {
 }
 
 impl Scan {
+    fn new() -> Self {
+        Self {
+            visited: 0,
+            remaining: MAX_DISCOVERY_BYTES,
+            partial: false,
+            paths: Vec::new(),
+            names: HashMap::new(),
+        }
+    }
     fn prefix(&mut self, home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
         if self.remaining == 0 {
             return Err("sessionHistory.limit");
@@ -317,13 +343,7 @@ pub(in crate::session_manager::history) fn recent_entries(
     home: &Dir,
     since: u64,
 ) -> Result<(Vec<FileEntry>, bool)> {
-    let mut scan = Scan {
-        visited: 0,
-        remaining: MAX_DISCOVERY_BYTES,
-        partial: false,
-        paths: Vec::new(),
-        names: HashMap::new(),
-    };
+    let mut scan = Scan::new();
     if agent == Agent::DoubaoWork {
         let rows = doubao::entries(root, home, &mut scan)?;
         return Ok((rows, scan.partial));

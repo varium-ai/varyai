@@ -12,7 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, it, expect, vi } from "vitest";
 import { toast } from "sonner";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
-import { HistoryDetailPane } from "@/components/sessions/HistoryDetailPane";
+import { HistoryScrollPane } from "@/components/sessions/HistoryScrollPane";
 import { historyTrashApi, nativeHistoryApi } from "@/lib/api/sessions";
 
 vi.mock("@/lib/clipboard", () => ({
@@ -31,11 +31,11 @@ afterEach(() => {
 it("returns to the conversation heading while preserving the conversation list position", () => {
   render(
     <div>
-      <section aria-label="List" />
-      <HistoryDetailPane>Conversation</HistoryDetailPane>
+      <HistoryScrollPane kind="list">Sessions</HistoryScrollPane>
+      <HistoryScrollPane>Conversation</HistoryScrollPane>
     </div>,
   );
-  const list = screen.getByRole("region", { name: "List" });
+  const list = screen.getByRole("region", { name: "workspaceNav.sessions" });
   const detail = screen.getByRole("region", { name: "sessionHistory.details" });
   const back = () =>
     within(detail).queryByRole("button", { name: "sessionHistory.backToTop" });
@@ -46,11 +46,15 @@ it("returns to the conversation heading while preserving the conversation list p
   expect(detail.scrollTop).toBe(0);
   expect(list.scrollTop).toBe(120);
   expect(detail).toHaveFocus();
-  fireEvent.scroll(detail);
+  fireEvent.scroll(detail, { target: { scrollTop: 80 } });
+  fireEvent.click(within(list).getByRole("button"));
+  expect(list.scrollTop).toBe(0);
+  expect(detail.scrollTop).toBe(80);
+  fireEvent.scroll(detail, { target: { scrollTop: 0 } });
   expect(back()).toBeNull();
 });
 
-it.each(["codex", "claude"] as const)(
+it.each(["codex", "claude", "openclaw", "hermes", "trae-intl"] as const)(
   "refreshes the %s list and open transcript without switching to a newer session",
   async (agent) => {
     const row = {
@@ -128,9 +132,13 @@ it.each(["codex", "claude"] as const)(
         { role: "assistant", text: "New CLI reply", images: 0 },
       ],
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "sessionHistory.refresh" }),
-    );
+    if (agent === "codex" || agent === "claude") {
+      fireEvent.click(
+        screen.getByRole("button", { name: "sessionHistory.refresh" }),
+      );
+    } else {
+      fireEvent.focus(window);
+    }
     const newCard = within(
       await screen.findByRole("button", { name: /New session/ }),
     );

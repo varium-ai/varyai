@@ -5475,6 +5475,7 @@
       "unavailable": "无法获取状态",
       "inactive": "接入连接待恢复",
       "orphaned": "接入恢复记录缺失",
+      "bridgeSetupRequired": "请重新应用连接以恢复 {{app}} 的启动设置",
       "bridgePending": "等待 {{app}} 连接 · 模型同步或清理尚未完成",
       "bridgeCleanupPending": "已断开 · {{app}} 模型清理待完成",
       "bridgeModelRejected": "{{app}} 模型配置未完成 · 点击重新接入重试",
