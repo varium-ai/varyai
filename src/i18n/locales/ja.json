@@ -2275,6 +2275,10 @@
     "modelIdPlaceholder": "例: claude-3-5-sonnet-20241022",
     "displayNamePlaceholder": "例: Claude 3.5 Sonnet",
     "appType": "アプリ種別",
+    "statusFilter": {
+      "success": "成功",
+      "failed": "失敗"
+    },
     "statusCode": "ステータスコード",
     "allSources": "すべてのソース",
     "allModels": "すべてのモデル",

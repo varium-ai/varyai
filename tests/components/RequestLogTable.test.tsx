@@ -51,15 +51,23 @@ vi.mock("@/components/ui/input", () => ({
 }));
 
 vi.mock("@/components/ui/select", () => ({
-  Select: ({ children }: any) => <div>{children}</div>,
-  SelectTrigger: ({ children, ...props }: any) => (
-    <button type="button" {...props}>
-      {children}
-    </button>
+  Select: ({ value, onValueChange, children }: any) => (
+    <div data-testid="mock-select" data-value={value}>
+      <select
+        aria-label="mock-status-select"
+        value={value}
+        onChange={(e) => onValueChange?.(e.target.value)}
+      >
+        {children}
+      </select>
+    </div>
   ),
-  SelectValue: ({ placeholder }: any) => <span>{placeholder ?? null}</span>,
-  SelectContent: () => null,
-  SelectItem: () => null,
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: any) => <>{children}</>,
+  SelectItem: ({ value, children }: any) => (
+    <option value={value}>{children}</option>
+  ),
 }));
 
 vi.mock("@/components/ui/table", () => ({
@@ -77,7 +85,7 @@ describe("RequestLogTable", () => {
     i18n.addResourceBundle(
       "en",
       "translation",
-      { usage: en.usage, routingPage: en.routingPage },
+      { common: en.common, usage: en.usage, routingPage: en.routingPage },
       true,
       true,
     );
@@ -451,6 +459,57 @@ describe("RequestLogTable", () => {
     expect(badge).toHaveAttribute(
       "title",
       "routing_upstream_rejected (upstream 401)",
+    );
+  });
+
+  it("filters request logs by all, success, and failed outcomes", () => {
+    render(
+      <RequestLogTable
+        range={{ preset: "today" }}
+        rangeLabel="Today"
+        appType="all"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    const select = screen.getByLabelText(
+      "mock-status-select",
+    ) as HTMLSelectElement;
+    const options = Array.from(select.options).map((option) => ({
+      value: option.value,
+      label: option.textContent,
+    }));
+    expect(options).toEqual([
+      { value: "all", label: en.common.all },
+      { value: "success", label: en.usage.statusFilter.success },
+      { value: "failed", label: en.usage.statusFilter.failed },
+    ]);
+
+    expect(useRequestLogsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filters: expect.objectContaining({ statusOutcome: undefined }),
+      }),
+    );
+
+    fireEvent.change(select, { target: { value: "success" } });
+    expect(useRequestLogsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filters: expect.objectContaining({ statusOutcome: "success" }),
+      }),
+    );
+
+    fireEvent.change(select, { target: { value: "failed" } });
+    expect(useRequestLogsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filters: expect.objectContaining({ statusOutcome: "failed" }),
+      }),
+    );
+
+    fireEvent.change(select, { target: { value: "all" } });
+    expect(useRequestLogsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        filters: expect.objectContaining({ statusOutcome: undefined }),
+      }),
     );
   });
 });

@@ -2350,6 +2350,10 @@
     "modelIdPlaceholder": "e.g., claude-3-5-sonnet-20241022",
     "displayNamePlaceholder": "e.g., Claude 3.5 Sonnet",
     "appType": "App Type",
+    "statusFilter": {
+      "success": "Success",
+      "failed": "Failed"
+    },
     "statusCode": "Status Code",
     "allSources": "All Sources",
     "allModels": "All Models",

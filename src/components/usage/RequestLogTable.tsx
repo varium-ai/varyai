@@ -24,6 +24,7 @@ import {
   getFreshInputTokens,
   isUnpricedUsage,
   type LogFilters,
+  type StatusOutcomeFilter,
   type UsageRangeSelection,
 } from "@/types/usage";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -67,8 +68,10 @@ export function RequestLogTable({
     );
 
   // 应用/Provider/模型筛选已上移到 Dashboard 顶栏（全局生效）；
-  // 这里只保留日志特有的状态码筛选。
-  const [statusCode, setStatusCode] = useState<number | undefined>(undefined);
+  // 这里只保留日志特有的成功/失败状态筛选。
+  const [statusOutcome, setStatusOutcome] = useState<
+    StatusOutcomeFilter | undefined
+  >(undefined);
   const [page, setPage] = useState(0);
   const [pageInput, setPageInput] = useState("");
   const tableRegion = useRef<HTMLDivElement>(null);
@@ -82,7 +85,7 @@ export function RequestLogTable({
         : undefined,
     providerName,
     model,
-    statusCode,
+    statusOutcome,
   };
 
   const {
@@ -165,11 +168,10 @@ export function RequestLogTable({
         <div>
           <span>{t("usage.status")}</span>
           <Select
-            value={statusCode?.toString() || "all"}
+            value={statusOutcome ?? "all"}
             onValueChange={(v) => {
-              const parsed = Number.parseInt(v, 10);
-              setStatusCode(
-                v === "all" || !Number.isFinite(parsed) ? undefined : parsed,
+              setStatusOutcome(
+                v === "success" || v === "failed" ? v : undefined,
               );
               setPage(0);
             }}
@@ -178,18 +180,16 @@ export function RequestLogTable({
               aria-label={t("usage.status")}
               className="h-[var(--select-height)] w-full bg-card text-[13px]"
             >
-              <SelectValue placeholder={t("usage.statusCode")} />
+              <SelectValue placeholder={t("usage.status")} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t("common.all")}</SelectItem>
-              <SelectItem value="200">200 OK</SelectItem>
-              <SelectItem value="400">400</SelectItem>
-              <SelectItem value="401">401</SelectItem>
-              <SelectItem value="403">403</SelectItem>
-              <SelectItem value="429">429</SelectItem>
-              <SelectItem value="500">500</SelectItem>
-              <SelectItem value="502">502</SelectItem>
-              <SelectItem value="503">503</SelectItem>
+              <SelectItem value="success">
+                {t("usage.statusFilter.success")}
+              </SelectItem>
+              <SelectItem value="failed">
+                {t("usage.statusFilter.failed")}
+              </SelectItem>
             </SelectContent>
           </Select>
         </div>

@@ -33,6 +33,7 @@ type RequestLogsKey = {
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusOutcome?: LogFilters["statusOutcome"];
 };
 
 // Query keys
@@ -121,6 +122,7 @@ export const usageKeys = {
       key.providerName ?? "",
       key.model ?? "",
       key.statusCode ?? -1,
+      key.statusOutcome ?? "",
       page,
       pageSize,
     ] as const,
@@ -270,6 +272,7 @@ export function useRequestLogs({
     providerName: filters.providerName,
     model: filters.model,
     statusCode: filters.statusCode,
+    statusOutcome: filters.statusOutcome,
   };
   const queryKey = usageKeys.logs(key, page, pageSize);
 

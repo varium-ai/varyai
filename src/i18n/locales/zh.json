@@ -2349,6 +2349,10 @@
     "modelIdPlaceholder": "例如: claude-3-5-sonnet-20241022",
     "displayNamePlaceholder": "例如: Claude 3.5 Sonnet",
     "appType": "应用类型",
+    "statusFilter": {
+      "success": "成功",
+      "failed": "失败"
+    },
     "statusCode": "状态码",
     "allSources": "全部来源",
     "allModels": "全部模型",
