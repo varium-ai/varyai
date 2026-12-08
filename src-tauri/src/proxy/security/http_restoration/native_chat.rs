@@ -262,16 +262,21 @@ fn admit_with_ingress(
         if matches!(audit_session, Ok(None))
             || (audit_session.is_ok() && matches!(app, AppType::Pi))
         {
-            audit.history_turn = crate::session_manager::history::redactions::request_turn(body);
+            audit.history_turn = crate::session_manager::history::redactions::request_turn(
+                body,
+                &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
+            );
         }
         let audit_state = Arc::new(audit);
         let initial_audit = Arc::new(
-            PendingRequestAudit::capture(
+            PendingRequestAudit::capture_with_history(
                 body,
                 &snapshot.runtime,
                 refs.as_slice(),
                 authority.lease(),
                 state.budget.clone(),
+                None,
+                app.as_str(),
             )
             .map_err(DlpForwardError::from_plan_error_native)?,
         );
@@ -638,12 +643,14 @@ impl DlpHttpRequest {
                 .push(rule.as_str())
                 .map_err(DlpForwardError::from_token_error)?;
         }
-        let pending_audit = PendingRequestAudit::capture(
+        let pending_audit = PendingRequestAudit::capture_with_history(
             enriched,
             &self.runtime,
             rules.as_slice(),
             &lease,
             budget.clone(),
+            None,
+            self.audit_state.app.as_str(),
         )
         .map_err(DlpForwardError::from_plan_error_native)?;
         let prepared = super::super::request_preparation::prepare_observed_request(

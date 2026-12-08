@@ -54,7 +54,7 @@ fn snapshot(date: &str) -> bool {
         && date[4..].parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
 }
 
-pub(super) fn valid_alias(alias: &str) -> bool {
+pub(crate) fn valid_alias(alias: &str) -> bool {
     alias.strip_prefix("auto/").is_some_and(|id| {
         !id.is_empty()
             && id.len() <= 200

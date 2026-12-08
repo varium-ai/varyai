@@ -251,6 +251,25 @@ fn recycle_bin_with_disposable_grants() {
         ));
         assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
     }
+    let agent = Agent::Gemini;
+    let root = agent.home().unwrap();
+    assert!(root.starts_with(&fixture));
+    let path = root.join("tmp/project/chats/session-fixture.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let contents =
+        br#"{"sessionId":"fixture","messages":[{"type":"user","content":[{"text":"Fixture"}]}]}"#;
+    fs::write(&path, contents).unwrap();
+    let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+    super::super::access::update(agent, Some(&scope)).unwrap();
+    let rows = list(agent, 0, None).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].trashable);
+    let reference = rows[0].reference.clone();
+    trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+    assert!(list(agent, 0, None).unwrap().rows.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), contents);
+    trash::restore(reference).unwrap();
+    assert_eq!(list(agent, 0, None).unwrap().rows.len(), 1);
 }
 
 fn verify_pages_and_home_scope(
@@ -324,7 +343,7 @@ fn compacted_histories_and_unpaired_user_events_do_not_qualify_as_short() {
 }
 
 #[test]
-fn native_recycle_actions_follow_the_source_record_and_installed_cli() {
+fn native_recycle_actions_follow_the_source_record() {
     let mut file = FileEntry {
         id: "fixture".into(),
         key: "key".into(),
@@ -349,25 +368,23 @@ fn native_recycle_actions_follow_the_source_record_and_installed_cli() {
                 | Agent::Pi
                 | Agent::Omp
                 | Agent::Grok
+                | Agent::Gemini
+                | Agent::Opencode
+                | Agent::Kimi
+                | Agent::Hermes
+                | Agent::T3code
+                | Agent::Zcode
+                | Agent::Qwen
+                | Agent::DoubaoWork
                 | Agent::DeepseekHarness
                 | Agent::Qoder
                 | Agent::Workbuddy
                 | Agent::WorkbuddyAi
         );
-        assert_eq!(
-            trash::eligible_with(agent, &file, |_| true),
-            allowed,
-            "{agent:?}"
-        );
-        let forget = matches!(agent, Agent::Opencode | Agent::Kimi | Agent::Hermes);
-        assert_eq!(
-            trash::eligible_with(agent, &file, |_| false),
-            allowed || forget,
-            "{agent:?}"
-        );
+        assert_eq!(trash::eligible(agent, &file), allowed, "{agent:?}");
     }
     file.path = "workbuddy.db".into();
     for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
-        assert!(!trash::eligible_with(agent, &file, |_| false));
+        assert!(!trash::eligible(agent, &file));
     }
 }

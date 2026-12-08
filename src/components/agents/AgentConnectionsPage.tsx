@@ -1022,21 +1022,23 @@ export function AgentConnectionsPage({
           : state?.recoveryPending
             ? state.configurationIssue
               ? state.configurationIssue
-              : state.recoveryReason === "bridge_selection_pending"
-                ? "bridgeSelectionPending"
-                : state.recoveryReason === "bridge_model_rejected"
-                  ? "bridgeModelRejected"
-                  : state.recoveryReason === "bridge_pending"
-                    ? enabled
-                      ? "bridgePending"
-                      : "bridgeCleanupPending"
-                    : state.recoveryReason === "connection_inactive"
-                      ? gateway.data?.running
-                        ? "inactive"
-                        : "gatewayStopped"
-                      : state.recoveryReason === "orphaned"
-                        ? "orphaned"
-                        : "recovery"
+              : state.recoveryReason === "bridge_setup_required"
+                ? "bridgeSetupRequired"
+                : state.recoveryReason === "bridge_selection_pending"
+                  ? "bridgeSelectionPending"
+                  : state.recoveryReason === "bridge_model_rejected"
+                    ? "bridgeModelRejected"
+                    : state.recoveryReason === "bridge_pending"
+                      ? enabled
+                        ? "bridgePending"
+                        : "bridgeCleanupPending"
+                      : state.recoveryReason === "connection_inactive"
+                        ? gateway.data?.running
+                          ? "inactive"
+                          : "gatewayStopped"
+                        : state.recoveryReason === "orphaned"
+                          ? "orphaned"
+                          : "recovery"
             : app === "codex" && codexProxyDiagnosticEnabled && codexProxyIssue
               ? "codexProxyBlocked"
               : reloadStatus

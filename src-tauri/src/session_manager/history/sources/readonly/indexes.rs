@@ -73,11 +73,20 @@ fn sql(agent: Agent, conn: &Connection) -> Result<String> {
                     .find(|name| columns.contains(*name))
                     .unwrap_or("NULL")
             };
+            let dates = ["ended_at", "updated_at", "started_at", "created_at"]
+                .into_iter()
+                .filter(|name| columns.contains(*name))
+                .collect::<Vec<_>>();
+            let updated = match dates.as_slice() {
+                [] => "NULL".to_owned(),
+                [only] => only.to_string(),
+                _ => format!("COALESCE({})", dates.join(",")),
+            };
             format!(
                 "SELECT id, {} AS title, {} AS cwd, {} AS updated, {} AS model FROM sessions",
                 col(&["title"]),
                 col(&["cwd", "directory"]),
-                col(&["ended_at", "updated_at", "started_at", "created_at"]),
+                updated,
                 col(&["model"])
             )
         }
@@ -167,7 +176,14 @@ pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
 }
 
 fn seconds(value: &str) -> Option<u64> {
-    if let Ok(n) = value.parse::<u64>() {
+    if let Ok(n) = value
+        .split_once('.')
+        .filter(|(_, fraction)| {
+            !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(value, |(whole, _)| whole)
+        .parse::<u64>()
+    {
         return Some(if n >= 1_000_000_000_000 { n / 1000 } else { n });
     }
     chrono::DateTime::parse_from_rfc3339(value)
@@ -192,6 +208,42 @@ fn fields(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fields> {
         row.get(3)?,
         row.get(4)?,
     ))
+}
+
+// Official account selectors have a separate display name in ZCode's bundled public catalog.
+fn zcode_official_names(home: &Dir) -> Option<HashMap<String, String>> {
+    let mut scan = Scan::new();
+    scan.walk(
+        home,
+        Path::new(""),
+        &[
+            "runtime",
+            "provider",
+            "*",
+            "*",
+            "endpoint-*",
+            "zcode-builtin.json",
+        ],
+    )
+    .ok()?;
+    let (path, _) = scan.paths.iter().max_by_key(|(p, time)| (time, p))?;
+    let (bytes, true) = bytes(home, path, 4 * 1024 * 1024).ok()? else {
+        return None;
+    };
+    let catalog: Value = serde_json::from_slice(&bytes).ok()?;
+    Some(
+        catalog
+            .pointer("/config/providerConfigRules/providerRules")?
+            .as_array()?
+            .iter()
+            .filter_map(|rule| {
+                Some((
+                    rule["providerId"].as_str()?.to_string(),
+                    usage::provider_name(rule["providerName"].as_str()?)?,
+                ))
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn rows(
@@ -234,6 +286,7 @@ pub(super) fn rows(
     let mapped = stmt
         .query_map(params![Option::<String>::None, ROW_LIMIT + 1], fields)
         .map_err(|_| UNSUPPORTED)?;
+    let official = std::cell::OnceCell::new();
     let mut rows = Vec::new();
     for row in mapped {
         let (id, title, cwd, updated, model) = row.map_err(|_| UNSUPPORTED)?;
@@ -243,7 +296,20 @@ pub(super) fn rows(
         if valid_id(&id) {
             let time = updated.as_deref().and_then(seconds).unwrap_or(modified);
             let mut file = entry(agent, root, id, path.to_owned(), time);
-            file.model = model;
+            file.model = model.map(|model| {
+                if agent == Agent::Zcode && model.starts_with("account:") {
+                    if let Some((source, wire)) = model.split_once('/') {
+                        let names = official.get_or_init(|| zcode_official_names(home));
+                        if let (Some(provider), Some(name)) = (
+                            names.as_ref().and_then(|map| map.get(source)),
+                            usage::model_name(wire),
+                        ) {
+                            return format!("{name} · {provider}");
+                        }
+                    }
+                }
+                model
+            });
             file.summary = Some((label(title.as_deref()), cwd));
             rows.push(file);
         }
@@ -271,11 +337,16 @@ pub(super) fn load(
     let meta =
         serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, updated)).map_err(|_| FAILED)?;
     hash.update(meta);
+    let hermes_query;
     let query = match agent {
-        Agent::Hermes => Some(
-            "SELECT role,substr(content,1,65536),CAST(created_at AS TEXT) FROM messages
-             WHERE session_id=?1 AND role IN ('user','assistant') ORDER BY created_at,rowid LIMIT 4096"
-        ),
+        Agent::Hermes => {
+            let columns = schema(&db.conn, "messages")?;
+            let time = if columns.contains("timestamp") { "timestamp" } else { "created_at" };
+            let active = if columns.contains("active") { " AND active=1" } else { "" };
+            hermes_query = format!("SELECT role,substr(content,1,65536),CAST({time} AS TEXT) FROM messages
+                WHERE session_id=?1 AND role IN ('user','assistant'){active} ORDER BY {time},rowid LIMIT 4096");
+            Some(hermes_query.as_str())
+        }
         Agent::T3code if db.conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1)", [&file.id], |r| r.get(0)).unwrap_or(false) => Some(
             "SELECT role,substr(json_extract(payload_json,'$.text'),1,65536),CAST(created_at AS TEXT) FROM orchestration_v2_projection_messages
              WHERE thread_id=?1 AND role IN ('user','assistant') AND json_valid(payload_json) ORDER BY created_at,message_id LIMIT 4096"
@@ -372,14 +443,43 @@ fn updates(bytes: &[u8]) -> impl Iterator<Item = trae::TitleUpdate> + '_ {
         .filter(|u| valid_id(&u.chat_session_id))
 }
 
-fn log_model(line: &[u8]) -> Option<(String, i64, String)> {
+// Current desktop editions can enumerate existing sessions without emitting any title or turn.
+fn inventory(buf: &[u8]) -> impl Iterator<Item = String> + '_ {
+    buf.split(|b| *b == b'\n')
+        .filter(|line| line.len() <= 64 * 1024)
+        .filter_map(|line| {
+            let (prefix, rest) = std::str::from_utf8(line)
+                .ok()?
+                .split_once(" [SessionStatusTrace] Session status changed")?;
+            let timestamp = prefix
+                .strip_suffix(" [info] [trae-chat-core]")
+                .or_else(|| prefix.strip_suffix(" [info] [ai-chat/v2]"))?;
+            chrono::DateTime::parse_from_rfc3339(timestamp).ok()?;
+            let event: Value = serde_json::from_str(rest.trim_start_matches(':').trim()).ok()?;
+            let id = event["sessionId"].as_str()?;
+            (event["source"] == "core.set"
+                && matches!(event["nextStatus"].as_u64(), Some(4..=6))
+                && id.len() == 24
+                && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| id.to_owned())
+        })
+}
+
+struct Task {
+    id: String,
+    time: i64,
+    model: Option<String>,
+    text: Option<String>,
+}
+
+fn task(line: &[u8]) -> Option<Task> {
     let (prefix, json) = std::str::from_utf8(line)
         .ok()?
         .split_once(" [MetadataHandler] received metadata ")?;
-    let timestamp = prefix
+    let stamp = prefix
         .strip_suffix(" [info] [ai-chat/v2]")
         .or_else(|| prefix.strip_suffix(" [info] [trae-chat-core]"))?;
-    let time = chrono::DateTime::parse_from_rfc3339(timestamp)
+    let time = chrono::DateTime::parse_from_rfc3339(stamp)
         .ok()?
         .timestamp_millis();
     let event: Value = serde_json::from_str(json).ok()?;
@@ -387,11 +487,83 @@ fn log_model(line: &[u8]) -> Option<(String, i64, String)> {
     if event["message_type"] != "task" || event["sessionId"] != id || !valid_id(id) {
         return None;
     }
-    let info = &event["user_message_context"]["model_info"];
+    let context = &event["user_message_context"];
+    let info = &context["model_info"];
     let model = ["model", "model_name", "model_id"]
         .iter()
-        .find_map(|k| info[*k].as_str().and_then(usage::recorded_model))?;
-    Some((id.to_owned(), time, model))
+        .find_map(|k| info[*k].as_str().and_then(usage::recorded_model));
+    let text = context["query"].as_str().and_then(|query| {
+        let q = query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        if !q.starts_with(['[', '{']) {
+            return Some(q.to_owned());
+        }
+        let parts: Vec<Value> = serde_json::from_str(q).ok()?;
+        let text = parts
+            .iter()
+            .filter(|p| p["type"] == "text")
+            .filter_map(|p| p["data"]["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (!text.trim().is_empty()).then_some(text)
+    });
+    Some(Task {
+        id: id.to_owned(),
+        time,
+        model,
+        text,
+    })
+}
+
+#[derive(Default)]
+struct LogSession {
+    title: Option<(i64, String)>,
+    first_prompt: Option<(i64, String)>,
+    model: Option<(i64, String)>,
+    activity: Option<(i64, PathBuf)>,
+}
+
+impl LogSession {
+    fn observe(&mut self, time: i64, path: &Path) {
+        if self
+            .activity
+            .as_ref()
+            .is_none_or(|(latest, _)| time > *latest)
+        {
+            self.activity = Some((time, path.to_owned()));
+        }
+    }
+    fn label(&self) -> Option<String> {
+        self.title
+            .as_ref()
+            .or(self.first_prompt.as_ref())
+            .map(|(_, label)| label.clone())
+    }
+}
+
+fn log_buffers(
+    home: &Dir,
+    scan: &mut Scan,
+    mut paths: Vec<(PathBuf, u64)>,
+    mut visit: impl FnMut(&Path, &[u8]),
+) {
+    paths.sort_unstable_by(|(a, ta), (b, tb)| tb.cmp(ta).then_with(|| a.cmp(b)));
+    for (p, _) in paths.into_iter().filter(|(p, _)| log_path(p)) {
+        if scan.remaining == 0 {
+            scan.partial = true;
+            break;
+        }
+        let limit = LOG_TAIL.min(scan.remaining);
+        match log_tail(home, &p, limit, &mut scan.remaining) {
+            Ok((buf, truncated)) => {
+                scan.partial |= truncated;
+                visit(&p, &buf);
+            }
+            Err(_) => scan.partial = true,
+        }
+    }
 }
 
 pub(super) fn logs(
@@ -399,58 +571,66 @@ pub(super) fn logs(
     root: &Path,
     home: &Dir,
     scan: &mut Scan,
-    mut paths: Vec<(PathBuf, u64)>,
+    paths: Vec<(PathBuf, u64)>,
 ) -> Result<Vec<FileEntry>> {
-    paths.sort_unstable_by(|(a, ta), (b, tb)| tb.cmp(ta).then_with(|| a.cmp(b)));
-    let mut latest = HashMap::new();
-    let mut models = HashMap::new();
-    for (p, mtime) in paths {
-        if !log_path(&p) {
-            continue;
+    let mut sessions = HashMap::<String, LogSession>::new();
+    log_buffers(home, scan, paths, |path, buf| {
+        for id in inventory(buf) {
+            sessions.entry(id).or_default().observe(0, path);
         }
-        if scan.remaining == 0 {
-            scan.partial = true;
-            break;
+        for event in updates(buf) {
+            let Some(title) = label(Some(&event.title)) else {
+                continue;
+            };
+            let time = if event.updated_at < 1_000_000_000_000 {
+                event.updated_at.saturating_mul(1000)
+            } else {
+                event.updated_at
+            };
+            if !(1..=253_402_300_799_999).contains(&time) {
+                continue;
+            }
+            let session = sessions.entry(event.chat_session_id).or_default();
+            if session.title.as_ref().is_none_or(|(old, _)| time >= *old) {
+                session.title = Some((time, title));
+            }
+            session.observe(time, path);
         }
-        let limit = LOG_TAIL.min(scan.remaining);
-        let Ok((bytes, truncated)) = log_tail(home, &p, limit, &mut scan.remaining) else {
-            scan.partial = true;
-            continue;
-        };
-        scan.partial |= truncated;
-        for (id, time, model) in bytes
+        for task in buf
             .split(|b| *b == b'\n')
-            .filter(|line| line.len() <= 64 * 1024)
-            .filter_map(log_model)
+            .filter(|l| l.len() <= 64 * 1024)
+            .filter_map(task)
         {
-            let current = models.entry(id).or_insert((i64::MIN, String::new()));
-            if time >= current.0 {
-                *current = (time, model);
+            let session = sessions.entry(task.id).or_default();
+            if let Some(model) = task.model {
+                if session
+                    .model
+                    .as_ref()
+                    .is_none_or(|(old, _)| task.time >= *old)
+                {
+                    session.model = Some((task.time, model));
+                }
+            }
+            if let Some(title) = label(task.text.as_deref()) {
+                if session
+                    .first_prompt
+                    .as_ref()
+                    .is_none_or(|(old, _)| task.time < *old)
+                {
+                    session.first_prompt = Some((task.time, title));
+                }
+                session.observe(task.time, path);
             }
         }
-        for event in updates(&bytes) {
-            let item =
-                latest
-                    .entry(event.chat_session_id)
-                    .or_insert((i64::MIN, None, p.clone(), mtime));
-            if event.updated_at >= item.0 {
-                *item = (
-                    event.updated_at,
-                    label(Some(&event.title)),
-                    p.clone(),
-                    mtime,
-                );
-            }
-        }
-    }
-    Ok(latest
+    });
+    Ok(sessions
         .into_iter()
-        .filter_map(|(id, (_, title, path, mtime))| {
-            let title = title?;
-            let model = models.remove(&id).map(|(_, model)| model);
-            let mut row = entry(agent, root, id, path, mtime);
-            row.model = model;
-            row.summary = Some((Some(title), None));
+        .filter_map(|(id, session)| {
+            let title = session.label();
+            let (time, path) = session.activity?;
+            let mut row = entry(agent, root, id, path, u64::try_from(time / 1000).ok()?);
+            row.model = session.model.map(|(_, m)| m);
+            row.summary = Some((title, None));
             Some(row)
         })
         .collect())
@@ -460,20 +640,43 @@ pub(super) fn load_log(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, 
     if !log_path(&file.path) {
         return Err(STALE);
     }
-    let mut budget = MAX_BYTES;
-    let (buf, _) = log_tail(home, &file.path, LOG_TAIL, &mut budget)?;
-    let event = updates(&buf)
-        .filter(|u| u.chat_session_id == file.id)
-        .max_by_key(|u| u.updated_at)
-        .ok_or(STALE)?;
-    let mut parsed = native::Parsed::empty(false, None);
-    parsed.title = label(Some(&event.title));
-    if parsed.title.is_none() {
+    let mut scan = Scan::new();
+    scan.walk(home, Path::new(""), &["*", "*", "*"])?;
+    let mut paths = std::mem::take(&mut scan.paths);
+    compression::prefer_plain(&mut paths, |(p, _)| p);
+    let mut turns = std::collections::BTreeSet::new();
+    let mut found = false;
+    log_buffers(home, &mut scan, paths, |path, buf| {
+        if path == file.path
+            && (updates(buf).any(|e| e.chat_session_id == file.id)
+                || inventory(buf).any(|id| id == file.id))
+        {
+            found = true;
+        }
+        for task in buf
+            .split(|b| *b == b'\n')
+            .filter(|l| l.len() <= 64 * 1024)
+            .filter_map(task)
+            .filter(|t| t.id == file.id)
+        {
+            if let Some(text) = task.text {
+                found |= path == file.path;
+                turns.insert((task.time, text));
+            }
+        }
+    });
+    if !found {
         return Err(STALE);
     }
-    let revision = digest(
-        &serde_json::to_vec(&(file.id.as_str(), &parsed.title, event.updated_at))
-            .map_err(|_| FAILED)?,
-    );
-    Ok((parsed, revision))
+    let mut parsed = native::Parsed::empty(false, None);
+    parsed.title = file.summary.as_ref().and_then(|(title, _)| title.clone());
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&(&file.id, &parsed.title, &turns)).map_err(|_| FAILED)?);
+    for (time, text) in turns {
+        let stamp = chrono::DateTime::from_timestamp_millis(time)
+            .map(|t| t.to_rfc3339())
+            .unwrap_or_default();
+        parsed.turns.push(Turn::text("user", &text, &stamp));
+    }
+    Ok((parsed, format!("{:x}", hash.finalize())))
 }

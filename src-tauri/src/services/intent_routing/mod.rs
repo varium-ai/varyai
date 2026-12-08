@@ -16,7 +16,7 @@ pub(crate) mod rules;
 pub(crate) mod speed;
 
 use crate::{app_config::AppType, provider::Provider, proxy::Protocol};
-pub(crate) use discovery::{discover_groups, discover_stand_ins, legacy_ids};
+pub(crate) use discovery::{discover_groups, discover_stand_ins, legacy_ids, valid_alias};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 

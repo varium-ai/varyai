@@ -22,6 +22,14 @@ impl SecurityAuditEngine {
         body: &Value,
         runtime: &SecurityRuntimeConfig,
     ) -> SecurityInspectionResult {
+        Self::inspect_for_turn(body, runtime, &CurrentTurn::new(body))
+    }
+
+    fn inspect_for_turn(
+        body: &Value,
+        runtime: &SecurityRuntimeConfig,
+        current_turn: &CurrentTurn,
+    ) -> SecurityInspectionResult {
         if !runtime.enabled {
             return SecurityInspectionResult::pass();
         }
@@ -31,7 +39,6 @@ impl SecurityAuditEngine {
             return SecurityInspectionResult::pass();
         }
 
-        let current_turn = CurrentTurn::new(body);
         let (current, historical): (Vec<_>, Vec<_>) = text_nodes
             .into_iter()
             .partition(|node| !current_turn.is_historical(&node.location));
@@ -456,7 +463,15 @@ impl SecurityAuditEngine {
         body: &mut Value,
         runtime: &SecurityRuntimeConfig,
     ) -> SecurityInspectionResult {
-        let mut result = Self::inspect_request_with_runtime(body, runtime);
+        Self::redact_for_turn(body, runtime, &CurrentTurn::new(body))
+    }
+
+    pub(super) fn redact_for_turn(
+        body: &mut Value,
+        runtime: &SecurityRuntimeConfig,
+        current_turn: &CurrentTurn,
+    ) -> SecurityInspectionResult {
+        let mut result = Self::inspect_for_turn(body, runtime, current_turn);
         if result
             .findings
             .iter()
@@ -494,7 +509,7 @@ impl SecurityAuditEngine {
             &mut failed,
         );
         if !failed {
-            let remaining = Self::inspect_request_with_runtime(&candidate, runtime);
+            let remaining = Self::inspect_for_turn(&candidate, runtime, current_turn);
             failed = remaining
                 .findings
                 .iter()

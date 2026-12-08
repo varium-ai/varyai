@@ -2,12 +2,14 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-export function HistoryDetailPane({
+export function HistoryScrollPane({
   children,
   sessionKey,
+  kind = "detail",
 }: {
   children: ReactNode;
   sessionKey?: string;
+  kind?: "detail" | "list";
 }) {
   const { t } = useTranslation();
   const paneRef = useRef<HTMLElement>(null);
@@ -54,8 +56,10 @@ export function HistoryDetailPane({
   return (
     <section
       ref={paneRef}
-      className="history-detail"
-      aria-label={t("sessionHistory.details")}
+      className={`history-${kind}`}
+      aria-label={t(
+        kind === "detail" ? "sessionHistory.details" : "workspaceNav.sessions",
+      )}
       tabIndex={-1}
     >
       {children}

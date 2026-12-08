@@ -59,6 +59,7 @@ impl PendingRequestAudit {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn capture(
         body: &Value,
         runtime: &SecurityRuntimeConfig,
@@ -66,7 +67,7 @@ impl PendingRequestAudit {
         lease: &DlpRequestLease,
         budget: PayloadBudget,
     ) -> Result<Self, PlanError> {
-        Self::capture_with_history(body, runtime, restore_ids, lease, budget, None)
+        Self::capture_with_history(body, runtime, restore_ids, lease, budget, None, "")
     }
 
     pub(super) fn capture_with_history(
@@ -76,9 +77,10 @@ impl PendingRequestAudit {
         lease: &DlpRequestLease,
         budget: PayloadBudget,
         projection: Option<&DlpHistoryProjection<'_>>,
+        actor: &str,
     ) -> Result<Self, PlanError> {
         let carriers = CodexRequestCarriers::from_body_with_budget(body, budget.clone())?;
-        let current_turn = CurrentTurn::new(body);
+        let current_turn = CurrentTurn::for_agent(body, actor);
         let mut logical = PayloadVec::new(budget.clone())?;
         let mut count = 0usize;
         carriers.visit_with_history(projection, |leaf| {
@@ -448,7 +450,7 @@ fn safe_metadata(value: &str) -> bool {
 
 pub(super) struct RequestAuditState {
     pub(super) history_turn: Option<super::identity::ContentFingerprint>,
-    app: PayloadText,
+    pub(super) app: PayloadText,
     session: Option<PayloadText>,
     seen: Mutex<PayloadVec<FindingKey>>,
     _allocation: Reservation,

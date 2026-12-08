@@ -124,11 +124,16 @@ impl TraeBridge<'_> {
         }
     }
     pub(crate) fn bridge_status(&self) -> Result<Status, String> {
-        self.bridge_status_with_desktop(self.client().applied_at_ms(), super::desktop::state)
+        self.bridge_status_with_desktop(
+            self.client().applied_at_ms(),
+            self.client().launch_configured(),
+            super::desktop::state,
+        )
     }
     fn bridge_status_with_desktop(
         &self,
         applied_ms: Option<i64>,
+        launch_configured: Option<bool>,
         state: impl FnOnce(&str, Option<i64>) -> Option<super::desktop::State>,
     ) -> Result<Status, String> {
         let outbox = self.bridge_load()?;
@@ -149,6 +154,12 @@ impl TraeBridge<'_> {
                 .is_some_and(|o| !delivered || o.selection_pending || configuration_changed),
             recovery_reason: if outbox.as_ref().is_some_and(|o| o.model_write_failed) {
                 Some(RecoveryReason::BridgeModelRejected)
+            } else if enabled
+                && !delivered
+                && launch_configured == Some(false)
+                && outbox.as_ref().is_some_and(|o| o.provider.is_some())
+            {
+                Some(RecoveryReason::BridgeSetupRequired)
             } else if configuration_changed {
                 Some(RecoveryReason::ConfigurationChanged)
             } else if delivered && outbox.as_ref().is_some_and(|o| o.selection_pending) {
@@ -377,8 +388,7 @@ impl TraeBridge<'_> {
             first,
         );
         let provider = Provider::with_id(ID.into(), "VaryAI".into(), config, None);
-        let unchanged = !outbox.replace_pending
-            && outbox.delivered
+        let same_projection = !outbox.replace_pending
             && outbox
                 .provider
                 .as_ref()
@@ -396,13 +406,30 @@ impl TraeBridge<'_> {
             suspended: false,
             applied_at_ms: None,
         };
-        let previously_delivered = unchanged && !outbox.configuration_changed;
+        let previously_delivered =
+            same_projection && outbox.delivered && !outbox.configuration_changed;
         if previously_delivered {
             self.commit(&outbox, || publish(Some(&receipt)))?;
         }
+        let verified = if same_projection {
+            ready(&provider)
+        } else {
+            None
+        };
+        if same_projection
+            && !outbox.delivered
+            && !outbox.configuration_changed
+            && verified == Some(true)
+        {
+            // The client can finish applying a catalog before the delivery receipt is saved.
+            outbox.delivered = true;
+            outbox.model_write_failed = false;
+            self.commit(&outbox, || self.bridge_save(&outbox))?;
+        }
+        let unchanged = same_projection && outbox.delivered;
         let mut bridge_ready = true;
         if unchanged {
-            match ready(&provider) {
+            match verified {
                 Some(true) => {
                     if outbox.configuration_changed {
                         outbox.configuration_changed = false;
@@ -468,6 +495,49 @@ impl TraeBridge<'_> {
 mod tests {
     use super::*;
     use crate::{proxy::connections::Connections, services::trae_bridge::shared::Edition};
+
+    #[test]
+    fn verified_catalog_recovers_an_interrupted_delivery_receipt() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: dir.path().into(),
+        };
+        let menu = super::super::tests::fixture_menu();
+        for edition in Edition::ALL {
+            let bridge = manager.bridge_for(edition);
+            bridge.bridge_select(true)?;
+            let sync = |write_ok, matched| {
+                bridge.bridge_sync_with(
+                    Some(&menu),
+                    "http://127.0.0.1:8123",
+                    false,
+                    |_| if write_ok { Ok(()) } else { Err(FAILED.into()) },
+                    || Ok(()),
+                    |_| Ok(()),
+                    |_| matched,
+                )
+            };
+            sync(true, None)?;
+            let mut outbox = bridge.bridge_load()?.ok_or(FAILED)?;
+            outbox.delivered = false;
+            bridge.bridge_save(&outbox)?;
+            assert!(sync(false, None).is_err());
+            assert!(!bridge.bridge_status()?.configured);
+            let missing = bridge.bridge_status_with_desktop(None, Some(false), |_, _| None)?;
+            assert!(matches!(
+                missing.recovery_reason,
+                Some(RecoveryReason::BridgeSetupRequired)
+            ));
+            let waiting = bridge.bridge_status_with_desktop(None, Some(true), |_, _| None)?;
+            assert!(matches!(
+                waiting.recovery_reason,
+                Some(RecoveryReason::BridgePending)
+            ));
+            assert!(sync(false, Some(true))?.is_some());
+            assert!(bridge.bridge_status()?.configured);
+        }
+        Ok(())
+    }
 
     #[test]
     fn published_trae_routes_survive_pending_selection_and_cannot_be_reinstalled_after_disconnect(
@@ -680,7 +750,7 @@ mod tests {
                 super::super::desktop::State::Current
             })
         };
-        let status = manager.bridge_status_with_desktop(Some(1000), observe)?;
+        let status = manager.bridge_status_with_desktop(Some(1000), Some(true), observe)?;
         assert!(status.recovery_pending);
         assert_eq!(
             status.desktop_state,
@@ -688,9 +758,9 @@ mod tests {
         );
         assert!(!status.restart_required);
         manager.bridge_retry()?;
-        let status = manager.bridge_status_with_desktop(Some(1000), observe)?;
+        let status = manager.bridge_status_with_desktop(Some(1000), Some(true), observe)?;
         assert!(!status.restart_required);
-        let stale = manager.bridge_status_with_desktop(Some(3000), observe)?;
+        let stale = manager.bridge_status_with_desktop(Some(3000), Some(true), observe)?;
         assert!(stale.restart_required);
         Ok(())
     }
@@ -973,7 +1043,7 @@ mod tests {
                 root: dir.path().into(),
             };
             let bridge = reopened.bridge_for(edition);
-            let status = bridge.bridge_status_with_desktop(None, |_, _| None)?;
+            let status = bridge.bridge_status_with_desktop(None, None, |_, _| None)?;
             assert_eq!(status.model.as_deref(), Some(model));
             assert!(!status.enabled && !status.configured && !status.recovery_pending);
             assert!(!bridge.bridge_owned());

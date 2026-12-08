@@ -5,6 +5,7 @@ pub(in crate::session_manager::history) struct DeepseekCard {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub provider_alias: Option<String>,
+    pub response_id: Option<String>,
     pub gateway: Option<&'static str>,
     pub usage: usage::NativeUsage,
 }
@@ -30,6 +31,7 @@ pub(in crate::session_manager::history) fn deepseek_card(
         .as_str()
         .and_then(|s| titles::label(s, &file.id));
     let mut model = None;
+    let mut response_id = None;
     let mut selection = None;
     let mut totals = usage::NativeUsage::new();
     let mut steps = HashSet::new();
@@ -61,22 +63,35 @@ pub(in crate::session_manager::history) fn deepseek_card(
         } else if row["type"] == "assistant/message" {
             if let Some(name) = reply_models(&row).find_map(usage::recorded_model) {
                 let source = &row["data"]["message"]["source"];
-                let response = &source["replayState"]["response"];
+                let response = reply_response(&row);
+                response_id = response["responseId"]
+                    .as_str()
+                    .filter(|id| {
+                        !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+                    })
+                    .map(str::to_owned);
                 // The served ID may be bare while the request ID identifies the supplier.
                 let recorded = response["provider"]
                     .as_str()
-                    .or(source["provider"].as_str());
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| source["provider"].as_str().filter(|s| !s.trim().is_empty()));
+                let requested = response["model"]
+                    .as_str()
+                    .or_else(|| source["model"].as_str());
+                // An unnamed reply can inherit the provider or gateway of its exact request model.
+                let selected = selection.as_ref().filter(|(name, _, _, _)| {
+                    recorded.is_none() && requested == Some(name.as_str())
+                });
                 let provider = recorded
                     .and_then(usage::provider_name)
-                    .or_else(|| reply_models(&row).find_map(|m| native_provider(m, None)));
+                    .or_else(|| reply_models(&row).find_map(|m| native_provider(m, None)))
+                    .or_else(|| selected.and_then(|(_, p, _, _)| p.clone()));
+                let gateway = recorded
+                    .and_then(usage::provider_gateway)
+                    .or_else(|| selected.and_then(|(_, _, _, g)| *g));
                 let alias =
                     reply_models(&row).find_map(crate::services::usage_model_labels::history_alias);
-                model = Some((
-                    name,
-                    provider,
-                    alias,
-                    recorded.and_then(usage::provider_gateway),
-                ));
+                model = Some((name, provider, alias, gateway));
             }
             if priced {
                 priced = add_step(&row, &mut steps, &mut totals).is_some();
@@ -95,6 +110,7 @@ pub(in crate::session_manager::history) fn deepseek_card(
         model,
         provider,
         provider_alias,
+        response_id,
         gateway,
         usage: totals,
     })
@@ -109,9 +125,14 @@ fn native_provider(model: &str, provider: Option<&str>) -> Option<String> {
     })
 }
 
+fn reply_response(row: &Value) -> &Value {
+    row.pointer("/data/message/source/replayState/response")
+        .unwrap_or(&row["data"]["replayState"]["response"])
+}
+
 fn reply_models(row: &Value) -> impl Iterator<Item = &str> {
     let source = &row["data"]["message"]["source"];
-    let response = &source["replayState"]["response"];
+    let response = reply_response(row);
     [
         &response["responseModel"],
         &response["model"],

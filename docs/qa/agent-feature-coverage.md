@@ -92,6 +92,15 @@ Windows MSIX identity verification covers these install and update paths in Tool
 
 macOS uses the DMG verifier. The remaining directory, CLI and historical entries in the matrix use separate install paths. On Windows x64, a read-only check of the published Claude Desktop 18.35363.0.0 package matched the catalog SHA-256 and returned a valid Anthropic Authenticode signature. The revised parser computed `pzs8sxrjxfjjc` from its embedded manifest. Native installation on both platforms remains unverified for this change.
 
+### Windows MSIX elevation on packaged-service deployment errors
+
+| Agent | Entry point and native adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| Claude Desktop (`claude-desktop`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Windows retries once through UAC for `0x80073D28`. Tools keeps the installation pending until the retry completes and uses the existing failure message. | Synthetic retry, failure, and package validation cases. Native install/update, UAC and Windows CI pending. |
+| Codex Desktop (`codex`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Same Windows retry rules as Claude Desktop. Existing version detection and UI status apply. | Synthetic retry, failure, and package validation cases. Native install/update, UAC and Windows CI pending. |
+| Claude Code (`claude`), Codex CLI, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen` | Tools CLI lifecycle adapters on supported platforms. | CLI install, repair and update do not run the MSIX adapter. | Existing CLI lifecycle and renderer regressions. |
+| `workbuddy`, `workbuddy-ai`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Existing desktop/CLI discovery, updater and vendor website entry points on supported platforms. | These IDs do not enter the managed MSIX adapter. | Existing desktop/CLI regressions and managed installer allowlist. |
+
 ## One-time operation feedback in Tools/Agent
 
 The full directory and compact list use the application's Sonner toaster for one-time install, repair and website results, not a history of messages above the list. An operation finishing after navigation should notify once, without replay on return. Download progress, consent, ongoing connection health and actionable update reports remain in context. This changes presentation only; no native adapter, command, protocol or platform eligibility changes.
@@ -175,7 +184,7 @@ The tray and main Agent lists share localized names on macOS and Windows. Only d
 
 ## Conversation History trash and gateway identity (2026-12-03)
 
-This matrix covers the 20 managed Agent IDs and the separately supported oh-my-pi history ID. GLM is a legacy accounting identifier. Conversation History excludes it from source selection, grants, gateway observations and trash. The Agent dropdown and the local permission dialog share the same installed-client list, sorted by display name. Each managed ID uses its registered Agent logo in the project filter, the selected value, and both native and gateway-only conversation cards. Grok maps to Grok Build. The separate oh-my-pi entry uses its own logo. The installation probe checks desktop applications and CLI executables, including the separate oh-my-pi CLI. Read permission, local directory presence and historical gateway traffic do not affect filter eligibility. The global permission switch applies to every entry below. Fresh devices automatically bind readable local stores when Conversation History opens. Turning off an Agent persists across a global pause or restart. Legacy installations keep their previously granted homes. A moved home requires a new binding. The permission panel reports observed page counts and marks incomplete counts with a plus sign. Native eligibility below follows Magpie's source and row guards. It describes the policy the native adapters must enforce. Each gateway entry requires an admitted observation with a client-supplied conversation ID. With a matching granted native row, the renderer can join its metadata using the device-scoped key. Without a match the row offers gateway metadata and gateway trash/restore. Missing or ambiguous IDs produce no gateway row. [Renderer inventory](../../src/config/appConfig.tsx) · [Backend IDs and gateway mapping](../../src-tauri/src/session_manager/access/mod.rs) · [Upstream trash decision and call path](../research/magpie-session-sources.md#trash-policy-at-magpie-main-2026-12-03)
+This matrix covers the 20 managed Agent IDs and the separately supported oh-my-pi history ID. GLM is a legacy accounting identifier. Conversation History excludes it from source selection, grants, gateway observations and trash. The Agent dropdown and the local permission dialog share the same installed-client list, sorted by display name. Each managed ID uses its registered Agent logo in the project filter, the selected value, and both native and gateway-only conversation cards. Grok maps to Grok Build. The separate oh-my-pi entry uses its own logo. The installation probe checks desktop applications and CLI executables, including the separate oh-my-pi CLI. Read permission, local directory presence and historical gateway traffic do not affect filter eligibility. The global permission switch applies to every entry below. Fresh devices automatically bind readable local stores when Conversation History opens. Turning off an Agent persists across a global pause or restart. Legacy installations keep their previously granted homes. A moved home requires a new binding. The permission panel reports observed page counts and marks incomplete counts with a plus sign. The native file trash column documents upstream actions. Vary also supports reversible device-local cleanup for Gemini, OpenCode, Qwen, Kimi, ZCode, Doubao Work, Hermes and T3 Code. Moving these rows updates Vary’s visibility index and preserves the original history. Each gateway entry requires an admitted observation with a client-supplied conversation ID. With a matching granted native row, the renderer can join its metadata using the device-scoped key. Without a match the row offers gateway metadata and gateway trash/restore. Missing or ambiguous IDs produce no gateway row. [Renderer inventory](../../src/config/appConfig.tsx) · [Backend IDs and gateway mapping](../../src-tauri/src/session_manager/access/mod.rs) · [Upstream trash decision and call path](../research/magpie-session-sources.md#trash-policy-at-magpie-main-2026-12-03)
 
 | History ID | Client and native source | Native file trash policy | Gateway identity for the history projection |
 | --- | --- | --- | --- |
@@ -234,6 +243,26 @@ The gateway index retains the device salt and explicit trash or restore actions.
 Before the legacy GLM entry was removed from Conversation History, the macOS arm64 native policy regression exercised all 22 IDs with the CLI present and absent, including the refusal to trash WorkBuddy database-only rows in both editions. The gateway identity fixtures exercised all 22 namespaces, ambiguity, edition separation, and the absence of a row without a client ID. Synthetic HTTP requests through the dedicated Kimi, Qwen, ZCode, historical GLM and TRAE CN adapters preserved the forwarded request and usage accounting. Qwen Responses also succeeded with history storage unavailable. The final SQLite index passed a standalone test in the macOS system temporary directory covering read-only listing during a competing writer reservation, unrelated-session exclusion, restart, restoration with newer traffic, and expiry. [Native policy fixtures](../../src-tauri/src/session_manager/history/trash_tests.rs) · [Gateway fixtures](../../src-tauri/src/proxy/intent/trace/session_history_tests.rs) · [HTTP fixtures](../../src-tauri/src/proxy/agent_clients.rs)
 
 These are synthetic request and storage checks. This gateway review collected no native-client traffic from installed apps, and Windows runtime verification remains pending. Gateway attribution for oh-my-pi requires a separately identified request. GLM requests remain available to historical usage accounting and produce no history row. [Gateway observation rules](../../src-tauri/src/proxy/intent/trace/session_history.rs)
+
+### December 7 Conversation History reports
+
+The following cases apply to both macOS and Windows. The per-client inventory above identifies the native stores and gateway identities.
+
+| Agents and entry points | Adapter and runtime | UI and verification case |
+| --- | --- | --- |
+| Gemini CLI | Gemini API-key request and granted JSON / JSONL history | Check the redaction count after a committed finding, including a journal with a multipart user turn. |
+| DeepSeek Harness CLI and desktop | Versioned Harness journals and committed gateway audit | Match the user prompt before trailing runtime notices and use its recorded event time even after an assistant reply. Reject stale and ambiguous matches. |
+| Qwen Code CLI and desktop sessions using its project chat store | Project chat JSONL | Open a normal chat containing system bookkeeping and tool results. Read its user and assistant text. Keep unsupported branches out of the transcript. |
+| Kimi Code CLI and desktop sessions using the main wire journal | Session state and main-agent wire | Prefer the saved title. If absent, show the first user prompt on the card and in the detail header. |
+| Claude Code, Codex CLI / desktop, Grok Build, OpenCode CLI / desktop, Pi and oh-my-pi | Existing native handoff writers and shared clipboard operation | Show a partial-history notice when applicable. Either create button confirms the copy. Keep the popover open with the active button spinning and both actions disabled until completion. Show a toast after opening the terminal or copying the command. |
+| Claude Desktop, OpenClaw, Hermes, WorkBuddy China and international, Qoder, Doubao Work, TRAE China and international, ZCode and T3 Code | Existing native or gateway readers | Read-only history has no conversion action. Existing redaction and read-permission regressions cover the shared paths. |
+| Historical GLM | No history entry point | No card or continuation action. |
+
+On macOS arm64, isolated Qwen Code 0.26.0 and 0.27.2 and Kimi Code 2.4.1 conversations with a loopback model produced readable user and assistant turns and a first-prompt title. Replays of a Gemini CLI 0.71 request and a DeepSeek Harness 0.2.2-rc.2 headless request each matched one native session. The Harness journal was compressed and already contained the assistant reply. A separate synthetic gateway regression verifies persistence and counts after reopening the database. Clipboard guidance was verified in component tests. Desktop GUI and native Windows acceptance remain pending.
+
+The working tree based on `ab796800` passed the [development checks](../development.md#checks) on macOS 26.6.2 arm64 with Node 22.22.0, pnpm 10.12.3 and Rust 1.98.1. Vitest passed 5,420 tests. The full Cargo run passed 8,257 library tests and 167 integration tests, with 35 library tests ignored by default. Three native capture tests were also run explicitly. The dev launcher helper passed all eight cases on retry after a temporary-directory cleanup error on its first run.
+
+After moving handoff progress onto the create buttons and success feedback into a toast, all 5,425 frontend tests, type checking, formatting and the renderer build passed. The tests cover partial history and clipboard retry for all six source Agents. Delayed creation and clipboard writes verify the popover stays open, repeat clicks issue one request, and a creation error allows retry. A clipboard retry reuses the existing converted session.
 
 ### Session attribution of gateway redactions
 
@@ -5310,6 +5339,48 @@ Running every Rust integration target with `cargo test --no-fail-fast --test '*'
 | `zcode` | Chat |
 | `doubaowork` | Official-session auditing only; no managed group classifier or deadline behavior to change |
 | `glm` | Inactive historical identity; no managed group classifier or deadline behavior to change |
+
+
+### December 7 conversation history fixes
+
+The list scroll control applies to every row rendered by NativeHistoryBrowser, including gateway-only rows. The following matrix identifies the native entry points targeted on macOS and Windows. Native verification and fixture verification are tracked separately.
+
+| Agent | Native entry / runtime | History UI and verification target |
+| --- | --- | --- |
+| Claude Code, Codex CLI and Desktop, Grok, Pi, OMP | Existing native journals | Independent list scrolling, existing visibility policy |
+| Claude Desktop / Cowork | Desktop metadata plus embedded CLI transcript | User and assistant turns from the selected session |
+| DeepSeek Harness | Journal selection and reply provenance | Recorded supplier for the displayed model |
+| Gemini, OpenCode, Qwen, Kimi | Granted history files or indexes | Select, hide and restore from Vary |
+| ZCode, Doubao Work, Hermes, T3 Code | Granted index or journal | Select, hide and restore from Vary. Hermes supports message and activity columns and session JSON exports. |
+| OpenClaw | Per-agent session store | Discover and open local conversation |
+| TRAE China | Edition-specific session events | Show user turns and sort by conversation activity |
+| TRAE International | Edition-specific session events and connection state | Discover sessions, verify interrupted delivery and offer to restore missing launch settings |
+| WorkBuddy China, WorkBuddy International, Qoder | Existing native files or indexes | Shared list control, existing visibility policy |
+| Other gateway-only identities | Gateway session rows | Shared list control |
+
+On macOS, read-only native inspection found 5 OpenClaw sessions and 11 Hermes sessions with visible assistant replies. Claude Desktop had 41 cards across its two product profiles. All 35 transcripts containing visible assistant text yielded a reply. Five linked transcripts contained no visible assistant text, and one card had no linked transcript. DeepSeek Harness had 48 journals. Historical supplier attribution requires a named provider, a matching catalog label, a matching ledger entry or a uniquely identified completed reply in the current routing history.
+
+The installed TRAE clients emitted recognized session inventory events for 71 CN and 9 international sessions. Their retained renderer logs contained no user task payloads or assistant text. The tests cover typed user task text on versions that emit it, log rotation and ordering without activity timestamps. Automatic retrieval of assistant replies from those installed clients remains open. The connection repair has isolated two-edition coverage. A live reconnect and Windows native verification remain pending.
+
+Local verification of the history changes over `058aaf5b` used arm64 macOS 26.6.2, Rust 1.98.1, Node 22.22.0 and pnpm 10.12.3. Renderer type checking, formatting, the production build and all 5,430 unit tests passed. Cargo formatting, checking, strict Clippy and the integration suites passed. The final Rust library run passed 8,266 tests and ignored 35. The CI helper suites and production dependency audit passed locally. Linux and Windows CI have not been run for this working tree.
+
+### History model labels across Agents
+
+History cards and details resolve recorded Vary model IDs against the local model catalog. An unmapped selection keeps its original recorded ID, including its client prefix. An absent model uses the existing unknown-model state. Normal text safety checks still apply. The following entry points use the shared history display on macOS and Windows.
+
+| Agents | History source and model identity | Verification |
+| --- | --- | --- |
+| Claude Desktop Code and Cowork | Session metadata, current and historical Desktop model IDs | Native-format fixtures for both entry points. The reported macOS selection matched the local routing group and Desktop model map. |
+| Claude Code, Codex CLI and Desktop, Gemini, Grok | Native journals, CLI selection suffixes and Codex retained selectors | Shared native and gateway label regression for each Agent |
+| OpenCode, OpenClaw, Pi, OMP, Qwen | Journals or native index, provider-qualified references | Shared native and gateway label regression for each Agent |
+| Hermes, Kimi, T3 Code, ZCode | Native index or journal model field. ZCode stores the provider namespace in the selector. | Shared native and gateway regression for each Agent, plus a ZCode SQLite task fixture with current, legacy and unmapped selectors |
+| Qoder, WorkBuddy China and International, DeepSeek Harness | Native session fields, catalog selectors and earlier hashed IDs | Shared native and gateway label regression for each Agent |
+| TRAE China and International, Doubao Work | Available session metadata and gateway observations | Shared native and gateway label regression for each Agent |
+| GLM | Inactive identity with no standalone history adapter | Inventory review |
+
+On macOS, all seven inspected ZCode shared-catalog task records matched a saved model and supplier, including the three records with a legacy gateway suffix. All nine official-account records matched a supplier in ZCode's bundled catalog. Eleven older provider-scoped selectors had no corresponding configured supplier and kept their recorded IDs. Native Windows verification and a live selection in each other client remain pending.
+
+The working tree based on `4ca9de08` passed the renderer build, type and format checks, 5,105 frontend tests, CI helper tests and production dependency audit on arm64 macOS 26.6.2 with Node 22.22.0 and pnpm 10.12.3. Rust 1.98.1 passed formatting, Cargo check, strict Clippy and the integration suites. The library run passed 8,271 tests and ignored 35. Linux and Windows CI results are unavailable for this revision.
 
 ## Local Agent authentication during catalog outages (2026-12-08)
 

@@ -22,12 +22,7 @@ pub(crate) struct UsageModelLabel {
 /// Normalize only the exact generated namespace; custom model names stay exact.
 pub(crate) fn canonical_id(value: &str) -> Option<&str> {
     let bare = value.strip_prefix("vary-provider/").unwrap_or(value);
-    let digest = bare.strip_prefix("model-")?;
-    (digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')))
-    .then_some(bare)
+    digest(bare.strip_prefix("model-")?).then_some(bare)
 }
 
 /// Normalize a routing group UUID alias (bare or prefixed with `vary-auto/` / `vary-provider/`).
@@ -40,10 +35,85 @@ fn routing_group_id(value: &str) -> Option<String> {
     Some(parsed.hyphenated().to_string())
 }
 
+fn digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+// Only strip client decorations around a recognized Vary identifier.
+pub(crate) fn history_key(value: &str) -> Option<String> {
+    if value.len() > 4096 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let value = value.strip_suffix("[1m]").unwrap_or(value);
+    let value = value.strip_prefix("models/").unwrap_or(value);
+    let value = [
+        "varyai/",
+        "varyai-anthropic/",
+        "varyai-shared-catalog/",
+        "varyai-shared-catalog-responses/",
+        "varyai-shared-catalog-anthropic/",
+        "varyai-shared-catalog-",
+    ]
+    .iter()
+    .find_map(|p| value.strip_prefix(p))
+    .unwrap_or(value);
+    let bare = value
+        .strip_prefix("vary-auto/")
+        .or_else(|| value.strip_prefix("vary-provider/"))
+        .or_else(|| value.strip_prefix("group/"))
+        .unwrap_or(value);
+    if let Some(id) = canonical_id(bare) {
+        return Some(id.to_owned());
+    }
+    if let Some(id) = routing_group_id(bare) {
+        return Some(id);
+    }
+    for prefix in [
+        "claude-mythos-vary-",
+        "claude-sonnet-4-6-vary-",
+        "anthropic/vary-",
+        "claude-vary-",
+        "vary-",
+    ] {
+        if let Some(hash) = value.strip_prefix(prefix).filter(|s| digest(s)) {
+            return Some(format!("vary-{hash}"));
+        }
+    }
+    if bare.strip_prefix("auto-").is_some_and(digest) || super::intent_routing::valid_alias(value) {
+        return Some(bare.to_owned());
+    }
+    // Older clients also saved bare opaque IDs and catalog selectors without a UUID.
+    if (value.len() >= 32 && value.len() <= 128 && value.bytes().all(|c| c.is_ascii_hexdigit()))
+        || (value.starts_with("vary-auto/") || value.starts_with("vary-provider/"))
+            && valid_text(bare, 256)
+            && bare
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    {
+        return Some(value.to_owned());
+    }
+    if value.starts_with("group/") && super::intent_routing::valid_id(bare) {
+        return Some(format!("vary-auto/{bare}"));
+    }
+    if is_codex_reference(value) {
+        return Some(value.to_owned());
+    }
+    None
+}
+
+pub(crate) fn is_codex_reference(value: &str) -> bool {
+    value
+        .strip_prefix("vary-provider/alias-")
+        .is_some_and(digest)
+        || value
+            .split_once('/')
+            .is_some_and(|(id, model)| uuid::Uuid::try_parse(id).is_ok() && valid_text(model, 200))
+}
+
 pub(crate) fn history_alias(value: &str) -> Option<String> {
-    canonical_id(value.strip_prefix("vary-auto/").unwrap_or(value))
-        .map(str::to_owned)
-        .or_else(|| routing_group_id(value))
+    history_key(value).map(|_| value.to_owned())
 }
 
 fn valid_text(text: &str, max: usize) -> bool {
@@ -171,17 +241,40 @@ impl Database {
         }
         let requested = ids
             .iter()
-            .filter_map(|id| canonical_id(id))
+            .filter_map(|id| history_key(id))
             .collect::<BTreeSet<_>>();
-        let requested_groups = ids
+        let hashed = requested
             .iter()
-            .filter_map(|id| routing_group_id(id))
-            .collect::<BTreeSet<_>>();
-        if requested.is_empty() && requested_groups.is_empty() {
-            return Ok(Vec::new());
-        }
+            .any(|id| id.strip_prefix("vary-").is_some_and(digest));
+        let direct = requested.iter().any(|id| canonical_id(id).is_some());
+        let groups = requested.iter().any(|id| {
+            routing_group_id(id).is_some()
+                || id.starts_with("auto/")
+                || id.starts_with("auto-")
+                || id.starts_with("vary-auto/")
+        });
         let mut resolved = Vec::new();
-        if !requested.is_empty() {
+        let mut include = |label: UsageModelLabel, selector: &str| {
+            if hashed {
+                let wire = super::agent_connections::wire_id(selector);
+                if requested.contains(&wire) {
+                    resolved.push(UsageModelLabel {
+                        id: wire,
+                        ..label.clone()
+                    });
+                }
+            }
+            if requested.contains(selector) && selector != label.id {
+                resolved.push(UsageModelLabel {
+                    id: selector.into(),
+                    ..label.clone()
+                });
+            }
+            if requested.contains(&label.id) {
+                resolved.push(label);
+            }
+        };
+        if direct || hashed {
             let history = {
                 let conn = self.extension_connection().lock().map_err(|_| FAILED)?;
                 read_history(&conn).unwrap_or_default()
@@ -197,25 +290,49 @@ impl Database {
                     labels.insert(label.id.clone(), label);
                 }
             }
-            resolved.extend(
-                labels
-                    .into_values()
-                    .filter(|label| requested.contains(label.id.as_str())),
-            );
+            for label in labels.into_values() {
+                let selector = format!("vary-provider/{}", label.id);
+                include(label, &selector);
+            }
         }
-        if !requested_groups.is_empty() {
-            if let Ok(groups) = self.list_intent_routing_groups() {
-                for group in groups {
-                    let group_id = group.id.to_ascii_lowercase();
-                    if requested_groups.contains(group_id.as_str()) && valid_text(&group.name, 200)
-                    {
-                        resolved.push(UsageModelLabel {
-                            id: group_id,
+        if groups || hashed {
+            let catalog = self.intent_routing_catalog_with_providers(None);
+            let available = match catalog {
+                Ok(catalog) => {
+                    for removed in catalog.removed_groups {
+                        if valid_text(&removed.name, 200) && removed.name != removed.id {
+                            let selector = format!("vary-auto/{}", removed.id);
+                            include(
+                                UsageModelLabel {
+                                    id: removed.id,
+                                    model: removed.name.clone(),
+                                    display_name: removed.name,
+                                    provider_name: String::new(),
+                                },
+                                &selector,
+                            );
+                        }
+                    }
+                    catalog
+                        .groups
+                        .into_iter()
+                        .chain(catalog.stand_ins)
+                        .collect()
+                }
+                Err(_) => self.list_intent_routing_groups().unwrap_or_default(),
+            };
+            for group in available {
+                if valid_text(&group.name, 200) {
+                    let selector = group.alias();
+                    include(
+                        UsageModelLabel {
+                            id: group.id.to_ascii_lowercase(),
                             model: group.name.clone(),
                             display_name: group.name,
                             provider_name: String::new(),
-                        });
-                    }
+                        },
+                        &selector,
+                    );
                 }
             }
         }

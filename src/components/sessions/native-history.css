@@ -445,13 +445,9 @@
   padding: 7px 2px;
   overflow-wrap: anywhere;
 }
-.history-notice[data-tone="info"],
 .history-item-button:enabled,
 .history-resume-panel .history-copy-command {
   color: hsl(var(--link-foreground));
-}
-.history-notice[data-tone="success"] {
-  color: var(--success);
 }
 .history-resume-panel .history-copy-command[data-copied="true"] {
   color: var(--success);
@@ -836,12 +832,4 @@
 .history-trash-label-gateway {
   background: var(--warning-surface);
   color: var(--warning);
-}
-
-.history-partial-consent {
-  flex-basis: 100%;
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  color: var(--mp-fg);
 }

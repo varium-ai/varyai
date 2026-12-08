@@ -301,7 +301,7 @@ pub(super) fn build(
     }
     Ok(())
 }
-pub(super) fn wire_id(alias: &str) -> String {
+pub(crate) fn wire_id(alias: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("vary-{:x}", Sha256::digest(alias.as_bytes()))
 }

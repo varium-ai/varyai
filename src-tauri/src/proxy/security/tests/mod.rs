@@ -100,6 +100,26 @@ fn clean_followup_redacts_history_without_reporting_it_as_current_content() {
 }
 
 #[test]
+fn harness_runtime_notices_keep_only_the_current_prompt_in_scope() {
+    use super::extractor::CurrentTurn;
+    let body = json!({"messages":[
+        {"role":"user","content":"Earlier question"},
+        {"role":"assistant","content":"Earlier reply"},
+        {"role":"user","content":"Current question"},
+        {"role":"user","content":[{"type":"text","text":"<system-reminder>CLI setup</system-reminder>"}]},
+        {"role":"user","content":"Time sampled while preparing turn 2, synthetic clock"}
+    ]});
+    let current = CurrentTurn::for_agent(&body, "deepseek-harness");
+    assert!(current.is_historical_item("messages", 0));
+    assert!(!current.is_historical_item("messages", 2));
+    assert!(CurrentTurn::for_agent(&body, "qwen").is_historical_item("messages", 2));
+    let malformed = json!({"messages":[{"role":"user","content":"Previous"},{"role":"user","content":[{"type":"image","text":"<system-reminder>Hidden</system-reminder>"}]}]});
+    assert!(
+        CurrentTurn::for_agent(&malformed, "deepseek-harness").is_historical_item("messages", 0)
+    );
+}
+
+#[test]
 fn current_identity_card_is_not_reported_as_a_historical_phone_number() {
     use super::extractor::CurrentTurn;
     let phone = ["138001", "38000"].concat();

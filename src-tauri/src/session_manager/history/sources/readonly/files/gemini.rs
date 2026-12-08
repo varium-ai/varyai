@@ -28,19 +28,21 @@ pub(super) fn messages<'a>(
             _ => None,
         };
         if let Some(role) = role {
-            let display = visible_text(&msg["displayContent"]);
+            let text_for = |key: &str| {
+                visible_parts(&msg[key])
+                    .filter(|text| {
+                        role != "user"
+                            || !crate::session_manager::history::redactions::is_gemini_context(text)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let display = text_for("displayContent");
             let text = if display.is_empty() {
-                visible_text(&msg["content"])
+                text_for("content")
             } else {
                 display
             };
-            if role == "user"
-                && ["<session_context>", "<hook_context>"]
-                    .iter()
-                    .any(|tag| text.trim_start().starts_with(tag))
-            {
-                continue;
-            }
             push_text(parsed, role, &text, field(msg, "timestamp"));
         }
     }

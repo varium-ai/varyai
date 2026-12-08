@@ -313,7 +313,7 @@ fn gateway_cards_resolve_only_admitted_usage_across_agents() {
         }
     }
     let mut rows = store.history_observations().unwrap();
-    crate::session_manager::history::usage::gateway(&db, &store, &mut rows);
+    crate::session_manager::history::usage::gateway(&db, &store, &mut rows, None);
     assert_eq!(rows.len(), Agent::ALL.len());
     for r in rows {
         let redactions = serde_json::to_value(&r).unwrap()["metrics"]["redactions"]
@@ -338,11 +338,51 @@ fn gateway_cards_resolve_only_admitted_usage_across_agents() {
     db.conn.lock().unwrap().execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,total_cost_usd,latency_ms,status_code,created_at)
         VALUES('direct','fixture','qoder','qoder_direct-fixture','direct-model','0.008',0,200,2)",[]).unwrap();
     let mut rows = store.history_observations().unwrap();
-    crate::session_manager::history::usage::gateway(&db, &store, &mut rows);
+    crate::session_manager::history::usage::gateway(&db, &store, &mut rows, None);
     let key = store.history_match_key("qoder", "direct-fixture");
     let row = rows.iter().find(|r| r.key == key).unwrap();
     assert_eq!(row.cost_usd.as_deref(), Some("0.008"));
     assert_eq!(row.model, "direct-model");
+}
+
+#[test]
+fn history_model_ids_resolve_or_keep_the_original_for_every_agent() {
+    use crate::services::usage_model_labels::UsageModelLabel;
+    let store = Store::default();
+    let db = crate::database::Database::memory().unwrap();
+    let id = format!("model-{}", "a".repeat(64));
+    db.remember_usage_model_labels(&[UsageModelLabel {
+        id: id.clone(),
+        model: "demo".into(),
+        display_name: "Fixture model".into(),
+        provider_name: "Fixture supplier".into(),
+    }])
+    .unwrap();
+    let known = format!("varyai/vary-provider/{id}");
+    let original = format!("varyai/vary-provider/model-{}[1m]", "c".repeat(64));
+    for recorded in [&known, &original, ""] {
+        for agent in Agent::ALL {
+            store.observe_direct_history(
+                agent.gateway_id(),
+                &HeaderMap::new(),
+                &json!({"metadata":{"session_id":"fixture"}}),
+            );
+            let key = store.history_match_key(agent.gateway_id(), "fixture");
+            let mut direct = store.direct_history.write().unwrap();
+            direct.iter_mut().find(|row| row.key == key).unwrap().model = recorded.to_string();
+        }
+        let mut rows = store.history_observations().unwrap();
+        crate::session_manager::history::usage::gateway(&db, &store, &mut rows, None);
+        assert_eq!(rows.len(), Agent::ALL.len());
+        for row in rows {
+            let expected = if recorded == known {
+                "Fixture model · Fixture supplier"
+            } else {
+                recorded
+            };
+            assert_eq!(row.model, expected, "{:?}", row.agent);
+        }
+    }
 }
 
 #[test]
@@ -368,4 +408,44 @@ fn redaction_identity_rejects_conflicts_and_accepts_the_two_trae_bridge_spelling
         checked_client_id("gemini", &headers, &body),
         Ok(Some("oauth-session"))
     );
+}
+
+#[test]
+fn deepseek_reply_supplier_requires_one_successful_matching_response() {
+    let store = Arc::new(Store::default());
+    let record = |session: &str, reply: &str| {
+        let r = store.begin(
+            "deepseek-harness",
+            "model",
+            "group",
+            "ordered",
+            Instant::now(),
+        );
+        r.observe_history(
+            "deepseek-harness",
+            &HeaderMap::new(),
+            &json!({"session_id":session}),
+        );
+        let provider = crate::provider::Provider::with_id(
+            "p".into(),
+            "Recorded Supplier".into(),
+            json!({}),
+            None,
+        );
+        r.plan(vec![Candidate::direct(&provider, "served")], None);
+        r.response_id(reply);
+        r.step(Kind::Connected, Some(0), Some(200));
+        r.finish(200, State::Completed);
+    };
+    record("one", "reply-one");
+    assert_eq!(
+        store.deepseek_reply_supplier("one", "reply-one").as_deref(),
+        Some("Recorded Supplier")
+    );
+    assert!(store
+        .deepseek_reply_supplier("other", "reply-one")
+        .is_none());
+    assert!(store.deepseek_reply_supplier("one", "different").is_none());
+    record("one", "reply-one");
+    assert!(store.deepseek_reply_supplier("one", "reply-one").is_none());
 }

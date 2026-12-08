@@ -12,8 +12,12 @@ pub(super) async fn waiting_response(
 ) -> Response {
     use futures::StreamExt;
     const HEARTBEAT: &[u8] = b": varyai-waiting\n\n";
+    #[cfg(not(test))]
+    const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+    #[cfg(test)]
+    const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(50);
     let mut pending = Box::pin(pending);
-    let mut ticks = tokio::time::interval(Duration::from_secs(5));
+    let mut ticks = tokio::time::interval(HEARTBEAT_INTERVAL);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ticks.tick().await;
     tokio::select! {

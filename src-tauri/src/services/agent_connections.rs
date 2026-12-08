@@ -16,6 +16,7 @@ pub(crate) mod native;
 mod parity_tests;
 mod picker;
 mod projections;
+pub(crate) use projections::wire_id;
 #[cfg(test)]
 mod readable_tests;
 mod reasoning;
@@ -356,6 +357,7 @@ pub(crate) enum ReloadState {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RecoveryReason {
     BridgePending,
+    BridgeSetupRequired,
     BridgeModelRejected,
     BridgeSelectionPending,
     ConfigurationChanged,

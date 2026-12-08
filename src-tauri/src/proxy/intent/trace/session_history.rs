@@ -178,6 +178,28 @@ impl Store {
         }
     }
 
+    pub(crate) fn deepseek_reply_supplier(&self, session: &str, response: &str) -> Option<String> {
+        let rows = self.rows.try_read().ok()?;
+        let mut matches = rows.iter().filter(|row| {
+            row.agent == "deepseek-harness"
+                && row.kind.is_none()
+                && row.state == State::Completed
+                && row.response_id.as_deref() == Some(response)
+        });
+        let row = matches.next()?;
+        if matches.next().is_some()
+            || row
+                .history_session
+                .is_some_and(|digest| digest != self.history_digest(&row.agent, session))
+        {
+            return None;
+        }
+        let connected = row.steps.iter().rev().find(|s| s.kind == Kind::Connected)?;
+        crate::session_manager::history::usage::provider_name(
+            &row.candidates.get(connected.candidate?)?.provider_name,
+        )
+    }
+
     pub(crate) fn history_request_ids(&self) -> BTreeMap<String, Vec<String>> {
         let mut sessions = BTreeMap::<_, Vec<_>>::new();
         if let Ok(rows) = self.rows.try_read() {
@@ -307,7 +329,7 @@ impl Store {
 fn is_hidden_history_model(model: &str) -> bool {
     matches!(model, "carried" | "<synthetic>" | "[REDACTED]")
         || crate::services::usage_stats::is_placeholder_pricing_model(model)
-        || crate::services::usage_model_labels::canonical_id(model).is_some()
+        || crate::services::usage_model_labels::history_key(model).is_some()
         || uuid::Uuid::try_parse(model).is_ok()
         || (model.len() >= 32 && model.bytes().all(|b| b.is_ascii_hexdigit()))
         || ["vary-auto/", "vary-provider/", "auto/"]
@@ -319,9 +341,18 @@ pub(crate) fn public_model(
     model: &str,
     policy: &crate::proxy::security::SecurityRuntimeConfig,
 ) -> String {
+    if is_hidden_history_model(model.trim()) {
+        return String::new();
+    }
+    safe_history_text(model, policy)
+}
+
+pub(crate) fn safe_history_text(
+    model: &str,
+    policy: &crate::proxy::security::SecurityRuntimeConfig,
+) -> String {
     let trimmed = model.trim();
-    if is_hidden_history_model(trimmed)
-        || model.len() > 4096
+    if model.len() > 4096
         || model.chars().any(char::is_control)
         || trimmed.starts_with(['/', '~', '\\'])
         || trimmed.split('/').any(|part| matches!(part, "." | ".."))
