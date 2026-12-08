@@ -49,11 +49,14 @@ pub(super) fn messages<'a>(
     model
 }
 
-pub(super) fn read_journal(
+pub(in super::super) fn read_journal(
     buf: &[u8],
     id: &str,
     parsed: &mut native::Parsed,
-) -> Result<Option<String>> {
+) -> Result<IndexMap<String, Value>> {
+    if journal_id(buf, true)? != id {
+        return Err(STALE);
+    }
     let mut rows = IndexMap::<String, Value>::new();
     let mut title = None;
     let mut work = 0usize;
@@ -98,7 +101,7 @@ pub(super) fn read_journal(
             let mut updates = patch["updates"].take();
             for edit in std::iter::once(patch).chain(updates.as_array_mut().into_iter().flatten()) {
                 if let Some(target) = field(edit, "id").and_then(|id| rows.get_mut(id)) {
-                    for field in ["content", "displayContent", "model"] {
+                    for field in ["content", "displayContent", "model", "tokens"] {
                         if let Some(value) = edit.get_mut(field) {
                             target[field] = value.take();
                         }
@@ -133,5 +136,5 @@ pub(super) fn read_journal(
         }
     }
     parsed.title = title;
-    Ok(messages(rows.values(), parsed))
+    Ok(rows)
 }

@@ -137,6 +137,9 @@ impl Client {
     pub(super) fn request_all(self, command: &Value) -> Result<Value, AppError> {
         request_in(&self.directory()?, command, true)
     }
+    pub(crate) fn history_models(self, ids: &[&str]) -> Result<Value, AppError> {
+        self.request(&json!({"op":"history_models","ids":ids}))
+    }
     pub(crate) fn history(self, session: Option<&str>) -> Result<Value, AppError> {
         match session {
             Some(id) => self.request(&json!({"op":"history_messages","id":id})),

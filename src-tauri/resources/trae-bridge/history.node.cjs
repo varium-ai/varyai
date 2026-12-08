@@ -5,11 +5,100 @@ const { createHistory } = require("./history.cjs");
 const id = "683cf837cfaa001122334455";
 const other = "683cf837cfaa001122334456";
 
+test("reads historical model metadata from older pages without borrowing a model from another message body or session", async () => {
+  const requests = [];
+  const history = createHistory({
+    getClient: async () => ({
+      async request({ data }) {
+        requests.push(data.page_token);
+        const row = { chat_session_id: id, role: "assistant" };
+        const rows = data.page_token
+          ? [
+              {
+                ...row,
+                user_message_context: JSON.stringify({
+                  modelInfo: { configName: "legacy-model-id" },
+                }),
+              },
+            ]
+          : [
+              {
+                ...row,
+                user_message_context: "{invalid",
+                content: "model_name",
+              },
+              { ...row, chat_session_id: other, model_name: "unrelated" },
+            ];
+        return { code: 0, data: { items: rows, next_page_token: "older" } };
+      },
+    }),
+  });
+  assert.deepEqual(await history.models([id]), { [id]: "legacy-model-id" });
+  assert.deepEqual(requests, [undefined, "older"]);
+});
+
+test("prefers the recorded smart-selection model and retains historical display names", async () => {
+  const history = createHistory({
+    getClient: async () => ({
+      async request({ data }) {
+        const context = JSON.stringify({
+          model_info: { config_name: "fixture-id", display_name: "Fixture" },
+        });
+        const row = { role: "assistant", user_message_context: context };
+        if (data.chat_session_id === id)
+          row.model_smart_selection_meta = JSON.stringify({
+            mode: "auto",
+            config_name: "resolved-id",
+          });
+        return { code: 0, data: { items: [row] } };
+      },
+    }),
+  });
+  assert.deepEqual(await history.models([id, other]), {
+    [id]: "resolved-id",
+    [other]: "Fixture",
+  });
+});
+
+test("recovers only the recorded model from recent local messages on the requested page", async () => {
+  const history = createHistory({
+    getClient: async () => ({
+      async request({ method, data }) {
+        assert.equal(method, "get_messages");
+        assert.equal(data.env, "local");
+        if (data.chat_session_id === other) throw Error("unavailable");
+        const record = (session, time, model, status = "done") => ({
+          chat_session_id: session,
+          created_at: time,
+          role: "assistant",
+          status,
+          user_message_context: { model_info: { model_name: model } },
+          content: "private fixture",
+        });
+        return {
+          code: 0,
+          data: {
+            items: [
+              record(id, 1700000100, "current"),
+              record(id, 1700000000, "previous"),
+              record(other, 1700000200, "foreign"),
+              record(id, 1700000300, "unfinished", "pending"),
+            ],
+          },
+        };
+      },
+    }),
+  });
+  assert.deepEqual(await history.models([id, other]), { [id]: "current" });
+});
+
 test("reads the nested native response used by TRAE Solo Lite", async () => {
   const history = createHistory({
     async getClient() {
       return {
         async request(command) {
+          if (command.method === "list_projects_v2")
+            return { code: 0, data: { items: [] } };
           if (command.method === "list_chat_sessions") {
             return {
               code: 0,
@@ -208,4 +297,98 @@ test("history pages project visible turns without foreign messages or tools", as
     complete: true,
   });
   await assert.rejects(history.messages("invalid"), /history_unavailable/);
+});
+
+test("mixed inventory reads later project pages and ignores maintenance timestamps", async () => {
+  const created = 1700000000;
+  const history = createHistory({
+    getClient: async () => ({
+      async request({ method, data }) {
+        const result =
+          method === "list_projects_v2"
+            ? data.page_token
+              ? { items: [{ local_project_id: "project" }] }
+              : { items: [], next_page_token: "next" }
+            : data.local_project_id
+              ? {
+                  items: [
+                    { chat_session_id: other, last_message_at: created + 1 },
+                  ],
+                }
+              : {
+                  items: [
+                    {
+                      chat_session_id: id,
+                      created_at: created,
+                      updated_at: created + 9,
+                    },
+                  ],
+                };
+        return { code: 0, data: result };
+      },
+    }),
+  });
+  const result = await history.list();
+  assert.equal(result.partial, false);
+  assert.deepEqual(
+    result.sessions.map(({ id, time }) => [id, time]),
+    [
+      [other, (created + 1) * 1000],
+      [id, created * 1000],
+    ],
+  );
+});
+
+test("a failed project list preserves known sessions and marks inventory partial", async () => {
+  const history = createHistory({
+    getClient: async () => ({
+      async request({ method }) {
+        if (method === "list_projects_v2") throw Error("unavailable");
+        return { code: 0, data: { items: [{ chat_session_id: id }] } };
+      },
+    }),
+  });
+  assert.deepEqual(await history.list(), {
+    sessions: [{ id, title: "", model: "", time: 0 }],
+    partial: true,
+  });
+});
+
+test("IDE replies retain typed text blocks and exclude adjacent reasoning and tool content", async () => {
+  const rows = [
+    { role: "user", query: [{ type: "text", text: "Question" }] },
+    {
+      role: "assistant",
+      content: {
+        messages: [
+          {
+            type: "text_message",
+            text_message: {
+              content: [
+                { type: "text", text: "First paragraph" },
+                { type: "reasoning", text: "Private thought" },
+                { type: "tool_result", text: "Private tool output" },
+              ],
+            },
+          },
+          {
+            type: "text_message",
+            text_message: { content: "Second paragraph" },
+          },
+        ],
+      },
+    },
+  ];
+  const history = createHistory({
+    getClient: async () => ({
+      request: async () => ({ code: 0, data: { items: rows } }),
+    }),
+  });
+  assert.deepEqual(await history.messages(id), {
+    complete: true,
+    messages: [
+      { role: "user", text: "Question", time: 0 },
+      { role: "assistant", text: "First paragraph\nSecond paragraph", time: 0 },
+    ],
+  });
 });

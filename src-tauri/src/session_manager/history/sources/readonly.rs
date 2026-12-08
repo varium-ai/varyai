@@ -18,6 +18,7 @@ mod indexes;
 mod standard_usage;
 pub(in crate::session_manager::history) use standard_usage::card_usage as standard_card_usage;
 mod trae_native;
+pub(in crate::session_manager::history) use trae_native::fill_missing_models;
 mod workbuddy_usage;
 pub(in crate::session_manager::history) use workbuddy_usage::journal_cost as workbuddy_cost;
 #[cfg(test)]

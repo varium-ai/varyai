@@ -1,3 +1,4 @@
+import { HistoryHighlight } from "./HistoryHighlight";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -61,6 +62,7 @@ function HistoryCardMetadata({
   costUsd,
   costCredits,
   redactions,
+  term,
 }: {
   agent: HistoryAgent;
   model?: string | null;
@@ -68,6 +70,7 @@ function HistoryCardMetadata({
   costUsd?: string | null;
   costCredits?: string | null;
   redactions?: number;
+  term?: string;
 }) {
   const { t, i18n } = useTranslation();
   const label = [
@@ -100,7 +103,7 @@ function HistoryCardMetadata({
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
-        {label}
+        <HistoryHighlight text={label} term={term} />
       </span>
       <span className="history-card-metrics">
         {!!redactions && (
@@ -270,7 +273,8 @@ function HistoryBrowserContent({
           ? r.project === project.path
           : project.kind === "unfiled" && !r.project)) &&
       (matched.has(historyKey(r.reference)) ||
-        matches(`${historyTitle(t, r)} ${r.project ?? ""}`)),
+        matches(historyTitle(t, r)) ||
+        matches(r.project ?? "")),
   );
   const via =
     project.kind === "all" || project.kind === "gateway"
@@ -824,14 +828,29 @@ function HistoryBrowserContent({
                       title={source}
                     />
                     <span className="sr-only">{source}</span>
-                    <strong>{historyTitle(t, r)}</strong>
+                    <strong>
+                      <HistoryHighlight text={historyTitle(t, r)} term={term} />
+                    </strong>
                     {r.updated > 0 && (
                       <time dateTime={new Date(r.updated * 1000).toISOString()}>
                         {relativeTime(r.updated, i18n.language || "en")}
                       </time>
                     )}
                   </span>
+                  {term && !matches(historyTitle(t, r)) && (
+                    <span className="history-search-excerpt">
+                      {r.project && matches(r.project) ? (
+                        <HistoryHighlight text={r.project} term={term} />
+                      ) : (
+                        <>
+                          {t("sessionHistory.bodyMatch")}{" "}
+                          <mark>{search.trim()}</mark>
+                        </>
+                      )}
+                    </span>
+                  )}
                   <HistoryCardMetadata
+                    term={term}
                     agent={r.reference.agent}
                     model={model.label}
                     modelGateway={!model.provider ? r.modelGateway : undefined}
@@ -883,6 +902,7 @@ function HistoryBrowserContent({
                 </span>
                 <HistoryCardMetadata
                   agent={o.agent}
+                  term={term}
                   model={historyModel(undefined, o).label}
                   costUsd={o.costUsd}
                   redactions={o.metrics?.redactions}
@@ -935,6 +955,7 @@ function HistoryBrowserContent({
             <HistoryTranscript
               key={historyKey(current.reference)}
               row={current}
+              term={term}
               onTrash={() => move([current.reference])}
               onRefresh={refresh}
               trashBusy={busy}

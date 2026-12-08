@@ -1974,15 +1974,28 @@ impl ProxyService {
         .map_err(|_| super::agent_connections::FAILED)?
     }
 
-    pub(crate) async fn finish_shared_trae_connection(
+    pub(crate) async fn ensure_trae_routing(&self) -> Result<(), String> {
+        if !self.is_running().await {
+            self.start().await?;
+        }
+        self.ensure_global_routing().await
+    }
+
+    pub(crate) fn schedule_trae_delivery(
         &self,
         edition: super::trae_bridge::shared::Edition,
         enabled: bool,
     ) {
-        if enabled && !self.intent_runtime.connections.active(edition.app()) {
-            self.prepare_shared_trae(edition).await;
+        if enabled && super::trae_bridge::shared::Client(edition).launch_configured() != Some(true)
+        {
+            let service = self.clone();
+            tauri::async_runtime::spawn(async move {
+                service.prepare_shared_trae(edition).await;
+                service.wake_trae_delivery(edition);
+            });
+        } else {
+            self.wake_trae_delivery(edition);
         }
-        self.wake_trae_delivery(edition);
     }
 
     pub(crate) fn wake_trae_delivery(&self, edition: super::trae_bridge::shared::Edition) {
@@ -2002,7 +2015,10 @@ impl ProxyService {
         &self,
         edition: super::trae_bridge::shared::Edition,
     ) -> bool {
-        if !self.is_running().await
+        // Serialize native setup and restoration while allowing new user intent to be saved.
+        let _guard = self.lock_switch_for_app(edition.app()).await;
+        if self.catalog_sync.clients_paused()
+            || !self.is_running().await
             || !self.agent_connections.bridge_for(edition).bridge_enabled()
             || !self
                 .db
@@ -7143,10 +7159,14 @@ mod tests {
     #[serial]
     async fn trae_active_model_switch_does_not_wait_for_another_delivery(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use super::super::trae_bridge::shared::Edition;
-        let _home = TempHome::new();
+        use super::super::trae_bridge::shared::{Client, Edition};
+        let home = TempHome::new();
         let service = ProxyService::new(Arc::new(Database::memory()?));
         for edition in [Edition::China, Edition::International] {
+            let argv = Client(edition).argv_path()?;
+            assert!(argv.starts_with(home.dir.path()));
+            std::fs::create_dir_all(argv.parent().ok_or("missing launch settings directory")?)?;
+            std::fs::write(argv, r#"{"remote-debugging-port":"0"}"#)?;
             service.intent_runtime.connections.install(
                 &super::super::agent_connections::Receipt {
                     app: edition.app().into(),
@@ -7160,11 +7180,7 @@ mod tests {
                 },
             )?;
             let _delivery = service.lock_switch_for_app(edition.app()).await;
-            tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                service.finish_shared_trae_connection(edition, true),
-            )
-            .await?;
+            service.schedule_trae_delivery(edition, true);
             tokio::time::timeout(
                 std::time::Duration::from_millis(250),
                 service.wait_for_trae_refresh(edition),
@@ -7178,7 +7194,7 @@ mod tests {
             assert!(service.intent_runtime.connections.active(edition.app()));
             tokio::time::timeout(std::time::Duration::from_secs(1), async {
                 service.set_shared_trae_intent(edition, false, None).await?;
-                service.finish_shared_trae_connection(edition, false).await;
+                service.schedule_trae_delivery(edition, false);
                 Ok::<_, String>(())
             })
             .await??;
@@ -7189,6 +7205,57 @@ mod tests {
             )
             .await?;
             assert!(!service.intent_runtime.connections.active(edition.app()));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn trae_model_changes_reuse_a_running_gateway_during_other_startup_work(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory()?);
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db);
+        service.ensure_trae_routing().await?;
+        let guard = service.server_start_lock.lock().await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            service.ensure_trae_routing(),
+        )
+        .await??;
+        drop(guard);
+        service.stop().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn both_trae_editions_accept_disconnect_while_first_setup_is_queued(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::trae_bridge::shared::Edition;
+        let _home = TempHome::new();
+        let service = ProxyService::new(Arc::new(Database::memory()?));
+        for edition in Edition::ALL {
+            let busy = service.lock_switch_for_app(edition.app()).await;
+            service.set_shared_trae_intent(edition, true, None).await?;
+            service.schedule_trae_delivery(edition, true);
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                service.set_shared_trae_intent(edition, false, None),
+            )
+            .await??;
+            drop(busy);
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                service.wait_for_trae_refresh(edition),
+            )
+            .await?;
+            assert!(!service
+                .agent_connections
+                .bridge_for(edition)
+                .bridge_enabled());
+            assert!(!service.is_agent_connection_active(edition.app()));
         }
         Ok(())
     }

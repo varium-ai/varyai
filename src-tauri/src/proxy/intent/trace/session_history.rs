@@ -85,6 +85,16 @@ pub(crate) fn checked_client_id<'a>(
             accept(value.to_str().map_err(|_| ())?)?;
         }
     }
+    // Kimi Code sends its native session ID here on OpenAI-compatible requests.
+    if agent == "kimi" {
+        if let Some(key) = body["prompt_cache_key"].as_str() {
+            if key.strip_prefix("session_").is_some_and(|id| {
+                uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+            }) {
+                accept(key)?;
+            }
+        }
+    }
     for path in [
         "/session_id",
         "/metadata/session_id",

@@ -489,9 +489,14 @@ fn task(line: &[u8]) -> Option<Task> {
     }
     let context = &event["user_message_context"];
     let info = &context["model_info"];
-    let model = ["model", "model_name", "model_id"]
-        .iter()
-        .find_map(|k| info[*k].as_str().and_then(usage::recorded_model));
+    let model = info["display_model_name"]
+        .as_str()
+        .and_then(trae_native::recorded_model)
+        .or_else(|| {
+            ["model", "model_name", "model_id", "custom_model_uniq_id"]
+                .iter()
+                .find_map(|k| info[*k].as_str().and_then(trae_native::recorded_model))
+        });
     let text = context["query"].as_str().and_then(|query| {
         let q = query.trim();
         if q.is_empty() {
@@ -517,15 +522,60 @@ fn task(line: &[u8]) -> Option<Task> {
     })
 }
 
+// A dated request takes precedence over an older message replayed when a chat opens.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ModelPosition {
+    SavedMessage(u64),
+    Request(i64),
+}
+
+fn model_snapshot(line: &[u8]) -> Option<(String, ModelPosition, String)> {
+    let (prefix, rest) = std::str::from_utf8(line)
+        .ok()?
+        .split_once(" [AiChatV2SelectionFlow][core]")?;
+    let stamp = prefix
+        .strip_suffix(" [info] [trae-chat-core]")
+        .or_else(|| prefix.strip_suffix(" [info] [ai-chat/v2]"))?;
+    let time = chrono::DateTime::parse_from_rfc3339(stamp)
+        .ok()?
+        .timestamp_millis();
+    let (kind, json) = rest.split_at(rest.find(" {")?);
+    let stream = match kind {
+        "[request] start stream selection snapshot" => true,
+        "[model-store] message-derived model selection changed" => false,
+        _ => return None,
+    };
+    let event: Value = serde_json::from_str(json).ok()?;
+    let id = event["sessionId"]
+        .as_str()
+        .filter(|id| trae_native::valid_session(id))?;
+    let (position, wire) = if stream {
+        (ModelPosition::Request(time), event["modelName"].as_str()?)
+    } else {
+        let next = &event["next"];
+        next["messageId"].as_str().filter(|s| !s.is_empty())?;
+        (
+            ModelPosition::SavedMessage(next["messageIndex"].as_u64()?),
+            next["identity"]["name"].as_str()?,
+        )
+    };
+    Some((id.to_owned(), position, trae_native::recorded_model(wire)?))
+}
+
 #[derive(Default)]
 struct LogSession {
     title: Option<(i64, String)>,
     first_prompt: Option<(i64, String)>,
-    model: Option<(i64, String)>,
+    model: Option<(ModelPosition, String)>,
     activity: Option<(i64, PathBuf)>,
 }
 
 impl LogSession {
+    fn record_model(&mut self, position: ModelPosition, model: String) {
+        if self.model.as_ref().is_none_or(|(old, _)| position >= *old) {
+            self.model = Some((position, model));
+        }
+    }
     fn observe(&mut self, time: i64, path: &Path) {
         if self
             .activity
@@ -597,20 +647,22 @@ pub(super) fn logs(
             // A cached title can be replayed when an idle client starts.
             session.observe(0, path);
         }
-        for task in buf
-            .split(|b| *b == b'\n')
-            .filter(|l| l.len() <= 64 * 1024)
-            .filter_map(task)
-        {
+        for line in buf.split(|b| *b == b'\n').filter(|l| l.len() <= 64 * 1024) {
+            let Some(task) = task(line) else {
+                if let Some((id, position, model)) = model_snapshot(line) {
+                    let session = sessions.entry(id).or_default();
+                    let time = match &position {
+                        ModelPosition::Request(time) => *time,
+                        ModelPosition::SavedMessage(_) => 0,
+                    };
+                    session.observe(time, path);
+                    session.record_model(position, model);
+                }
+                continue;
+            };
             let session = sessions.entry(task.id).or_default();
             if let Some(model) = task.model {
-                if session
-                    .model
-                    .as_ref()
-                    .is_none_or(|(old, _)| task.time >= *old)
-                {
-                    session.model = Some((task.time, model));
-                }
+                session.record_model(ModelPosition::Request(task.time), model);
             }
             if let Some(title) = label(task.text.as_deref()) {
                 if session
@@ -650,7 +702,12 @@ pub(super) fn load_log(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, 
     log_buffers(home, &mut scan, paths, |path, buf| {
         if path == file.path
             && (updates(buf).any(|e| e.chat_session_id == file.id)
-                || inventory(buf).any(|id| id == file.id))
+                || inventory(buf).any(|id| id == file.id)
+                || buf
+                    .split(|b| *b == b'\n')
+                    .filter(|line| line.len() <= 64 * 1024)
+                    .filter_map(model_snapshot)
+                    .any(|(id, _, _)| id == file.id))
         {
             found = true;
         }

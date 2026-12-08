@@ -1395,6 +1395,9 @@ pub fn run() {
                 for edition in crate::services::trae_bridge::shared::Edition::ALL {
                     let trae_proxy = state.proxy_service.clone();
                     tauri::async_runtime::spawn(async move {
+                        // Exit restores launch preferences while preserving the enabled catalog.
+                        let enabled = trae_proxy.agent_connections.bridge_for(edition).bridge_enabled();
+                        trae_proxy.schedule_trae_delivery(edition, enabled);
                         loop {
                             trae_proxy.wait_for_trae_refresh(edition).await;
                             trae_proxy.refresh_shared_trae(edition).await;

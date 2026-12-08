@@ -5048,6 +5048,7 @@
     "templateMemberAdd": "Add model"
   },
   "sessionHistory": {
+    "bodyMatch": "In conversation",
     "nativeActive": "This session was recently active. Try again later.",
     "nativeUnavailable": "The original Agent could not complete this operation.",
     "cleanup": {

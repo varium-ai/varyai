@@ -379,6 +379,12 @@ fn list_page(
     });
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
+    let page_end = end.min(files.len());
+    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+        if let Some(page) = files.get_mut(offset..page_end) {
+            sources::readonly::fill_missing_models(agent, page);
+        }
+    }
     let mut rows = Vec::new();
     let mut candidates = Vec::new();
     let mut metadata_budget = 64 * 1024 * 1024;

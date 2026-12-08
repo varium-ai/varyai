@@ -10,7 +10,7 @@ const { createHistory } = require("./history.cjs");
 const { createStartingModelAdapter } = require("./starting-model.cjs");
 const { createTraeRewards } = require("./rewards.cjs");
 const SLOT = "__varyaiTraeNativeBridge";
-const REVISION = 28;
+const REVISION = 31;
 // Keep the renderer API compatible so an older resident helper cannot replace the new hook.
 const RENDERER_REVISION = 2;
 const MODEL_OPERATION_TIMEOUT = 300_000;
@@ -188,6 +188,7 @@ function bootstrapSource() {
     }),refresh,globalThis.localStorage,createStartingModelAdapter(req),createTraeRewards());
     const history=(${createHistory.toString()})(service._clientManagerService);
     bridge.historyList=history.list;
+    bridge.historyModels=history.models;
     bridge.historyMessages=history.messages;
     // An installed IDE extension may still be present. This helper now owns the window's hook.
     const legacy=document.querySelector('varyai-trae-bridge-v1');
@@ -601,6 +602,7 @@ async function run(endpoint, directory) {
     const first = sessions.keys().next().value;
     if (!first) throw Error("no_chat_window");
     if (command.op === "history_list") return invoke(first, "historyList");
+    if (command.op === "history_models") return invoke(first, "historyModels", command.ids);
     if (command.op === "history_messages")
       return invoke(first, "historyMessages", command.id);
     if (command.op === "rewards")

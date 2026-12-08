@@ -1205,6 +1205,61 @@ fn native_header_titles_and_workbuddy_project_sidecars_populate_list_summaries()
 }
 
 #[test]
+fn trae_history_uses_the_recorded_model_and_ignores_picker_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let wire = "custom_openai_compatible//vary-provider/model-fixture";
+    let notice = |stamp, category: &str, event| {
+        format!("2026-12-07T12:00:{stamp:02}Z [info] [trae-chat-core] {category} {event}\n")
+    };
+    let history =
+        "[AiChatV2SelectionFlow][core][model-store] message-derived model selection changed";
+    let stream = "[AiChatV2SelectionFlow][core][request] start stream selection snapshot";
+    let id = "683cf837cfaa001122334455";
+    let older = "683cf837cfaa001122334456";
+    let unknown = "683cf837cfaa001122334457";
+    let derived = |id, index, name| {
+        serde_json::json!({"sessionId":id,"next":{"messageIndex":index,
+        "messageId":"recorded-message","identity":{"name":name}}})
+    };
+    let mut lines = notice(
+        1,
+        stream,
+        serde_json::json!({"sessionId":id,"modelName":wire}),
+    );
+    lines += &notice(2, history, derived(id, 0, "older-model"));
+    lines += &notice(
+        3,
+        history,
+        derived(older, 7, "custom_anthropic_compatible//saved-model"),
+    );
+    lines += &notice(4, history, derived(older, 2, "previous-model"));
+    lines += &notice(
+        5,
+        "[SessionStatusTrace] Session status changed",
+        serde_json::json!({"source":"core.set","sessionId":unknown,"nextStatus":5}),
+    );
+    lines += &notice(
+        6,
+        "[AiChatV2SelectionFlow][core][model-store] session selected model changed",
+        derived(unknown, 1, "current-picker"),
+    );
+    fixture(root, "20261207T120000/window1/renderer.log", lines);
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let (rows, _) = entries(agent, root, &home).unwrap();
+        let get = |id: &str| rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(
+            get(id).model.as_deref(),
+            Some("vary-provider/model-fixture")
+        );
+        assert_eq!(get(older).model.as_deref(), Some("saved-model"));
+        assert_eq!(get(older).modified, 0);
+        assert_eq!(get(unknown).model, None);
+    }
+}
+
+#[test]
 fn edition_log_titles_need_identified_events_and_never_return_log_bodies() {
     for agent in [Agent::Trae, Agent::TraeIntl] {
         let tmp = tempfile::tempdir().unwrap();
@@ -1405,6 +1460,18 @@ fn qwen_bookkeeping_preserves_visible_turns_and_keeps_rewinds_private() {
     let rewind = json!({"sessionId":"chat","uuid":"r","parentUuid":"root","type":"system","subtype":"rewind"});
     fixture(root.path(), path, format!("{journal}\n{rewind}"));
     assert!(read().is_empty());
+    let resume = json!({"sessionId":"chat","uuid":"new","parentUuid":"r","type":"user","message":{"parts":[{"text":"New question"}]}});
+    let reply = json!({"sessionId":"chat","uuid":"answer","parentUuid":"new","type":"assistant","message":{"parts":[{"text":"New answer"}]}});
+    let artifact = json!({"sessionId":"chat","uuid":"artifact","parentUuid":null,"type":"system","subtype":"session_artifact_snapshot"});
+    fixture(
+        root.path(),
+        path,
+        format!("{journal}\n{rewind}\n{resume}\n{reply}\n{artifact}"),
+    );
+    assert_eq!(
+        read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+        ["New question", "New answer"]
+    );
 }
 
 #[test]

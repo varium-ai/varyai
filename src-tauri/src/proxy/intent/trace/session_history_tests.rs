@@ -436,6 +436,30 @@ fn history_model_ids_resolve_or_keep_the_original_for_every_agent() {
 }
 
 #[test]
+fn kimi_native_cache_carrier_is_scoped_and_rejects_conflicts() {
+    use super::session_history::checked_client_id;
+    let id = "session_14d2d1d2-8e41-4d1c-ae97-7490612dc068";
+    let headers = HeaderMap::new();
+    let native = json!({"prompt_cache_key": id});
+    assert_eq!(checked_client_id("kimi", &headers, &native), Ok(Some(id)));
+    assert_eq!(checked_client_id("codex", &headers, &native), Ok(None));
+    assert_eq!(
+        checked_client_id(
+            "kimi",
+            &headers,
+            &json!({"prompt_cache_key":"shared-cache"})
+        ),
+        Ok(None)
+    );
+    assert!(checked_client_id(
+        "kimi",
+        &headers,
+        &json!({"prompt_cache_key":id,"session_id":"other"})
+    )
+    .is_err());
+}
+
+#[test]
 fn redaction_identity_rejects_conflicts_and_accepts_the_two_trae_bridge_spellings() {
     use super::session_history::checked_client_id;
     let mut headers = http::HeaderMap::new();

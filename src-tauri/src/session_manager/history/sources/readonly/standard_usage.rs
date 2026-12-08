@@ -27,15 +27,20 @@ pub(in crate::session_manager::history) fn card_usage(
     }
     let mut tally = Tally::default();
     if agent == Agent::Gemini {
-        // The snapshot format includes per-message tokens. Event journals use a separate schema.
-        if compression::logical(&path).extension()? != "json" {
-            return None;
-        }
-        let doc: Value = serde_json::from_slice(&data).ok()?;
-        if doc["sessionId"] != file.id {
-            return None;
-        }
-        let rows = doc["messages"].as_array()?;
+        let rows = if compression::logical(&path).extension()? == "jsonl" {
+            let mut parsed = native::Parsed::empty(true, None);
+            let events = files::gemini::read_journal(&data, &file.id, &mut parsed).ok()?;
+            if !parsed.countable_history {
+                return None;
+            }
+            events.into_values().collect()
+        } else {
+            let mut doc: Value = serde_json::from_slice(&data).ok()?;
+            if doc["sessionId"] != file.id {
+                return None;
+            }
+            std::mem::take(doc["messages"].as_array_mut()?)
+        };
         if rows.len() > MAX_RECORDS {
             return None;
         }
@@ -173,6 +178,40 @@ impl Tally {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn gemini_journal_counts_visible_messages_after_native_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let home = store(root).unwrap();
+        let path = Path::new("gemini.jsonl");
+        let rows = [
+            json!({"$set":{"sessionId":"fixture"}}),
+            json!({"id":"reply","type":"gemini","model":"demo","tokens":{"input":1}}),
+            json!({"$patch":{"updates":[{"id":"reply","tokens":{"input":10,"cached":2,"output":3}}]}}),
+            json!({"id":"gone","type":"gemini","model":"demo","tokens":{"input":90}}),
+            json!({"$rewindTo":"gone"}),
+        ];
+        std::fs::write(
+            root.join(path),
+            rows.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let file = entry(Agent::Gemini, root, "fixture".into(), path.into(), 0);
+        let mut budget = MAX_BYTES;
+        let usage = card_usage(Agent::Gemini, &home, &file, &mut budget).unwrap();
+        assert_eq!(
+            (
+                usage["demo"].input_tokens,
+                usage["demo"].cache_read_tokens,
+                usage["demo"].output_tokens
+            ),
+            (8, 2, 3)
+        );
+    }
 
     #[test]
     fn native_ledger_fallback_reads_each_format_and_normalizes_cached_input() {

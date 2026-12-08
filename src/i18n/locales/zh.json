@@ -5047,6 +5047,7 @@
     "templateMemberAdd": "添加模型"
   },
   "sessionHistory": {
+    "bodyMatch": "正文命中",
     "nativeActive": "此会话刚有活动，请稍后重试。",
     "nativeUnavailable": "原 Agent 当前无法完成此操作。",
     "cleanup": {

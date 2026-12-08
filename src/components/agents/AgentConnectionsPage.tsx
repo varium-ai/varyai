@@ -1076,7 +1076,11 @@ export function AgentConnectionsPage({
         status === "bridgePending" ||
         status === "bridgeSelectionPending")
         ? "desktopStopped"
-        : status;
+        : isTrae(app) &&
+            state?.desktopState === "restart_required" &&
+            (status === "bridgePending" || status === "bridgeSelectionPending")
+          ? "restartRequired"
+          : status;
     const statusLabel = t(
       `agentConnections.states.${operation && operation !== "visibility" ? operation : displayStatus}`,
       { app: name(app) },
@@ -1087,7 +1091,8 @@ export function AgentConnectionsPage({
         operation === "reapplying" ||
         (!operation &&
           !traeStopped &&
-          (status === "bridgePending" || status === "bridgeCleanupPending")));
+          (displayStatus === "bridgePending" ||
+            displayStatus === "bridgeCleanupPending")));
     const statusLoading =
       traeLoading || (!operation && status === "modelControlApplying");
     const bypassed = status === "recovery";

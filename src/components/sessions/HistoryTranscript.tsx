@@ -1,3 +1,5 @@
+import { HistoryMarkdown } from "./HistoryMarkdown";
+import { HistoryHighlight } from "./HistoryHighlight";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
 import { HistoryExport } from "./HistoryExport";
@@ -33,16 +35,25 @@ import {
 } from "./historyDisplay";
 
 type Message = HistoryDetail["messages"][number];
-function Text({ text }: { text: string }) {
+function Text({ text, term }: { text: string; term?: string }) {
   return (
     <>
       {text.split(/(```[^\n]*\n[\s\S]*?(?:\n```|$))/g).map((part, i) =>
         part.startsWith("```") ? (
           <pre key={i}>
-            <code>{part.replace(/^```[^\n]*\n|\n```$/g, "")}</code>
+            <code>
+              <HistoryHighlight
+                text={part.replace(/^```[^\n]*\n|\n```$/g, "")}
+                term={term}
+              />
+            </code>
           </pre>
         ) : (
-          part && <p key={i}>{part}</p>
+          part && (
+            <p key={i}>
+              <HistoryHighlight text={part} term={term} />
+            </p>
+          )
         ),
       )}
     </>
@@ -65,11 +76,15 @@ function isTool(m: Message) {
 function Turn({
   messages,
   index,
+  markdown,
   model,
+  term,
 }: {
   messages: Message[];
   index: number;
+  markdown: boolean;
   model: string;
+  term?: string;
 }) {
   const { t } = useTranslation();
   const groups: Message[][] = [];
@@ -89,7 +104,9 @@ function Turn({
               {t("sessionHistory.toolRecords", { count: g.length })}
             </summary>
             {g.map((v, n) => (
-              <pre key={n}>{v.text}</pre>
+              <pre key={n}>
+                <HistoryHighlight text={v.text} term={term} />
+              </pre>
             ))}
           </details>
         ) : (
@@ -102,7 +119,11 @@ function Turn({
                 ? t("sessionHistory.userTurn", { turn: index + 1 })
                 : model}
             </small>
-            <Text text={m.text} />
+            {markdown && m.role === "assistant" ? (
+              <HistoryMarkdown text={m.text} term={term} />
+            ) : (
+              <Text text={m.text} term={term} />
+            )}
             {m.images > 0 && (
               <small>{t("sessionHistory.images", { count: m.images })}</small>
             )}
@@ -114,6 +135,7 @@ function Turn({
 }
 
 interface TranscriptProps {
+  term?: string;
   onTrash: () => void;
   onRefresh: () => void;
   trashBusy: boolean;
@@ -146,6 +168,7 @@ export function HistoryTranscript({
 
 function GrantedTranscript({
   row,
+  term,
   store,
   route,
   onTrash,
@@ -430,7 +453,9 @@ function GrantedTranscript({
     <article className="history-article">
       <div className="history-detail-title">
         <div>
-          <h2>{historyTitle(t, row)}</h2>
+          <h2>
+            <HistoryHighlight text={historyTitle(t, row)} term={term} />
+          </h2>
           <p>
             {agentName(t, agent)}
             {first.project && ` · ${basename(first.project)}`}
@@ -548,8 +573,10 @@ function GrantedTranscript({
       )}
       {turns.slice(offset).map((msgs, i) => (
         <Turn
+          markdown={agent === "doubaowork"}
           key={i + offset}
           messages={msgs}
+          term={term}
           index={i + offset}
           model={agentName(t, agent)}
         />

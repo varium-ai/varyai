@@ -4973,6 +4973,7 @@
     "templateMemberAdd": "モデルを追加"
   },
   "sessionHistory": {
+    "bodyMatch": "本文に一致",
     "nativeActive": "このセッションは最近使用されました。後でもう一度お試しください。",
     "nativeUnavailable": "元のエージェントで操作を完了できませんでした。",
     "cleanup": {

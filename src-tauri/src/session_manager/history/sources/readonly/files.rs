@@ -1,5 +1,5 @@
 use super::*;
-mod gemini;
+pub(super) mod gemini;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -227,10 +227,8 @@ pub(super) fn gemini_metadata(
     parsed: &mut native::Parsed,
 ) -> Result<Option<String>> {
     if journal {
-        if gemini::journal_id(buf, true)? != id {
-            return Err(STALE);
-        }
-        gemini::read_journal(buf, id, parsed)
+        let rows = gemini::read_journal(buf, id, parsed)?;
+        Ok(gemini::messages(rows.values(), parsed))
     } else {
         let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
         if field(&doc, "sessionId") != Some(id) {
@@ -620,37 +618,74 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
     Ok(())
 }
 
-// A Qwen journal can contain removals, compression and rewinds. A simple linear
-// conversation needs no reconstruction. Leave other journals metadata-only.
-fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
+// Qwen resumes from the last conversation record and follows its parent links.
+// Side-channel snapshots have their own chains and never select the active leaf.
+fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
     if !whole || buf.split_inclusive(|b| *b == b'\n').count() > MAX_RECORDS {
         return Ok(());
     }
-    let mut previous = None;
-    let mut seen = HashSet::new();
+    let mut nodes = HashMap::<String, Vec<Value>>::new();
+    let mut leaf = None;
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "sessionId") != Some(id) {
             return Err(STALE);
         }
-        let key = field(&v, "uuid");
-        let role = field(&v, "type");
-        if key.is_none_or(|s| s.is_empty() || !seen.insert(s.to_owned()))
-            || !(v.get("parentUuid") == Some(&Value::Null) || v["parentUuid"].is_string())
-            || field(&v, "parentUuid") != previous.as_deref()
+        if field(&v, "type") == Some("system")
+            && matches!(
+                field(&v, "subtype"),
+                Some(
+                    "session_artifact_event"
+                        | "session_artifact_snapshot"
+                        | "session_sources_snapshot"
+                        | "managed_session_header_v1"
+                        | "managed_session_event_v1"
+                        | "managed_session_commit_v1"
+                )
+            )
         {
-            parsed.turns.clear();
+            continue;
+        }
+        let Some(key) = field(&v, "uuid").filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        if !(v.get("parentUuid") == Some(&Value::Null) || v["parentUuid"].is_string()) {
             return Ok(());
         }
-        previous = key.map(str::to_owned);
+        let pieces = nodes.entry(key.to_owned()).or_default();
+        if pieces.first().is_some_and(|first| {
+            first["parentUuid"] != v["parentUuid"] || first["type"] != v["type"]
+        }) {
+            return Ok(());
+        }
+        leaf = Some(key.to_owned());
+        pieces.push(v);
+    }
+    let mut branch = Vec::new();
+    while let Some(key) = leaf {
+        let Some(pieces) = nodes.remove(&key) else {
+            return Ok(());
+        };
+        leaf = field(&pieces[0], "parentUuid").map(str::to_owned);
+        branch.push(pieces);
+    }
+    let original_title = parsed.title.clone();
+    for v in branch.iter().rev().flatten() {
+        let role = field(v, "type");
         // Ordinary Qwen turns contain bookkeeping and tool results in the parent chain.
-        // A rewind or compaction changes the visible branch and needs native reconstruction.
-        match (role, field(&v, "subtype")) {
+        // A rewind is represented by its new parent. Compacted content stays private.
+        match (role, field(v, "subtype")) {
             (Some("tool_result"), _) => continue,
             (
                 Some("system"),
                 Some(
                     "ui_telemetry"
+                    | "rewind"
+                    | "branch_checkpoint"
+                    | "at_command"
+                    | "goal_state"
+                    | "goal_runtime"
+                    | "goal_turn_end"
                     | "slash_command"
                     | "file_history_snapshot"
                     | "attribution_snapshot"
@@ -668,6 +703,7 @@ fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
             (Some("user" | "assistant"), None) if v["subtype"].is_null() => (),
             _ => {
                 parsed.turns.clear();
+                parsed.title = original_title;
                 return Ok(());
             }
         }
@@ -676,7 +712,7 @@ fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
             || !v["agentId"].is_null()
             || !v["backgroundTurn"].is_null()
             || !matches!(
-                (role, field(&v, "provenance")),
+                (role, field(v, "provenance")),
                 (_, None)
                     | (Some("user"), Some("real_user"))
                     | (Some("assistant"), Some("assistant_output"))
@@ -689,11 +725,11 @@ fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
                 .pointer("/systemPayload/displayText")
                 .and_then(Value::as_str)
             {
-                push_text(parsed, "user", display, field(&v, "timestamp"));
+                push_text(parsed, "user", display, field(v, "timestamp"));
                 continue;
             }
         }
-        message(parsed, role, &v["message"]["parts"], field(&v, "timestamp"));
+        message(parsed, role, &v["message"]["parts"], field(v, "timestamp"));
     }
     Ok(())
 }
@@ -770,7 +806,7 @@ pub(in crate::session_manager::history) fn prompt_title(
     if agent == Agent::Kimi {
         kimi_wire(&mut parsed, &buf, whole).ok()?;
     } else {
-        qwen_linear(&mut parsed, &buf, whole, &file.id).ok()?;
+        qwen_branch(&mut parsed, &buf, whole, &file.id).ok()?;
         if parsed.turns.is_empty() {
             return None;
         }
@@ -835,7 +871,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         return Err(STALE);
     }
     if agent == Agent::Qwen {
-        qwen_linear(&mut parsed, &buf, whole, &file.id)?;
+        qwen_branch(&mut parsed, &buf, whole, &file.id)?;
         if parsed.turns.is_empty() {
             parsed.title = file.summary.as_ref().and_then(|s| s.0.clone());
         }

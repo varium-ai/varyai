@@ -4974,6 +4974,7 @@
     "templateMemberAdd": "新增模型"
   },
   "sessionHistory": {
+    "bodyMatch": "內文符合",
     "nativeActive": "此對話剛有活動，請稍後再試。",
     "nativeUnavailable": "原 Agent 目前無法完成此操作。",
     "cleanup": {

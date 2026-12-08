@@ -114,6 +114,9 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
             }
             _ => json!({"messages":[{"role":"user","content":input}]}),
         };
+        if matches!(app, AppType::Kimi) && id.is_none() {
+            body["prompt_cache_key"] = json!("session_23b9123c-a603-49c9-b5d7-46307f137e21");
+        }
         let before = body.clone();
         assert!(
             security::inspect_and_intercept_mut_with_headers(app, &mut body, &headers)
@@ -133,6 +136,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     }
     send(&AppType::Gemini, None, prompt, true);
     send(&AppType::DeepSeekHarness, None, prompt, true);
+    send(&AppType::Kimi, None, prompt, true);
     send(&AppType::Gemini, None, ambiguous, true);
     send(&AppType::Pi, Some("omp-example"), prompt, true);
 
@@ -149,6 +153,11 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     while count(&db, Agent::Gemini, "correct") != 1
         || count(&db, Agent::Omp, "omp-example") != 1
         || count(&db, Agent::DeepseekHarness, "session-example") != 1
+        || count(
+            &db,
+            Agent::Kimi,
+            "session_23b9123c-a603-49c9-b5d7-46307f137e21",
+        ) != 1
     {
         assert!(
             Instant::now() < deadline,
@@ -167,6 +176,14 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         assert_eq!(count(&reopened, agent, "unrelated"), 0, "{agent:?}");
     }
     assert_eq!(count(&reopened, Agent::Gemini, "correct"), 1);
+    assert_eq!(
+        count(
+            &reopened,
+            Agent::Kimi,
+            "session_23b9123c-a603-49c9-b5d7-46307f137e21"
+        ),
+        1
+    );
     assert_eq!(
         count(&reopened, Agent::DeepseekHarness, "session-example"),
         1

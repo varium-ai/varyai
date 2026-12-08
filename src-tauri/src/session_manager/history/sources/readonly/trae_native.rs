@@ -9,6 +9,8 @@ struct Session {
     title: String,
     model: String,
     time: u64,
+    #[serde(default, rename = "creationTimeOnly")]
+    creation_time_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -40,8 +42,51 @@ fn read(agent: Agent, session: Option<&str>) -> Option<Value> {
         .ok()
 }
 
-fn valid_session(id: &str) -> bool {
+pub(super) fn valid_session(id: &str) -> bool {
     id.len() == 24 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub(super) fn recorded_model(wire: &str) -> Option<String> {
+    let wire = wire.trim().strip_suffix(" · VaryAI").unwrap_or(wire.trim());
+    let model = match wire.split_once("//") {
+        Some((
+            "custom_openai_compatible"
+            | "custom_responses_compatible"
+            | "custom_anthropic_compatible",
+            name,
+        )) => name,
+        _ => wire,
+    };
+    usage::recorded_model(model)
+}
+
+pub(in crate::session_manager::history) fn fill_missing_models(
+    agent: Agent,
+    files: &mut [(usize, FileEntry)],
+) {
+    let Some(edition) = Edition::parse(agent.gateway_id()) else {
+        return;
+    };
+    if cfg!(test) {
+        return;
+    }
+    let ids: Vec<_> = files
+        .iter()
+        .filter(|(_, file)| file.model.is_none() && valid_session(&file.id))
+        .map(|(_, file)| file.id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(models) = Client(edition).history_models(&ids) else {
+        return;
+    };
+    for (_, file) in files.iter_mut().filter(|(_, file)| file.model.is_none()) {
+        file.model = models
+            .get(&file.id)
+            .and_then(Value::as_str)
+            .and_then(recorded_model);
+    }
 }
 
 pub(super) fn append(agent: Agent, root: &Path, rows: &mut Vec<FileEntry>) -> bool {
@@ -64,9 +109,10 @@ fn merge(agent: Agent, root: &Path, rows: &mut Vec<FileEntry>, snapshot: Value) 
     {
         let time = session.time / 1000;
         let title = label(Some(&session.title));
-        let model = usage::recorded_model(&session.model);
+        let model = recorded_model(&session.model);
         if let Some(row) = rows.iter_mut().find(|r| r.id == session.id) {
-            if time > 0 && time <= now + 60 {
+            if time > 0 && time <= now + 60 && (!session.creation_time_only || time > row.modified)
+            {
                 row.modified = time;
             }
             if title.is_some() {
@@ -134,6 +180,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn native_model_labels_and_unmapped_ids_survive_without_treating_urls_as_models() {
+        assert_eq!(
+            recorded_model("Fixture · Supplier · VaryAI").as_deref(),
+            Some("Fixture · Supplier")
+        );
+        assert_eq!(
+            recorded_model("custom_responses_compatible//old-model-id").as_deref(),
+            Some("old-model-id")
+        );
+        assert_eq!(recorded_model("https://example.invalid/private"), None);
+        assert_eq!(recorded_model("custom_openai_compatible//"), None);
+    }
+
+    #[test]
     fn local_ide_sessions_merge_by_identity_and_keep_real_activity_in_both_editions() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -163,6 +223,15 @@ mod tests {
             assert_eq!(rows[0].key, old_key);
             assert!(rows[1].modified > rows[0].modified);
             assert_eq!(rows[1].path, Path::new(NATIVE_SOURCE));
+            assert!(!merge(
+                agent,
+                root,
+                &mut rows,
+                json!({"partial":false,"sessions":[
+                {"id":known,"title":"Saved","model":"demo","time":1750000000000_u64,"creationTimeOnly":true}]})
+            ));
+            assert_eq!(rows[0].modified, 1_760_000_000);
+
             let (detail, _) = project(
                 &rows[1],
                 json!({

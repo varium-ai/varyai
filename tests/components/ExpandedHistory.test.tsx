@@ -1184,6 +1184,7 @@ it("finds an unopened conversation from a later page by body text and clears the
   expect(
     await screen.findByRole("button", { name: /Older fixture/ }),
   ).toBeVisible();
+  expect(screen.getByText("部署失败", { selector: "mark" })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Recent fixture/ })).toBeNull();
   expect(nativeHistoryApi.list).not.toHaveBeenCalledWith(
     "claude",
@@ -1229,4 +1230,33 @@ it("keeps body results within the selected project, Agent and current keyword", 
   expect(screen.queryByRole("button", { name: /Outdated result/ })).toBeNull();
   expect(screen.getByRole("button", { name: /Current result/ })).toBeVisible();
   expect(list).not.toHaveBeenCalledWith("claude", 0, expect.anything());
+});
+
+it("renders Doubao Work answer formatting and highlights literal search text without loading remote media", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      {
+        role: "assistant",
+        text: "## Result\n\n- **a+b**\n- `code`\n\n![private](https://example.invalid/image.png)",
+        images: 0,
+      },
+    ],
+  });
+  mount(
+    <HistoryTranscript
+      row={row("doubaowork")}
+      stores={[access("doubaowork")]}
+      term="A+B"
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Result", level: 2 }),
+  ).toBeVisible();
+  expect(screen.getByText("a+b", { selector: "li strong mark" })).toBeVisible();
+  expect(screen.getByText("code", { selector: "li code" })).toBeVisible();
+  expect(screen.queryByRole("img", { name: "private" })).toBeNull();
 });

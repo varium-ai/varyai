@@ -654,16 +654,12 @@ async fn reapply_agent_connection_inner(
         let manager = state.proxy_service.agent_connections.clone();
         let enabled = manager.bridge_for(edition).bridge_enabled();
         if enabled {
-            state.proxy_service.start().await?;
-            state.proxy_service.ensure_global_routing().await?;
+            state.proxy_service.ensure_trae_routing().await?;
         }
         tokio::task::spawn_blocking(move || manager.bridge_for(edition).bridge_retry())
             .await
             .map_err(|_| FAILED)??;
-        if enabled {
-            state.proxy_service.prepare_shared_trae(edition).await;
-        }
-        state.proxy_service.wake_trae_delivery(edition);
+        state.proxy_service.schedule_trae_delivery(edition, enabled);
         return Ok(());
     }
     state
@@ -800,8 +796,7 @@ async fn set_agent_connection_inner(
                 return Err("agentConnections.restartUnsupported".into());
             }
             super::proxy::ensure_trae_edition_consent(&app_handle, state.inner(), edition).await?;
-            state.proxy_service.start().await?;
-            state.proxy_service.ensure_global_routing().await?;
+            state.proxy_service.ensure_trae_routing().await?;
             let catalog = state
                 .proxy_service
                 .intent_runtime
@@ -821,17 +816,13 @@ async fn set_agent_connection_inner(
             .proxy_service
             .set_shared_trae_intent(edition, enabled, model)
             .await?;
-        state
-            .proxy_service
-            .finish_shared_trae_connection(edition, enabled)
-            .await;
+        state.proxy_service.schedule_trae_delivery(edition, enabled);
         return Ok(());
     }
     if app == "trae" {
         if enabled {
             super::proxy::ensure_trae_consent(&app_handle, state.inner()).await?;
-            state.proxy_service.start().await?;
-            state.proxy_service.ensure_global_routing().await?;
+            state.proxy_service.ensure_trae_routing().await?;
             let catalog = state
                 .proxy_service
                 .intent_runtime
@@ -855,8 +846,7 @@ async fn set_agent_connection_inner(
             .await?;
         state
             .proxy_service
-            .finish_shared_trae_connection(Edition::China, enabled)
-            .await;
+            .schedule_trae_delivery(Edition::China, enabled);
         return Ok(());
     }
     if app == "glm" {

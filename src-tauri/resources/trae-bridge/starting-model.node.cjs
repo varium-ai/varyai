@@ -83,6 +83,7 @@ function fixture(legacyModuleId) {
   }
   return {
     adapter: createStartingModelAdapter(req),
+    req,
     calls,
     recent,
     rows,
@@ -102,6 +103,28 @@ test("sets and verifies new-session selections once per supported native Agent l
       assert.equal(value.sessionId, undefined);
     if (op === "persist") assert.equal(value.selection.mode, 0);
   }
+  assert.deepEqual(f.sessions, { existing: { modelId: "original" } });
+});
+
+test("applies the default in the China Agent window using its native model services", async () => {
+  const f = fixture();
+  const services = {
+    714284: f.req(14284),
+    908594: f.req(8594),
+    658660: f.req(58660),
+    587327: f.req(87327),
+    273916: f.req(73916),
+  };
+  const req = (id) => services[id];
+  req.m = Object.fromEntries(
+    Object.keys(services).map((id) => [id, () => services[id]]),
+  );
+  f.recent.solo_agent = { modelId: "previous", mode: 0 };
+  const adapter = createStartingModelAdapter(req);
+  await adapter.select("native-a");
+  assert.equal(f.recent.solo_agent.modelId, "solo_agent:native-a");
+  assert.equal(f.recent.agent.modelId, "agent:native-a");
+  assert.equal(adapter.needsSelection("native-a"), false);
   assert.deepEqual(f.sessions, { existing: { modelId: "original" } });
 });
 
