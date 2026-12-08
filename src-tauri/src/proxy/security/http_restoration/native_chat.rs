@@ -128,7 +128,9 @@ pub(in crate::proxy::security) mod capture_test_support {
     }
 }
 
-fn contract_error(error: super::super::restoration_contract::ContractError) -> DlpForwardError {
+pub(super) fn contract_error(
+    error: super::super::restoration_contract::ContractError,
+) -> DlpForwardError {
     use super::super::restoration_contract::ContractError;
     match error {
         ContractError::Resource(error) => DlpForwardError::from_token_error(error),

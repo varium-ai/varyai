@@ -1337,6 +1337,8 @@ describe("redact_restore public rule controls", () => {
     }
     expect(copy.redactRestoreScope).toContain("Codex");
     expect(copy.redactRestoreScope).toContain("HTTP");
+    expect(copy.redactRestoreScope).toContain("ChatGPT");
+    expect(copy.redactRestoreScope).toContain("[REDACTED]");
     expect(copy.redactRestoreRisk).toContain("JSON");
     expect(copy.redactRestoreRisk).toContain("SQL");
   });

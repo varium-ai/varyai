@@ -412,6 +412,12 @@ pub(crate) fn short_sessions(agent: Agent, references: Vec<Reference>) -> Result
         if !eligible(agent, file) {
             continue;
         }
+        if matches!(agent, Agent::Qoder | Agent::Kimi) {
+            if sources::readonly::short_prompt_count(agent, &home, file) == Some(true) {
+                selected.push(r);
+            }
+            continue;
+        }
         if !matches!(agent, Agent::Codex | Agent::Claude) {
             if sources::load(agent, &grant.root, &home, file, None).is_ok_and(|(p, _)| p.is_short())
             {

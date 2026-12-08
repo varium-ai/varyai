@@ -174,12 +174,13 @@ impl PendingRequestAudit {
         Ok(pending)
     }
 
+    #[cfg(test)]
     pub(super) fn capture_refusal(
         body: &Value,
         runtime: &SecurityRuntimeConfig,
         budget: PayloadBudget,
     ) -> Result<Self, TokenError> {
-        Self::capture_refusal_with_history_and_lease(body, runtime, budget, None, None)
+        Self::capture_refusal_with_history(body, runtime, budget, None, "")
     }
 
     pub(super) fn capture_refusal_for_lease(
@@ -188,7 +189,7 @@ impl PendingRequestAudit {
         lease: &DlpRequestLease,
         budget: PayloadBudget,
     ) -> Result<Self, TokenError> {
-        Self::capture_refusal_with_history_and_lease(body, runtime, budget, None, Some(lease))
+        Self::capture_refusal_with_history_and_lease(body, runtime, budget, None, Some(lease), "")
     }
 
     pub(super) fn capture_refusal_with_history(
@@ -196,8 +197,9 @@ impl PendingRequestAudit {
         runtime: &SecurityRuntimeConfig,
         budget: PayloadBudget,
         projection: Option<&DlpHistoryProjection<'_>>,
+        actor: &str,
     ) -> Result<Self, TokenError> {
-        Self::capture_refusal_with_history_and_lease(body, runtime, budget, projection, None)
+        Self::capture_refusal_with_history_and_lease(body, runtime, budget, projection, None, actor)
     }
 
     fn capture_refusal_with_history_and_lease(
@@ -206,9 +208,10 @@ impl PendingRequestAudit {
         budget: PayloadBudget,
         projection: Option<&DlpHistoryProjection<'_>>,
         lease: Option<&DlpRequestLease>,
+        actor: &str,
     ) -> Result<Self, TokenError> {
         let carriers = CodexRequestCarriers::from_body_with_budget(body, budget.clone())?;
-        let current_turn = CurrentTurn::new(body);
+        let current_turn = CurrentTurn::for_agent(body, actor);
         let mut pending = Self::empty(budget.clone())?;
         carriers.visit_with_history(projection, |leaf| {
             if leaf.policy == HistoryLeafPolicy::DeliveredReasoning
@@ -503,6 +506,22 @@ impl RequestAuditState {
         );
     }
 
+    pub(super) fn record_one_way(&self, pending: &PendingRequestAudit, provider_id: &str) {
+        self.record_with_action(
+            pending,
+            provider_id,
+            None,
+            |action| {
+                if action == "redact_restore" {
+                    "redact"
+                } else {
+                    action
+                }
+            },
+            super::emit_audit_event,
+        );
+    }
+
     pub(super) fn record_refusal(
         &self,
         pending: &PendingRequestAudit,
@@ -524,6 +543,23 @@ impl RequestAuditState {
         provider_id: &str,
         request_id: Option<&str>,
         refused: bool,
+        emit: impl FnMut(PendingAuditEvent),
+    ) {
+        self.record_with_action(
+            pending,
+            provider_id,
+            request_id,
+            |action| if refused { "block" } else { action },
+            emit,
+        );
+    }
+
+    fn record_with_action(
+        &self,
+        pending: &PendingRequestAudit,
+        provider_id: &str,
+        request_id: Option<&str>,
+        action: impl Fn(&'static str) -> &'static str,
         mut emit: impl FnMut(PendingAuditEvent),
     ) {
         for finding in pending.findings.as_slice() {
@@ -558,7 +594,7 @@ impl RequestAuditState {
                     rule_name: finding.name.to_owned(),
                     rule_category: finding.category.to_owned(),
                     risk_level: finding.risk.to_owned(),
-                    action_taken: if refused { "block" } else { finding.action }.to_owned(),
+                    action_taken: action(finding.action).to_owned(),
                     matched_snippet_masked: "[redacted]".to_owned(),
                     location: None,
                 },

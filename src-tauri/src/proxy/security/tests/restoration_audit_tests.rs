@@ -92,6 +92,50 @@ fn generic_sk_audit_records_the_selected_hiding_action() -> TestResult {
 }
 
 #[test]
+fn one_way_transport_audits_the_effective_action_once() -> TestResult {
+    let runtime = policy(&[("synthetic", "synthetic-contact", AuditAction::RedactRestore)]);
+    let budget = PayloadBudget::default();
+    let store = DlpTokenStore::new();
+    let lease = store.admit("codex", None, 1)?;
+    let pending = PendingRequestAudit::capture(
+        &json!({"input":"synthetic-contact"}),
+        &runtime,
+        &[],
+        &lease,
+        budget.clone(),
+    )
+    .map_err(|_| std::io::Error::other("synthetic audit capture failed"))?;
+    let state = RequestAuditState::new(&AppType::Codex, None, budget)?;
+    state.record_one_way(&pending, "fixture");
+    state.record_one_way(&pending, "fixture");
+    let events = state.recorded_for_test();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].log.action_taken, "redact");
+    assert_eq!(events[0].log.matched_snippet_masked, "[redacted]");
+    Ok(())
+}
+
+#[test]
+fn kimi_routed_audit_counts_the_prompt_before_runtime_notices() -> TestResult {
+    let runtime = SecurityRuntimeConfig::default();
+    let budget = PayloadBudget::default();
+    let state = RequestAuditState::new(&AppType::Kimi, Some("synthetic-session"), budget.clone())?;
+    let body = json!({"messages":[
+        {"role":"user","content":"Fixture contact 13800138000"},
+        {"role":"user","content":"<system-reminder>Fixture workspace</system-reminder>"}
+    ]});
+    let pending =
+        PendingRequestAudit::capture_refusal_with_history(&body, &runtime, budget, None, "kimi")?;
+    let mut events = Vec::new();
+    state.record_with(&pending, "fixture", None, false, |e| events.push(e));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].log.app_type, "kimi");
+    assert_eq!(events[0].log.rule_id, "chinese_phone_number");
+    assert_eq!(events[0].log.action_taken, "redact");
+    Ok(())
+}
+
+#[test]
 fn restoration_audit_only_first_permitted_attempt_records_and_new_history_is_independent(
 ) -> TestResult {
     let runtime = policy(&[("fixture", "private-[ab]", AuditAction::RedactRestore)]);

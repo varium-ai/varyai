@@ -406,13 +406,17 @@ fn list_page(
             Err(_) => partial = true,
         };
     }
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && !rows.is_empty() {
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes) && !rows.is_empty() {
         for (index, (root, home)) in roots.iter().enumerate() {
             let scoped = rows
                 .iter_mut()
                 .zip(&candidates)
                 .filter_map(|(row, (i, _))| (*i == index).then_some(row));
-            sources::readonly::workbuddy_credits(agent, root, home, scoped);
+            if agent == Agent::Hermes {
+                sources::readonly::hermes_costs(root, home, scoped);
+            } else {
+                sources::readonly::workbuddy_credits(agent, root, home, scoped);
+            }
         }
     }
     if agent == Agent::Codex && !rows.is_empty() {
@@ -494,7 +498,7 @@ fn display_row(
         let (parsed, _) = sources::load(agent, root, home, f, None)?;
         (parsed.title, parsed.cwd)
     };
-    if matches!(agent, Agent::Kimi | Agent::Qwen)
+    if matches!(agent, Agent::Kimi | Agent::Qwen | Agent::Qoder)
         && title
             .as_deref()
             .and_then(|s| titles::label(s, &f.id))
@@ -508,7 +512,8 @@ fn display_row(
     }
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
         (cost_usd, cost_credits) =
-            sources::readonly::workbuddy_cost(home, f, metadata_budget).unwrap_or_default();
+            sources::readonly::workbuddy_cost(home, f, metadata_budget, &mut native_usage)
+                .unwrap_or_default();
     }
     if agent == Agent::Opencode {
         if let Ok((name, cost)) = sources::opencode::card_usage(root, home, f) {

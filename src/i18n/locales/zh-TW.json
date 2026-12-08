@@ -257,7 +257,7 @@
     "ruleActionRedactRestore": "隱藏並本機還原",
     "dialogActionRedactRestore": "隱藏並本機還原（僅 Codex HTTP）",
     "resultRedactRestore": "已替換為本機還原參照",
-    "redactRestoreScope": "逐規則手動啟用：僅支援 Codex HTTP Responses 和 /responses/compact 的 JSON、SSE。已檢查但不支援的路由命中此動作時將拒絕請求，不會靜默改為一般遮蔽。對應僅保留於本機，重新啟動後遺失。",
+    "redactRestoreScope": "可逐條規則開啟回覆還原，適用於 Codex HTTP Responses 等支援的通道。路由至代管的 ChatGPT 帳號，或 WorkBuddy 等無法還原回覆的訂閱通道時，符合規則的內容會以單向遮蔽方式傳送，回覆中可能顯示 [REDACTED]。支援還原的通道會在本機保留對應，重新啟動後失效。",
     "redactRestoreRisk": "模型只能看到參照，無法計算、擷取原文或滿足固定格式限制。還原後的 Shell、SQL、修補程式或內嵌 JSON 仍可能無效或不安全；請勿自動執行輸出，保留工具核准和沙箱。此功能不會向上游工具提供原文，也不保證任務正確或零洩漏。",
     "notifyRedactRestoreTitle": "敏感資訊已替換為本機參照",
     "notifyRedactRestoreBody": "{{app}} 請求命中「{{rule}}」，傳送前已替換為本機參照。",
@@ -4978,6 +4978,7 @@
     "nativeActive": "此對話剛有活動，請稍後再試。",
     "nativeUnavailable": "原 Agent 目前無法完成此操作。",
     "cleanup": {
+      "noShortMatches": "目前可清理的對話中，沒有能確認少於兩輪的紀錄。",
       "clearSelection": "取消所有選取",
       "binButton": "資源回收筒 ({{countLabel}})",
       "binTitle": "資源回收筒與歷史記錄還原",
@@ -6130,6 +6131,9 @@
     "more": "進階"
   },
   "providerImport": {
+    "catalogUnchecked": "尚無此供應商的模型清單，無法確認這些模型是否可用。匯入後，可在供應商編輯頁取得目前帳號的模型清單。",
+    "catalogMisses": "有 {{count}} 個模型未列在此供應商已儲存的模型清單中。匯入會保留這些模型，可在供應商編輯頁重新取得清單以確認。",
+    "success": "供應商設定已匯入",
     "title": "從其他應用匯入",
     "magpieScope": "API 供應商將匯入介面位址、金鑰、模型和支援的請求標頭。Magpie 的額度、限流、路由、代理及額外請求參數等進階設定不會移轉。",
     "readOnly": "Vary AI 只讀取這些應用的設定，不會改動它們。勾選要匯入的供應商。",

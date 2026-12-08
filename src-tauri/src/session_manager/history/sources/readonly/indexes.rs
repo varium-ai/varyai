@@ -16,7 +16,15 @@ pub(super) fn paths(agent: Agent) -> &'static [&'static str] {
     }
 }
 
+pub(super) const OPENCLAW_STORE: &[&str] = &["agents", "*", "agent", "openclaw-agent.sqlite"];
+
 pub(super) fn is_index(agent: Agent, path: &Path) -> bool {
+    if agent == Agent::Openclaw {
+        return path
+            .file_name()
+            .is_some_and(|n| n == "openclaw-agent.sqlite")
+            && pattern_matches(OPENCLAW_STORE, path);
+    }
     paths(agent).iter().any(|name| path == Path::new(name))
 }
 
@@ -54,8 +62,8 @@ fn schema(conn: &Connection, table: &str) -> Result<HashSet<String>> {
 fn sql(agent: Agent, conn: &Connection) -> Result<String> {
     let query = match agent {
         Agent::Zcode => format!(
-            "SELECT session_id AS id, title, NULL AS cwd, NULL AS updated, model FROM ({})",
-            zcode::local_task_titles(schema(conn, "tasks")?.contains("model"))
+            "SELECT session_id AS id, title, cwd, updated, model FROM ({})",
+            zcode::local_tasks(conn).map_err(|_| UNSUPPORTED)?
         ),
         Agent::Workbuddy | Agent::WorkbuddyAi => format!(
             "SELECT id, title, NULL AS cwd, NULL AS updated, model FROM ({})",
@@ -73,7 +81,7 @@ fn sql(agent: Agent, conn: &Connection) -> Result<String> {
                     .find(|name| columns.contains(*name))
                     .unwrap_or("NULL")
             };
-            let dates = ["ended_at", "updated_at", "started_at", "created_at"]
+            let dates = ["last_activity_at","ended_at", "updated_at", "started_at", "created_at"]
                 .into_iter()
                 .filter(|name| columns.contains(*name))
                 .collect::<Vec<_>>();
@@ -90,6 +98,10 @@ fn sql(agent: Agent, conn: &Connection) -> Result<String> {
                 col(&["model"])
             )
         }
+        Agent::Openclaw => "SELECT w.session_id AS id, COALESCE(NULLIF(n.label,''),NULLIF(n.display_name,''),NULLIF(w.display_name,''),n.session_key) AS title,
+            NULL AS cwd, n.updated_at AS updated, w.model FROM session_nodes n
+            JOIN session_windows w ON w.session_id=n.current_session_id WHERE n.archived_at IS NULL
+            AND n.session_key NOT GLOB 'agent:*:internal-session-effects:*'".to_owned(),
         Agent::T3code => t3_threads(conn)?,
         _ => return Err(UNSUPPORTED),
     };
@@ -171,6 +183,45 @@ pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
         });
         if let Some(n) = total {
             row.cost_credits = Some(n.normalize().to_string());
+        }
+    }
+}
+
+pub(in crate::session_manager::history) fn hermes_costs<'a>(
+    root: &Path,
+    home: &Dir,
+    rows: impl Iterator<Item = &'a mut Row>,
+) {
+    use rust_decimal::Decimal;
+    let Ok(db) = db(root, home, Path::new("state.db")) else {
+        return;
+    };
+    let Ok(columns) = schema(&db.conn, "sessions") else {
+        return;
+    };
+    let actual = columns
+        .contains("actual_cost_usd")
+        .then_some("actual_cost_usd");
+    let estimated = columns.contains("estimated_cost_usd").then_some(if columns.contains("cost_status") {
+        "CASE WHEN cost_status = 'estimated' OR estimated_cost_usd > 0 THEN estimated_cost_usd END"
+    } else {"estimated_cost_usd"});
+    let amount = match (actual, estimated) {
+        (Some(a), Some(e)) => format!("COALESCE({a},{e})"),
+        (Some(value), None) | (None, Some(value)) => value.to_owned(),
+        _ => return,
+    };
+    let Ok(mut stmt) = db.conn.prepare(&format!(
+        "SELECT CAST({amount} AS TEXT) FROM sessions WHERE id=?1"
+    )) else {
+        return;
+    };
+    for row in rows {
+        if let Ok(value) = stmt.query_row([&row.native_id], |r| r.get::<_, String>(0)) {
+            if let Ok(n) = value.parse::<Decimal>() {
+                if n >= Decimal::ZERO {
+                    row.cost_usd = Some(n.normalize().to_string());
+                }
+            }
         }
     }
 }
@@ -337,6 +388,9 @@ pub(super) fn load(
     let meta =
         serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, updated)).map_err(|_| FAILED)?;
     hash.update(meta);
+    if agent == Agent::Openclaw {
+        openclaw_messages(&db.conn, file, &mut parsed, &mut hash)?;
+    }
     let hermes_query;
     let query = match agent {
         Agent::Hermes => {
@@ -383,6 +437,101 @@ pub(super) fn load(
         }
     }
     Ok((parsed, format!("{:x}", hash.finalize())))
+}
+
+fn openclaw_messages(
+    conn: &Connection,
+    file: &FileEntry,
+    parsed: &mut native::Parsed,
+    hash: &mut Sha256,
+) -> Result<()> {
+    if schema(conn, "session_transcript_index_state")?.contains("needs_rebuild") {
+        let current: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_transcript_index_state
+            WHERE session_id=?1 AND needs_rebuild=0 AND indexed_seq=COALESCE(
+                (SELECT MAX(seq) FROM transcript_events WHERE session_id=?1),0))",
+                [&file.id],
+                |r| r.get(0),
+            )
+            .map_err(|_| UNSUPPORTED)?;
+        if !current {
+            return Err(STALE);
+        }
+    }
+    let packed = if schema(conn, "transcript_events")?.contains("event_zstd") {
+        "e.event_zstd"
+    } else {
+        "NULL"
+    };
+    let query = format!("SELECT e.event_json, {packed}, CAST(e.created_at AS TEXT), a.message_position IS NOT NULL FROM session_transcript_active_events a
+        JOIN transcript_events e ON e.session_id=a.session_id AND e.seq=a.event_seq
+        WHERE a.session_id=?1 ORDER BY a.active_position LIMIT ?2");
+    let mut stmt = conn.prepare(&query).map_err(|_| UNSUPPORTED)?;
+    let mut rows = stmt
+        .query(params![file.id, MAX_RECORDS + 1])
+        .map_err(|_| UNSUPPORTED)?;
+    let mut remaining = MAX_BYTES;
+    let mut positions = HashMap::new();
+    let mut first_visible = 0;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(|_| UNSUPPORTED)? {
+        use rusqlite::types::ValueRef;
+        count += 1;
+        if count > MAX_RECORDS {
+            return Err("sessionHistory.limit");
+        }
+        let decoded;
+        let bytes = match row.get_ref(0).map_err(|_| UNSUPPORTED)? {
+            ValueRef::Text(s) if s.len() <= remaining => s,
+            ValueRef::Null => {
+                let blob = row
+                    .get_ref(1)
+                    .map_err(|_| UNSUPPORTED)?
+                    .as_blob()
+                    .map_err(|_| UNSUPPORTED)?;
+                if blob.len() > MAX_BYTES {
+                    return Err("sessionHistory.limit");
+                }
+                let mut stream = zstd::stream::read::Decoder::new(blob).map_err(|_| UNSUPPORTED)?;
+                stream.window_log_max(25).map_err(|_| UNSUPPORTED)?;
+                let mut plain = Vec::new();
+                stream
+                    .take(remaining as u64 + 1)
+                    .read_to_end(&mut plain)
+                    .map_err(|_| UNSUPPORTED)?;
+                if plain.len() > remaining {
+                    return Err("sessionHistory.limit");
+                }
+                decoded = plain;
+                &decoded
+            }
+            ValueRef::Text(_) => return Err("sessionHistory.limit"),
+            _ => return Err(UNSUPPORTED),
+        };
+        remaining -= bytes.len();
+        let event: Value = serde_json::from_slice(bytes).map_err(|_| UNSUPPORTED)?;
+        // Only the last active reset defines the client-visible history window.
+        if event["type"] == "reset" {
+            first_visible = event["firstKeptEntryId"]
+                .as_str()
+                .and_then(|id| positions.get(id).copied())
+                .unwrap_or(parsed.turns.len());
+        }
+        if let Some(id) = event["id"].as_str() {
+            positions.entry(id.to_owned()).or_insert(parsed.turns.len());
+        }
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+        if event["type"] != "message" || !row.get::<_, bool>(3).map_err(|_| UNSUPPORTED)? {
+            continue;
+        }
+        let msg = &event["message"];
+        let at: String = row.get(2).map_err(|_| UNSUPPORTED)?;
+        files::message(parsed, msg["role"].as_str(), &msg["content"], Some(&at));
+    }
+    parsed.turns.drain(..first_visible);
+    Ok(())
 }
 
 fn log_path(path: &Path) -> bool {

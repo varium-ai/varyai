@@ -148,20 +148,23 @@ fn number(value: &Value, field: &str) -> Option<u32> {
 }
 
 #[derive(Default)]
-struct Tally {
+pub(super) struct Tally {
     ids: HashSet<String>,
-    totals: usage::NativeUsage,
+    pub(super) totals: usage::NativeUsage,
 }
 
 impl Tally {
-    fn add(&mut self, model: &str, id: Option<&str>, tokens: TokenUsage) -> Option<()> {
+    pub(super) fn add(&mut self, model: &str, id: Option<&str>, tokens: TokenUsage) -> Option<()> {
         if !tokens.has_billable_tokens() {
             return Some(());
         }
         if id.is_some_and(|id| !self.ids.insert(id.to_owned())) {
             return Some(());
         }
-        let total = self.totals.entry(usage::model_name(model)?).or_default();
+        let total = self
+            .totals
+            .entry(usage::recorded_model(model)?)
+            .or_default();
         total.input_tokens = total.input_tokens.checked_add(tokens.input_tokens)?;
         total.output_tokens = total.output_tokens.checked_add(tokens.output_tokens)?;
         total.cache_read_tokens = total

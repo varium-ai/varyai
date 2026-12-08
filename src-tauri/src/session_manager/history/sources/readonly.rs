@@ -12,8 +12,8 @@ mod desktop_index;
 mod doubao;
 mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
-pub(in crate::session_manager::history) use files::prompt_title;
-pub(in crate::session_manager::history) use indexes::workbuddy_credits;
+pub(in crate::session_manager::history) use files::{prompt_title, short_prompt_count};
+pub(in crate::session_manager::history) use indexes::{hermes_costs, workbuddy_credits};
 mod indexes;
 mod standard_usage;
 pub(in crate::session_manager::history) use standard_usage::card_usage as standard_card_usage;
@@ -364,6 +364,25 @@ pub(in crate::session_manager::history) fn recent_entries(
     }
     let mut rows = Vec::new();
     scan.walk(home, Path::new(""), layout(agent))?;
+    if agent == Agent::Openclaw {
+        let mut legacy = std::mem::take(&mut scan.paths);
+        scan.walk(home, Path::new(""), indexes::OPENCLAW_STORE)?;
+        for (path, modified) in std::mem::take(&mut scan.paths) {
+            if !indexes::is_index(agent, &path) {
+                continue;
+            }
+            let owner = path.ancestors().nth(2).ok_or(STALE)?;
+            legacy.retain(|(p, _)| !p.starts_with(owner));
+            match indexes::rows(agent, root, home, &path, modified, &mut Vec::new()) {
+                Ok((sessions, partial)) => {
+                    rows.extend(sessions);
+                    scan.partial |= partial;
+                }
+                Err(_) => scan.partial = true,
+            }
+        }
+        scan.paths = legacy;
+    }
     if agent == Agent::Qoder {
         scan.walk(home, Path::new(""), &["projects", "*", "*.jsonl"])?;
     }

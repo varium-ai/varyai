@@ -4441,6 +4441,34 @@ library tests passed with 21 ignored and 165 integration tests passed. Live
 verification with native Codex desktop, live Chat upstream gateways, and
 Windows clients remains pending.
 
+## One-way DLP on routed subscription transports
+
+The client entry point selects the inspection protocol. The chosen upstream
+determines whether Vary AI can restore the reply. On managed ChatGPT and
+specialized subscription routes, the security center describes the placeholder
+and the request audit records the effective action as `redact`.
+
+| Agent entry points | Entry point and adapter | Verification |
+| --- | --- | --- |
+| Codex CLI and desktop | Native Responses routing to managed ChatGPT | Local HTTP, current and historical matches |
+| Claude Code, Claude Desktop, Gemini CLI, Grok Build, OpenCode, OpenClaw, Hermes, Pi | Shared Chat, Anthropic, Gemini and Responses adapters | Local HTTP with masked payload capture |
+| WorkBuddy China and international, Qoder, TRAE China and international, Kimi, Qwen, ZCode, DeepSeek Harness, T3 Code | Shared Chat, Anthropic, Gemini and Responses adapters | Local HTTP with masked payload capture |
+| Doubao Work, GLM, Oh My Pi | Audit-only capture, catalog identity and history import, respectively | Inventory review. These entry points are outside intent model dispatch. |
+
+Synthetic macOS tests covered Codex Responses converted to WorkBuddy DeepSeek
+Chat, WorkBuddy gzip and native Anthropic bodies, and the final encoder after
+a WorkBuddy retry moves instructions into a user message. Separate regressions
+covered explicit blocks, signed content, restoration dependencies and audit
+deduplication. Installed-client sessions on macOS and Windows and live
+subscription-provider verification are pending.
+
+Verified the DLP changes against `736b6da2` in an isolated source copy on
+macOS 26.6.2 arm64 with Rust 1.98.1, Node 20.20.2 and pnpm 10.12.3. Rust
+compilation, Clippy with warnings denied, 8,290 library tests and 167 integration
+tests passed (36 library tests ignored). Renderer build, type checking, formatting
+and all 5,120 frontend tests passed. The live shared working tree also passed
+`cargo check` and the six focused backend regressions.
+
 ## Conversation-only DLP scope and password-assignment regex (macOS and Windows)
 
 Request-side DLP scanning, redaction, tokenization, and final-payload validation
@@ -5420,3 +5448,20 @@ The legacy GLM accounting identity has no standalone conversation browser. Deskt
 On the macOS host, the two Doubao Work profiles had 10 and 16 conversation IDs in their respective account lists and only 8 and 3 matching task journals. Doubao CLI 2.39.2 documents listing active conversations and exporting one conversation. Its help does not establish access to the same desktop account or reversible native trash. No sign-in, archive or deletion was performed in that client.
 
 The working tree based on `97b604bc63` passed renderer type checking, formatting, production build, all 5,118 frontend tests, CI helper suites (including 90 TRAE bridge tests), and the production dependency audit on arm64 macOS 26.6.2. Rust 1.98.1 passed Cargo format, check, strict Clippy and the full test command. The library suite passed 8,283 tests with 36 ignored by default. The installed Qwen and Kimi CLI replay also passed when run separately against the disposable conversations.
+
+### December 8 reopened history reports
+
+| Agent or entry point on macOS and Windows | History behavior | Verification scope |
+| --- | --- | --- |
+| Qwen Code | Read the active parent chain across bookkeeping records and use native session titles. | Qwen 0.26.0 CLI transcript replay on macOS and a branched-journal fixture. |
+| OpenClaw | Discover both legacy journals and per-agent SQLite stores. Read the current window, active branch and most recent reset, including entries explicitly retained by that reset. | Fixtures for compressed events, stale projections, reset boundaries and mixed legacy/native stores. Native TUI acceptance is pending. |
+| Claude Code and Claude Desktop | Loading another page expands the transcript. Empty sessions have no continue action. Cleanup indicates read-only records. | Renderer states and native storage ownership. |
+| WorkBuddy China and International | Extract the authored request from its native envelope. Use per-step token totals when a priced model is available. | Both editions have fixtures for tool mirrors, prompt envelopes and billing. |
+| Qoder CN, Kimi, Hermes, ZCode | Read Qoder's authored prompt, Kimi's prompt timestamp, Hermes activity and reported price, and untitled ZCode index rows. Short selection counts native prompts where reversible cleanup is supported. | Format-specific fixtures and session IDs. |
+| Kimi Code CLI and Desktop | On macOS and Windows, the shared gateway attributes a phone redaction to the authored prompt when Kimi appends consecutive user-role system reminders. Resent older turns do not increase the current conversation's count. | The saved 2.4.1 CLI journal and the 2.9.1 macOS CLI request both contained two trailing reminders. The installed CLI passed the loopback block, redact and alert checks. Regression fixtures verified routed audit events and the persisted conversation count. Desktop UI and native Windows acceptance are pending. |
+| Doubao Work | Read timestamped requests assigned by the user to the same main task agent, including tasks with only a reply in the journal. Keep the native journal order when message alignment is ambiguous. | Main-task assignment and dialogue fixtures. Native project listing, archive propagation and account-synced history were deferred for this batch. Both local profiles had empty project snapshots. |
+| Codex CLI/Desktop, Gemini, DeepSeek Harness | Known direct model aliases can resolve to their priced model when the journal records usage. | Billing fixtures. A journal with insufficient accounting evidence can still lack a price. |
+| Grok, OpenCode, Pi, oh-my-pi, T3 Code, TRAE China and International | Search opens the matching page and scrolls to the highlighted text. Short selection reports when there are no eligible records. | Shared renderer coverage. |
+| Model and supplier import | Successful standalone import returns to the supplier list. CC Switch previews compare configured models with saved catalogs for the same vendor. A protocol probe alone leaves the editor clean. | Dialog, save, discard and local catalog fixtures. |
+
+On macOS, 11 local Doubao Work task runs had a user-owned main-agent assignment. Two journals had no user message although their assignments each contained one timestamped request. Desktop acceptance on the affected machines and Windows verification remain pending for this batch.

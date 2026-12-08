@@ -109,6 +109,11 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
                 {"role":"user","content":[{"type":"text","text":"<system-reminder>Fixture runtime context</system-reminder>"}]},
                 {"role":"user","content":"Time sampled while preparing turn 1, fixture clock"}
             ]}),
+            AppType::Kimi => json!({"messages":[
+                {"role":"user","content":input},
+                {"role":"user","content":"<system-reminder>Fixture workspace</system-reminder>"},
+                {"role":"user","content":"<system-reminder>Fixture clock</system-reminder>"}
+            ]}),
             AppType::Codex | AppType::GrokBuild | AppType::T3Code => {
                 json!({"input":[{"role":"user","content":[{"type":"input_text","text":input}]}]})
             }
@@ -335,4 +340,11 @@ fn an_assistant_write_or_shared_index_does_not_date_an_old_user_prompt() {
         match_turns(&file, &turns, std::slice::from_ref(&finding), &mut result);
         assert_eq!(result.ids[0].is_some(), expected);
     }
+}
+
+#[test]
+fn fractional_hermes_timestamps_are_matched_within_the_same_turn_window() {
+    let turn = Turn::text("user", "Synthetic prompt", "1700000000.12875");
+    assert!(timely(&turn, 1700000000130, None));
+    assert!(!timely(&turn, 1700000060130, None));
 }

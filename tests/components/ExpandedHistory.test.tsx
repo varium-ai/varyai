@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createInstance } from "i18next";
 import { toast } from "sonner";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -61,7 +61,7 @@ const detail: HistoryDetail = {
   terminals: ["terminal"],
   commandPreview: "resume fixture",
   originalScope: "cli-scope",
-  messages: [],
+  messages: [{ role: "user", text: "Fixture question", images: 0 }],
   complete: true,
   next: null,
   revision: "r",
@@ -652,6 +652,7 @@ it.each(["Fixture", "Fixture · Example Provider"])(
 it("keeps empty native transcripts distinct from gateway metadata and never guesses a new original scope", async () => {
   vi.mocked(nativeHistoryApi.read).mockResolvedValue({
     ...detail,
+    messages: [],
     originalScope: null,
   });
   transcript("pi");
@@ -1259,4 +1260,68 @@ it("renders Doubao Work answer formatting and highlights literal search text wit
   expect(screen.getByText("a+b", { selector: "li strong mark" })).toBeVisible();
   expect(screen.getByText("code", { selector: "li code" })).toBeVisible();
   expect(screen.queryByRole("img", { name: "private" })).toBeNull();
+});
+
+it("expands the loaded Claude transcript on the first load-more click", async () => {
+  vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
+    ...detail,
+    next: offset ? null : 40,
+    messages: (offset ? ["Second", "Third"] : ["First"]).map((text) => ({
+      role: "user" as const,
+      text,
+      images: 0,
+    })),
+  }));
+  transcript("claude");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sessionHistory.more" }),
+  );
+  expect(await screen.findByText("Third")).toBeVisible();
+  expect(screen.getByText("Second")).toBeVisible();
+  expect(screen.getByText("First")).toBeVisible();
+});
+
+it("omits continue for an empty Claude file", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [],
+  });
+  transcript("claude");
+  await screen.findByText("sessionHistory.noReadableMessages");
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.continue" }),
+  ).toBeNull();
+});
+
+it("opens the matching turn even when the search hit is on another transcript page", async () => {
+  const original = HTMLElement.prototype.scrollIntoView;
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  onTestFinished(() => {
+    HTMLElement.prototype.scrollIntoView = original;
+  });
+  vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
+    ...detail,
+    next: offset ? null : 1,
+    messages: [
+      {
+        role: "user",
+        text: offset ? "Earlier needle" : "Recent question",
+        images: 0,
+      },
+    ],
+  }));
+  mount(
+    <HistoryTranscript
+      row={row("claude")}
+      stores={[access("claude")]}
+      term="needle"
+      onRefresh={vi.fn()}
+      trashBusy={false}
+      onTrash={vi.fn()}
+    />,
+  );
+  const match = await screen.findByText("needle", { selector: "mark" });
+  expect(match).toBeVisible();
+  await waitFor(() => expect(scroll.mock.contexts).toContain(match));
 });

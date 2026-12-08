@@ -45,7 +45,7 @@ fn reply(protocol: Protocol, text: &str, stream: bool, id: &str) -> Response {
         .expect("synthetic SSE")
 }
 
-async fn matrix(protocol: Protocol) -> Result<(), Box<dyn std::error::Error>> {
+async fn matrix(protocol: Protocol, official: bool) -> Result<(), Box<dyn std::error::Error>> {
     struct Reset(crate::proxy::security::SecurityRuntimeConfig);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -135,7 +135,8 @@ async fn matrix(protocol: Protocol) -> Result<(), Box<dyn std::error::Error>> {
         api_format: Some(protocol.format().into()),
         ..Default::default()
     });
-    session.targets[0].upstream = Some(upstream);
+    session.targets[0].official = official;
+    session.targets[0].upstream = (!official).then_some(upstream);
     let alias = session.group.alias();
     menu.models.insert(
         "fixture".into(),
@@ -200,7 +201,10 @@ async fn matrix(protocol: Protocol) -> Result<(), Box<dyn std::error::Error>> {
     let contact = "Synthetic contacts: 13800001234 110101199001010015";
     let mut failures = std::collections::BTreeMap::<String, usize>::new();
     for app in apps {
-        for stream in [false, true] {
+        for stream in [false, true]
+            .into_iter()
+            .filter(|stream| !official || *stream)
+        {
             for followup in [false, true] {
                 let mut messages = vec![json!({"role":"user","content":contact})];
                 if followup {
@@ -222,6 +226,10 @@ async fn matrix(protocol: Protocol) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Protocol::Responses => {
                         body["input"] = json!(messages);
+                        if official {
+                            body["store"] = json!(false);
+                            body["instructions"] = json!("Synthetic instructions");
+                        }
                         body["max_output_tokens"] = json!(128);
                         "/v1/responses"
                     }
@@ -280,6 +288,8 @@ async fn matrix(protocol: Protocol) -> Result<(), Box<dyn std::error::Error>> {
                 assert!(
                     text.contains(if followup {
                         "Synthetic safe followup"
+                    } else if official {
+                        "[REDACTED]"
                     } else {
                         contact
                     }),
@@ -297,12 +307,17 @@ async fn matrix(protocol: Protocol) -> Result<(), Box<dyn std::error::Error>> {
                     "{app}:{}:plaintext reached upstream",
                     protocol.format()
                 );
-                assert!(
-                    sent.to_string().contains("rredact-cn_phone-")
-                        && sent.to_string().contains("rredact-cn_id_card-"),
-                    "{app}:{}:missing mappings",
-                    protocol.format()
-                );
+                if official {
+                    assert!(sent.to_string().contains("[REDACTED]"));
+                    assert!(!sent.to_string().contains("rredact-"));
+                } else {
+                    assert!(
+                        sent.to_string().contains("rredact-cn_phone-")
+                            && sent.to_string().contains("rredact-cn_id_card-"),
+                        "{app}:{}:missing mappings",
+                        protocol.format()
+                    );
+                }
                 match protocol {
                     Protocol::Chat => assert_eq!(sent["temperature"], 0.25),
                     Protocol::Responses => assert_eq!(sent["max_output_tokens"], 128),
@@ -339,20 +354,27 @@ async fn matrix(protocol: Protocol) -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::test]
 #[serial_test::serial]
 async fn all_shared_agents_restore_chat() -> Result<(), Box<dyn std::error::Error>> {
-    matrix(Protocol::Chat).await
+    matrix(Protocol::Chat, false).await
 }
 #[tokio::test]
 #[serial_test::serial]
 async fn all_shared_agents_restore_responses() -> Result<(), Box<dyn std::error::Error>> {
-    matrix(Protocol::Responses).await
+    matrix(Protocol::Responses, false).await
 }
 #[tokio::test]
 #[serial_test::serial]
 async fn all_shared_agents_restore_messages() -> Result<(), Box<dyn std::error::Error>> {
-    matrix(Protocol::Anthropic).await
+    matrix(Protocol::Anthropic, false).await
 }
 #[tokio::test]
 #[serial_test::serial]
 async fn all_shared_agents_restore_gemini() -> Result<(), Box<dyn std::error::Error>> {
-    matrix(Protocol::Gemini).await
+    matrix(Protocol::Gemini, false).await
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn all_shared_agents_and_native_codex_mask_managed_official_responses(
+) -> Result<(), Box<dyn std::error::Error>> {
+    matrix(Protocol::Responses, true).await
 }

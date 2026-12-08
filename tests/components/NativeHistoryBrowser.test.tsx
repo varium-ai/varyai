@@ -88,7 +88,7 @@ it.each(["codex", "claude", "openclaw", "hermes", "trae-intl"] as const)(
     vi.spyOn(historyTrashApi, "list").mockResolvedValue({
       entries: [],
       hiddenMatchKeys: [],
-      });
+    });
     render(
       <QueryClientProvider client={new QueryClient()}>
         <NativeHistoryBrowser
@@ -590,7 +590,7 @@ it.each([
       partial: false,
     });
     vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
-      messages: [],
+      messages: [{ role: "user", text: "Fixture session", images: 0 }],
       next: null,
       complete: false,
       revision: "r2",

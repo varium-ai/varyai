@@ -3916,7 +3916,44 @@ async fn execute(
                 "routing_official_requires_stream_and_store_false",
             );
         }
-        let mut selected_body = body.clone();
+        let reject_mask = |speculative_bind: &mut _, error| {
+            rollback_speculative_session(
+                &scoped,
+                conversation.as_deref(),
+                speculative_bind,
+                prior_session_binding,
+            );
+            security_failure(
+                Some(&FailedAttempt {
+                    provider_id: target.provider_id.clone(),
+                    model: target.model.clone(),
+                    upstream_status: None,
+                }),
+                error,
+            )
+        };
+        let one_way = dlp_request
+            .as_deref()
+            .filter(|_| {
+                (target.official && (target.upstream.is_none() || official_conversion))
+                    || target
+                        .upstream
+                        .as_ref()
+                        .is_some_and(super::native_subscription::specialized)
+            })
+            .map(|request| super::security::http_restoration::TransportMask {
+                request,
+                provider: &target.provider_id,
+            });
+        let (mut selected_body, source_owner) = if let Some(mask) = one_way {
+            match mask.project(protocol, &original) {
+                Ok((body, owner)) => (body, Some(owner)),
+                Err(error) => return reject_mask(&mut speculative_bind, error),
+            }
+        } else {
+            (body.clone(), None)
+        };
+        let restore = dlp_request.as_ref().filter(|_| one_way.is_none());
         // Native Gemini selects its exact model in the URL, not in JSON.
         if protocol != Protocol::Gemini {
             selected_body["model"] = Value::String(target.model.clone());
@@ -3953,6 +3990,8 @@ async fn execute(
                 );
             }
         };
+        drop(selected_body);
+        drop(source_owner);
         let payload = if count_tokens {
             payload
         } else {
@@ -4093,7 +4132,7 @@ async fn execute(
         } else {
             payload
         };
-        if dlp_request.is_some() && (target.upstream.is_none() || official_conversion) {
+        if restore.is_some() && (target.upstream.is_none() || official_conversion) {
             last_failed = Some(FailedAttempt {
                 provider_id: target.provider_id.clone(),
                 model: target.model.clone(),
@@ -4319,6 +4358,14 @@ async fn execute(
             diag.record_attempt();
             diag.set_stage("upstream_send");
         }
+        if one_way.is_some() {
+            let reason = if target.official {
+                "managed_official_one_way"
+            } else {
+                "subscription_transport_one_way"
+            };
+            log::warn!("[DLP] routed_mask reason={reason} agent={agent}");
+        }
         let attempt_started = Instant::now();
         let first_content_deadline = (streaming
             && session.group.first_token > 0
@@ -4332,7 +4379,15 @@ async fn execute(
         let specialized = resolved_subscription
             .as_ref()
             .is_some_and(super::native_subscription::specialized);
-        let response = if dlp_request.is_some()
+        let transport_client = || {
+            if one_way.is_some() {
+                super::http_client::get_forwarding_without_redirects()
+                    .map_err(|_| super::security::http_restoration::DlpForwardError::Unavailable)
+            } else {
+                Ok(session.resolve_client())
+            }
+        };
+        let response = if restore.is_some()
             || specialized
             || (protocol != output && !official_conversion)
         {
@@ -4394,7 +4449,7 @@ async fn execute(
                 &mut caller_headers,
             );
             let mut observation_extensions = parts.extensions.clone();
-            if let Some(request) = &dlp_request {
+            if let Some(request) = restore {
                 observation_extensions.insert(super::group_forward::RoutedRestoration {
                     request: request.clone(),
                     actor: agent,
@@ -4412,18 +4467,6 @@ async fn execute(
                 );
             }
             let forward = async {
-                if specialized && dlp_request.is_some() {
-                    // A subscription upstream wraps the request in its own provider
-                    // envelope, so the answer this proxy sees is not a verifiable
-                    // native entity and no local round trip exists. Name that
-                    // reason instead of blaming the client's route.
-                    log::warn!("[DLP] restore_refused reason=subscription_transport agent={agent}");
-                    return Err(super::ProxyError::DlpForward(
-                        super::security::http_restoration::DlpForwardError::RestoreUnsupportedFor(
-                            super::security::http_restoration::RestoreUnsupportedCause::SubscriptionTransport,
-                        ),
-                    ));
-                }
                 if specialized {
                     return super::native_subscription::forward(
                         upstream,
@@ -4434,8 +4477,9 @@ async fn execute(
                         conversation.as_deref(),
                         scoped.shadow.clone(),
                         scoped.history.clone(),
-                        session.resolve_client(),
+                        transport_client().map_err(super::ProxyError::DlpForward)?,
                         state.app_handle.as_ref(),
+                        one_way,
                     )
                     .await;
                 }
@@ -5039,8 +5083,20 @@ async fn execute(
             let mut named_recovery = super::responses_replay::Recovery::default();
             let mut proxy_refreshed = false;
             loop {
-                let mut request = session
-                    .resolve_client()
+                if let Some(mask) = one_way {
+                    match mask.prepare_wire(output, &payload) {
+                        Ok(masked) => {
+                            payload = masked;
+                            headers.remove(header::CONTENT_LENGTH);
+                        }
+                        Err(error) => return reject_mask(&mut speculative_bind, error),
+                    }
+                }
+                let client = match transport_client() {
+                    Ok(client) => client,
+                    Err(error) => return reject_mask(&mut speculative_bind, error),
+                };
+                let mut request = client
                     .post(url.clone())
                     .headers(headers.clone())
                     .body(payload.clone());

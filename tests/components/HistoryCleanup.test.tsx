@@ -91,6 +91,11 @@ it("cleans only selected project rows and restores them from the bin", async () 
   expect(screen.getByRole("checkbox", { name: "Alpha" })).not.toBeChecked();
   expect(screen.getByRole("checkbox", { name: "Other" })).not.toBeChecked();
   expect(clear).toBeDisabled();
+  short.mockResolvedValueOnce([]);
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  expect(
+    await screen.findByText("sessionHistory.cleanup.noShortMatches"),
+  ).toBeVisible();
   let finishScan!: (refs: (typeof rows)[number]["reference"][]) => void;
   short.mockImplementationOnce(
     () =>

@@ -524,6 +524,16 @@ fn cc_switch_codex_and_opencode_read_native_models_without_source_writes(
         assert_eq!(sources[index].items[0].model_count, 1);
         assert!(sources[index].items[0].skip.is_none());
     }
+    assert_eq!(sources[0].items[0].missing_catalog_models, None);
+    let imported = readers::cc_switch(&paths.cc_switch)?.remove(0);
+    let mut known = imported.record.clone();
+    if let UpstreamSource::Api { catalog, .. } = &mut known.source {
+        *catalog = vec![json!({"model":"different-model"})];
+    }
+    let checked = scan(&db, &paths, &[known])?;
+    assert_eq!(checked[0].public.items[0].missing_catalog_models, Some(1));
+    let matching = scan(&db, &paths, &[imported.record])?;
+    assert_eq!(matching[0].public.items[0].missing_catalog_models, Some(0));
     let picks = [0, 2, 3]
         .into_iter()
         .map(|index| {

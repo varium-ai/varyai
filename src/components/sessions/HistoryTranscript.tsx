@@ -3,7 +3,7 @@ import { HistoryHighlight } from "./HistoryHighlight";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
 import { HistoryExport } from "./HistoryExport";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -180,6 +180,8 @@ function GrantedTranscript({
   const [selectedTerminal, setTerminal] = useState<string>();
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
+  const article = useRef<HTMLElement>(null);
+  const located = useRef<string | undefined>(undefined);
   const convertedCopy = useMutation({
     mutationFn: ({ write }: { write: Promise<void>; to: HistoryTargetAgent }) =>
       write,
@@ -206,6 +208,43 @@ function GrantedTranscript({
   });
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
+  const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
+  const query = term?.trim().toLowerCase();
+  useEffect(() => {
+    if (!query) {
+      located.current = undefined;
+      return;
+    }
+    if (located.current === query) return;
+    located.current = undefined;
+    const hit =
+      article.current?.querySelector<HTMLElement>(
+        ".history-message mark, .history-steps mark",
+      ) ?? article.current?.querySelector<HTMLElement>("h2 mark");
+    if (hit) {
+      const disclosure = hit.closest("details");
+      if (disclosure) disclosure.open = true;
+      hit.scrollIntoView?.({ block: "center" });
+      located.current = query;
+    }
+  }, [query, detail.data]);
+  const needsSearchPage =
+    !!query &&
+    !!first &&
+    !changed &&
+    !isError &&
+    hasNextPage &&
+    ![historyTitle(t, row), row.project ?? ""].some((text) =>
+      text.toLowerCase().includes(query),
+    ) &&
+    !detail.data?.pages.some((page) =>
+      page.messages.some((message) =>
+        message.text.toLowerCase().includes(query),
+      ),
+    );
+  useEffect(() => {
+    if (needsSearchPage && !isFetching) void fetchNextPage();
+  }, [needsSearchPage, isFetching, fetchNextPage]);
   const staleSelection = !!changed && !first?.continuationRevision;
   const continuationRevision = first?.continuationRevision ?? first?.revision;
   const agent = row.reference.agent;
@@ -350,7 +389,7 @@ function GrantedTranscript({
       .filter((p) => p.revision === first.revision)
       .flatMap((p) => p.messages) ?? [],
   );
-  const offset = expanded ? 0 : Math.max(0, turns.length - 1);
+  const offset = expanded || query ? 0 : Math.max(0, turns.length - 1);
   const receipt = action.data;
   const receiptInput = action.variables;
   const openFailed = receiptInput?.open && receipt?.opened === false;
@@ -450,7 +489,7 @@ function GrantedTranscript({
     },
   };
   return (
-    <article className="history-article">
+    <article ref={article} className="history-article">
       <div className="history-detail-title">
         <div>
           <h2>
@@ -476,7 +515,9 @@ function GrantedTranscript({
         <div className="history-detail-actions">
           {launchable && (
             <>
-              <HistoryResumePopover {...popover} />
+              {(agent !== "claude" ||
+                turns.length > 0 ||
+                detail.hasNextPage) && <HistoryResumePopover {...popover} />}
               <HistoryExport
                 row={row}
                 revision={first.revision}
@@ -560,7 +601,7 @@ function GrantedTranscript({
           {t("sessionHistory.noReadableMessages")}
         </p>
       )}
-      {turns.length > 1 && (
+      {turns.length > 1 && !query && (
         <button
           className="history-more"
           aria-expanded={expanded}
@@ -585,9 +626,16 @@ function GrantedTranscript({
         <button
           className="history-more"
           disabled={detail.isFetching}
-          onClick={() => void detail.fetchNextPage()}
+          onClick={() => {
+            setExpanded(true);
+            void detail.fetchNextPage();
+          }}
         >
-          {t("sessionHistory.more")}
+          {t(
+            detail.isFetchingNextPage
+              ? "common.loading"
+              : "sessionHistory.more",
+          )}
         </button>
       )}
     </article>

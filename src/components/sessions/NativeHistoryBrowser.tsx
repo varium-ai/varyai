@@ -178,12 +178,14 @@ function HistoryBrowserContent({
   const [cleaning, setCleaning] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [scanning, setScanning] = useState(false);
+  const [noShortMatches, setNoShortMatches] = useState(false);
   const [scanError, setScanError] = useState<unknown>();
   const selectionVersion = useRef(0);
   function resetSelection() {
     selectionVersion.current++;
     setScanning(false);
     setScanError(null);
+    setNoShortMatches(false);
     setChecked(new Set());
   }
   const input = useRef<HTMLInputElement>(null);
@@ -442,14 +444,18 @@ function HistoryBrowserContent({
     const version = ++selectionVersion.current;
     setScanning(true);
     setScanError(null);
+    setNoShortMatches(false);
     try {
       const sets = await Promise.all(
         byAgent(trashable.map((r) => r.reference)).map((g) =>
           historyTrashApi.short(g.agent, g.refs),
         ),
       );
-      if (selectionVersion.current === version)
-        setChecked(new Set(sets.flat().map(historyKey)));
+      if (selectionVersion.current === version) {
+        const matches = new Set(sets.flat().map(historyKey));
+        setChecked(matches);
+        setNoShortMatches(matches.size === 0);
+      }
     } catch (e) {
       if (selectionVersion.current === version) setScanError(e);
     } finally {
@@ -758,6 +764,14 @@ function HistoryBrowserContent({
               </div>
             </div>
           )}
+          {visible.length > 0 && trashable.length === 0 && (
+            <p className="history-notice">{t("sessionHistory.readOnly")}</p>
+          )}
+          {cleaning && noShortMatches && checked.size === 0 && (
+            <p className="history-notice" role="status">
+              {t("sessionHistory.cleanup.noShortMatches")}
+            </p>
+          )}
           {scanError || trash.change.error ? (
             <p className="history-notice" role="alert">
               {t(historyError(scanError ?? trash.change.error))}
@@ -800,16 +814,17 @@ function HistoryBrowserContent({
             return (
               <div
                 key={historyKey(r.reference)}
-                className={
-                  cleaning && r.trashable !== false
-                    ? "history-check-row"
-                    : undefined
-                }
+                className={cleaning ? "history-check-row" : undefined}
               >
-                {cleaning && r.trashable !== false && (
+                {cleaning && (
                   <input
                     type="checkbox"
-                    disabled={busy || scanning}
+                    title={
+                      r.trashable === false
+                        ? t("sessionHistory.readOnly")
+                        : undefined
+                    }
+                    disabled={busy || scanning || r.trashable === false}
                     aria-label={historyTitle(t, r)}
                     checked={checked.has(historyKey(r.reference))}
                     onChange={(e) =>
