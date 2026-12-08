@@ -219,7 +219,7 @@ fn menu_publication_offers_named_levels_instead_of_the_intersection() {
 }
 
 #[test]
-fn projection_preserves_login_file_without_requiring_it_for_the_gateway() {
+fn projection_keeps_openai_login_visible_without_using_it_for_forwarding() {
     for auth in [
         json!({"auth_mode":"chatgpt", "tokens":{"access_token":"synthetic-oauth"}}),
         json!({"auth_mode":"chatgptAuthTokens", "tokens":{"access_token":"synthetic-oauth"}}),
@@ -243,8 +243,7 @@ fn projection_preserves_login_file_without_requiring_it_for_the_gateway() {
                 .parse()
                 .expect("installed toml");
             let provider = &installed["model_providers"][PROVIDER];
-            assert_eq!(installed["model_provider"].as_str(), Some(PROVIDER));
-            assert!(provider.get("requires_openai_auth").is_none());
+            assert_eq!(provider["requires_openai_auth"].as_bool(), Some(true));
             assert_eq!(
                 provider["experimental_bearer_token"].as_str(),
                 Some("synthetic-local-token")
@@ -339,13 +338,13 @@ fn projection_refresh_repairs_legacy_flag_and_tracks_file_login_changes() {
 }
 
 #[test]
-fn gateway_publication_is_independent_of_auth_storage() {
-    for (store, previous) in [
-        ("file", false),
-        ("ephemeral", true),
-        ("auto", true),
-        ("keyring", true),
-        ("keyring", false),
+fn projection_respects_auth_storage_instead_of_assuming_file_login() {
+    for (store, previous, expected) in [
+        ("file", false, Some(true)),
+        ("ephemeral", true, None),
+        ("auto", true, Some(true)),
+        ("keyring", true, None),
+        ("keyring", false, None),
     ] {
         let (dir, manager) = setup();
         fs::write(
@@ -373,7 +372,7 @@ fn gateway_publication_is_independent_of_auth_storage() {
             installed["model_providers"][PROVIDER]
                 .get("requires_openai_auth")
                 .and_then(toml::Value::as_bool),
-            None,
+            expected,
             "{store}"
         );
     }

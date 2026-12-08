@@ -25,11 +25,25 @@ that still uses an old Unicode identity can fail before its request reaches
 VaryAI; restarting alone does not prove its saved selection was replaced.
 Internal routing and continuation checks continue to use the stable target ID.
 
-Turning on the Codex connection selects `model_provider = "varyai"` and publishes
-the local model catalog. A ChatGPT login or a separate OpenAI API key is not
-required to use configured VaryAI suppliers. Signing in, signing out, or changing
-subscription quota does not change the selected provider on refresh. Disconnect
-restores the previous selection. Neither operation rewrites Codex credentials.
+The shared Codex connection uses dual-mode projection matching the provider
+identity behavior reviewed at
+[Magpie revision `465928b`](https://github.com/yetone/magpie/tree/465928bccea4fec3537edd6280f7cabb9a0c5bad).
+When Codex has a valid ChatGPT sign-in (file-backed or macOS Keychain when
+`features.secret_auth_storage` is not enabled), available quota, and an owned
+native gateway URL, VaryAI keeps the built-in `openai` provider (omitting
+`model_provider` and `model_catalog_json`), routes through `openai_base_url`,
+and sets `requires_openai_auth = true` under `[model_providers.varyai]` so
+Codex retains its signed-in session, Work chats, projects, and remote merged
+model list. When Codex is signed out, uses API-key-only or `ephemeral` auth,
+sets `forced_login_method = "api"`, selects an existing third-party custom
+provider, or exhausts its ChatGPT subscription quota (`usage_limit_reached`),
+VaryAI switches to standalone `model_provider = "varyai"` with the local
+catalog and omits `requires_openai_auth` (while preserving a user-written
+`false`) so Codex does not prompt for login or disable Send. A temporarily
+incomplete auth read preserves the established mode; a confirmed missing
+Keychain item plus absent `auth.json` in `auto` mode cleanly exits native mode
+on logout. Disconnect restores the previous selection. Neither operation
+rewrites Codex credentials.
 
 The native catalog combines the signed-in account's official models with VaryAI's
 published aliases. Discovery failure leaves the VaryAI entries available. Official

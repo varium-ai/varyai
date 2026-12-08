@@ -461,7 +461,7 @@ pub(super) fn restore(state: &AppState, app: &AppType) -> Result<(), AppError> {
         .proxy_service
         .intent_runtime
         .connections
-        .revoke(app.as_str());
+        .revoke(app.as_str(), "profile_bundle_restored");
     if available(state, app)? {
         let receipt = state
             .proxy_service

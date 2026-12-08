@@ -771,7 +771,9 @@ pub(crate) async fn set_agent_model_visibility(
             Ok(_) => Ok(()),
             Err(error) => {
                 if manager.status(&app).map_or(true, |s| s.recovery_pending) {
-                    runtime.connections.revoke(&app);
+                    runtime
+                        .connections
+                        .revoke(&app, "model_visibility_recovery");
                 }
                 Err(error)
             }
@@ -964,7 +966,11 @@ pub(crate) async fn set_native_connection(
     let _guard = state.proxy_service.lock_switch_for_app(&app).await;
     let manager = state.proxy_service.agent_connections.clone();
     if !enabled {
-        state.proxy_service.intent_runtime.connections.revoke(&app);
+        state
+            .proxy_service
+            .intent_runtime
+            .connections
+            .revoke(&app, "agent_disconnected");
         return tokio::task::spawn_blocking(move || manager.disconnect(&app))
             .await
             .map_err(|_| FAILED)?;
@@ -1193,6 +1199,123 @@ mod tests {
             assert!(!state.proxy_service.intent_runtime.connections.active(app));
         }
         state.proxy_service.stop().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn t3code_catalog_failure_does_not_revoke_shared_agent_authentication(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _home = IsolatedHome::new()?;
+        let state = upgrade_state().await?;
+        let service = &state.proxy_service;
+        let runtime = &service.intent_runtime;
+        set_native_connection(&state, "t3code".into(), true, None).await?;
+        let receipt = service.agent_connections.load("t3code")?.ok_or(FAILED)?;
+        let port = service.get_status().await?.port;
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let endpoint = format!("http://127.0.0.1:{port}/connections/t3code/v1");
+        assert_eq!(
+            client
+                .get(format!("{endpoint}/models"))
+                .bearer_auth(&receipt.token)
+                .send()
+                .await?
+                .status(),
+            200
+        );
+
+        // T3 uses its real projection; additional Agents exercise the shared registration path.
+        let apps: Vec<_> = agent_connections::APPS
+            .iter()
+            .copied()
+            .filter(|app| *app != "codex")
+            .collect();
+        for &app in apps.iter().filter(|app| **app != "t3code") {
+            let mut fixture = receipt.clone();
+            fixture.app = app.into();
+            fixture.token = format!("synthetic-{app}");
+            runtime.connections.install(&fixture)?;
+        }
+
+        // Exhaust the alias reservation budget, then publish a new routing resource.
+        // The existing catalog must be withdrawn, not used as a fallback.
+        let published = runtime.global_snapshot()?.ok_or(FAILED)?;
+        runtime.reserve_global_aliases(
+            (0..16_384 - published.groups.len()).map(|i| format!("synthetic-reserved-{i}")),
+        )?;
+        let mut added = state.db.list_routing_upstreams()?.pop().ok_or(FAILED)?;
+        added.id = uuid::Uuid::new_v4().to_string();
+        added.name = "Synthetic failing publication".into();
+        added.revision = 0;
+        if let UpstreamSource::Api { api_key, .. } = &mut added.source {
+            *api_key = Some("synthetic-upgrade-key".into());
+        }
+        let added = state.db.save_routing_upstream(added)?;
+        assert!(service.refresh_global_routing().await.is_err());
+        assert!(runtime.global_snapshot()?.is_none());
+        for &app in &apps {
+            service.sync_shared_agent_catalog(app).await;
+            assert!(runtime.connections.active(app), "{app} lost registration");
+        }
+        let response = client
+            .get(format!("{endpoint}/models"))
+            .bearer_auth(&receipt.token)
+            .send()
+            .await?;
+        assert_eq!(response.status(), 503);
+        let response = client
+            .post(format!("{endpoint}/responses"))
+            .bearer_auth(&receipt.token)
+            .json(&json!({"model":receipt.model,"input":"synthetic"}))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 503);
+
+        // Removing the failing resource lets the next request refresh the catalog.
+        // Use a nonexistent model so no upstream request is made.
+        state
+            .db
+            .delete_routing_upstream(&added.id, added.revision)?;
+        let response = client
+            .post(format!("{endpoint}/responses"))
+            .bearer_auth(&receipt.token)
+            .json(&json!({"model":"synthetic-unknown-model","input":"synthetic"}))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 404);
+        assert!(runtime.global_snapshot()?.is_some());
+        assert_eq!(
+            client
+                .get(format!("{endpoint}/models"))
+                .bearer_auth(&receipt.token)
+                .send()
+                .await?
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("{endpoint}/models"))
+                .bearer_auth("synthetic-wrong-token")
+                .send()
+                .await?
+                .status(),
+            401
+        );
+
+        set_native_connection(&state, "t3code".into(), false, None).await?;
+        service.sync_shared_agent_catalog("t3code").await;
+        assert_eq!(
+            client
+                .get(format!("{endpoint}/models"))
+                .bearer_auth(&receipt.token)
+                .send()
+                .await?
+                .status(),
+            401
+        );
+        service.stop().await?;
         Ok(())
     }
 

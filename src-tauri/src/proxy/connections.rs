@@ -95,20 +95,29 @@ impl Connections {
             );
         Ok(())
     }
-    pub fn revoke(&self, app: &str) {
-        if let Ok(mut connections) = self.entries.write() {
-            connections.remove(app);
+    pub fn revoke(&self, app: &str, reason: &'static str) {
+        let removed = self
+            .entries
+            .write()
+            .is_ok_and(|mut connections| connections.remove(app).is_some());
+        if removed {
+            log::info!("[AgentConnections] Registration revoked: agent={app} reason={reason}");
         }
     }
-    fn get(&self, app: &str, supplied: &str) -> Option<Connection> {
-        let connections = self.entries.read().ok()?;
-        let connection = connections.get(app)?;
+    fn authenticate(&self, app: &str, supplied: &str) -> Result<Connection, &'static str> {
+        let connections = self.entries.read().map_err(|_| "registry_unavailable")?;
+        let connection = connections.get(app).ok_or("registration_missing")?;
+        if supplied.is_empty() {
+            return Err("credential_missing");
+        }
         // Fixed-length credentials; compare every byte before deciding.
         let difference = supplied
             .bytes()
             .zip(connection.token.bytes())
             .fold(0u8, |diff, (a, b)| diff | (a ^ b));
-        (supplied.len() == connection.token.len() && difference == 0).then(|| connection.clone())
+        (supplied.len() == connection.token.len() && difference == 0)
+            .then(|| connection.clone())
+            .ok_or("credential_mismatch")
     }
 }
 
@@ -268,24 +277,27 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
                 .and_then(|h| h.to_str().ok())
         })
         .unwrap_or("");
-    let Some(connection) = state.intent_runtime.connections.get(app, supplied) else {
-        if let Some(diag) = &diag {
-            diag.record_error(
-                "connection_auth",
-                "agent_connection_unavailable",
-                None,
-                None,
-                Vec::new(),
-            );
+    let connection = match state.intent_runtime.connections.authenticate(app, supplied) {
+        Ok(connection) => connection,
+        Err(reason) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "connection_auth",
+                    "agent_connection_unavailable",
+                    Some(reason),
+                    None,
+                    Vec::new(),
+                );
+            }
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": {
+                    "code": "agent_connection_unavailable",
+                    "message": "Vary AI could not authenticate this local Agent connection. Check the connection in Vary AI under Tools > Agents, then fully quit and reopen the Agent or start a new CLI session."
+                }})),
+            )
+                .into_response();
         }
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": {
-                "code": "agent_connection_unavailable",
-                "message": "Vary AI could not authenticate this local Agent connection. Check the connection in Vary AI under Tools > Agents, then fully quit and reopen the Agent or start a new CLI session."
-            }})),
-        )
-            .into_response();
     };
     let endpoint = format!("/{}", endpoint.trim_start_matches('/'));
     let gemini = endpoint
@@ -319,10 +331,7 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         if let Some(diag) = &diag {
             diag.set_stage("catalog_check");
         }
-        if !state
-            .intent_runtime
-            .global_current(state.db.routing_generation())
-        {
+        if !state.intent_runtime.ensure_global_current(&state.db).await {
             if let Some(diag) = &diag {
                 diag.record_error(
                     "catalog_check",
@@ -487,10 +496,7 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
     let mut purpose = None;
     let mut remember = false;
     if app == "claude-desktop" && endpoint == "/v1/messages" {
-        if !state
-            .intent_runtime
-            .global_current(state.db.routing_generation())
-        {
+        if !state.intent_runtime.ensure_global_current(&state.db).await {
             if let Some(diag) = &diag {
                 diag.record_error(
                     "catalog_check",
@@ -538,10 +544,7 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         diag.set_route_target(None, Some(&alias), None);
     }
     if gemini.is_some_and(|(_, op)| op == "countTokens") {
-        if !state
-            .intent_runtime
-            .global_current(state.db.routing_generation())
-        {
+        if !state.intent_runtime.ensure_global_current(&state.db).await {
             if let Some(diag) = &diag {
                 diag.record_error(
                     "catalog_check",
@@ -834,9 +837,8 @@ mod tests {
                 suspended: false,
                 applied_at_ms: None,
             })?;
-            let connection = connections
-                .get("claude-desktop", concat!("synthetic", "-local-token"))
-                .ok_or("missing fixture connection")?;
+            let connection =
+                connections.authenticate("claude-desktop", concat!("synthetic", "-local-token"))?;
             for id in [&current, &legacy, &reasoning, &plain] {
                 assert_eq!(connection.resolve(&format!("{id}[1m]")), alias);
             }
@@ -858,8 +860,8 @@ mod tests {
             );
         }
         assert!(connections
-            .get("claude-desktop", "wrong-local-token")
-            .is_none());
+            .authenticate("claude-desktop", "wrong-local-token")
+            .is_err());
         Ok(())
     }
 }

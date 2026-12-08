@@ -317,12 +317,30 @@ fn magpie_native_discovery_treats_incomplete_auth_as_unknown() -> Result {
     }
     std::fs::write(&auth, r#"{"tokens":{"access_token":"synthetic-token"}}"#)?;
     assert_eq!(super::signed_in(&config), Some(true));
+    std::fs::write(
+        &auth,
+        r#"{"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-key","tokens":{"access_token":"stale-token"}}"#,
+    )?;
+    assert_eq!(super::signed_in(&config), Some(false));
+    std::fs::write(&auth, r#"{"tokens":{"access_token":"synthetic-token"}}"#)?;
     std::fs::write(&config, "forced_login_method='api'\n")?;
     assert_eq!(super::signed_in(&config), Some(false));
     std::fs::write(&config, "cli_auth_credentials_store='ephemeral'\n")?;
     assert_eq!(super::signed_in(&config), Some(false));
-    std::fs::write(&config, "cli_auth_credentials_store='keyring'\n")?;
+    std::fs::write(
+        &config,
+        "cli_auth_credentials_store='keyring'\n[features]\nsecret_auth_storage=true\n",
+    )?;
     assert_eq!(super::signed_in(&config), None);
+    std::fs::write(&config, "cli_auth_credentials_store='keyring'\n")?;
+    assert_eq!(
+        super::signed_in(&config),
+        if cfg!(target_os = "macos") {
+            Some(false)
+        } else {
+            None
+        }
+    );
     Ok(())
 }
 
