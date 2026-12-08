@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { Box, FolderOpen, Loader2 } from "lucide-react";
 import { open as chooseFile } from "@tauri-apps/plugin-dialog";
@@ -137,7 +138,10 @@ export function ProviderImportDialog({
       if (sourcePath) await providerImportApi.import(picks, sourcePath);
       else await providerImportApi.import(picks);
       await onImported();
-      if (!embedded) onClose();
+      if (!embedded) {
+        onClose();
+        toast.success(t("providerImport.success"));
+      }
     } catch (cause) {
       showProviderError(t, "importProviders", cause);
     } finally {
@@ -349,6 +353,18 @@ export function ProviderImportDialog({
                             .filter(Boolean)
                             .join(" · ")}
                         </div>
+                        {tab === "cc-switch" &&
+                          pickable(item) &&
+                          item.modelCount > 0 &&
+                          item.missingCatalogModels !== 0 && (
+                            <div className="pv-import-sub">
+                              {item.missingCatalogModels === undefined
+                                ? t("providerImport.catalogUnchecked")
+                                : t("providerImport.catalogMisses", {
+                                    count: item.missingCatalogModels,
+                                  })}
+                            </div>
+                          )}
                         {item.skip && (
                           <div className="pv-import-sub">
                             {t(

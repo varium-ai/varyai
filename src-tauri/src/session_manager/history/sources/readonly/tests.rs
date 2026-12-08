@@ -927,7 +927,7 @@ fn deepseek_usage_requires_complete_nonduplicated_steps_and_uses_cache_dimension
         )
         .unwrap();
         assert_eq!(
-            usage::estimate(&conn, &page.rows[0].native_usage).as_deref(),
+            usage::estimate(&conn, &page.rows[0].native_usage, &HashMap::new()).as_deref(),
             expected
         );
     }
@@ -1205,6 +1205,61 @@ fn native_header_titles_and_workbuddy_project_sidecars_populate_list_summaries()
 }
 
 #[test]
+fn trae_history_uses_the_recorded_model_and_ignores_picker_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let wire = "custom_openai_compatible//vary-provider/model-fixture";
+    let notice = |stamp, category: &str, event| {
+        format!("2026-12-07T12:00:{stamp:02}Z [info] [trae-chat-core] {category} {event}\n")
+    };
+    let history =
+        "[AiChatV2SelectionFlow][core][model-store] message-derived model selection changed";
+    let stream = "[AiChatV2SelectionFlow][core][request] start stream selection snapshot";
+    let id = "683cf837cfaa001122334455";
+    let older = "683cf837cfaa001122334456";
+    let unknown = "683cf837cfaa001122334457";
+    let derived = |id, index, name| {
+        serde_json::json!({"sessionId":id,"next":{"messageIndex":index,
+        "messageId":"recorded-message","identity":{"name":name}}})
+    };
+    let mut lines = notice(
+        1,
+        stream,
+        serde_json::json!({"sessionId":id,"modelName":wire}),
+    );
+    lines += &notice(2, history, derived(id, 0, "older-model"));
+    lines += &notice(
+        3,
+        history,
+        derived(older, 7, "custom_anthropic_compatible//saved-model"),
+    );
+    lines += &notice(4, history, derived(older, 2, "previous-model"));
+    lines += &notice(
+        5,
+        "[SessionStatusTrace] Session status changed",
+        serde_json::json!({"source":"core.set","sessionId":unknown,"nextStatus":5}),
+    );
+    lines += &notice(
+        6,
+        "[AiChatV2SelectionFlow][core][model-store] session selected model changed",
+        derived(unknown, 1, "current-picker"),
+    );
+    fixture(root, "20261207T120000/window1/renderer.log", lines);
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let (rows, _) = entries(agent, root, &home).unwrap();
+        let get = |id: &str| rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(
+            get(id).model.as_deref(),
+            Some("vary-provider/model-fixture")
+        );
+        assert_eq!(get(older).model.as_deref(), Some("saved-model"));
+        assert_eq!(get(older).modified, 0);
+        assert_eq!(get(unknown).model, None);
+    }
+}
+
+#[test]
 fn edition_log_titles_need_identified_events_and_never_return_log_bodies() {
     for agent in [Agent::Trae, Agent::TraeIntl] {
         let tmp = tempfile::tempdir().unwrap();
@@ -1405,6 +1460,20 @@ fn qwen_bookkeeping_preserves_visible_turns_and_keeps_rewinds_private() {
     let rewind = json!({"sessionId":"chat","uuid":"r","parentUuid":"root","type":"system","subtype":"rewind"});
     fixture(root.path(), path, format!("{journal}\n{rewind}"));
     assert!(read().is_empty());
+    let resume = json!({"sessionId":"chat","uuid":"new","parentUuid":"r","type":"user","message":{"parts":[{"text":"New question"}]}});
+    let reply = json!({"sessionId":"chat","uuid":"answer","parentUuid":"new","type":"assistant","message":{"parts":[{"text":"New answer"}]}});
+    let notification = json!({"sessionId":"chat","uuid":"n","parentUuid":"answer","type":"user","subtype":"notification","message":{"parts":[{"text":"Internal notification"}]}});
+    let steer = json!({"sessionId":"chat","uuid":"s","parentUuid":"n","type":"user","subtype":"mid_turn_user_message","systemPayload":{"displayText":"Follow-up"}});
+    let artifact = json!({"sessionId":"chat","uuid":"artifact","parentUuid":null,"type":"system","subtype":"session_artifact_snapshot"});
+    fixture(
+        root.path(),
+        path,
+        format!("{journal}\n{rewind}\n{resume}\n{reply}\n{notification}\n{steer}\n{artifact}"),
+    );
+    assert_eq!(
+        read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+        ["New question", "New answer", "Follow-up"]
+    );
 }
 
 #[test]
@@ -1590,6 +1659,59 @@ fn desktop_reads_both_profiles_and_requires_claude_grant_for_linked_code() {
 }
 
 #[test]
+fn doubao_recovers_task_requests_saved_separately_from_the_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let folder = "Profile 2/.doubaowork/agent_mode/workspace/.sessions/321/agents/m_fixture/system";
+    let path = format!("{folder}/assignment.md");
+    let journal = format!("{folder}/trajectory.jsonl");
+    let header = "# Assignment\n- Agent ID: m_fixture\n- Role: main\n- Assigned by: user\n- Created: 2026-12-08T00:00:00Z\n\n> append-only: fixture\n\n";
+    let task = format!("{header}## [2026-12-08T10:01:00Z] 需求\nSuggested question\n");
+    fixture(root, &path, &task);
+    let read = || {
+        let (rows, _) = entries(Agent::DoubaoWork, root, &home).unwrap();
+        assert_eq!(rows.len(), 1);
+        let (parsed, rev) = load(Agent::DoubaoWork, root, &home, &rows[0], None).unwrap();
+        (
+            parsed.turns.into_iter().map(|t| t.text).collect::<Vec<_>>(),
+            rev,
+        )
+    };
+    assert_eq!(read().0, ["Suggested question"]);
+    fixture(root, &journal, r#"{"role":"assistant","content":"Reply"}"#);
+    let (turns, first) = read();
+    assert_eq!(turns, ["Suggested question", "Reply"]);
+    fixture(
+        root,
+        &path,
+        task.replace("Suggested question", "New question"),
+    );
+    let (turns, second) = read();
+    assert_ne!(first, second);
+    assert_eq!(turns, ["New question", "Reply"]);
+    fixture(
+        root,
+        &path,
+        task.replace("Assigned by: user", "Assigned by: agent"),
+    );
+    assert_eq!(read().0, ["Reply"]);
+    fixture(root, &path, &task);
+    fixture(root, &journal, "{\"role\":\"user\",\"content\":\"Suggested question\"}\n{\"role\":\"assistant\",\"content\":\"Reply\"}");
+    assert_eq!(read().0, ["Suggested question", "Reply"]);
+    fixture(
+        root,
+        &path,
+        format!("{task}\n## [2026-12-08T10:02:00Z] 需求\nFollow-up\n"),
+    );
+    assert_eq!(read().0, ["Suggested question", "Reply", "Follow-up"]);
+    compression::pack_fixture(&root.join(journal));
+    assert_eq!(read().0, ["Suggested question", "Reply", "Follow-up"]);
+    compression::pack_fixture(&root.join(path));
+    assert_eq!(read().0, ["Suggested question", "Reply", "Follow-up"]);
+}
+
+#[test]
 fn doubao_exposes_only_task_dialogue_across_real_profile_layouts() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1659,7 +1781,7 @@ fn edition_history_keeps_dated_turns_across_rotations_without_promoting_idle_log
         fixture(root,"20261126T100000/window1/renderer.log",format!("2026-11-26T10:00:01Z [info] [trae-chat-core] [RealtimeEventService] Session updated: one local {title}\n2026-12-07T10:00:00Z [info] idle\n"));
         let rows = list();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].modified, 1795687201);
+        assert_eq!(rows[0].modified, 1795687200);
         let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
         assert_eq!(parsed.title.as_deref(), Some("New title"));
         assert_eq!(
@@ -1698,5 +1820,212 @@ fn edition_session_inventory_has_no_fabricated_activity() {
             .0
             .turns
             .is_empty());
+    }
+}
+
+#[test]
+fn workbuddy_message_envelopes_project_only_the_authored_question() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let messages = [
+        json!({"sessionId":"one","type":"session-meta"}),
+        json!({"sessionId":"one","type":"message","role":"user","content":[{"type":"input_text","text":"<system-reminder type=\"context\">fixture setup</system-reminder>\n<user_query>What is 2 + 2?</user_query>"}]}),
+        json!({"sessionId":"one","type":"message","role":"user","content":[{"type":"input_text","text":"<system-reminder>fixture context</system-reminder>"}]}),
+        json!({"sessionId":"one","type":"message","role":"assistant","content":[{"type":"output_text","text":"Four."}]}),
+    ].map(|v| v.to_string()).join("\n");
+    fixture(&root, "projects/test/one.jsonl", messages);
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let (rows, _) = entries(agent, &root, &home).unwrap();
+        let (parsed, _) = load(agent, &root, &home, &rows[0], None).unwrap();
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>(),
+            ["What is 2 + 2?", "Four."]
+        );
+    }
+}
+
+#[test]
+fn zcode_keeps_untitled_tasks_and_orders_by_each_tasks_native_activity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("tasks-index.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES(1,'local');
+        CREATE TABLE tasks(task_id,title,cli_title,workspace_path,updated_at,cli_updated_at,host_id,deleted,cli_deleted);
+        INSERT INTO tasks VALUES('sess_new','', 'CLI title','/fixture',0,1700000200000,1,0,0),('sess_empty',NULL,NULL,'/fixture',1700000100000,0,1,0,0);").unwrap();
+    let (rows, partial) = entries(Agent::Zcode, &root, &store(&root).unwrap()).unwrap();
+    assert!(!partial);
+    assert_eq!(rows.len(), 2);
+    let new = rows.iter().find(|r| r.id == "new").unwrap();
+    assert_eq!(new.modified, 1700000200);
+    assert_eq!(
+        new.summary.as_ref().unwrap(),
+        &(Some("CLI title".into()), Some("/fixture".into()))
+    );
+}
+
+#[test]
+fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let path = "agents/main/agent/openclaw-agent.sqlite";
+    fixture(&root, path, "");
+    let db = rusqlite::Connection::open(root.join(path)).unwrap();
+    db.execute_batch("CREATE TABLE session_nodes(session_key,current_session_id,display_name,label,updated_at,archived_at);
+        CREATE TABLE session_windows(session_id,model,display_name);
+        CREATE TABLE session_transcript_active_events(session_id,active_position,event_seq,message_position);
+        CREATE TABLE transcript_events(session_id,seq,event_json TEXT,event_zstd BLOB,created_at);
+        INSERT INTO session_nodes VALUES('agent:main:main','live',NULL,'Test chat',1700000000000,NULL),('agent:main:hidden','archived',NULL,NULL,1,1);
+        INSERT INTO session_windows VALUES('live','Test model',NULL),('archived',NULL,NULL),('previous',NULL,NULL);
+        CREATE TABLE session_transcript_index_state(session_id,indexed_seq,needs_rebuild);
+        INSERT INTO session_transcript_index_state VALUES('live',5,0);
+        INSERT INTO session_transcript_active_events VALUES('live',0,0,0),('live',1,1,1),('live',2,3,2),('live',3,4,NULL),('live',4,5,3);
+        INSERT INTO transcript_events VALUES('live',4,'{\"type\":\"reset\",\"firstKeptEntryId\":\"e1\"}',NULL,1700000000000);").unwrap();
+    for (seq, role, content) in [
+        (0, "user", "Before reset"),
+        (1, "user", "Question"),
+        (2, "assistant", "Abandoned reply"),
+        (3, "assistant", "Answer"),
+        (5, "user", "After reset"),
+    ] {
+        let event = json!({"type":"message","id":format!("e{seq}"),"message":{"role":role,"content":[{"type":"text","text":content}]}}).to_string();
+        let packed = (seq == 3).then(|| zstd::encode_all(event.as_bytes(), 1).unwrap());
+        db.execute(
+            "INSERT INTO transcript_events VALUES('live',?1,?2,?3,1700000000000)",
+            rusqlite::params![seq, (seq != 3).then_some(event), packed],
+        )
+        .unwrap();
+    }
+    fixture(
+        &root,
+        "agents/main/sessions/previous.jsonl",
+        r#"{"type":"session","id":"previous"}"#,
+    );
+    let home = store(&root).unwrap();
+    let (rows, partial) = entries(Agent::Openclaw, &root, &home).unwrap();
+    assert!(!partial);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "live");
+    assert_eq!(rows[0].model.as_deref(), Some("Test model"));
+    let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
+    assert_eq!(
+        parsed
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Question", "Answer", "After reset"]
+    );
+    db.execute(
+        "UPDATE transcript_events SET event_json='{\"type\":\"reset\"}' WHERE seq=4",
+        [],
+    )
+    .unwrap();
+    let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
+    assert_eq!(parsed.turns.len(), 1);
+    assert_eq!(parsed.turns[0].text, "After reset");
+    db.execute(
+        "UPDATE session_transcript_index_state SET needs_rebuild=1",
+        [],
+    )
+    .unwrap();
+    assert!(load(Agent::Openclaw, &root, &home, &rows[0], None).is_err());
+}
+
+#[test]
+fn hermes_uses_its_sessions_recorded_price_and_fractional_message_clock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions(id,title,last_activity_at,started_at,actual_cost_usd,estimated_cost_usd,cost_status);
+      INSERT INTO sessions VALUES('priced','Test',1700000900.0,1700000000.0,0.017,0.025,'actual'),('unknown','Other',1700000100.0,1700000000.0,NULL,0.0,'unknown');
+      CREATE TABLE messages(session_id,role,content,timestamp);
+      INSERT INTO messages VALUES('priced','user','Fixture',1700000900.125);").unwrap();
+    let page = list_page(
+        Agent::Hermes,
+        0,
+        &[(&root, home)],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows[0].cost_usd.as_deref(), Some("0.017"));
+    assert_eq!(page.rows[0].updated, 1700000900);
+    assert!(page.rows[1].cost_usd.is_none());
+}
+
+#[test]
+fn qoder_and_kimi_short_selection_counts_native_prompts_conservatively() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    for count in [1usize, 2] {
+        let qoder=(0..count).map(|i|json!({"type":"user","sessionId":"chat","uuid":format!("u{i}"),"parentUuid":i.checked_sub(1usize).map(|n|format!("u{n}")),"message":{"role":"user","content":"Expanded context"},"origin":{"kind":"human"},"humanInput":{"text":"Authored title"}}).to_string()).collect::<Vec<_>>().join("\n");
+        fixture(&root, "projects/p/chat.jsonl", qoder);
+        fixture(
+            &root,
+            "sessions/p/chat/state.json",
+            r#"{"id":"chat","cwd":"/p"}"#,
+        );
+        fixture(&root,"sessions/p/chat/agents/main/wire.jsonl",(0..count).map(|_|json!({"type":"turn.prompt","time":1700000000123i64,"origin":{"kind":"user"},"input":"Fixture"}).to_string()).collect::<Vec<_>>().join("\n"));
+        for agent in [Agent::Qoder, Agent::Kimi] {
+            let (rows, _) = entries(agent, &root, &home).unwrap();
+            assert_eq!(
+                files::short_prompt_count(agent, &home, &rows[0]),
+                Some(count < 2)
+            );
+            if agent == Agent::Qoder {
+                assert_eq!(
+                    files::prompt_title(agent, &home, &rows[0], &mut { MAX_BYTES }).as_deref(),
+                    Some("Authored title")
+                );
+            } else {
+                let (p, _) = load(agent, &root, &home, &rows[0], None).unwrap();
+                assert_eq!(p.turns[0].at, "1700000000123");
+            }
+        }
+    }
+}
+
+#[test]
+fn workbuddy_prices_token_only_steps_without_counting_tool_mirrors_twice() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let alias = format!("model-{}", "a".repeat(64));
+    let message = json!({"sessionId":"fixture","type":"message","role":"assistant","providerData":{"model":alias,"conversationRequestId":"request","stepSeq":1,"rawUsage":{"prompt_tokens":25,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":10}}}});
+    let mut tool = message.clone();
+    tool["type"] = json!("function_call");
+    fixture(
+        root,
+        "projects/p/fixture.jsonl",
+        format!("{message}\n{tool}"),
+    );
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let page = list_page(
+            agent,
+            0,
+            &[(root, store(root).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        let tokens = &page.rows[0].native_usage[&alias];
+        assert_eq!(
+            (
+                tokens.input_tokens,
+                tokens.cache_read_tokens,
+                tokens.output_tokens
+            ),
+            (15, 10, 5)
+        );
     }
 }

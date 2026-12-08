@@ -77,7 +77,11 @@ fn history_pricing(conn: &Connection, model: &str) -> Option<crate::proxy::usage
     })
 }
 
-pub(super) fn estimate(conn: &Connection, usage: &NativeUsage) -> Option<String> {
+pub(super) fn estimate(
+    conn: &Connection,
+    usage: &NativeUsage,
+    direct_models: &HashMap<String, String>,
+) -> Option<String> {
     use crate::proxy::usage::CostCalculator;
     if usage.is_empty() {
         return None;
@@ -85,7 +89,8 @@ pub(super) fn estimate(conn: &Connection, usage: &NativeUsage) -> Option<String>
     usage
         .iter()
         .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
-            let pricing = history_pricing(conn, model)?;
+            let mapped = history_key(model).and_then(|key| direct_models.get(&key));
+            let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
             sum.checked_add(CostCalculator::calculate(tokens, &pricing, Decimal::ONE).total_cost)
         })
         .map(|sum| sum.normalize().to_string())
@@ -530,7 +535,30 @@ pub(crate) fn native(
     client: Option<&Manager>,
 ) {
     let routing = db.routing_usage_names().unwrap_or_default();
-    let requests = store.history_request_ids();
+    let mut requests = store.history_request_ids();
+    for (key, ids) in
+        store.history_native_request_ids(agent, rows.iter().map(|r| r.native_id.as_str()))
+    {
+        requests.entry(key).or_default().extend(ids);
+    }
+    let price_keys: std::collections::BTreeSet<_> = rows
+        .iter()
+        .flat_map(|row| row.native_usage.keys())
+        .filter_map(|key| history_key(key))
+        .collect();
+    let mut direct_models = HashMap::new();
+    for batch in price_keys
+        .into_iter()
+        .collect::<Vec<_>>()
+        .chunks(crate::services::usage_model_labels::MAX_REQUEST_IDS)
+    {
+        // Routing group names do not identify the model that served a historical turn.
+        for label in db.get_usage_model_labels(batch).unwrap_or_default() {
+            if !label.provider_name.is_empty() {
+                direct_models.insert(label.id, label.model);
+            }
+        }
+    }
     // Matching and browsing remain available when accounting is unavailable.
     for row in rows.iter_mut() {
         if row.provider.is_none() && row.model_gateway == Some("Vary AI") {
@@ -566,7 +594,7 @@ pub(crate) fn native(
                 row.cost_usd = usage.cost.or(row.cost_usd.take());
             }
             if row.cost_usd.is_none() {
-                row.cost_usd = estimate(&conn, &row.native_usage);
+                row.cost_usd = estimate(&conn, &row.native_usage, &direct_models);
             }
         }
     }
@@ -776,7 +804,25 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        assert_eq!(estimate(&conn, &usage).as_deref(), Some("0.0001"));
+        assert_eq!(
+            estimate(&conn, &usage, &HashMap::new()).as_deref(),
+            Some("0.0001")
+        );
+        let alias = format!("model-{}", "b".repeat(64));
+        let aliased = NativeUsage::from([(
+            format!("vary-provider/{alias}"),
+            usage.values().next().unwrap().clone(),
+        )]);
+        assert!(estimate(&conn, &aliased, &HashMap::new()).is_none());
+        assert_eq!(
+            estimate(
+                &conn,
+                &aliased,
+                &HashMap::from([(alias, "fixture-price".into())])
+            )
+            .as_deref(),
+            Some("0.0001")
+        );
         conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,output_tokens,cache_read_tokens,cost_multiplier,latency_ms,status_code,created_at,data_source)
             VALUES('fixture','_codex_session','codex','thread','fixture-price · Supplier',100,10,20,'1',0,200,1,'codex_session')", []).unwrap();
         let row = lookup(&conn, Agent::Codex, "key", Some("thread"), &[], true).unwrap();

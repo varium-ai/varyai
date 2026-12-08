@@ -14,7 +14,12 @@ use std::{
 use uuid::Uuid;
 
 #[cfg(unix)]
-fn publish(root: &Dir, stage: &str, project: &Dir, id: &str) -> Result<()> {
+pub(in crate::session_manager::history) fn publish(
+    root: &Dir,
+    stage: &str,
+    project: &Dir,
+    id: &str,
+) -> Result<()> {
     use std::{ffi::CString, os::fd::AsRawFd};
     let from = CString::new(stage).map_err(|_| FAILED)?;
     let to = CString::new(id).map_err(|_| FAILED)?;
@@ -49,7 +54,12 @@ fn publish(root: &Dir, stage: &str, project: &Dir, id: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn publish(root: &Dir, stage: &str, project: &Dir, id: &str) -> Result<()> {
+pub(in crate::session_manager::history) fn publish(
+    root: &Dir,
+    stage: &str,
+    project: &Dir,
+    id: &str,
+) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 

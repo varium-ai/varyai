@@ -109,11 +109,19 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
                 {"role":"user","content":[{"type":"text","text":"<system-reminder>Fixture runtime context</system-reminder>"}]},
                 {"role":"user","content":"Time sampled while preparing turn 1, fixture clock"}
             ]}),
+            AppType::Kimi => json!({"messages":[
+                {"role":"user","content":input},
+                {"role":"user","content":"<system-reminder>Fixture workspace</system-reminder>"},
+                {"role":"user","content":"<system-reminder>Fixture clock</system-reminder>"}
+            ]}),
             AppType::Codex | AppType::GrokBuild | AppType::T3Code => {
                 json!({"input":[{"role":"user","content":[{"type":"input_text","text":input}]}]})
             }
             _ => json!({"messages":[{"role":"user","content":input}]}),
         };
+        if matches!(app, AppType::Kimi) && id.is_none() {
+            body["prompt_cache_key"] = json!("session_23b9123c-a603-49c9-b5d7-46307f137e21");
+        }
         let before = body.clone();
         assert!(
             security::inspect_and_intercept_mut_with_headers(app, &mut body, &headers)
@@ -133,6 +141,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     }
     send(&AppType::Gemini, None, prompt, true);
     send(&AppType::DeepSeekHarness, None, prompt, true);
+    send(&AppType::Kimi, None, prompt, true);
     send(&AppType::Gemini, None, ambiguous, true);
     send(&AppType::Pi, Some("omp-example"), prompt, true);
 
@@ -149,6 +158,11 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     while count(&db, Agent::Gemini, "correct") != 1
         || count(&db, Agent::Omp, "omp-example") != 1
         || count(&db, Agent::DeepseekHarness, "session-example") != 1
+        || count(
+            &db,
+            Agent::Kimi,
+            "session_23b9123c-a603-49c9-b5d7-46307f137e21",
+        ) != 1
     {
         assert!(
             Instant::now() < deadline,
@@ -167,6 +181,14 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         assert_eq!(count(&reopened, agent, "unrelated"), 0, "{agent:?}");
     }
     assert_eq!(count(&reopened, Agent::Gemini, "correct"), 1);
+    assert_eq!(
+        count(
+            &reopened,
+            Agent::Kimi,
+            "session_23b9123c-a603-49c9-b5d7-46307f137e21"
+        ),
+        1
+    );
     assert_eq!(
         count(&reopened, Agent::DeepseekHarness, "session-example"),
         1
@@ -318,4 +340,11 @@ fn an_assistant_write_or_shared_index_does_not_date_an_old_user_prompt() {
         match_turns(&file, &turns, std::slice::from_ref(&finding), &mut result);
         assert_eq!(result.ids[0].is_some(), expected);
     }
+}
+
+#[test]
+fn fractional_hermes_timestamps_are_matched_within_the_same_turn_window() {
+    let turn = Turn::text("user", "Synthetic prompt", "1700000000.12875");
+    assert!(timely(&turn, 1700000000130, None));
+    assert!(!timely(&turn, 1700000060130, None));
 }

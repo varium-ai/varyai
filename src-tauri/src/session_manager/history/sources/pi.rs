@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::Component;
 
-pub(super) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
+pub(in crate::session_manager::history) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
     meta.modified()
         .ok()
         .and_then(|t| t.into_std().duration_since(std::time::UNIX_EPOCH).ok())
@@ -14,7 +14,7 @@ pub(super) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
 }
 
 // Each session component is opened relative to its already opened parent.
-pub(super) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
+pub(in crate::session_manager::history) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
     if name.file_name() != Some(name.as_os_str())
         || !parent.symlink_metadata(name).is_ok_and(|m| m.is_dir())
     {
@@ -23,7 +23,10 @@ pub(super) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
     parent.open_dir(name).map_err(|_| STALE)
 }
 
-pub(super) fn regular(dir: &Dir, name: &Path) -> Result<cap_std::fs::File> {
+pub(in crate::session_manager::history) fn regular(
+    dir: &Dir,
+    name: &Path,
+) -> Result<cap_std::fs::File> {
     if name.file_name() != Some(name.as_os_str())
         || !dir.symlink_metadata(name).is_ok_and(|m| m.is_file())
     {

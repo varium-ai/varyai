@@ -257,6 +257,21 @@
   font-size: 11px;
   white-space: nowrap;
 }
+.history-search-excerpt {
+  display: block;
+  margin-top: 4px;
+  color: var(--mp-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.history-card mark,
+.history-detail-title mark,
+.history-message mark,
+.history-steps mark {
+  background: #ffe6a1;
+  color: #382700;
+  border-radius: 2px;
+}
 .history-card-meta {
   display: flex;
   flex-wrap: wrap;
@@ -832,4 +847,45 @@
 .history-trash-label-gateway {
   background: var(--warning-surface);
   color: var(--warning);
+}
+
+.history-markdown :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+.history-markdown ul {
+  list-style: disc;
+}
+.history-markdown ol {
+  list-style: decimal;
+}
+.history-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 650;
+  line-height: 1.35;
+}
+.history-markdown h1 {
+  font-size: 1.45em;
+}
+.history-markdown h2 {
+  font-size: 1.25em;
+}
+.history-markdown h3 {
+  font-size: 1.1em;
+}
+.history-markdown blockquote {
+  border-inline-start: 3px solid var(--mp-line);
+  padding-inline-start: 0.8em;
+  color: var(--mp-fg-2);
+}
+.history-markdown pre {
+  white-space: pre;
+  overflow-x: auto;
+}
+.history-markdown :not(pre) > code {
+  border-radius: 3px;
+  background: var(--mp-card-2);
+  padding: 0.1em 0.25em;
+  font-family: var(--code-font);
+}
+.history-markdown > * + * {
+  margin-top: 0.6em;
 }

@@ -184,14 +184,14 @@ The tray and main Agent lists share localized names on macOS and Windows. Only d
 
 ## Conversation History trash and gateway identity (2026-12-03)
 
-This matrix covers the 20 managed Agent IDs and the separately supported oh-my-pi history ID. GLM is a legacy accounting identifier. Conversation History excludes it from source selection, grants, gateway observations and trash. The Agent dropdown and the local permission dialog share the same installed-client list, sorted by display name. Each managed ID uses its registered Agent logo in the project filter, the selected value, and both native and gateway-only conversation cards. Grok maps to Grok Build. The separate oh-my-pi entry uses its own logo. The installation probe checks desktop applications and CLI executables, including the separate oh-my-pi CLI. Read permission, local directory presence and historical gateway traffic do not affect filter eligibility. The global permission switch applies to every entry below. Fresh devices automatically bind readable local stores when Conversation History opens. Turning off an Agent persists across a global pause or restart. Legacy installations keep their previously granted homes. A moved home requires a new binding. The permission panel reports observed page counts and marks incomplete counts with a plus sign. The native file trash column documents upstream actions. Vary also supports reversible device-local cleanup for Gemini, OpenCode, Qwen, Kimi, ZCode, Doubao Work, Hermes and T3 Code. Moving these rows updates Vary’s visibility index and preserves the original history. Each gateway entry requires an admitted observation with a client-supplied conversation ID. With a matching granted native row, the renderer can join its metadata using the device-scoped key. Without a match the row offers gateway metadata and gateway trash/restore. Missing or ambiguous IDs produce no gateway row. [Renderer inventory](../../src/config/appConfig.tsx) · [Backend IDs and gateway mapping](../../src-tauri/src/session_manager/access/mod.rs) · [Upstream trash decision and call path](../research/magpie-session-sources.md#trash-policy-at-magpie-main-2026-12-03)
+This matrix covers the 20 managed Agent IDs and the separately supported oh-my-pi history ID. GLM is a legacy accounting identifier. Conversation History excludes it from source selection, grants, gateway observations and trash. The Agent dropdown and the local permission dialog share the same installed-client list, sorted by display name. Each managed ID uses its registered Agent logo in the project filter, the selected value, and both native and gateway-only conversation cards. Grok maps to Grok Build. The separate oh-my-pi entry uses its own logo. The installation probe checks desktop applications and CLI executables, including the separate oh-my-pi CLI. Read permission, local directory presence and historical gateway traffic do not affect filter eligibility. The global permission switch applies to every entry below. Fresh devices automatically bind readable local stores when Conversation History opens. Turning off an Agent persists across a global pause or restart. Legacy installations keep their previously granted homes. A moved home requires a new binding. The permission panel reports observed page counts and marks incomplete counts with a plus sign. The native trash column describes Vary’s behavior for newly trashed sessions. Each gateway entry requires an admitted observation with a client-supplied conversation ID. With a matching granted native row, the renderer can join its metadata using the device-scoped key. Without a match the row offers gateway metadata and gateway trash/restore. Missing or ambiguous IDs produce no gateway row. [Renderer inventory](../../src/config/appConfig.tsx) · [Backend IDs and gateway mapping](../../src-tauri/src/session_manager/access/mod.rs) · [Upstream trash decision and call path](../research/magpie-session-sources.md#trash-policy-at-magpie-main-2026-12-03)
 
 | History ID | Client and native source | Native file trash policy | Gateway identity for the history projection |
 | --- | --- | --- | --- |
 | `claude` | Claude Code CLI, including a desktop Code-tab file owned by Claude | Eligible for an owned writable session | Claude Code session header or explicit metadata |
 | `codex` | Codex CLI and desktop rollouts | Eligible for an owned writable rollout | Thread/session ID |
 | `claude-desktop` | Desktop Code and Cowork indexes in both product profiles, embedded Cowork transcripts, and exact CLI-ID links under a separate Claude Code grant. Ordinary Chat requires identified gateway evidence | No standalone desktop file trash | Explicit desktop thread or session ID |
-| `gemini` | Gemini CLI local JSON snapshots and JSONL journals | No | Explicit session ID |
+| `gemini` | Gemini CLI local JSON snapshots and JSONL journals | Move transcript and owned artifacts | Explicit session ID |
 | `grok` | Grok Build CLI | Eligible for an owned writable session | `grokbuild` gateway, Grok conversation header or session header |
 | `opencode` | OpenCode CLI/desktop, SQLite or legacy files | No. Upstream offers Forget when the CLI is missing | OpenCode session header or explicit session metadata |
 | `openclaw` | OpenClaw local agent sessions | No | Explicit session ID |
@@ -205,10 +205,39 @@ This matrix covers the 20 managed Agent IDs and the separately supported oh-my-p
 | `trae` | TRAE China IDE | No | CN gateway and explicit chat session ID |
 | `trae-intl` | TRAE international IDE | No | International gateway and explicit chat session ID |
 | `kimi` | Kimi Code CLI and desktop Work | No. Upstream offers Forget for CLI history when the CLI is missing | Explicit session ID from the attributed client |
-| `qwen` | Qwen Code CLI | No | Explicit session ID |
-| `zcode` | ZCode desktop and associated CLI data | No | Explicit session ID |
+| `qwen` | Qwen Code CLI | Move transcript and owned sidecars | Explicit session ID |
+| `zcode` | ZCode desktop and associated CLI data | Archive and restore the local desktop task, use the native deletion protocol on purge | Explicit session ID |
 | `deepseek-harness` | DeepSeek Harness CLI and desktop | Eligible under upstream `dsh` for an owned writable session | Harness session header or explicit session metadata |
 | `t3code` | T3 Code desktop and provider instances | No | Explicit thread/session ID in the T3 gateway namespace |
+
+### Native recycle bin acceptance
+
+| Agent sources | Native action under verification | Verification required |
+| --- | --- | --- |
+| Claude Code, Codex CLI and Desktop, Pi, oh-my-pi, Qoder China, WorkBuddy China and International, DeepSeek Harness, Grok Build | Move owned session data to trash and restore it to its original location | Per-source artifacts, active writes, restore collisions, original client resume |
+| Gemini CLI, Qwen Code | Move the session transcript and its owned artifacts | Restore the same session ID, project and history in each client |
+| ZCode | Archive a local task, unarchive it for restore, purge its session data only on explicit permanent deletion | Local task identity, archived state, transcript and original client resume |
+| OpenCode, Hermes, Kimi | Forget records when the corresponding CLI is absent | Preserve native data |
+| Claude Desktop standalone, OpenClaw, Doubao Work, TRAE China and International, T3 Code | No native file deletion | Do not present a native delete action |
+| All listed Agents with gateway-only history | Remove or restore the gateway observation | Never modify a native session; preserve usage and allow newer activity |
+| Legacy GLM | Outside the history inventory | No actions |
+
+Entries created by the earlier visibility-only implementation keep their original meaning. Clearing those entries never deletes a previously hidden native file. Native acceptance is tracked separately from fixture tests.
+
+On 2026-12-08, isolated macOS arm64 profiles exercised the public history grant, move, restore and permanent-delete commands with Claude Code 2.1.323, Codex CLI 0.173.0, Pi 1.7.0, Grok Build 1.0.88, Gemini CLI 0.71.0, Qwen Code 0.29.5, ZCode 0.18.3, both bundled WorkBuddy runtimes (China 5.11.3 and International 5.11.4) and DeepSeek Harness 0.2.2-rc.2 headless. Each installed client created a conversation using a loopback provider. After restore, resuming the same ID sent the original question and its answer alongside a new follow-up. For ZCode the fixture paired a synthetic desktop task-index row with a real native CLI session. The bundled session server removed that session on permanent deletion. The native session and desktop task IDs were both absent afterward. Pre-migration visibility-only receipts twenty days old were separately restored and purged with the original Gemini file intact.
+
+The WorkBuddy headless runs wrote native project transcripts. Separate SQLite fixtures covered the desktop tombstone in both editions. Grok search rows, independent forks, shared databases and recoverable restore collisions have separate fixture coverage. The upstream comparison used [Magpie session management at 003ea565](https://github.com/yetone/magpie/blob/003ea565e1e3097cc60c3c581a3c295c1b640778/internal/sessions/manage.go).
+
+| Additional macOS acceptance, 2026-12-08 | Observed result |
+| --- | --- |
+| oh-my-pi 19.4.9 | The CLI created a conversation against a loopback model. After moving and restoring it, resuming the same ID sent the original question, answer and follow-up to the model. Moving it again and purging removed it from history and the bin. |
+| Codex desktop app-server 0.174.0-alpha.17 | The app-server bundled with the desktop app listed the CLI-created thread initially, omitted it after the move, and resumed the same ID with both original messages after restoration. A fresh app-server omitted the thread after purge. |
+| Qoder CLI CN 1.1.107 | Its native session list recognized a synthetic two-message project transcript. The CLI omitted the ID after moving it, listed it again after restore, and omitted it after purge. The restored file contained the original answer. Sending a new turn required signing in to the disposable profile, so authenticated continuation remains unverified. |
+| OpenCode 1.19.5, Hermes 0.23.1 and Kimi Code 2.4.1 | Each CLI created its own conversation. With the CLI discoverable, Vary disabled native trash and rejected a direct move. With the executable hidden from discovery, Vary forgot, restored, forgot again and permanently cleared its entry. The native data survived each action. Each CLI subsequently resumed the same ID and sent the original question and answer with a new prompt to the loopback model. |
+| Standalone Claude Desktop, OpenClaw, Doubao Work, TRAE China, TRAE International and T3 Code | Separate temporary native-format fixtures were listed with trash disabled. A direct native move was rejected, the bin stayed empty and the original files were byte-identical. OpenClaw 2026.2.24 also listed the original fixture through its native CLI afterward. These checks exercised Vary's native adapters. |
+| All 21 history IDs | The gateway database regression exercises move, restore, purge, restart, a newer observation and cross-Agent references for each ID. Both TRAE editions and both WorkBuddy editions also use the same synthetic conversation ID across their edition pair. |
+
+Desktop GUI and Windows native acceptance remain pending. The follow-up used the working tree based on `b89ffe46` on macOS 26.6.2 arm64, Node 22.22.0, pnpm 10.12.3 and Rust 1.98.1. Renderer type checking, formatting, build, all 5,116 unit tests, the production dependency audit and the CI helper suites passed. Cargo formatting, check, strict Clippy and the full test command passed. The library suite reported 8,278 passed and 36 ignored by default. The installed-client and read-only checks exercised the opt-in recycle helper separately. Remote CI results are outside this local run.
 
 ### Compressed native history
 
@@ -238,7 +267,7 @@ reader on two existing Codex Zstandard rollouts, including an archive above
 64 MiB. Both verified complete reads and stable revisions. Installed-client
 checks for the other Agents and native Windows verification remain pending.
 
-The gateway index retains the device salt and explicit trash or restore actions. General observations live in bounded memory. Reads project the Agent, opaque key, last-observed milliseconds and, when available, the connected model. Moving a row checks its last observation and the one-minute activity guard. A later observation reappears. Restore preserves its later timestamp and expired receipts remain counted until cleared. [Observation projection](../../src-tauri/src/proxy/intent/trace/session_history.rs) · [Cutoff and restore](../../src-tauri/src/proxy/intent/trace/gateway_trash.rs)
+The gateway index retains the device salt and explicit trash or restore actions. General observations live in bounded memory. Reads project the Agent, opaque key, last-observed milliseconds and, when available, the connected model. Moving a row checks its last observation and the one-minute activity guard. A later observation reappears. Restore preserves later activity. Receipts stay in the bin until an explicit restore or permanent deletion. [Observation projection](../../src-tauri/src/proxy/intent/trace/session_history.rs) · [Cutoff and restore](../../src-tauri/src/proxy/intent/trace/gateway_trash.rs)
 
 Before the legacy GLM entry was removed from Conversation History, the macOS arm64 native policy regression exercised all 22 IDs with the CLI present and absent, including the refusal to trash WorkBuddy database-only rows in both editions. The gateway identity fixtures exercised all 22 namespaces, ambiguity, edition separation, and the absence of a row without a client ID. Synthetic HTTP requests through the dedicated Kimi, Qwen, ZCode, historical GLM and TRAE CN adapters preserved the forwarded request and usage accounting. Qwen Responses also succeeded with history storage unavailable. The final SQLite index passed a standalone test in the macOS system temporary directory covering read-only listing during a competing writer reservation, unrelated-session exclusion, restart, restoration with newer traffic, and expiry. [Native policy fixtures](../../src-tauri/src/session_manager/history/trash_tests.rs) · [Gateway fixtures](../../src-tauri/src/proxy/intent/trace/session_history_tests.rs) · [HTTP fixtures](../../src-tauri/src/proxy/agent_clients.rs)
 
@@ -4457,6 +4486,34 @@ library tests passed with 21 ignored and 165 integration tests passed. Live
 verification with native Codex desktop, live Chat upstream gateways, and
 Windows clients remains pending.
 
+## One-way DLP on routed subscription transports
+
+The client entry point selects the inspection protocol. The chosen upstream
+determines whether Vary AI can restore the reply. On managed ChatGPT and
+specialized subscription routes, the security center describes the placeholder
+and the request audit records the effective action as `redact`.
+
+| Agent entry points | Entry point and adapter | Verification |
+| --- | --- | --- |
+| Codex CLI and desktop | Native Responses routing to managed ChatGPT | Local HTTP, current and historical matches |
+| Claude Code, Claude Desktop, Gemini CLI, Grok Build, OpenCode, OpenClaw, Hermes, Pi | Shared Chat, Anthropic, Gemini and Responses adapters | Local HTTP with masked payload capture |
+| WorkBuddy China and international, Qoder, TRAE China and international, Kimi, Qwen, ZCode, DeepSeek Harness, T3 Code | Shared Chat, Anthropic, Gemini and Responses adapters | Local HTTP with masked payload capture |
+| Doubao Work, GLM, Oh My Pi | Audit-only capture, catalog identity and history import, respectively | Inventory review. These entry points are outside intent model dispatch. |
+
+Synthetic macOS tests covered Codex Responses converted to WorkBuddy DeepSeek
+Chat, WorkBuddy gzip and native Anthropic bodies, and the final encoder after
+a WorkBuddy retry moves instructions into a user message. Separate regressions
+covered explicit blocks, signed content, restoration dependencies and audit
+deduplication. Installed-client sessions on macOS and Windows and live
+subscription-provider verification are pending.
+
+Verified the DLP changes against `736b6da2` in an isolated source copy on
+macOS 26.6.2 arm64 with Rust 1.98.1, Node 20.20.2 and pnpm 10.12.3. Rust
+compilation, Clippy with warnings denied, 8,290 library tests and 167 integration
+tests passed (36 library tests ignored). Renderer build, type checking, formatting
+and all 5,120 frontend tests passed. The live shared working tree also passed
+`cargo check` and the six focused backend regressions.
+
 ## Conversation-only DLP scope and password-assignment regex (macOS and Windows)
 
 Request-side DLP scanning, redaction, tokenization, and final-payload validation
@@ -5381,6 +5438,79 @@ History cards and details resolve recorded Vary model IDs against the local mode
 On macOS, all seven inspected ZCode shared-catalog task records matched a saved model and supplier, including the three records with a legacy gateway suffix. All nine official-account records matched a supplier in ZCode's bundled catalog. Eleven older provider-scoped selectors had no corresponding configured supplier and kept their recorded IDs. Native Windows verification and a live selection in each other client remain pending.
 
 The working tree based on `4ca9de08` passed the renderer build, type and format checks, 5,105 frontend tests, CI helper tests and production dependency audit on arm64 macOS 26.6.2 with Node 22.22.0 and pnpm 10.12.3. Rust 1.98.1 passed formatting, Cargo check, strict Clippy and the integration suites. The library run passed 8,271 tests and ignored 35. Linux and Windows CI results are unavailable for this revision.
+
+### TRAE connection, local history, and conversation cost
+
+Both TRAE editions deliver recovery requests through the existing background worker. Missing launch configuration is reported before the first provider write. The shared helper initializes independent windows concurrently and reuses ready windows until their renderer contexts clear. The disconnect outbox retains unacknowledged cleanup.
+
+| Starting-model recovery | Native entry points and client state | Verification |
+| --- | --- | --- |
+| TRAE International (macOS, Windows) | Resume an enabled connection or select a model after VaryAI has restored the client's launch preferences. A delivered catalog can still require launch setup. After setup, a running client that predates the change needs a restart before it can receive the selection. | On macOS the requested model was available in the native catalog, while the new task and saved default used the previous model and the launch setting was missing. Native acceptance after the fix is pending on both platforms. |
+| TRAE China (macOS, Windows) | Use the China Agent window's native model services to save the initial selection. The China IDE uses the same model service layout as the International IDE. Launch recovery uses each edition's own preferences and consent. | On macOS the requested model was selectable, the launch setting was present and the saved native default still pointed to the previous model. The installed China Agent bundle uses different model module IDs from the other three windows. A fixture covers this layout. New-task acceptance is pending on both platforms. |
+
+The full and compact Agent connection pages use the shared Launch confirmation and desktop action for both installed TRAE editions when an enabled client is stopped. They show the stopped state without a background spinner when its connection is configured or its bridge delivery or starting-model acknowledgement is pending. A running client with a pending starting-model acknowledgement shows a static connected status. The existing platform desktop adapter opens the corresponding edition. The TRAE edition and rendering-mode matrix in `AgentConnectionsPage.test.tsx` exercises these states, confirmation and dispatch without launching a real client.
+
+History uses the existing edition-specific connection and history grant to read local native sessions and conversation text. The helper accepts both direct and nested native history responses. It reads the user-visible summary from native `finish` and `response_to_user` replies. Offline history falls back to supported renderer log events. Replayed titles do not count as conversation activity. No native application is launched by the history reader.
+
+| Agents | Entry point and runtime | Verification |
+| --- | --- | --- |
+| TRAE China, TRAE International | IDE and Agent windows, local native inventory and messages, edition-scoped bridge setup and background retry, renderer log fallback | Both-edition Rust fixtures for setup, offline cleanup, merge by session ID, and activity ordering. Native IPC fixtures for local project fallback, nested responses and failures, paginated messages, and visible replies. The updated history reader was exercised against both signed-in macOS clients. Updated Vary AI UI and native Windows acceptance remain pending. |
+| Claude Code, Gemini CLI, Qwen Code, Kimi Code | Granted native transcripts and direct or managed proxy usage. When an attributable charge is absent, supported native token records and known rates provide a cost estimate. | Native-format cost fixtures test cache accounting and duplicate records. Kimi cumulative session snapshots are excluded. |
+| Codex CLI and Desktop, DeepSeek Harness, WorkBuddy China and International | Existing native usage or credits, and matching gateway charges. DeepSeek Harness can also associate a completed request with a native session using its established response ownership rules. | Existing native usage fixtures, explicit-accounting regression, and gateway costs for every supported Agent. |
+| Claude Desktop and Cowork, Grok, OpenCode, OpenClaw, Pi, OMP, Hermes, ZCode, Doubao Work, Qoder, T3 Code | Existing protocol and native adapters. Shared accounting uses the Agent and the validated conversation identity while forwarding keeps the client's original identity. | Cross-Agent accounting keys, conflicting or absent IDs, auxiliary requests, and current native coverage above. |
+| GLM | Inactive identity without standalone history access | Inventory review |
+
+Historical proxy entries without a uniquely attributable session or sufficient native pricing data can remain without a conversation cost. The local macOS inspection confirmed native token formats for Claude Code, Gemini, Qwen and Kimi. The updated history reader returned 10 titled sessions from TRAE International and 72 from TRAE China. The reported TRAE International session returned the original user message and one assistant reply. Older International sessions without a saved visible reply contained empty message groups or tool events. Native connection timing has not been measured.
+
+Local verification of changes based on `b89ffe46` used arm64 macOS 26.6.2, Rust 1.98.1, Node 22.22.0 and pnpm 10.12.3. Renderer type and format checks, the build, 5,105 frontend tests, 85 TRAE helper tests, the remaining CI helper suites and the production dependency audit passed. The full Cargo suite passed with 8,275 library tests and 35 ignored. Remote CI and native Windows validation are pending.
+
+After the TRAE Launch, stopped-state, and starting-model acknowledgement UI changes, the renderer type and format checks, production build, and all 5,115 frontend tests passed on the same host and Node toolchain.
+
+The history response and visible reply regressions passed all 87 TRAE helper tests on the same host and Node toolchain. The updated Rust working tree passed formatting, Cargo check, strict Clippy, and the full Cargo suite (8,275 library tests passed, 35 ignored, integration tests passed).
+
+### December 8 conversation-history retest
+
+For a granted TRAE history page, cards still missing a model after inventory and log matching look through up to six pages of 20 local messages, newest page first. The reader accepts either a structured object or JSON text for the saved message context and the smart-selection metadata. It returns only the recorded model name or ID. An unavailable source leaves the card eligible for existing gateway evidence.
+
+| Recorded history model (macOS and Windows) | Evidence used for a history card | Native checks |
+| --- | --- | --- |
+| TRAE China | Local session inventory, identified task and stream events, and model metadata on the session's own messages. | On macOS the native list returned 75 sessions without a model. Retained logs had model evidence for four December sessions and one November session. The previous message reader recovered none. Windows and post-change native UI acceptance are pending. |
+| TRAE International | The same sources in the International history grant and logs. Selection changes and the current client default do not establish which model served an old conversation. | On macOS the native list returned 14 sessions without a model. Retained logs had model evidence for five December sessions. The previous message reader recovered none. Windows and post-change native UI acceptance are pending. |
+
+The history registry contains 21 identities. Each identity uses the same search-result cards on macOS and Windows. Search highlights literal matches in titles, project paths, and displayed messages. A body-only result identifies the matched term without copying message content into the list response.
+
+| History identities | Native entry points and behavior | Verification |
+| --- | --- | --- |
+| TRAE China, TRAE International | Merge global and paged local-project inventories by native ID. Use message activity or creation time for ordering. Read visible typed text blocks from IDE messages. The Agent page shows a required restart when an old instance cannot finish connecting. Initial setup runs in the background. A model change reuses a running gateway. A pending disconnect still observes whether the client has exited. | Both-edition bridge, history merge, pending setup/disconnect and Agent-page fixtures. Live connection latency and Windows client retests pending. |
+| Gemini | Replay the same snapshot, replacements, patches and rewinds for journal usage as for conversation display. Apply recorded model pricing to the surviving token counts. | Journal cost regression, including cached tokens, edited token counts and a removed reply. |
+| Qwen Code | Follow the active leaf's parent links after resume or rewind. Exclude artifact and managed-session side channels from leaf selection. | Synthetic rewind with a new branch and trailing artifact. Installed macOS CLI conversation replay using a loopback model. |
+| Kimi Code | Use the native session-specific prompt cache identifier for accounting and redaction attribution. Check for conflicting carriers. | Installed macOS CLI initial and resumed requests checked against the native session directory. Synthetic carrier and persisted audit regressions. |
+| Doubao Work | Render saved assistant Markdown, including headings, lists, emphasis and code, without fetching linked content. Task journals provide only the conversations written by agent mode. | Transcript rendering and literal search highlight fixture. Native project names, account-synced conversations, recommended prompts, archive propagation and reversible trash still require a verified account-scoped adapter. |
+| Codex CLI/Desktop, Claude Code, WorkBuddy China, WorkBuddy International, DeepSeek Harness | Shared search highlighting and existing native or gateway cost attribution. | Shared history tests. The reported missing costs on individual installations need native retesting. |
+| Claude Desktop/Cowork, Grok, OpenCode, OpenClaw, Hermes, Pi, oh-my-pi, Qoder CN, ZCode, T3 Code | Shared search highlighting with each existing Agent's access grant and transcript projection. | Cross-Agent history fixtures. Native search interaction was not exercised for these clients. |
+
+The legacy GLM accounting identity has no standalone conversation browser. Desktop visual acceptance and Windows verification are pending for this revision.
+
+On the macOS host, the two Doubao Work profiles had 10 and 16 conversation IDs in their respective account lists and only 8 and 3 matching task journals. Doubao CLI 2.39.2 documents listing active conversations and exporting one conversation. Its help does not establish access to the same desktop account or reversible native trash. No sign-in, archive or deletion was performed in that client.
+
+The working tree based on `97b604bc63` passed renderer type checking, formatting, production build, all 5,118 frontend tests, CI helper suites (including 90 TRAE bridge tests), and the production dependency audit on arm64 macOS 26.6.2. Rust 1.98.1 passed Cargo format, check, strict Clippy and the full test command. The library suite passed 8,283 tests with 36 ignored by default. The installed Qwen and Kimi CLI replay also passed when run separately against the disposable conversations.
+
+### December 8 reopened history reports
+
+| Agent or entry point on macOS and Windows | History behavior | Verification scope |
+| --- | --- | --- |
+| Qwen Code | Read the active parent chain across bookkeeping records and use native session titles. | Qwen 0.26.0 CLI transcript replay on macOS and a branched-journal fixture. |
+| OpenClaw | Discover both legacy journals and per-agent SQLite stores. Read the current window, active branch and most recent reset, including entries explicitly retained by that reset. | Fixtures for compressed events, stale projections, reset boundaries and mixed legacy/native stores. Native TUI acceptance is pending. |
+| Claude Code and Claude Desktop | Loading another page expands the transcript. Empty sessions have no continue action. Cleanup indicates read-only records. | Renderer states and native storage ownership. |
+| WorkBuddy China and International | Extract the authored request from its native envelope. Use per-step token totals when a priced model is available. | Both editions have fixtures for tool mirrors, prompt envelopes and billing. |
+| Qoder CN, Kimi, Hermes, ZCode | Read Qoder's authored prompt, Kimi's prompt timestamp, Hermes activity and reported price, and untitled ZCode index rows. Short selection counts native prompts where reversible cleanup is supported. | Format-specific fixtures and session IDs. |
+| Kimi Code CLI and Desktop | On macOS and Windows, the shared gateway attributes a phone redaction to the authored prompt when Kimi appends consecutive user-role system reminders. Resent older turns do not increase the current conversation's count. | The saved 2.4.1 CLI journal and the 2.9.1 macOS CLI request both contained two trailing reminders. The installed CLI passed the loopback block, redact and alert checks. Regression fixtures verified routed audit events and the persisted conversation count. Desktop UI and native Windows acceptance are pending. |
+| Doubao Work | Read timestamped requests assigned by the user to the same main task agent, including tasks with only a reply in the journal. Keep the native journal order when message alignment is ambiguous. | Main-task assignment and dialogue fixtures. Native project listing, archive propagation and account-synced history were deferred for this batch. Both local profiles had empty project snapshots. |
+| Codex CLI/Desktop, Gemini, DeepSeek Harness | Known direct model aliases can resolve to their priced model when the journal records usage. | Billing fixtures. A journal with insufficient accounting evidence can still lack a price. |
+| Grok, OpenCode, Pi, oh-my-pi, T3 Code, TRAE China and International | Search opens the matching page and scrolls to the highlighted text. Short selection reports when there are no eligible records. | Shared renderer coverage. |
+| Model and supplier import | Successful standalone import returns to the supplier list. CC Switch previews compare configured models with saved catalogs for the same vendor. A protocol probe alone leaves the editor clean. | Dialog, save, discard and local catalog fixtures. |
+
+On macOS, 11 local Doubao Work task runs had a user-owned main-agent assignment. Two journals had no user message although their assignments each contained one timestamped request. Desktop acceptance on the affected machines and Windows verification remain pending for this batch.
 
 ## Local Agent authentication during catalog outages (2026-12-08)
 

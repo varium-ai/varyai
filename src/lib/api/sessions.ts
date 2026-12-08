@@ -211,14 +211,14 @@ export const historyTrashApi = {
     invoke<{
       entries: HistoryTrashEntry[];
       hiddenMatchKeys: string[];
-      expiredCount: number;
+      hiddenThrough?: Record<string, number>;
     }>("native_history_trash_list", { agent }),
   move: (agent: HistoryAgent, references: HistoryRef[]) =>
     invoke<void>("native_history_trash_move", { agent, references }),
   restore: (reference: HistoryRef) =>
     invoke<void>("native_history_trash_restore", { reference }),
-  clearExpired: (agent: HistoryAgent) =>
-    invoke<void>("native_history_trash_clear_expired", { agent }),
+  purge: (reference: HistoryRef) =>
+    invoke<void>("native_history_trash_purge", { reference }),
   short: (agent: HistoryAgent, references: HistoryRef[]) =>
     invoke<HistoryRef[]>("native_history_short_sessions", {
       agent,

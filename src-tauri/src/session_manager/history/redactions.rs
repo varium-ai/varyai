@@ -119,6 +119,22 @@ fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
         } else {
             value
         }
+    } else if let Some((seconds, fraction)) = turn.at.split_once('.') {
+        let Ok(seconds) = seconds.parse::<i64>() else {
+            return false;
+        };
+        if fraction.is_empty()
+            || !fraction.bytes().all(|b| b.is_ascii_digit())
+            || !(0..10_000_000_000).contains(&seconds)
+        {
+            return false;
+        }
+        let millis = fraction
+            .bytes()
+            .chain(std::iter::repeat(b'0'))
+            .take(3)
+            .fold(0, |v, d| v * 10 + i64::from(d - b'0'));
+        seconds * 1000 + millis
     } else if let Some(modified) = latest_modified.filter(|_| turn.at.is_empty()) {
         i64::try_from(modified)
             .unwrap_or_default()

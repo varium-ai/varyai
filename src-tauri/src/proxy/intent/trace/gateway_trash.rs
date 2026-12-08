@@ -7,7 +7,6 @@ use std::{collections::HashMap, fs, path::Path, sync::Mutex};
 
 const FAILED: &str = "sessionHistory.readFailed";
 const STALE: &str = "sessionHistory.changed";
-const WEEK: i64 = 7 * 86400;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -29,7 +28,6 @@ struct Entry {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GatewayBin {
     entries: Vec<Entry>,
-    expired_count: usize,
 }
 
 pub(super) struct Index {
@@ -184,24 +182,19 @@ impl Index {
         })
     }
 
-    pub(super) fn bin(&self, now: i64) -> Result<GatewayBin> {
+    pub(super) fn bin(&self) -> Result<GatewayBin> {
         let db = self.db.lock().map_err(|_| FAILED)?;
         let mut stmt = db.prepare(
             "SELECT agent,key,cutoff,deleted_at FROM trash WHERE deleted_at>0 ORDER BY deleted_at DESC,key",
         ).map_err(|_| FAILED)?;
         let mut rows = stmt.query([]).map_err(|_| FAILED)?;
         let mut entries = Vec::new();
-        let mut expired_count = 0;
         while let Some(r) = rows.next().map_err(|_| FAILED)? {
             let name: String = r.get(0).map_err(|_| FAILED)?;
             let Some(agent) = Agent::ALL.into_iter().find(|a| a.gateway_id() == name) else {
                 continue;
             };
             let deleted_at: i64 = r.get(3).map_err(|_| FAILED)?;
-            if deleted_at <= now - WEEK {
-                expired_count += 1;
-                continue;
-            }
             entries.push(Entry {
                 reference: GatewayRef {
                     agent,
@@ -211,33 +204,27 @@ impl Index {
                 deleted_at,
             });
         }
-        Ok(GatewayBin {
-            entries,
-            expired_count,
-        })
+        Ok(GatewayBin { entries })
     }
 
-    pub(super) fn restore(&self, r: &GatewayRef, now: i64) -> Result<()> {
+    pub(super) fn restore(&self, r: &GatewayRef) -> Result<()> {
+        self.finish(r, Some(0))
+    }
+
+    pub(super) fn purge(&self, r: &GatewayRef) -> Result<()> {
+        self.finish(r, None)
+    }
+
+    fn finish(&self, r: &GatewayRef, state: Option<i64>) -> Result<()> {
         let db = self.db.lock().map_err(|_| FAILED)?;
         let changed = db.execute(
-            "UPDATE trash SET deleted_at=0 WHERE agent=?1 AND key=?2 AND cutoff=?3 AND deleted_at>?4",
-            params![r.agent.gateway_id(), r.key, r.updated, now-WEEK],
+            "UPDATE trash SET deleted_at=?4 WHERE agent=?1 AND key=?2 AND cutoff=?3 AND deleted_at>0",
+            params![r.agent.gateway_id(), r.key, r.updated, state],
         ).map_err(|_| FAILED)?;
         if changed == 1 {
             Ok(())
         } else {
             Err(STALE)
         }
-    }
-
-    pub(super) fn clear_expired(&self, now: i64) -> Result<()> {
-        self.transaction(|tx| {
-            tx.execute(
-                "UPDATE trash SET deleted_at=NULL WHERE deleted_at>0 AND deleted_at<=?1",
-                [now - WEEK],
-            )
-            .map_err(|_| FAILED)?;
-            Ok(())
-        })
     }
 }

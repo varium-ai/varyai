@@ -204,6 +204,7 @@ pub struct RequestContext {
     pub app_type: AppType,
     /// Session ID（从客户端请求提取或新生成）
     pub session_id: String,
+    usage_history_id: Option<String>,
     /// Session ID 是否由客户端提供。生成的 UUID 不能作为上游缓存 key，否则每个请求都会换 key。
     pub session_client_provided: bool,
     /// 整流器配置
@@ -325,6 +326,11 @@ impl RequestContext {
             app_type_str,
             app_type,
             session_id,
+            usage_history_id: state.intent_runtime.traces.accounting_history_id(
+                app_type_str,
+                headers,
+                body,
+            ),
             session_client_provided: session_result.client_provided,
             rectifier_config,
             optimizer_config,
@@ -368,6 +374,7 @@ impl RequestContext {
             app_type_str: actor,
             app_type: app,
             session_id: session.unwrap_or_default().into(),
+            usage_history_id: None,
             session_client_provided: session.is_some(),
             rectifier_config: RectifierConfig::default(),
             optimizer_config: OptimizerConfig::default(),
@@ -412,11 +419,20 @@ impl RequestContext {
             app_type_str: "codex",
             app_type: AppType::Codex,
             session_id: "test-session".into(),
+            usage_history_id: None,
             session_client_provided: false,
             rectifier_config: RectifierConfig::default(),
             optimizer_config: OptimizerConfig::default(),
             copilot_optimizer_config: CopilotOptimizerConfig::default(),
         }
+    }
+
+    /// Persist the checked history key without changing forwarding or audit identity.
+    pub(super) fn usage_session_id(&self) -> String {
+        self.usage_history_id
+            .as_ref()
+            .unwrap_or(&self.session_id)
+            .clone()
     }
 
     /// 从 URI 提取模型名称（Gemini 专用）

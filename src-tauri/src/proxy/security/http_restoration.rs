@@ -52,6 +52,8 @@ pub(in crate::proxy::security) use native_chat::capture_test_support;
 #[cfg(test)]
 pub(in crate::proxy::security) use native_chat::ENTITY_LIMIT;
 mod native_driver;
+mod one_way;
+pub(crate) use one_way::TransportMask;
 #[cfg(test)]
 pub(in crate::proxy::security) mod test_transport;
 pub(in crate::proxy::security) use completion_verifier::{
@@ -397,12 +399,6 @@ pub(crate) enum RestoreUnsupportedCause {
     UnsupportedEndpoint,
     /// Signed or otherwise immutable content that a mandatory patch would have to edit.
     ImmutableSignedUnit,
-    /// The selected upstream is a subscription account (Antigravity, Claude/XAI
-    /// subscription, ChatGPT, Gemini CLI). Those transports wrap every request in
-    /// a provider envelope whose stream this proxy cannot verify, so no local
-    /// restoration round trip exists for them even when the client protocol is
-    /// fully supported.
-    SubscriptionTransport,
 }
 
 impl RestoreUnsupportedCause {
@@ -413,9 +409,6 @@ impl RestoreUnsupportedCause {
             }
             Self::ImmutableSignedUnit => {
                 "This request contains signed or otherwise immutable content that reversible DLP cannot modify. Remove that content, or disable reversible DLP for this provider."
-            }
-            Self::SubscriptionTransport => {
-                "This request is routed to a subscription upstream, whose provider envelope cannot be restored locally. Point this Agent at an API-key upstream for this model, or turn off restore-after-response for that subscription."
             }
         }
     }
@@ -446,6 +439,12 @@ fn optional_history_miss(error: DlpForwardError) -> Result<(), DlpForwardError> 
     match error {
         DlpForwardError::ContextUnavailable => Ok(()),
         other => Err(other),
+    }
+}
+
+impl From<TokenError> for DlpForwardError {
+    fn from(error: TokenError) -> Self {
+        Self::from_token_error(error)
     }
 }
 
@@ -1392,10 +1391,12 @@ fn admit_routed_native_request(
 ) -> Result<RestorationAdmission, crate::proxy::error::ProxyError> {
     let mut admission = native_chat::admit_routed(gateway, app, body, headers, protocol)?;
     if let RestorationAdmission::Admitted(request) = &mut admission {
-        match PendingRequestAudit::capture_refusal(
+        match PendingRequestAudit::capture_refusal_with_history(
             body,
             &request.runtime,
             request.authority.budget(),
+            None,
+            app.as_str(),
         ) {
             Ok(summary) => request.initial_audit = std::sync::Arc::new(summary),
             Err(_) => {
@@ -1702,6 +1703,7 @@ fn admit_http_request_for_actor(
             &snapshot.runtime,
             budget.clone(),
             candidate.as_ref(),
+            app_type.as_str(),
         )
         .ok();
         refusal_state = Some(std::sync::Arc::clone(&audit_state));
@@ -2035,100 +2037,7 @@ impl DlpHttpRequest {
         if body.get("messages").is_some() || body.get("contents").is_some() {
             return Err(DlpForwardError::RestoreUnsupported);
         }
-        use super::request_plan::{plan_request_with_budget, PlanField, SpanMatch};
-        let result = (|| -> Result<(Value, DlpSourceBodyOwner), PlanError> {
-            let budget = self.authority.budget();
-            let carriers = CodexRequestCarriers::from_body_with_budget(body, budget.clone())?;
-            let mut logical = PayloadVec::new(budget.clone())?;
-            let mut protective_block = false;
-            carriers.visit(|leaf| {
-                let mut matches = PayloadVec::new(budget.clone())?;
-                for found in detect_spans_with_budget(
-                    leaf.text,
-                    leaf.is_password_field,
-                    &self.runtime,
-                    budget.clone(),
-                )?
-                .as_slice()
-                {
-                    if found.range.is_empty() {
-                        protective_block |= found.action == EffectiveAction::Block;
-                        continue;
-                    }
-                    matches.push(SpanMatch {
-                        range: found.range.clone(),
-                        category: found.category,
-                        action: if found.action == EffectiveAction::Restore {
-                            EffectiveAction::Redact
-                        } else {
-                            found.action
-                        },
-                    })?;
-                }
-                logical.push((leaf, matches))
-            })?;
-            if protective_block {
-                return Err(PlanError::Blocked);
-            }
-            let mut fields = PayloadVec::new(budget.clone())?;
-            for (leaf, matches) in logical.as_slice() {
-                fields.push(PlanField {
-                    text: leaf.text,
-                    writable: leaf.writable,
-                    matches: matches.as_slice(),
-                })?;
-            }
-            let plan = plan_request_with_budget(fields.as_slice(), &[], budget.clone())?;
-            let texts = super::request_transaction::build_candidate(
-                fields.as_slice(),
-                plan.as_slice(),
-                &[],
-                &budget,
-            )?;
-            let candidate = carriers.rewrite_candidate(body, |leaf| {
-                let text = texts
-                    .as_slice()
-                    .get(leaf.id)
-                    .ok_or(TokenError::RedactionFailed)?;
-                Ok((text.as_str() != leaf.text).then_some(text.as_str()))
-            })?;
-            let remaining =
-                CodexRequestCarriers::from_body_with_budget(candidate.as_value(), budget.clone())?;
-            remaining.visit(|leaf| {
-                if detect_spans_with_budget(
-                    leaf.text,
-                    leaf.is_password_field,
-                    &self.runtime,
-                    budget.clone(),
-                )?
-                .as_slice()
-                .iter()
-                .any(|found| {
-                    matches!(
-                        found.action,
-                        EffectiveAction::Redact | EffectiveAction::Restore | EffectiveAction::Block
-                    )
-                }) {
-                    return Err(TokenError::RedactionFailed);
-                }
-                Ok(())
-            })?;
-            let (value, reservation) = candidate.into_parts();
-            Ok((
-                value,
-                DlpSourceBodyOwner {
-                    #[cfg(test)]
-                    _probe: source_copy_test_support::OwnerProbe::new(reservation.bytes()),
-                    _reservation: reservation,
-                },
-            ))
-        })()
-        .map_err(DlpForwardError::from_plan_error);
-        if result.is_err() {
-            self.audit_state
-                .record_refusal(&self.initial_audit, "", None);
-        }
-        result
+        self.one_way_projection(crate::proxy::protocol_bridge::Protocol::Responses, body)
     }
 
     pub(crate) fn is_native_chat(&self) -> bool {
@@ -2600,6 +2509,7 @@ impl DlpHttpRequest {
                 &self.runtime,
                 self.authority.budget(),
                 projection.as_ref(),
+                self.audit_state.app.as_str(),
             )
             .ok();
             let attempt_history_classification = responses_adapter::classify_request_history(
@@ -5765,6 +5675,46 @@ mod private_correctness_tests {
         drop(owner);
         drop(request);
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn one_way_transport_preserves_blocks_signed_content_and_reference_dependencies() {
+        use crate::proxy::{protocol_bridge::Protocol, security::AuditAction};
+        let mut request = source_copy_request(PayloadBudget::default());
+        request
+            .runtime
+            .builtin_action_overrides
+            .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+        let signed = json!({"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"13800001234","signature":"synthetic-signature"}]}]});
+        let blocked = json!({"messages":[{"role":"user","content":"13800001234"}]});
+        let project = |request: &DlpHttpRequest, body: &Value| {
+            TransportMask {
+                request,
+                provider: "fixture",
+            }
+            .project(Protocol::Anthropic, body)
+            .map(|_| ())
+        };
+        assert_eq!(
+            project(&request, &signed),
+            Err(DlpForwardError::RestoreUnsupportedFor(
+                RestoreUnsupportedCause::ImmutableSignedUnit
+            ))
+        );
+        let reference = format!(
+            "rredact-custom-{}-ai",
+            "a".repeat(super::super::token_format::DIGEST_HEX_BYTES)
+        );
+        let dependency = json!({"messages":[{"role":"user","content":"ordinary text"}],"metadata":{"id":reference}});
+        assert_eq!(
+            project(&request, &dependency),
+            Err(DlpForwardError::ContextUnavailable)
+        );
+        request
+            .runtime
+            .builtin_action_overrides
+            .insert("chinese_phone_number".into(), AuditAction::Block);
+        assert_eq!(project(&request, &blocked), Err(DlpForwardError::Blocked));
     }
 
     #[test]

@@ -126,18 +126,25 @@ impl Client {
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(super) fn connection_executable(self) -> Result<PathBuf, AppError> {
-        match super::super::agent_connections::desktop::running_executable(self.0.app())
+        // DevToolsActivePort can survive the application that wrote it.
+        super::super::agent_connections::desktop::running_executable(self.0.app())
             .map_err(|_| unavailable())?
-        {
-            Some(executable) => Ok(executable),
-            None => self.installed_executable(),
-        }
+            .ok_or_else(unavailable)
     }
     pub(super) fn request(self, command: &Value) -> Result<Value, AppError> {
         request_in(&self.directory()?, command, false)
     }
     pub(super) fn request_all(self, command: &Value) -> Result<Value, AppError> {
         request_in(&self.directory()?, command, true)
+    }
+    pub(crate) fn history_models(self, ids: &[&str]) -> Result<Value, AppError> {
+        self.request(&json!({"op":"history_models","ids":ids}))
+    }
+    pub(crate) fn history(self, session: Option<&str>) -> Result<Value, AppError> {
+        match session {
+            Some(id) => self.request(&json!({"op":"history_messages","id":id})),
+            None => self.request(&json!({"op":"history_list"})),
+        }
     }
     pub(crate) fn launch_configured(self) -> Option<bool> {
         super::freshness::launch_configured(&self.argv_path().ok()?)

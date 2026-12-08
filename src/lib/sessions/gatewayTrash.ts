@@ -15,14 +15,13 @@ export interface GatewayTrashEntry extends GatewayHistoryRef {
 
 export const gatewayTrashApi = {
   list: () =>
-    invoke<{ entries: GatewayTrashEntry[]; expiredCount: number }>(
-      "gateway_history_trash_list",
-    ),
+    invoke<{ entries: GatewayTrashEntry[] }>("gateway_history_trash_list"),
   move: (references: GatewayHistoryRef[]) =>
     invoke<void>("gateway_history_trash_move", { references }),
   restore: ({ agent, key, updated }: GatewayHistoryRef) =>
     invoke<void>("gateway_history_trash_restore", {
       reference: { agent, key, updated },
     }),
-  clearExpired: () => invoke<void>("gateway_history_trash_clear_expired"),
+  purge: (reference: GatewayHistoryRef) =>
+    invoke<void>("gateway_history_trash_purge", { reference }),
 };

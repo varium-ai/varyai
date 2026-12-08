@@ -380,24 +380,29 @@ export function RoutingUpstreamsPanel({
       apiKey: "",
     });
   }
-  function changeProtocol(format: GlobalProviderPreset["apiFormat"]) {
+  function changeProtocol(
+    format: GlobalProviderPreset["apiFormat"],
+    detected?: GlobalProviderPreset["endpoints"],
+  ) {
     if (draft?.source.kind !== "api") return;
     const source = draft.source;
     protocolUrls.current[source.apiFormat] = source.baseUrl;
     const baseUrl =
       draft.transport?.endpoints?.[format] ??
+      detected?.[format] ??
       protocolUrls.current[format] ??
       source.baseUrl;
     protocolUrls.current[format] = baseUrl;
     setDraft({
       ...draft,
       source: { ...source, apiFormat: format, baseUrl, catalog: [] },
-      ...(draft.transport
+      ...(draft.transport || detected
         ? {
             transport: {
-              ...draft.transport,
+              ...(draft.transport ?? { fullUrl: false, keys: [] }),
               endpoints: {
-                ...draft.transport.endpoints,
+                ...detected,
+                ...draft.transport?.endpoints,
                 [source.apiFormat]: source.baseUrl,
                 [format]: baseUrl,
               },
@@ -483,7 +488,10 @@ export function RoutingUpstreamsPanel({
       ].map((key) => client.invalidateQueries({ queryKey: [key] })),
     ).catch((cause) => report("loadProviders", cause));
   }
-  async function save(event: React.FormEvent, stagedModels?: unknown[]) {
+  async function save(
+    event: React.FormEvent,
+    detected?: GlobalProviderPreset["endpoints"],
+  ) {
     event.preventDefault();
     if (!draft) return;
     if (nameError) {
@@ -557,7 +565,7 @@ export function RoutingUpstreamsPanel({
     }
     let raw: unknown;
     try {
-      raw = stagedModels ?? JSON.parse(models);
+      raw = JSON.parse(models);
     } catch {
       report("save", "invalidModels");
       return;
@@ -590,7 +598,7 @@ export function RoutingUpstreamsPanel({
         }
       }
       const trimmedBaseUrl = source.baseUrl.trim();
-      const rawEndpoints = draft.transport?.endpoints ?? {};
+      const rawEndpoints = { ...detected, ...draft.transport?.endpoints };
       const nextEndpoints = Object.fromEntries(
         Object.entries({
           ...rawEndpoints,
@@ -602,7 +610,7 @@ export function RoutingUpstreamsPanel({
           .filter(([, v]) => v.length > 0),
       );
       const nextTransport =
-        Object.keys(nextEndpoints).length > 1 || draft.transport
+        Object.keys(nextEndpoints).length > 1 || draft.transport || detected
           ? {
               ...(draft.transport ?? { fullUrl: false, keys: [] }),
               endpoints: {
@@ -629,9 +637,7 @@ export function RoutingUpstreamsPanel({
               : copyFrom
                 ? "vendor"
                 : source.mode
-            : stagedModels?.some((row) => !isImageGenerationModel(row))
-              ? "picked"
-              : source.mode,
+            : source.mode,
           catalog,
           ...(apiKey ? { apiKey } : {}),
         },
@@ -1499,7 +1505,10 @@ export function RoutingUpstreamsPanel({
         open={importing}
         onBusyChange={setImportBusy}
         onClose={() => setImporting(false)}
-        onImported={refresh}
+        onImported={() => {
+          refresh();
+          closeAddPage();
+        }}
       />
       {draft && (
         <ProviderEditorDialog

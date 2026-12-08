@@ -1,5 +1,5 @@
 use super::*;
-mod gemini;
+pub(super) mod gemini;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -227,10 +227,8 @@ pub(super) fn gemini_metadata(
     parsed: &mut native::Parsed,
 ) -> Result<Option<String>> {
     if journal {
-        if gemini::journal_id(buf, true)? != id {
-            return Err(STALE);
-        }
-        gemini::read_journal(buf, id, parsed)
+        let rows = gemini::read_journal(buf, id, parsed)?;
+        Ok(gemini::messages(rows.values(), parsed))
     } else {
         let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
         if field(&doc, "sessionId") != Some(id) {
@@ -334,8 +332,22 @@ pub(super) fn summary(
         let v: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
         header(agent, path, &v)?
     } else {
-        identity(agent, path, &buf, whole)?
+        match identity(agent, path, &buf, whole) {
+            Err(_) if agent == Agent::Qwen && !whole => {
+                let (larger, whole) = scan.prefix(home, path, MAX_BYTES)?;
+                identity(agent, path, &larger, whole)?
+            }
+            result => result?,
+        }
     };
+    if agent == Agent::Qwen {
+        let sidecar = compression::logical(path).with_extension("title.json");
+        if let Ok((buf, true)) = scan.prefix(home, &sidecar, HEAD) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+                title = label(field(&v, "displayName")).or(title);
+            }
+        }
+    }
     if dir.is_none() && matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
         let metadata = compression::logical(path).with_extension("meta.json");
         if let Ok(Some(metadata)) = compression::find(home, &metadata) {
@@ -542,11 +554,27 @@ pub(super) fn update_deepseek_title(title: &mut Option<String>, id: &str, record
     }
 }
 
-fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at: Option<&str>) {
+pub(super) fn message(
+    parsed: &mut native::Parsed,
+    role: Option<&str>,
+    content: &Value,
+    at: Option<&str>,
+) {
     let Some(role @ ("user" | "assistant")) = role else {
         return;
     };
     push_text(parsed, role, &visible_text(content), at);
+}
+
+fn workbuddy_prompt(text: &str) -> Option<&str> {
+    let mut rest = text.trim();
+    while rest.starts_with("<system-reminder>") || rest.starts_with("<system-reminder ") {
+        rest = rest.split_once("</system-reminder>")?.1.trim_start();
+    }
+    if let Some(body) = rest.strip_prefix("<user_query>") {
+        return body.trim_end().strip_suffix("</user_query>").map(str::trim);
+    }
+    Some(rest)
 }
 
 fn visible_text(content: &Value) -> String {
@@ -595,14 +623,16 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
         if field(&v, "agentId").is_some_and(|id| id != "main") {
             continue;
         }
+        let time = v["time"].as_i64().filter(|n| *n > 0).map(|n| n.to_string());
+        let at = time.as_deref().or_else(|| field(&v, "time"));
         match field(&v, "type") {
             Some("turn.prompt" | "turn.steer") if v["origin"]["kind"] == "user" => {
-                message(parsed, Some("user"), &v["input"], None)
+                message(parsed, Some("user"), &v["input"], at)
             }
             Some("context.append_loop_event")
                 if v["event"]["type"] == "content.part" && v["event"]["part"]["type"] == "text" =>
             {
-                message(parsed, Some("assistant"), &v["event"]["part"]["text"], None)
+                message(parsed, Some("assistant"), &v["event"]["part"]["text"], at)
             }
             Some("context.append_message")
                 if v.get("time").is_none_or(|t| t.as_i64() == Some(0)) =>
@@ -620,63 +650,76 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
     Ok(())
 }
 
-// A Qwen journal can contain removals, compression and rewinds. A simple linear
-// conversation needs no reconstruction. Leave other journals metadata-only.
-fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
+// Qwen resumes from the last conversation record and follows its parent links.
+// Side-channel snapshots have their own chains and never select the active leaf.
+fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
     if !whole || buf.split_inclusive(|b| *b == b'\n').count() > MAX_RECORDS {
         return Ok(());
     }
-    let mut previous = None;
-    let mut seen = HashSet::new();
+    let mut nodes = HashMap::<String, Vec<Value>>::new();
+    let mut leaf = None;
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "sessionId") != Some(id) {
             return Err(STALE);
         }
-        let key = field(&v, "uuid");
-        let role = field(&v, "type");
-        if key.is_none_or(|s| s.is_empty() || !seen.insert(s.to_owned()))
-            || !(v.get("parentUuid") == Some(&Value::Null) || v["parentUuid"].is_string())
-            || field(&v, "parentUuid") != previous.as_deref()
+        if field(&v, "type") == Some("system")
+            && matches!(
+                field(&v, "subtype"),
+                Some(
+                    "session_artifact_event"
+                        | "session_artifact_snapshot"
+                        | "session_sources_snapshot"
+                        | "managed_session_header_v1"
+                        | "managed_session_event_v1"
+                        | "managed_session_commit_v1"
+                )
+            )
         {
-            parsed.turns.clear();
+            continue;
+        }
+        let Some(key) = field(&v, "uuid").filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        if !(v.get("parentUuid") == Some(&Value::Null) || v["parentUuid"].is_string()) {
             return Ok(());
         }
-        previous = key.map(str::to_owned);
+        let pieces = nodes.entry(key.to_owned()).or_default();
+        if pieces.first().is_some_and(|first| {
+            first["parentUuid"] != v["parentUuid"] || first["type"] != v["type"]
+        }) {
+            return Ok(());
+        }
+        leaf = Some(key.to_owned());
+        pieces.push(v);
+    }
+    let mut branch = Vec::new();
+    while let Some(key) = leaf {
+        let Some(pieces) = nodes.remove(&key) else {
+            return Ok(());
+        };
+        leaf = field(&pieces[0], "parentUuid").map(str::to_owned);
+        branch.push(pieces);
+    }
+
+    for v in branch.iter().rev().flatten() {
+        let role = field(v, "type");
         // Ordinary Qwen turns contain bookkeeping and tool results in the parent chain.
-        // A rewind or compaction changes the visible branch and needs native reconstruction.
-        match (role, field(&v, "subtype")) {
-            (Some("tool_result"), _) => continue,
-            (
-                Some("system"),
-                Some(
-                    "ui_telemetry"
-                    | "slash_command"
-                    | "file_history_snapshot"
-                    | "attribution_snapshot"
-                    | "memory_catalog_snapshot"
-                    | "session_source"
-                    | "session_model"
-                    | "session_execution_engine"
-                    | "session_approval_mode"
-                    | "custom_title"
-                    | "turn_result"
-                    | "turn_attempt"
-                    | "user_text_elements",
-                ),
-            ) => continue,
+        // A rewind is represented by its new parent. Compacted content stays private.
+        match (role, field(v, "subtype")) {
             (Some("user" | "assistant"), None) if v["subtype"].is_null() => (),
-            _ => {
-                parsed.turns.clear();
-                return Ok(());
-            }
+            (Some("user"), Some("mid_turn_user_message" | "realtime_message"))
+            | (Some("assistant"), Some("realtime_message")) => (),
+            // Metadata and injected prompts can be part of the active parent chain.
+            // They connect visible messages but have no user-visible content of their own.
+            _ => continue,
         }
         if v["isSidechain"] == true
             || v["isMeta"] == true
             || !v["agentId"].is_null()
             || !v["backgroundTurn"].is_null()
             || !matches!(
-                (role, field(&v, "provenance")),
+                (role, field(v, "provenance")),
                 (_, None)
                     | (Some("user"), Some("real_user"))
                     | (Some("assistant"), Some("assistant_output"))
@@ -689,16 +732,29 @@ fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
                 .pointer("/systemPayload/displayText")
                 .and_then(Value::as_str)
             {
-                push_text(parsed, "user", display, field(&v, "timestamp"));
+                push_text(parsed, "user", display, field(v, "timestamp"));
                 continue;
             }
         }
-        message(parsed, role, &v["message"]["parts"], field(&v, "timestamp"));
+        if role == Some("user") {
+            let text = visible_parts(&v["message"]["parts"])
+                .filter(|text| {
+                    let text = text.trim();
+                    !(text.starts_with("<qwen:user-prompt-submit-context>")
+                        && text.ends_with("</qwen:user-prompt-submit-context>"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            push_text(parsed, "user", &text, field(v, "timestamp"));
+        } else {
+            message(parsed, role, &v["message"]["parts"], field(v, "timestamp"));
+        }
     }
     Ok(())
 }
 
 pub(super) fn claude_branch(
+    agent: Agent,
     parsed: &mut native::Parsed,
     buf: &[u8],
     whole: bool,
@@ -713,6 +769,11 @@ pub(super) fn claude_branch(
         }
         if v["isSidechain"] == true {
             continue;
+        }
+        if agent == Agent::Qoder && field(&v, "type") == Some("active-leaf") {
+            if let Some(id) = field(&v, "leafUuid") {
+                leaf = Some(id.to_owned());
+            }
         }
         if let Some(key) = field(&v, "uuid").map(str::to_owned) {
             if matches!(field(&v, "type"), Some("user" | "assistant")) {
@@ -737,6 +798,12 @@ pub(super) fn claude_branch(
             continue;
         }
         let role = field(v, "type");
+        if agent == Agent::Qoder && role == Some("user") && v["origin"]["kind"] == "human" {
+            if let Some(text) = field(&v["humanInput"], "text") {
+                push_text(parsed, "user", text, field(v, "timestamp"));
+                continue;
+            }
+        }
         if field(&v["message"], "role") == role {
             message(
                 parsed,
@@ -762,20 +829,111 @@ pub(in crate::session_manager::history) fn prompt_title(
             &file.path.with_file_name("agents").join("main/wire.jsonl"),
         )
         .ok()??,
-        Agent::Qwen => file.path.clone(),
+        Agent::Qwen | Agent::Qoder => file.path.clone(),
         _ => return None,
     };
     let (buf, whole) = bytes(home, &path, MAX_BYTES.min(*budget)).ok()?;
     *budget = budget.saturating_sub(buf.len());
     if agent == Agent::Kimi {
         kimi_wire(&mut parsed, &buf, whole).ok()?;
+    } else if agent == Agent::Qoder {
+        if !whole {
+            return None;
+        }
+        if path.components().count() == 3 {
+            claude_branch(agent, &mut parsed, &buf, true, &file.id).ok()?;
+        } else {
+            for row in records(&buf, true) {
+                let row = row.ok()?;
+                if row["type"] == "user"
+                    && row["isSidechain"] != true
+                    && row["isMeta"] != true
+                    && field(&row, "sessionId") == Some(&file.id)
+                {
+                    message(&mut parsed, Some("user"), &row["message"]["content"], None);
+                    if parsed.title.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
     } else {
-        qwen_linear(&mut parsed, &buf, whole, &file.id).ok()?;
+        qwen_branch(&mut parsed, &buf, whole, &file.id).ok()?;
         if parsed.turns.is_empty() {
             return None;
         }
     }
     parsed.title
+}
+
+// Count prompts in the entire native file, including inactive branches and non-text
+// prompts. An uncertain or inherited history must never be selected for bulk cleanup.
+pub(in crate::session_manager::history) fn short_prompt_count(
+    agent: Agent,
+    home: &Dir,
+    file: &FileEntry,
+) -> Option<bool> {
+    let path = match agent {
+        Agent::Kimi => {
+            compression::find(home, &file.path.parent()?.join("agents/main/wire.jsonl")).ok()??
+        }
+        Agent::Qoder => file.path.clone(),
+        _ => return None,
+    };
+    let (buf, true) = bytes(home, &path, MAX_BYTES).ok()? else {
+        return None;
+    };
+    let mut count = 0;
+    for (i, line) in buf.split_inclusive(|b| *b == b'\n').enumerate() {
+        if i >= MAX_RECORDS {
+            return None;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let row: Value = serde_json::from_slice(line).ok()?;
+        let kind = field(&row, "type")?;
+        if agent == Agent::Qoder {
+            if field(&row, "sessionId").is_some_and(|s| s != file.id)
+                || row["isCompactSummary"] == true
+                || kind == "summary"
+            {
+                return None;
+            }
+            if kind == "user" {
+                if field(&row, "sessionId") != Some(&file.id) {
+                    return None;
+                }
+                if row["message"]["content"].as_array().is_some_and(|parts| {
+                    !parts.is_empty() && parts.iter().all(|p| p["type"] == "tool_result")
+                }) {
+                    continue;
+                }
+                count += 1;
+            }
+        } else {
+            if field(&row, "agentId").is_some_and(|s| s != "main") {
+                continue;
+            }
+            match kind {
+                "turn.prompt" | "turn.steer" if row["origin"]["kind"] == "user" => count += 1,
+                "context.append_message"
+                    if row["message"]["role"] == "user"
+                        && row["time"].as_i64().unwrap_or(0) == 0 =>
+                {
+                    count += 1
+                }
+                k if k.contains("fork") || k.contains("compact") || k.contains("restore") => {
+                    return None
+                }
+                _ => (),
+            }
+        }
+        if count >= 2 {
+            return Some(false);
+        }
+    }
+    (count > 0).then_some(true)
 }
 
 pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
@@ -835,7 +993,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         return Err(STALE);
     }
     if agent == Agent::Qwen {
-        qwen_linear(&mut parsed, &buf, whole, &file.id)?;
+        qwen_branch(&mut parsed, &buf, whole, &file.id)?;
         if parsed.turns.is_empty() {
             parsed.title = file.summary.as_ref().and_then(|s| s.0.clone());
         }
@@ -844,7 +1002,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     if agent == Agent::ClaudeDesktop
         || (agent == Agent::Qoder && file.path.components().count() == 3)
     {
-        claude_branch(&mut parsed, &buf, whole, &file.id)?;
+        claude_branch(agent, &mut parsed, &buf, whole, &file.id)?;
         return Ok((parsed, revision));
     }
     if agent == Agent::DeepseekHarness {
@@ -869,7 +1027,15 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         }
         match agent {
             Agent::Workbuddy | Agent::WorkbuddyAi if ty == Some("message") => {
-                message(&mut parsed, field(&v, "role"), &v["content"], at)
+                if field(&v, "role") == Some("user") {
+                    let words = visible_parts(&v["content"])
+                        .filter_map(workbuddy_prompt)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    push_text(&mut parsed, "user", &words, at);
+                } else {
+                    message(&mut parsed, field(&v, "role"), &v["content"], at);
+                }
             }
             Agent::Workbuddy | Agent::WorkbuddyAi => (),
             Agent::DeepseekHarness => {

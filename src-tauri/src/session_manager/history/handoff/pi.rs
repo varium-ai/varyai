@@ -36,7 +36,10 @@ pub(super) fn line(bytes: &mut Vec<u8>, value: Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn create_directory(parent: &Dir, name: &Path) -> io::Result<()> {
+pub(in crate::session_manager::history) fn create_directory(
+    parent: &Dir,
+    name: &Path,
+) -> io::Result<()> {
     #[cfg(unix)]
     {
         use cap_std::fs::{DirBuilder, DirBuilderExt};

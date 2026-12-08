@@ -54,10 +54,6 @@ impl Manager {
         self.bridge_for(crate::services::trae_bridge::shared::Edition::China)
             .bridge_select(enabled)
     }
-    pub(crate) fn bridge_retry(&self) -> Result<(), String> {
-        self.bridge_for(crate::services::trae_bridge::shared::Edition::China)
-            .bridge_retry()
-    }
 }
 pub(crate) struct TraeBridge<'a> {
     manager: &'a Manager,
@@ -116,7 +112,6 @@ impl TraeBridge<'_> {
         self.bridge_load().ok().flatten().is_some_and(|o| o.enabled)
     }
     pub(crate) fn prepare(&self) -> Result<(), String> {
-        let _guard = self.lock_outbox()?;
         if self.bridge_load()?.is_some_and(|outbox| outbox.enabled) {
             self.client().prepare().map_err(|_| FAILED.into())
         } else {
@@ -140,28 +135,31 @@ impl TraeBridge<'_> {
         let enabled = outbox.as_ref().is_some_and(|o| o.enabled);
         let delivered = outbox.as_ref().is_some_and(|o| o.delivered);
         let configuration_changed = outbox.as_ref().is_some_and(|o| o.configuration_changed);
+        let setup_required = enabled
+            && launch_configured == Some(false)
+            && outbox
+                .as_ref()
+                .is_some_and(|o| !o.delivered || o.selection_pending);
         // Delivery retries update the outbox but do not change client launch settings.
-        let desktop_state = enabled
+        let desktop_state = outbox
+            .is_some()
             .then(|| state(self.edition.app(), applied_ms))
             .flatten();
-        let desktop_restart = desktop_state == Some(super::desktop::State::RestartRequired);
+        let desktop_restart =
+            enabled && desktop_state == Some(super::desktop::State::RestartRequired);
         Ok(Status {
             app: self.edition.app().into(),
             enabled,
-            configured: enabled && delivered && !configuration_changed,
+            configured: enabled && delivered && !configuration_changed && !setup_required,
             recovery_pending: outbox
                 .as_ref()
                 .is_some_and(|o| !delivered || o.selection_pending || configuration_changed),
             recovery_reason: if outbox.as_ref().is_some_and(|o| o.model_write_failed) {
                 Some(RecoveryReason::BridgeModelRejected)
-            } else if enabled
-                && !delivered
-                && launch_configured == Some(false)
-                && outbox.as_ref().is_some_and(|o| o.provider.is_some())
-            {
-                Some(RecoveryReason::BridgeSetupRequired)
             } else if configuration_changed {
                 Some(RecoveryReason::ConfigurationChanged)
+            } else if setup_required {
+                Some(RecoveryReason::BridgeSetupRequired)
             } else if delivered && outbox.as_ref().is_some_and(|o| o.selection_pending) {
                 Some(RecoveryReason::BridgeSelectionPending)
             } else {
@@ -497,6 +495,24 @@ mod tests {
     use crate::{proxy::connections::Connections, services::trae_bridge::shared::Edition};
 
     #[test]
+    fn undelivered_connection_requires_setup_before_any_provider_write() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: directory.path().into(),
+        };
+        for edition in Edition::ALL {
+            let bridge = manager.bridge_for(edition);
+            bridge.bridge_select(true)?;
+            let missing = bridge.bridge_status_with_desktop(None, Some(false), |_, _| None)?;
+            assert!(matches!(
+                missing.recovery_reason,
+                Some(RecoveryReason::BridgeSetupRequired)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn verified_catalog_recovers_an_interrupted_delivery_receipt() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|_| FAILED)?;
         let manager = Manager {
@@ -535,6 +551,39 @@ mod tests {
             ));
             assert!(sync(false, Some(true))?.is_some());
             assert!(bridge.bridge_status()?.configured);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_delivered_catalog_with_a_new_default_still_needs_its_launch_settings() -> Result<(), String>
+    {
+        let root = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: root.path().into(),
+        };
+        for edition in Edition::ALL {
+            let bridge = manager.bridge_for(edition);
+            bridge.bridge_select_model(true, Some("first".into()))?;
+            let mut outbox = bridge.bridge_load()?.ok_or(FAILED)?;
+            outbox.delivered = true;
+            outbox.selection_pending = false;
+            bridge.bridge_save(&outbox)?;
+            bridge.bridge_select_model(true, Some("second".into()))?;
+            let status = |configured| {
+                bridge.bridge_status_with_desktop(None, Some(configured), |_, _| {
+                    Some(super::super::desktop::State::Current)
+                })
+            };
+            assert!(!status(false)?.configured);
+            assert!(matches!(
+                status(false)?.recovery_reason,
+                Some(RecoveryReason::BridgeSetupRequired)
+            ));
+            assert!(matches!(
+                status(true)?.recovery_reason,
+                Some(RecoveryReason::BridgeSelectionPending)
+            ));
         }
         Ok(())
     }
@@ -736,6 +785,28 @@ mod tests {
     }
 
     #[test]
+    fn queued_disconnect_reports_a_stopped_client_without_requesting_restart() -> Result<(), String>
+    {
+        use super::super::desktop::State;
+        let root = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: root.path().into(),
+        };
+        for edition in Edition::ALL {
+            let bridge = manager.bridge_for(edition);
+            bridge.bridge_select(true)?;
+            bridge.bridge_select(false)?;
+            for desktop in [State::Stopped, State::RestartRequired] {
+                let status =
+                    bridge.bridge_status_with_desktop(None, Some(true), |_, _| Some(desktop))?;
+                assert_eq!(status.desktop_state, Some(desktop));
+                assert!(!status.enabled && !status.restart_required && status.recovery_pending);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pending_delivery_does_not_require_restart_after_a_manual_reopen() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|_| FAILED)?;
         let owner = Manager {
@@ -864,9 +935,10 @@ mod tests {
                 |_| Some(true),
             )?
             .is_some());
-        assert!(manager.bridge_status()?.configured);
+        let waiting = manager.bridge_status_with_desktop(None, Some(true), |_, _| None)?;
+        assert!(waiting.configured);
         assert!(matches!(
-            manager.bridge_status()?.recovery_reason,
+            waiting.recovery_reason,
             Some(RecoveryReason::BridgeSelectionPending)
         ));
         assert!(manager.bridge_status()?.recovery_pending);

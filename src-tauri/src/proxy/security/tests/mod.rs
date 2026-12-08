@@ -120,6 +120,49 @@ fn harness_runtime_notices_keep_only_the_current_prompt_in_scope() {
 }
 
 #[test]
+fn kimi_runtime_notices_keep_the_prompt_current_without_recounting_old_turns() {
+    use super::extractor::CurrentTurn;
+    let phone = "13800138000";
+    let mut body = json!({"messages":[
+        {"role":"user","content":phone},
+        {"role":"assistant","content":"Previous reply"},
+        {"role":"user","content":phone},
+        {"role":"user","content":"<system-reminder>Fixture workspace</system-reminder>"},
+        {"role":"user","content":"<system-reminder>Fixture clock</system-reminder>"}
+    ]});
+    for (prompt, expected) in [(phone, 1), ("Safe follow-up", 0)] {
+        body["messages"][2]["content"] = json!(prompt);
+        let mut outgoing = body.clone();
+        let turn = CurrentTurn::for_agent(&outgoing, "kimi");
+        assert_eq!(turn.index("messages"), Some(2));
+        let inspection = SecurityAuditEngine::redact_for_turn(
+            &mut outgoing,
+            &SecurityRuntimeConfig::default(),
+            &turn,
+        );
+        assert!(!outgoing.to_string().contains(phone));
+        assert_eq!(
+            inspection
+                .findings
+                .iter()
+                .filter(|finding| finding.rule_id == "chinese_phone_number"
+                    && !turn.is_historical(&finding.location))
+                .count(),
+            expected
+        );
+    }
+    assert_eq!(
+        CurrentTurn::for_agent(&body, "qwen").index("messages"),
+        Some(4)
+    );
+    body["messages"][4]["content"] = json!("Time sampled while preparing turn 2");
+    assert_eq!(
+        CurrentTurn::for_agent(&body, "kimi").index("messages"),
+        Some(4)
+    );
+}
+
+#[test]
 fn current_identity_card_is_not_reported_as_a_historical_phone_number() {
     use super::extractor::CurrentTurn;
     let phone = ["138001", "38000"].concat();

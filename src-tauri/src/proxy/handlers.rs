@@ -524,7 +524,7 @@ fn prepare_claude_usage_log(
             .unwrap_or_else(|| ctx.request_model.clone()),
         app_type: ctx.app_type_str,
         provider_id: ctx.provider.id.clone(),
-        session_id: ctx.session_id.clone(),
+        session_id: ctx.usage_session_id(),
         usage,
         latency_ms: ctx.latency_ms(),
         status_code,
@@ -660,7 +660,7 @@ async fn handle_claude_transform(
                 stream,
                 Some(state.gemini_shadow.clone()),
                 Some(ctx.provider.id.clone()),
-                Some(ctx.session_id.clone()),
+                Some(ctx.usage_session_id()),
                 tool_schema_hints.clone(),
             )))
         } else {
@@ -680,7 +680,7 @@ async fn handle_claude_transform(
                 .unwrap_or_else(|| ctx.request_model.clone());
             let status_code = status.as_u16();
             let start_time = ctx.start_time;
-            let session_id = ctx.session_id.clone();
+            let session_id = ctx.usage_session_id();
             // 用 ctx 的 app_type：Claude Desktop 网关也走此转换路径，硬编码
             // "claude" 会把 claude-desktop 的行错记到 claude 名下
             let app_type_str = ctx.app_type_str;
@@ -2206,7 +2206,7 @@ async fn handle_codex_xai_native_responses_rewrite(
                 tokio::spawn({
                     let state = state.clone();
                     let provider_id = ctx.provider.id.clone();
-                    let session_id = ctx.session_id.clone();
+                    let session_id = ctx.usage_session_id();
                     let latency_ms = ctx.latency_ms();
                     async move {
                         log_usage(
@@ -2420,7 +2420,7 @@ pub(super) async fn handle_codex_chat_to_responses_transform(
                 .unwrap_or_else(|| ctx.request_model.clone());
             let app_type_str = ctx.app_type_str;
             let start_time = ctx.start_time;
-            let session_id = ctx.session_id.clone();
+            let session_id = ctx.usage_session_id();
 
             Some(SseUsageCollector::new(
                 start_time,
@@ -2617,7 +2617,7 @@ pub(super) async fn handle_codex_chat_to_responses_transform(
         tokio::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
-            let session_id = ctx.session_id.clone();
+            let session_id = ctx.usage_session_id();
             let latency_ms = ctx.latency_ms();
             async move {
                 log_usage(
@@ -2835,7 +2835,7 @@ pub(super) async fn handle_codex_anthropic_to_responses_transform(
         tokio::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
-            let session_id = ctx.session_id.clone();
+            let session_id = ctx.usage_session_id();
             let latency_ms = ctx.latency_ms();
             async move {
                 log_usage(
@@ -2912,7 +2912,7 @@ fn build_codex_anthropic_sse_response(
             .unwrap_or_else(|| ctx.request_model.clone());
         let app_type_str = ctx.app_type_str;
         let start_time = ctx.start_time;
-        let session_id = ctx.session_id.clone();
+        let session_id = ctx.usage_session_id();
 
         Some(SseUsageCollector::new(
             start_time,
@@ -4133,7 +4133,7 @@ fn log_forward_error(
         error_message,
         ctx.latency_ms(),
         is_streaming,
-        Some(ctx.session_id.clone()),
+        Some(ctx.usage_session_id()),
         None,
     ) {
         log::warn!("记录失败请求日志失败: {e}");

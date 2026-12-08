@@ -157,12 +157,18 @@ export function ProviderEditorDialog({
   onEnabledChange: (enabled: boolean) => void;
   onModelsChange: (value: string) => void;
   onKeyChange: (value: string) => void;
-  onProtocolChange: (value: Format) => void;
+  onProtocolChange: (
+    value: Format,
+    detected?: GlobalProviderPreset["endpoints"],
+  ) => void;
   onRegionChange: (value: string) => void;
   onDiscover: () => Promise<FetchedModel[]>;
   onFetchProbeModels: (format: Format) => Promise<FetchedModel[]>;
   onProbe: (model: string) => Promise<ProtocolDetection[]>;
-  onSave: (event: React.FormEvent, stagedModels?: unknown[]) => Promise<void>;
+  onSave: (
+    event: React.FormEvent,
+    detected?: GlobalProviderPreset["endpoints"],
+  ) => Promise<void>;
   onClose: () => void;
   onReturnFocus: () => void;
   onError: ProviderErrorHandler;
@@ -214,6 +220,8 @@ export function ProviderEditorDialog({
   const closeProbeError = useCallback(() => setProbeFailed(false), []);
   const closeDiscoveryError = useCallback(() => setDiscoveryError(null), []);
   const probeRequest = useRef<object | null>(null);
+  const detectedEndpoints =
+    useRef<GlobalProviderPreset["endpoints"]>(undefined);
   const [accountBusy, setAccountBusy] = useState(false);
   const [iconBusy, setIconBusy] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
@@ -225,6 +233,7 @@ export function ProviderEditorDialog({
   >([]);
   useEffect(() => {
     probeRequest.current = null;
+    detectedEndpoints.current = undefined;
     setProbing(false);
     setProbeFailed(false);
     setDiscoveryError(null);
@@ -407,13 +416,7 @@ export function ProviderEditorDialog({
               nextEndpoints[fmt] = latestSource.baseUrl;
             }
           }
-          onDraftChange({
-            ...latestDraft,
-            transport: {
-              ...(latestDraft.transport ?? { fullUrl: false, keys: [] }),
-              endpoints: nextEndpoints,
-            },
-          });
+          detectedEndpoints.current = nextEndpoints;
         }
       }
     } catch {
@@ -646,7 +649,7 @@ export function ProviderEditorDialog({
             }}
             onSubmit={(event) => {
               if (disabled || nameError) event.preventDefault();
-              else void onSave(event);
+              else void onSave(event, detectedEndpoints.current);
             }}
             className="pv-editor-form"
           >
@@ -776,7 +779,10 @@ export function ProviderEditorDialog({
                                 disabled={disabled}
                                 onClick={() => {
                                   setResults([]);
-                                  onProtocolChange(format);
+                                  onProtocolChange(
+                                    format,
+                                    detectedEndpoints.current,
+                                  );
                                 }}
                               >
                                 {t(`providerEditor.${label}`)}

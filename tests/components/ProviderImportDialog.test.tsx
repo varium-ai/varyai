@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { ProviderImportDialog } from "@/components/providers/ProviderImportDialog";
 import { providerImportApi } from "@/lib/api/providerImport";
 
-vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock("@/lib/api/providerImport", () => ({
   providerImportApi: { preview: vi.fn(), import: vi.fn() },
 }));
@@ -86,6 +86,15 @@ function mount(onImported = vi.fn()) {
     <ProviderImportDialog open onClose={vi.fn()} onImported={onImported} />,
   );
 }
+it("warns about missing or unchecked CC Switch models before import", async () => {
+  const next = structuredClone(sources);
+  Object.assign(next[0].items[0], { missingCatalogModels: 1 });
+  vi.mocked(providerImportApi.preview).mockResolvedValue(next as never);
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: /CC Switch/ }));
+  expect(screen.getByText("providerImport.catalogMisses")).toBeVisible();
+  expect(screen.getByText("providerImport.catalogUnchecked")).toBeVisible();
+});
 it("places Magpie first and opens it even when another source has selected providers", async () => {
   mount();
   const tablist = await screen.findByRole("tablist");
@@ -146,6 +155,7 @@ it("explains basic Magpie import and lets providers with advanced source setting
       },
     ]),
   );
+  await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole("tab", { name: /CC Switch/ }));
   expect(
     screen.queryByText("providerImport.magpieScope"),

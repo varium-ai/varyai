@@ -2,8 +2,24 @@
 // Self-contained: executed in each user-launched native chat window.
 function createStartingModelAdapter(req) {
   let applied;
+  // The China Agent window packages these services separately from the IDE.
+  const modules = req?.m?.[714284]
+    ? {
+        container: 714284,
+        ports: 908594,
+        models: 658660,
+        labels: 587327,
+        agents: 273916,
+      }
+    : {
+        container: 14284,
+        ports: 8594,
+        models: 58660,
+        labels: 87327,
+        agents: 73916,
+      };
   const selectionPort = () =>
-    req(8594).XT.tryResolve(Symbol.for("ModelSelectPort"));
+    req(modules.ports).XT.tryResolve(Symbol.for("ModelSelectPort"));
   const scopeOf = (port) => port?.getSelectionStorageIdentity?.();
   function legacyAgentType(type) {
     if (!req.m) return req(46623).KP(type);
@@ -27,7 +43,7 @@ function createStartingModelAdapter(req) {
     },
     async select(nativeId) {
       try {
-        const di = req(14284).$t.getInstance();
+        const di = req(modules.container).$t.getInstance();
         if (!di.isInitialized()) throw Error();
         const store = di.resolve(Symbol.for("ModelStore")),
           domain = di.resolve(Symbol.for("ModelDomainService")),
@@ -36,8 +52,8 @@ function createStartingModelAdapter(req) {
           port = selectionPort(),
           scope = scopeOf(port),
           host = port?.modelHostService,
-          models = req(58660),
-          labelFor = req(87327).qR,
+          models = req(modules.models),
+          labelFor = req(modules.labels).qR,
           targets = new Map();
         // The native host restores recent selections separately from loading models.
         if (
@@ -47,7 +63,7 @@ function createStartingModelAdapter(req) {
           throw Error();
         const policy = port?.getHostContext?.()?.modelSelectionPolicy;
         // Enumerate native Agent types; only modes exposing this exact custom model participate.
-        for (const type of new Set(Object.values(req(73916).Eo))) {
+        for (const type of new Set(Object.values(req(modules.agents).Eo))) {
           const effectiveType =
             policy?.strategy === "ai-chat"
               ? (policy.agentTypeAliases?.[type] ?? type)

@@ -17,12 +17,11 @@ impl CurrentTurn {
             .filter_map(|key| {
                 let items = body.get(key)?.as_array()?;
                 let mut index = items.iter().rposition(|item| item["role"] == "user")?;
-                // Harness appends user-role runtime notices to the same inference turn.
-                // Keep the real prompt in scope without crossing an assistant reply.
-                if actor == "deepseek-harness" {
+                // Both clients append user-role notices after the authored prompt.
+                if matches!(actor, "kimi" | "deepseek-harness") {
                     while index > 0
                         && items[index - 1]["role"] == "user"
-                        && harness_notice(&items[index]["content"])
+                        && runtime_notice(&items[index]["content"], actor)
                     {
                         index -= 1;
                     }
@@ -58,11 +57,12 @@ impl CurrentTurn {
     }
 }
 
-fn harness_notice(content: &Value) -> bool {
+fn runtime_notice(content: &Value, actor: &str) -> bool {
     let notice = |text: &str| {
         let text = text.trim();
         (text.starts_with("<system-reminder>") && text.ends_with("</system-reminder>"))
-            || text.starts_with("Time sampled while preparing turn ")
+            || (actor == "deepseek-harness"
+                && text.starts_with("Time sampled while preparing turn "))
     };
     match content {
         Value::String(text) => notice(text),

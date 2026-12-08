@@ -3,6 +3,24 @@ use super::*;
 use crate::proxy::intent::trace::Store;
 use std::{fs, process::Command};
 
+pub(super) fn idle(path: &Path) {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+        opts.access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    opts.open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(180))
+        .unwrap();
+}
+
 fn write_session(agent: Agent, root: &Path, id: &str, users: usize) -> PathBuf {
     let path = match agent {
         Agent::Codex => root.join(format!("sessions/rollout-{id}.jsonl")),
@@ -17,6 +35,7 @@ fn write_session(agent: Agent, root: &Path, id: &str, users: usize) -> PathBuf {
         native::encode(agent, id, "/example", "test", &turns).unwrap(),
     )
     .unwrap();
+    idle(&path);
     path
 }
 
@@ -61,7 +80,8 @@ fn recycle_bin_with_disposable_grants() {
         let partial = write_session(agent, &root, &Uuid::new_v4().to_string(), 1);
         let mut partial_bytes = fs::read(&partial).unwrap();
         partial_bytes.pop();
-        fs::write(partial, partial_bytes).unwrap();
+        fs::write(&partial, partial_bytes).unwrap();
+        idle(&partial);
         let listing = |store: &Store| trash::list(agent, |id| store.history_match_key(name, id));
         assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
         let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
@@ -159,6 +179,10 @@ fn recycle_bin_with_disposable_grants() {
                 s.spawn(|| trash::move_sessions(agent, vec![item.clone()]).unwrap());
             }
         });
+        assert!(
+            !first.exists(),
+            "trashed transcript still present in the native store"
+        );
         let active_index = fs::read_to_string(trash::index_path(agent, &scope)).unwrap();
         for private in [
             "Synthetic title",
@@ -170,17 +194,23 @@ fn recycle_bin_with_disposable_grants() {
         }
         let json = serde_json::to_value(listing(&traces).unwrap()).unwrap();
         assert_eq!(json["entries"].as_array().unwrap().len(), 2);
+        let index = trash::load(&Grant::acquire(agent).unwrap()).unwrap();
+        let receipt = |id: &str| Reference {
+            agent,
+            key: index[id].as_ref().unwrap().key.clone(),
+        };
+        let moved = receipt(&id);
+        let moved_zero = receipt(&zero_id);
         let entry = json["entries"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|e| e["reference"]["key"] == r.key)
+            .find(|e| e["reference"]["key"] == moved.key)
             .unwrap();
         assert_eq!(entry["title"], "Synthetic title");
         assert_eq!(entry["project"], "/example");
         assert_eq!(entry["reference"]["agent"], name);
         assert!(entry["deletedAt"].is_u64());
-        assert_eq!(json["expiredCount"], 0);
         assert!(json["hiddenMatchKeys"]
             .as_array()
             .unwrap()
@@ -203,8 +233,13 @@ fn recycle_bin_with_disposable_grants() {
         assert!(trash::short_sessions(agent, vec![r.clone()])
             .unwrap()
             .is_empty());
-        trash::restore(r.clone()).unwrap();
-        trash::restore(zero.clone()).unwrap();
+        fs::write(&first, b"Newer session at same path").unwrap();
+        assert!(trash::restore(moved.clone()).is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"Newer session at same path");
+        fs::remove_file(&first).unwrap();
+        trash::restore(moved.clone()).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), before);
+        trash::restore(moved_zero).unwrap();
         assert!(list(agent, 0, None)
             .unwrap()
             .rows
@@ -214,15 +249,13 @@ fn recycle_bin_with_disposable_grants() {
         let expired = chrono::Utc::now().timestamp() as u64 - 7 * 86400;
         trash::move_at(agent, vec![r.clone()], expired).unwrap();
         let listing_before = listing(&traces).unwrap();
-        assert_eq!(listing_before.expired_count, 1);
-        assert!(listing_before.entries.is_empty());
-        assert!(trash::restore(r.clone()).is_err());
-        assert_eq!(fs::read(&first).unwrap(), before);
-        trash::clear_expired(agent).unwrap();
-        trash::clear_expired(agent).unwrap();
+        assert_eq!(listing_before.entries.len(), 1);
+        let old_receipt = listing_before.entries[0].reference.clone();
+        assert!(trash::purge(moved).is_err());
+        trash::purge(old_receipt.clone()).unwrap();
+        assert!(trash::restore(old_receipt.clone()).is_err());
         let restarted = Store::default();
         let after = listing(&restarted).unwrap();
-        assert_eq!(after.expired_count, 0);
         assert!(after.entries.is_empty());
         assert_eq!(
             after.hidden_match_keys,
@@ -235,18 +268,11 @@ fn recycle_bin_with_disposable_grants() {
                 && !index.contains("/example")
         );
         assert!(!index.contains("Private fixture body"));
-        assert_eq!(fs::read(&first).unwrap(), before);
-        let archive = collision_dir.join(first.file_name().unwrap());
-        fs::rename(first, archive).unwrap();
-        assert!(list(agent, 0, None)
-            .unwrap()
-            .rows
-            .iter()
-            .all(|v| v.native_id != id));
+        assert!(!first.exists());
         verify_pages_and_home_scope(agent, &fixture, &root, &id, &r);
         super::super::access::update(agent, None).unwrap();
         assert!(matches!(
-            trash::clear_expired(agent),
+            trash::purge(old_receipt),
             Err("sessionHistory.denied")
         ));
         assert!(matches!(listing(&traces), Err("sessionHistory.denied")));
@@ -259,6 +285,7 @@ fn recycle_bin_with_disposable_grants() {
     let contents =
         br#"{"sessionId":"fixture","messages":[{"type":"user","content":[{"text":"Fixture"}]}]}"#;
     fs::write(&path, contents).unwrap();
+    idle(&path);
     let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
     super::super::access::update(agent, Some(&scope)).unwrap();
     let rows = list(agent, 0, None).unwrap().rows;
@@ -267,8 +294,16 @@ fn recycle_bin_with_disposable_grants() {
     let reference = rows[0].reference.clone();
     trash::move_sessions(agent, vec![reference.clone()]).unwrap();
     assert!(list(agent, 0, None).unwrap().rows.is_empty());
+    assert!(!path.exists());
+    trash::restore(
+        trash::list(agent, |_| String::new())
+            .unwrap()
+            .entries
+            .remove(0)
+            .reference,
+    )
+    .unwrap();
     assert_eq!(fs::read(&path).unwrap(), contents);
-    trash::restore(reference).unwrap();
     assert_eq!(list(agent, 0, None).unwrap().rows.len(), 1);
 }
 
@@ -369,22 +404,93 @@ fn native_recycle_actions_follow_the_source_record() {
                 | Agent::Omp
                 | Agent::Grok
                 | Agent::Gemini
-                | Agent::Opencode
-                | Agent::Kimi
-                | Agent::Hermes
-                | Agent::T3code
                 | Agent::Zcode
                 | Agent::Qwen
-                | Agent::DoubaoWork
                 | Agent::DeepseekHarness
                 | Agent::Qoder
                 | Agent::Workbuddy
                 | Agent::WorkbuddyAi
         );
-        assert_eq!(trash::eligible(agent, &file), allowed, "{agent:?}");
+        let forget = match agent {
+            Agent::Kimi => !handoff::cli_present("kimi"),
+            Agent::Hermes => !handoff::cli_present("hermes"),
+            Agent::Opencode => !handoff::cli_present("opencode"),
+            _ => false,
+        };
+        assert_eq!(
+            trash::eligible(agent, &file),
+            allowed || forget,
+            "{agent:?}"
+        );
     }
     file.path = "workbuddy.db".into();
     for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
         assert!(!trash::eligible(agent, &file));
+    }
+}
+
+/// Exercise the normal grant/list/move/restore/purge paths between real client runs in a disposable home.
+#[test]
+#[ignore = "requires isolated native clients and a loopback model"]
+fn installed_client_recycle_step() {
+    let root = PathBuf::from(std::env::var_os("CC_SWITCH_TEST_HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(root.join("vary-native-trash-fixture").is_file());
+    assert_eq!(
+        root,
+        PathBuf::from(std::env::var_os("HOME").unwrap())
+            .canonicalize()
+            .unwrap()
+    );
+    let agent: Agent = serde_json::from_value(serde_json::Value::String(
+        std::env::var("VARY_TRASH_AGENT").unwrap(),
+    ))
+    .unwrap();
+    let home = agent.home().unwrap().canonicalize().unwrap();
+    assert!(home.starts_with(&root));
+    super::super::access::list().unwrap();
+    assert_eq!(Grant::acquire(agent).unwrap().root, home);
+    let id = std::env::var("VARY_TRASH_NATIVE_ID").unwrap();
+    let rows = || {
+        list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .filter(|r| r.native_id == id)
+            .collect::<Vec<_>>()
+    };
+    let bin = || trash::list(agent, |_| String::new()).unwrap().entries;
+    match std::env::var("VARY_TRASH_STEP").unwrap().as_str() {
+        "protected" => {
+            let visible = rows();
+            assert_eq!(visible.len(), 1);
+            assert!(!visible[0].trashable);
+            let reference = &visible[0].reference;
+            assert_eq!(
+                trash::move_sessions(agent, vec![reference.clone()]),
+                Err(UNSUPPORTED)
+            );
+            assert_eq!(rows()[0].reference.key, reference.key);
+            assert!(bin().is_empty());
+        }
+        "move" => {
+            let mut visible = rows();
+            assert_eq!(visible.len(), 1);
+            assert!(visible[0].trashable);
+            trash::move_sessions(agent, vec![visible.pop().unwrap().reference]).unwrap();
+            assert!(rows().is_empty());
+            assert_eq!(bin().len(), 1);
+        }
+        "restore" => {
+            trash::restore(bin().pop().unwrap().reference).unwrap();
+            assert_eq!(rows().len(), 1);
+        }
+        "purge" => {
+            trash::purge(bin().pop().unwrap().reference).unwrap();
+            assert!(rows().is_empty() && bin().is_empty());
+        }
+        _ => panic!("unexpected step"),
     }
 }
