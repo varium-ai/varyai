@@ -79,6 +79,8 @@ const historyErrors = new Set([
   "sessionHistory.projectMissing",
   "sessionHistory.providerChanged",
   "sessionHistory.readOnly",
+  "sessionHistory.nativeActive",
+  "sessionHistory.nativeUnavailable",
   "sessionHistory.readFailed",
   "sessionHistory.terminalUnavailable",
 ]);

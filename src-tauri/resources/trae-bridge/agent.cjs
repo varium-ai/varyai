@@ -6,10 +6,11 @@ const net = require("node:net");
 const crypto = require("node:crypto");
 const { PassThrough } = require("node:stream");
 const { createBridge, workbenchServices } = require("./renderer.cjs");
+const { createHistory } = require("./history.cjs");
 const { createStartingModelAdapter } = require("./starting-model.cjs");
 const { createTraeRewards } = require("./rewards.cjs");
 const SLOT = "__varyaiTraeNativeBridge";
-const REVISION = 26;
+const REVISION = 28;
 // Keep the renderer API compatible so an older resident helper cannot replace the new hook.
 const RENDERER_REVISION = 2;
 const MODEL_OPERATION_TIMEOUT = 300_000;
@@ -185,6 +186,9 @@ function bootstrapSource() {
       const id=crypto.randomUUID(),timer=setTimeout(()=>{pending.delete(id);reject(Error('audit_unavailable'));},5000);
       pending.set(id,{resolve,reject,timer});globalThis.${AUDIT_BINDING}(JSON.stringify({id,value}));
     }),refresh,globalThis.localStorage,createStartingModelAdapter(req),createTraeRewards());
+    const history=(${createHistory.toString()})(service._clientManagerService);
+    bridge.historyList=history.list;
+    bridge.historyMessages=history.messages;
     // An installed IDE extension may still be present. This helper now owns the window's hook.
     const legacy=document.querySelector('varyai-trae-bridge-v1');
     if(legacy)await legacy.receive({op:'disable',request:'native-pipe-takeover'});
@@ -441,7 +445,13 @@ async function run(endpoint, directory) {
   });
   const connection = await connectEndpoint(endpoint, (event) => {
     if (event.method === "Target.detachedFromTarget") {
+      for (const [id, sessionId] of targets)
+        if (sessionId === event.params.sessionId) targets.delete(id);
       sessions.delete(event.params.sessionId);
+      return;
+    }
+    if (event.method === "Runtime.executionContextsCleared") {
+      sessions.delete(event.sessionId);
       return;
     }
     if (
@@ -474,37 +484,40 @@ async function run(endpoint, directory) {
     scanning = (async () => {
       try {
         const result = await pipe.call("Target.getTargets");
-        const alive = new Set();
         const windows = result.targetInfos.filter((t) =>
           isChatTarget(t, appRoot),
         );
         expected = windows.length;
-        for (const info of windows) {
-          alive.add(info.targetId);
-          let sessionId = targets.get(info.targetId);
-          try {
-            if (!sessionId) {
-              ({ sessionId } = await pipe.call("Target.attachToTarget", {
-                targetId: info.targetId,
-                flatten: true,
-              }));
-              targets.set(info.targetId, sessionId);
-              await pipe.call("Runtime.enable", {}, sessionId);
-              await pipe.call(
-                "Runtime.addBinding",
-                { name: AUDIT_BINDING },
-                sessionId,
-              );
+        const alive = new Set(windows.map((info) => info.targetId));
+        await Promise.all(
+          windows.map(async (info) => {
+            let sessionId = targets.get(info.targetId);
+            if (sessions.has(sessionId)) return;
+            try {
+              if (!sessionId) {
+                ({ sessionId } = await pipe.call("Target.attachToTarget", {
+                  targetId: info.targetId,
+                  flatten: true,
+                }));
+                await pipe.call("Runtime.enable", {}, sessionId);
+                await pipe.call(
+                  "Runtime.addBinding",
+                  { name: AUDIT_BINDING },
+                  sessionId,
+                );
+                targets.set(info.targetId, sessionId);
+              }
+              if (new URL(info.url).pathname.endsWith("/solo/solo-lite.html"))
+                await initializeSolo(pipe, sessionId);
+              if ((await evaluate(sessionId, bootstrapSource())) !== true)
+                return;
+              sessions.set(sessionId, info.targetId);
+              if (config) await invoke(sessionId, "enable");
+            } catch {
+              sessions.delete(sessionId);
             }
-            if (new URL(info.url).pathname.endsWith("/solo/solo-lite.html"))
-              await initializeSolo(pipe, sessionId);
-            await evaluate(sessionId, bootstrapSource());
-            sessions.set(sessionId, info.targetId);
-            if (config) await invoke(sessionId, "enable");
-          } catch {
-            sessions.delete(sessionId);
-          }
-        }
+          }),
+        );
         for (const [id, sid] of targets)
           if (!alive.has(id)) {
             targets.delete(id);
@@ -556,40 +569,40 @@ async function run(endpoint, directory) {
         throw e;
       }
     }
-    await scan();
     if (command.op === "health") {
-      const states = await Promise.all(
-        [...sessions.keys()].map((s) =>
-          evaluate(s, `!!globalThis.${SLOT}?.bridge.enabled`).catch(
-            () => false,
-          ),
-        ),
-      );
-      const ready = states.length > 0 && states.length === expected;
-      const modelReplacement =
-        ready &&
-        (
-          await Promise.all(
-            [...sessions.keys()].map((s) =>
-              evaluate(
-                s,
-                `typeof globalThis.${SLOT}?.bridge.replace === 'function'`,
-              ).catch(() => false),
-            ),
-          )
-        ).every(Boolean);
+      // The periodic scan owns discovery and initialization. A health probe
+      // should return immediately while a new renderer is starting.
+      const ready = sessions.size > 0 && sessions.size === expected;
+      const states =
+        config && ready
+          ? await Promise.all(
+              [...sessions.keys()].map((s) =>
+                evaluate(s, `!!globalThis.${SLOT}?.bridge.enabled`, 2000).catch(
+                  () => false,
+                ),
+              ),
+            )
+          : [];
       return {
         ready,
         revision: REVISION,
         modelVerification: 1,
         startingModel: 1,
-        modelReplacement,
-        enabled: !!config && ready && states.every(Boolean),
+        modelReplacement: ready,
+        enabled:
+          !!config &&
+          ready &&
+          states.length === expected &&
+          states.every(Boolean),
         scope: "ide-and-agent",
       };
     }
+    await scan();
     const first = sessions.keys().next().value;
     if (!first) throw Error("no_chat_window");
+    if (command.op === "history_list") return invoke(first, "historyList");
+    if (command.op === "history_messages")
+      return invoke(first, "historyMessages", command.id);
     if (command.op === "rewards")
       return invoke(first, "rewards", command.input);
     if (command.op === "list") return invoke(first, "list");
@@ -608,7 +621,8 @@ async function run(endpoint, directory) {
     }
     if (command.op === "select") {
       const complete = await selectStartingModelInWindows(
-        [...sessions.keys()], expected,
+        [...sessions.keys()],
+        expected,
         (session) => invoke(session, "select", command.id, command.model),
       );
       if (!complete) throw Error("starting_model_unavailable");

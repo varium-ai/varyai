@@ -530,7 +530,12 @@ pub(crate) fn native(
     client: Option<&Manager>,
 ) {
     let routing = db.routing_usage_names().unwrap_or_default();
-    let requests = store.history_request_ids();
+    let mut requests = store.history_request_ids();
+    for (key, ids) in
+        store.history_native_request_ids(agent, rows.iter().map(|r| r.native_id.as_str()))
+    {
+        requests.entry(key).or_default().extend(ids);
+    }
     // Matching and browsing remain available when accounting is unavailable.
     for row in rows.iter_mut() {
         if row.provider.is_none() && row.model_gateway == Some("Vary AI") {

@@ -125,7 +125,6 @@ beforeEach(() => {
   vi.spyOn(historyTrashApi, "list").mockResolvedValue({
     entries: [],
     hiddenMatchKeys: [],
-    expiredCount: 0,
   });
 });
 afterEach(() => vi.restoreAllMocks());

@@ -594,7 +594,8 @@ pub(super) fn logs(
             if session.title.as_ref().is_none_or(|(old, _)| time >= *old) {
                 session.title = Some((time, title));
             }
-            session.observe(time, path);
+            // A cached title can be replayed when an idle client starts.
+            session.observe(0, path);
         }
         for task in buf
             .split(|b| *b == b'\n')
@@ -619,8 +620,8 @@ pub(super) fn logs(
                 {
                     session.first_prompt = Some((task.time, title));
                 }
-                session.observe(task.time, path);
             }
+            session.observe(task.time, path);
         }
     });
     Ok(sessions
@@ -659,8 +660,8 @@ pub(super) fn load_log(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, 
             .filter_map(task)
             .filter(|t| t.id == file.id)
         {
+            found |= path == file.path;
             if let Some(text) = task.text {
-                found |= path == file.path;
                 turns.insert((task.time, text));
             }
         }

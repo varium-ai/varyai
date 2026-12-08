@@ -1,0 +1,288 @@
+use super::*;
+use rusqlite::Connection;
+use serde_json::json;
+
+fn write(root: &Path, path: &Path, bytes: &[u8]) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn age(path: &Path) {
+    if path.is_dir() {
+        for item in fs::read_dir(path).unwrap() {
+            age(&item.unwrap().path());
+        }
+    }
+    super::super::trash_tests::idle(path);
+}
+
+#[test]
+fn native_artifacts_and_catalogs_restore_by_identity() {
+    for agent in [
+        Agent::Pi,
+        Agent::Omp,
+        Agent::Qoder,
+        Agent::Workbuddy,
+        Agent::WorkbuddyAi,
+        Agent::Grok,
+        Agent::DeepseekHarness,
+        Agent::Qwen,
+        Agent::Gemini,
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let id = if agent == Agent::DeepseekHarness {
+            "session-parent".into()
+        } else {
+            Uuid::new_v4().to_string()
+        };
+        let child = if agent == Agent::DeepseekHarness {
+            "session-child".into()
+        } else {
+            Uuid::new_v4().to_string()
+        };
+        let fork = if agent == Agent::DeepseekHarness {
+            "session-fork".into()
+        } else {
+            Uuid::new_v4().to_string()
+        };
+        let mut owned = Vec::new();
+        let mut unrelated = Vec::new();
+        let mut db = None;
+        let path = match agent {
+            Agent::Grok | Agent::DeepseekHarness => {
+                let mut selected = PathBuf::new();
+                for who in [&id, &child, &fork] {
+                    let (dir, header, journal) = if agent == Agent::Grok {
+                        (
+                            Path::new("project").join(who),
+                            json!({"info":{"id":who},"parent_session_id": if who==&id {None} else {Some(&id)},"session_kind":if who==&child {"subagent"} else {"main"}}),
+                            "summary.json",
+                        )
+                    } else {
+                        (
+                            Path::new("sessions/project").join(who),
+                            json!({"type":"session","id":who,"parentSession":id,"delegationDepth": if who==&child {1} else {0}}),
+                            "session.v4.jsonl",
+                        )
+                    };
+                    let head = dir.join(journal);
+                    write(&root, &head, header.to_string().as_bytes());
+                    if agent == Agent::Grok {
+                        write(&root, &dir.join("updates.jsonl"), b"");
+                    }
+                    if who == &id {
+                        selected = if agent == Agent::Grok {
+                            dir.join("updates.jsonl")
+                        } else {
+                            head
+                        };
+                    }
+                    if who == &fork {
+                        unrelated.push(dir);
+                    } else {
+                        owned.push(dir);
+                    }
+                    if agent == Agent::DeepseekHarness {
+                        let cache = Path::new("storages/session_projcache/sessions")
+                            .join(format!("{who}.json"));
+                        write(&root, &cache, b"{}");
+                        if who == &fork {
+                            unrelated.push(cache);
+                        } else {
+                            owned.push(cache);
+                        }
+                    }
+                }
+                if agent == Agent::Grok {
+                    let connection = Connection::open(root.join("session_search.sqlite")).unwrap();
+                    connection.execute_batch("CREATE TABLE session_docs(session_id TEXT PRIMARY KEY,content BLOB) WITHOUT ROWID").unwrap();
+                    for who in [&id, &child, &fork] {
+                        connection
+                            .execute("INSERT INTO session_docs VALUES (?1,x'00ff')", [who])
+                            .unwrap();
+                    }
+                    db = Some(connection);
+                }
+                selected
+            }
+            Agent::Pi | Agent::Omp => Path::new("--project--").join(format!("stamp_{id}.jsonl")),
+            Agent::Qoder => Path::new("projects/test/transcript").join(format!("{id}.jsonl")),
+            Agent::Workbuddy | Agent::WorkbuddyAi => {
+                let connection = Connection::open(root.join("workbuddy.db")).unwrap();
+                connection
+                    .execute_batch(
+                        "CREATE TABLE sessions(id TEXT PRIMARY KEY,deleted_at INTEGER,title TEXT)",
+                    )
+                    .unwrap();
+                for x in [&id, &fork] {
+                    connection
+                        .execute("INSERT INTO sessions VALUES (?1,NULL,'Fixture')", [x])
+                        .unwrap();
+                }
+                db = Some(connection);
+                Path::new("projects/test").join(format!("{id}.jsonl"))
+            }
+            Agent::Gemini => Path::new("tmp/test/chats").join(format!("session-{}.json", &id[..8])),
+            Agent::Qwen => Path::new("projects/test/chats").join(format!("{id}.jsonl")),
+            _ => unreachable!(),
+        };
+        if !matches!(agent, Agent::Grok | Agent::DeepseekHarness) {
+            write(&root, &path, b"{}\n");
+            owned.push(path.clone());
+            if matches!(
+                agent,
+                Agent::Omp | Agent::Qoder | Agent::Workbuddy | Agent::WorkbuddyAi
+            ) {
+                let sidecar = path.with_extension("");
+                write(&root, &sidecar.join("owned"), b"fixture");
+                owned.push(sidecar);
+            } else if agent == Agent::Qwen {
+                for ext in ["title.json", "pr.json", "ledger.jsonl", "worktree.json"] {
+                    let p = path.with_extension(ext);
+                    write(&root, &p, b"fixture");
+                    owned.push(p);
+                }
+            } else if agent == Agent::Gemini {
+                let p = Path::new("tmp/test/chats").join(&id);
+                write(&root, &p.join(format!("{child}.jsonl")), b"{}");
+                owned.push(p);
+                let log = Path::new("tmp/test/logs").join(format!("session-{child}.jsonl"));
+                write(&root, &log, b"fixture");
+                owned.push(log);
+            }
+            let other = path.with_file_name("neighbor.jsonl");
+            write(&root, &other, b"untouched");
+            unrelated.push(other);
+        }
+        let home = store(&root).unwrap();
+        let file = FileEntry {
+            id: id.clone(),
+            path: path.clone(),
+            modified: 0,
+            key: digest(id.as_bytes()),
+            summary: Some((Some("Fixture".into()), None)),
+            archived: false,
+            model: None,
+        };
+        let plan = || {
+            files::plan(
+                &home,
+                &root,
+                agent,
+                &file,
+                display_row(agent, &root, &home, &file, &mut 0).unwrap(),
+            )
+        };
+        assert!(
+            matches!(plan(), Err("sessionHistory.nativeActive")),
+            "{agent:?}"
+        );
+        age(&root);
+        let plan = plan().unwrap();
+        let bin_dir = tempfile::tempdir_in(&root).unwrap();
+        let bin = store(bin_dir.path()).unwrap();
+        catalog::apply(&plan.catalogs, &root, false).unwrap();
+        files::transfer(&home, &bin, &plan, false).unwrap();
+        assert!(owned.iter().all(|p| !root.join(p).exists()), "{agent:?}");
+        assert!(unrelated.iter().all(|p| root.join(p).exists()), "{agent:?}");
+        if let Some(db) = &db {
+            let visible = if agent == Agent::Grok {
+                "SELECT count(*) FROM session_docs"
+            } else {
+                "SELECT count(*) FROM sessions WHERE deleted_at IS NULL"
+            };
+            assert_eq!(
+                db.query_row(visible, [], |r| r.get::<_, u32>(0)).unwrap(),
+                1
+            );
+            catalog::apply(&plan.catalogs, &root, true).unwrap();
+            assert_eq!(
+                db.query_row(visible, [], |r| r.get::<_, u32>(0)).unwrap(),
+                if agent == Agent::Grok { 3 } else { 2 }
+            );
+        }
+        files::transfer(&home, &bin, &plan, true).unwrap();
+        assert!(owned.iter().all(|p| root.join(p).exists()), "{agent:?}");
+    }
+}
+
+#[test]
+fn zcode_archive_is_scoped_to_the_same_idle_local_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let db = Connection::open(root.join("tasks-index.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE hosts(host_id TEXT PRIMARY KEY,kind TEXT);
+        CREATE TABLE tasks(workspace_key TEXT,task_id TEXT,workspace_path TEXT,workspace_identity TEXT,host_id TEXT,archived INTEGER,task_status TEXT,created_at INTEGER,updated_at INTEGER,deleted INTEGER,cli_deleted INTEGER,PRIMARY KEY(workspace_key,task_id));
+        INSERT INTO hosts VALUES('one','local'),('two','remote');
+        INSERT INTO tasks VALUES('a','sess_demo','/fixture',NULL,'one',0,'completed',1,1,0,0),('b','sess_demo','/other',NULL,'two',0,'completed',1,1,0,0);").unwrap();
+    let identity = zcode::scope(&root, "demo").unwrap();
+    let flags = || {
+        db.query_row("SELECT SUM(archived) FROM tasks", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    zcode::archive(&root, "demo", &identity, true).unwrap();
+    assert_eq!(flags(), 1);
+    assert!(zcode::scope(&root, "demo").is_err());
+    zcode::archive(&root, "demo", &identity, false).unwrap();
+    assert_eq!(flags(), 0);
+    db.execute("UPDATE tasks SET created_at=2 WHERE host_id='one'", [])
+        .unwrap();
+    assert!(zcode::archive(&root, "demo", &identity, true).is_err());
+    db.execute(
+        "UPDATE tasks SET updated_at=?1 WHERE host_id='one'",
+        [chrono::Utc::now().timestamp_millis()],
+    )
+    .unwrap();
+    assert_eq!(
+        zcode::scope(&root, "demo"),
+        Err("sessionHistory.nativeActive")
+    );
+    assert_eq!(flags(), 0);
+}
+
+#[test]
+fn codex_catalog_round_trip_preserves_remote_hosts_and_versioned_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir(root.join("sqlite")).unwrap();
+    let db = Connection::open(root.join("sqlite/codex.db")).unwrap();
+    db.execute_batch("CREATE TABLE local_thread_catalog_hosts(host_id TEXT,host_kind TEXT);
+        CREATE TABLE local_thread_catalog(thread_id TEXT,host_id TEXT,extra BLOB,PRIMARY KEY(thread_id,host_id)) WITHOUT ROWID;
+        CREATE TABLE local_thread_catalog_metadata(id INTEGER,catalog_revision INTEGER);
+        INSERT INTO local_thread_catalog_hosts VALUES('a','local'),('b','remote');
+        INSERT INTO local_thread_catalog VALUES('one','a',x'00ff'),('one','b',NULL),('two','a',NULL);
+        INSERT INTO local_thread_catalog_metadata VALUES(1,5);").unwrap();
+    let rows = catalog::capture(Agent::Codex, &root, &["one".into()]).unwrap();
+    let count = || {
+        db.query_row("SELECT count(*) FROM local_thread_catalog", [], |r| {
+            r.get::<_, usize>(0)
+        })
+        .unwrap()
+    };
+    catalog::apply(&rows, &root, false).unwrap();
+    assert_eq!(count(), 2);
+    catalog::apply(&rows, &root, true).unwrap();
+    assert_eq!(count(), 3);
+    assert_eq!(
+        db.query_row(
+            "SELECT hex(extra) FROM local_thread_catalog WHERE host_id='a' AND thread_id='one'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "00FF"
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT catalog_revision FROM local_thread_catalog_metadata",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        7
+    );
+}

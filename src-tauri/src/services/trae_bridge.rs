@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 pub(crate) const ENABLED_KEY: &str = "trae_audit_enabled";
 pub(crate) const CONSENT_KEY: &str = "trae_local_connection_consent";
-const HELPER_REVISION: u64 = 26;
+const HELPER_REVISION: u64 = 28;
 static AUDIT_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 static CHINA_HELPER_START: Mutex<()> = Mutex::new(());
 static INTERNATIONAL_HELPER_START: Mutex<()> = Mutex::new(());
@@ -362,6 +362,10 @@ fn install_runtime(directory: &std::path::Path) -> Result<PathBuf, AppError> {
         (
             "renderer.cjs",
             include_str!("../../resources/trae-bridge/renderer.cjs"),
+        ),
+        (
+            "history.cjs",
+            include_str!("../../resources/trae-bridge/history.cjs"),
         ),
         (
             "starting-model.cjs",
@@ -967,9 +971,10 @@ mod tests {
         assert!(script.is_file());
         assert_eq!(
             std::fs::read_dir(script.parent().unwrap()).unwrap().count(),
-            4
+            5
         );
         assert!(script.parent().unwrap().join("rewards.cjs").is_file());
+        assert!(script.parent().unwrap().join("history.cjs").is_file());
         let source = std::fs::read_to_string(&script).unwrap();
         assert!(!source.contains("command.expression"));
         #[cfg(unix)]

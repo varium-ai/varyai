@@ -142,6 +142,19 @@ impl Request {
 }
 
 impl Store {
+    pub(in crate::proxy) fn accounting_history_id(
+        &self,
+        agent: &str,
+        headers: &HeaderMap,
+        body: &Value,
+    ) -> Option<String> {
+        if request_kind(headers, false).is_some() {
+            return None;
+        }
+        let id = client_id(agent, headers, body)?;
+        Some(format!("history v1:{}", self.history_match_key(agent, id)))
+    }
+
     // Dedicated provider endpoints do not necessarily create a live routing trace.
     pub(in crate::proxy) fn observe_direct_history(
         &self,
@@ -215,6 +228,48 @@ impl Store {
         sessions
     }
 
+    pub(crate) fn history_native_request_ids<'a>(
+        &self,
+        agent: Agent,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> BTreeMap<String, Vec<String>> {
+        let app = agent.gateway_id();
+        let wanted: BTreeMap<_, _> = ids
+            .map(|id| {
+                (
+                    self.native_session_digest(app, id),
+                    self.history_match_key(app, id),
+                )
+            })
+            .collect();
+        if wanted.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut rows: Vec<_> = {
+            let Ok(rows) = self.rows.try_read() else {
+                return BTreeMap::new();
+            };
+            rows.iter()
+                .filter(|row| {
+                    row.agent == app && row.kind.is_none() && row.history_session.is_none()
+                })
+                .cloned()
+                .collect()
+        };
+        match agent {
+            Agent::Trae | Agent::TraeIntl => self.attach_trae_sessions(&mut rows),
+            Agent::DeepseekHarness => self.attach_dsh_sessions(&mut rows),
+            _ => {}
+        }
+        let mut requests: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in rows {
+            if let Some(key) = row.native_session.and_then(|digest| wanted.get(&digest)) {
+                requests.entry(key.clone()).or_default().push(row.id);
+            }
+        }
+        requests
+    }
+
     pub(crate) fn with_gateway_index(mut self, root: &std::path::Path) -> Self {
         self.gateway_index = gateway_trash::Index::open(root).ok();
         self
@@ -244,7 +299,7 @@ impl Store {
     }
 
     pub(crate) fn gateway_trash_list(&self) -> Result<GatewayBin, &'static str> {
-        self.index()?.bin(chrono::Utc::now().timestamp())
+        self.index()?.bin()
     }
     pub(crate) fn gateway_trash_move(&self, refs: &[GatewayRef]) -> Result<(), &'static str> {
         self.index()?.move_rows(
@@ -254,10 +309,10 @@ impl Store {
         )
     }
     pub(crate) fn gateway_trash_restore(&self, r: &GatewayRef) -> Result<(), &'static str> {
-        self.index()?.restore(r, chrono::Utc::now().timestamp())
+        self.index()?.restore(r)
     }
-    pub(crate) fn gateway_trash_clear_expired(&self) -> Result<(), &'static str> {
-        self.index()?.clear_expired(chrono::Utc::now().timestamp())
+    pub(crate) fn gateway_trash_purge(&self, r: &GatewayRef) -> Result<(), &'static str> {
+        self.index()?.purge(r)
     }
 
     pub(super) fn recent_observations(&self) -> Result<Vec<HistoryObservation>, &'static str> {

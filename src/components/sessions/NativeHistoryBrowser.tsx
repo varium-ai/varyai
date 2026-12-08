@@ -9,6 +9,7 @@ import {
   LockKeyhole,
   RefreshCw,
 } from "lucide-react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useTranslation } from "react-i18next";
 import {
   nativeHistoryApi,
@@ -166,6 +167,10 @@ function HistoryBrowserContent({
   const [project, setProject] = useState<ProjectFilter>({ kind: "all" });
   const [key, setKey] = useState("");
   const trash = useHistoryTrash(stores);
+  const [moveSelection, setMoveSelection] = useState<{
+    refs: HistoryRef[];
+    gateway: GatewayHistoryRef[];
+  } | null>(null);
   const [bin, setBin] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -237,7 +242,9 @@ function HistoryBrowserContent({
     ),
   );
   const gateway = [...observed.values()].filter(
-    (o) => !local.has(historyKey(o)) && !trash.hidden.has(historyKey(o)),
+    (o) =>
+      !local.has(historyKey(o)) &&
+      o.updated > (trash.hidden.get(historyKey(o)) ?? -Infinity),
   );
   const installations = useInstalledHistoryAgents();
   const filterAgents = installations.data ?? [];
@@ -446,6 +453,13 @@ function HistoryBrowserContent({
     }
   }
   function move(refs: HistoryRef[], gateway: GatewayHistoryRef[] = []) {
+    if (refs.length) {
+      setMoveSelection({ refs, gateway });
+      return;
+    }
+    applyMove(refs, gateway);
+  }
+  function applyMove(refs: HistoryRef[], gateway: GatewayHistoryRef[]) {
     trash.change.mutate(
       { kind: "move", refs, gateway },
       { onSuccess: resetSelection },
@@ -478,13 +492,12 @@ function HistoryBrowserContent({
     return (
       <HistoryTrashView
         entries={trash.entries}
-        expired={trash.expired}
         loading={trash.pending}
         error={trash.error}
         busy={busy}
         onBack={() => setBin(false)}
         onRestore={(entry) => trash.change.mutate({ kind: "restore", entry })}
-        onClear={() => trash.change.mutate({ kind: "clear" })}
+        onPurge={(entries) => trash.change.mutate({ kind: "purge", entries })}
         onRetry={() => {
           trash.change.reset();
           void trash.refresh();
@@ -970,6 +983,21 @@ function HistoryBrowserContent({
           )}
         </HistoryScrollPane>
       </div>
+      <ConfirmDialog
+        isOpen={moveSelection !== null}
+        title={t("sessionHistory.cleanup.moveOne")}
+        message={t("sessionHistory.cleanup.moveConfirm", {
+          count:
+            (moveSelection?.refs.length ?? 0) +
+            (moveSelection?.gateway.length ?? 0),
+        })}
+        onCancel={() => setMoveSelection(null)}
+        onConfirm={() => {
+          if (moveSelection)
+            applyMove(moveSelection.refs, moveSelection.gateway);
+          setMoveSelection(null);
+        }}
+      />
     </>
   );
 }

@@ -1659,7 +1659,7 @@ fn edition_history_keeps_dated_turns_across_rotations_without_promoting_idle_log
         fixture(root,"20261126T100000/window1/renderer.log",format!("2026-11-26T10:00:01Z [info] [trae-chat-core] [RealtimeEventService] Session updated: one local {title}\n2026-12-07T10:00:00Z [info] idle\n"));
         let rows = list();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].modified, 1795687201);
+        assert_eq!(rows[0].modified, 1795687200);
         let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
         assert_eq!(parsed.title.as_deref(), Some("New title"));
         assert_eq!(

@@ -338,7 +338,8 @@ pub fn list(agent: Agent, offset: usize, search: Option<HistorySearch>) -> Resul
     grant.finish(|| {
         if search.is_some() {
             let hidden = trash::load(&grant)?;
-            page.rows.retain(|row| !hidden.contains_key(&row.native_id));
+            page.rows
+                .retain(|row| !trash::hides_native(&hidden, &row.native_id));
         }
         Ok(page)
     })
@@ -369,7 +370,7 @@ fn list_page(
         files.extend(
             entries
                 .into_iter()
-                .filter(|f| !duplicates.contains(&f.id) && !hidden.contains_key(&f.id))
+                .filter(|f| !duplicates.contains(&f.id) && !trash::hides_native(hidden, &f.id))
                 .map(|f| (index, f)),
         );
     }
@@ -508,6 +509,10 @@ fn display_row(
             model = name;
             cost_usd = cost;
         }
+    }
+    if let Some(estimated) = sources::readonly::standard_card_usage(agent, home, f, metadata_budget)
+    {
+        native_usage = estimated;
     }
     let mut provider = None;
     let mut provider_alias = None;

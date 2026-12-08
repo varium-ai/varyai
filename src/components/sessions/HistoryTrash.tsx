@@ -10,7 +10,7 @@ import {
   type GatewayHistoryRef,
 } from "@/lib/sessions/gatewayTrash";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { formatRelativeTime } from "./utils";
 import {
   historyTrashApi,
@@ -35,26 +35,10 @@ type BinEntry =
   | ({ kind: "native" } & HistoryTrashEntry)
   | { kind: "gateway"; reference: GatewayHistoryRef; deletedAt: number };
 
-const DAY_MS = 86_400_000;
-const RETENTION_MS = 7 * DAY_MS;
-
-const nowAtSecond = () => Math.floor(Date.now() / 1000) * 1000;
-
-function trashTimeLabel(movedAt: number, now: number, t: TFunction) {
-  const remaining = RETENTION_MS - Math.max(0, now - movedAt);
-  if (remaining <= 0) return t("sessionHistory.cleanup.expired");
-  const days = Math.floor(remaining / DAY_MS);
-  return t("sessionHistory.cleanup.movedAndRemaining", {
-    ago: formatRelativeTime(movedAt, t, now),
-    remaining: days
-      ? t("sessionHistory.cleanup.daysLeft", { count: days })
-      : t("sessionHistory.cleanup.lessThanDayLeft"),
-  });
-}
 type Change =
   | { kind: "move"; refs: HistoryRef[]; gateway: GatewayHistoryRef[] }
   | { kind: "restore"; entry: BinEntry }
-  | { kind: "clear" };
+  | { kind: "purge"; entries: BinEntry[] };
 export function useHistoryTrash(stores: HistoryAccess[]) {
   const client = useQueryClient();
   const granted = stores.filter((s) => s.granted);
@@ -84,23 +68,23 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
       const jobs =
         op.kind === "move"
           ? byAgent(op.refs).map((g) => historyTrashApi.move(g.agent, g.refs))
-          : granted
-              .filter((_, i) => (queries[i].data?.expiredCount ?? 0) > 0)
-              .map((s) => historyTrashApi.clearExpired(s.agent));
+          : op.entries.map((entry) =>
+              entry.kind === "gateway"
+                ? gatewayTrashApi.purge(entry.reference)
+                : historyTrashApi.purge(entry.reference),
+            );
       if (op.kind === "move" && op.gateway.length)
         jobs.push(gatewayTrashApi.move(op.gateway));
-      if (op.kind === "clear" && gatewayBin?.expiredCount)
-        jobs.push(gatewayTrashApi.clearExpired());
       const results = await Promise.allSettled(jobs);
       for (const result of results)
         if (result.status === "rejected") throw result.reason;
     },
     onSettled: async (_result, _error, op) => {
       const native =
-        op.kind === "clear" ||
+        op.kind === "purge" ||
         (op.kind === "move" ? op.refs.length > 0 : op.entry.kind === "native");
       const observation =
-        op.kind === "clear" ||
+        op.kind === "purge" ||
         (op.kind === "move"
           ? op.gateway.length > 0
           : op.entry.kind === "gateway");
@@ -132,55 +116,56 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
   const pending = gateway.isPending || queries.some((q) => q.isPending);
   return {
     entries,
-    hidden: new Set(
+    hidden: new Map(
       queries.flatMap((q, i) =>
-        (q.isError ? [] : (q.data?.hiddenMatchKeys ?? [])).map((key) =>
-          historyKey({ agent: granted[i].agent, key }),
+        (q.isError ? [] : (q.data?.hiddenMatchKeys ?? [])).map(
+          (key) =>
+            [
+              historyKey({ agent: granted[i].agent, key }),
+              q.data?.hiddenThrough?.[key] ?? Infinity,
+            ] as const,
         ),
       ),
-    ),
-    expired: data.reduce(
-      (n, d) => n + d.expiredCount,
-      gatewayBin?.expiredCount ?? 0,
     ),
     count: readError || pending ? "…" : entries.length,
     error: readError ?? change.error,
     pending,
     change,
-    refresh: () =>
-      Promise.all(
+    refresh: () => {
+      change.reset();
+      return Promise.all(
         ["native-history-trash", "gateway-history-trash"].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
         ),
-      ),
+      );
+    },
   };
 }
 
 export function HistoryTrashView({
   entries,
-  expired,
   busy,
   loading,
   error,
   onBack,
   onRestore,
-  onClear,
+  onPurge,
   onRetry,
 }: {
   entries: BinEntry[];
-  expired: number;
   busy: boolean;
   loading: boolean;
   error: unknown;
   onBack: () => void;
   onRestore: (entry: BinEntry) => void;
-  onClear: () => void;
+  onPurge: (entries: BinEntry[]) => void;
   onRetry: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const [now, setNow] = useState(nowAtSecond);
+  const [now, setNow] = useState(Date.now);
+  const [selection, setSelection] = useState<BinEntry[]>([]);
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(nowAtSecond()), 60_000);
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
   return (
@@ -202,10 +187,10 @@ export function HistoryTrashView({
           </div>
           <button
             className="history-control"
-            disabled={busy || !expired}
-            onClick={onClear}
+            disabled={busy || loading || !!error || !entries.length}
+            onClick={() => setSelection([...entries])}
           >
-            {t("sessionHistory.cleanup.clearExpired")}
+            {t("sessionHistory.cleanup.emptyBin")}
           </button>
         </div>
         {error ? (
@@ -245,7 +230,7 @@ export function HistoryTrashView({
                       i18n.language,
                     )}
                   >
-                    {trashTimeLabel(e.deletedAt * 1000, now, t)}
+                    {formatRelativeTime(e.deletedAt * 1000, t, now)}
                   </time>
                 </small>
                 <h3>
@@ -261,7 +246,7 @@ export function HistoryTrashView({
               </div>
               <button
                 className="history-control"
-                disabled={busy || now >= e.deletedAt * 1000 + RETENTION_MS}
+                disabled={busy}
                 onClick={() => onRestore(e)}
               >
                 {t(
@@ -269,6 +254,13 @@ export function HistoryTrashView({
                     ? "sessionHistory.cleanup.restoreGateway"
                     : "sessionHistory.cleanup.restore",
                 )}
+              </button>
+              <button
+                className="history-control history-trash-danger"
+                disabled={busy}
+                onClick={() => setSelection([e])}
+              >
+                {t("sessionHistory.cleanup.purge")}
               </button>
             </li>
           ))}
@@ -278,9 +270,19 @@ export function HistoryTrashView({
             {t(loading ? "common.loading" : "sessionHistory.cleanup.empty")}
           </p>
         )}
-        <p className="history-notice">
-          {t("sessionHistory.cleanup.indexOnly")}
-        </p>
+        <ConfirmDialog
+          isOpen={selection.length > 0}
+          title={t("sessionHistory.cleanup.purge")}
+          message={t("sessionHistory.cleanup.purgeConfirm", {
+            count: selection.length,
+          })}
+          confirmText={t("sessionHistory.cleanup.purge")}
+          onCancel={() => setSelection([])}
+          onConfirm={() => {
+            onPurge(selection);
+            setSelection([]);
+          }}
+        />
       </section>
     </>
   );

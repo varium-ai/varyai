@@ -15,6 +15,9 @@ pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
 pub(in crate::session_manager::history) use files::prompt_title;
 pub(in crate::session_manager::history) use indexes::workbuddy_credits;
 mod indexes;
+mod standard_usage;
+pub(in crate::session_manager::history) use standard_usage::card_usage as standard_card_usage;
+mod trae_native;
 mod workbuddy_usage;
 pub(in crate::session_manager::history) use workbuddy_usage::journal_cost as workbuddy_cost;
 #[cfg(test)]
@@ -333,6 +336,16 @@ impl Scan {
     }
 }
 
+pub(in crate::session_manager::history) fn grok_summaries(home: &Dir) -> Result<Vec<PathBuf>> {
+    let mut scan = Scan::new();
+    scan.walk(home, Path::new(""), &["*", "*", "summary.json"])?;
+    if scan.partial {
+        return Err(UNSUPPORTED);
+    }
+    compression::prefer_plain(&mut scan.paths, |(path, _)| path);
+    Ok(scan.paths.into_iter().map(|(path, _)| path).collect())
+}
+
 pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
     recent_entries(agent, root, home, 0)
 }
@@ -385,6 +398,7 @@ pub(in crate::session_manager::history) fn recent_entries(
     let mut file_ids = HashSet::new();
     if matches!(agent, Agent::Trae | Agent::TraeIntl) {
         rows = indexes::logs(agent, root, home, &mut scan, paths)?;
+        scan.partial |= trae_native::append(agent, root, &mut rows);
     } else {
         for (path, timestamp) in paths {
             match files::summary(agent, home, &path, &mut scan) {
@@ -478,11 +492,11 @@ pub(super) fn load(
     if agent == Agent::ClaudeDesktop && desktop_index::is_index(&file.path) {
         return desktop_index::load(home, file);
     }
+    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+        return trae_native::load(agent, home, file);
+    }
     if !matches_path(agent, &file.path) {
         return Err(STALE);
-    }
-    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
-        return indexes::load_log(home, file);
     }
     files::load(agent, home, file)
 }

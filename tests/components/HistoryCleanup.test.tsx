@@ -52,7 +52,6 @@ it("cleans only selected project rows and restores them from the bin", async () 
       .filter((r) => deleted.has(r.nativeId))
       .map((r) => ({ ...r, deletedAt: Math.floor(Date.now() / 1000) })),
     hiddenMatchKeys: [...deleted],
-    expiredCount: 0,
   }));
   const short = vi
     .spyOn(historyTrashApi, "short")
@@ -120,6 +119,8 @@ it("cleans only selected project rows and restores them from the bin", async () 
     rows.slice(0, 2).map((r) => r.reference),
   );
   fireEvent.click(btn("sessionHistory.cleanup.moveCount"));
+  expect(move).not.toHaveBeenCalled();
+  fireEvent.click(btn("common.confirm"));
   await waitFor(() =>
     expect(move).toHaveBeenCalledWith("codex", [rows[0].reference]),
   );

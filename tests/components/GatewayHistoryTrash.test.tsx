@@ -59,7 +59,6 @@ function fixtures() {
   );
   vi.spyOn(gatewayTrashApi, "list").mockImplementation(async () => ({
     entries: [...entries],
-    expiredCount: 0,
   }));
   vi.spyOn(gatewayTrashApi, "move").mockImplementation(async (refs) => {
     for (const r of refs) entries.push({ ...r, deletedAt });
@@ -82,7 +81,7 @@ afterEach(() => vi.restoreAllMocks());
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const bin = (count: number) =>
   screen.findByRole("button", { name: `Trash (${count})` });
-it("shows the move age and whole days left for native and gateway records", async () => {
+it("keeps old native and gateway records restorable until explicit purge", async () => {
   const locale = createInstance();
   await locale.init({ lng: "zh", resources: { zh: { translation: zh } } });
   const day = 86400;
@@ -114,28 +113,57 @@ it("shows the move age and whole days left for native and gateway records", asyn
             },
             { kind: "gateway", reference: first, deletedAt },
           ]}
-          expired={0}
           busy={false}
           loading={false}
           error={null}
           onBack={vi.fn()}
           onRestore={vi.fn()}
-          onClear={vi.fn()}
+          onPurge={vi.fn()}
           onRetry={vi.fn()}
         />
       </I18nextProvider>,
     );
-    expect(screen.getByText("2 小时前移入 · 剩 6 天")).toBeVisible();
-    expect(screen.getByText("2 天前移入 · 剩 5 天")).toBeVisible();
-    expect(screen.getByText("6 天前移入 · 剩余不足 1 天")).toBeVisible();
-    expect(screen.getByText("刚刚移入 · 剩 7 天")).toBeVisible();
+    expect(screen.getByText("2 小时前")).toBeVisible();
     act(() => vi.advanceTimersByTime(60_000));
-    expect(screen.getByText("已过还原期限")).toBeVisible();
-    expect(screen.getByText("1 分钟前移入 · 剩 6 天")).toBeVisible();
+    expect(
+      screen
+        .getAllByRole("button", { name: "还原到项目" })
+        .every((el) => !el.hasAttribute("disabled")),
+    ).toBe(true);
     unmount();
   } finally {
     vi.useRealTimers();
   }
+});
+it("shows new gateway activity after a native deletion and keeps the older observation hidden", async () => {
+  const { live } = fixtures();
+  vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+    entries: [],
+    hiddenMatchKeys: [first.key],
+    hiddenThrough: { [first.key]: first.updated },
+  });
+  vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+    rows: [],
+    next: null,
+    partial: false,
+  });
+  await mount([
+    {
+      agent: "pi",
+      granted: true,
+      hasSavedGrant: true,
+      scope: "scope",
+      home: "/fixture",
+    },
+  ]);
+  await bin(0);
+  await screen.findByRole("button", { name: /Second model/ });
+  expect(screen.queryByRole("button", { name: /First model/ })).toBeNull();
+  live[0].updated += 1;
+  fireEvent.click(button("Refresh history"));
+  expect(
+    await screen.findByRole("button", { name: /First model/ }),
+  ).toBeVisible();
 });
 it("deletes one gateway row, merges it with the native bin, and restores the exact cutoff", async () => {
   fixtures();
@@ -149,7 +177,6 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
       },
     ],
     hiddenMatchKeys: [],
-    expiredCount: 0,
   });
   vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
     rows: [],
@@ -250,30 +277,24 @@ it("surfaces active and stale gateway errors and drops a checked version after a
   await waitFor(() => expect(button("Move to trash (0)")).toBeDisabled());
   expect(screen.getAllByRole("checkbox")[0]).not.toBeChecked();
 });
-it("reports a bin read failure, retries it, and clears expired gateway entries without native grants", async () => {
-  fixtures();
-  vi.mocked(gatewayTrashApi.list).mockRejectedValue(
-    "sessionHistory.readFailed",
-  );
-  let expiredCount = 3;
-  const clear = vi
-    .spyOn(gatewayTrashApi, "clearExpired")
+it("confirms a permanent deletion before purging a gateway entry", async () => {
+  const { entries } = fixtures();
+  entries.push({ ...first, deletedAt });
+  const purge = vi
+    .spyOn(gatewayTrashApi, "purge")
     .mockImplementation(async () => {
-      expiredCount = 0;
+      entries.pop();
     });
   await mount();
-  fireEvent.click(await screen.findByRole("button", { name: "Trash (…)" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    en.sessionHistory.readFailed,
+  fireEvent.click(await bin(1));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Delete forever" }),
   );
-  vi.mocked(gatewayTrashApi.list).mockImplementation(async () => ({
-    entries: [],
-    expiredCount,
-  }));
-  fireEvent.click(button(en.common.retry));
-  const clearBtn = button("Clear entries older than 7 days");
-  await waitFor(() => expect(clearBtn).toBeEnabled());
-  fireEvent.click(clearBtn);
-  await waitFor(() => expect(clearBtn).toBeDisabled());
-  expect(clear).toHaveBeenCalledOnce();
+  expect(purge).not.toHaveBeenCalled();
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Delete forever",
+    }),
+  );
+  await waitFor(() => expect(purge).toHaveBeenCalledWith(first));
 });

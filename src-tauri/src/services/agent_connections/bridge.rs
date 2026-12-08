@@ -54,10 +54,6 @@ impl Manager {
         self.bridge_for(crate::services::trae_bridge::shared::Edition::China)
             .bridge_select(enabled)
     }
-    pub(crate) fn bridge_retry(&self) -> Result<(), String> {
-        self.bridge_for(crate::services::trae_bridge::shared::Edition::China)
-            .bridge_retry()
-    }
 }
 pub(crate) struct TraeBridge<'a> {
     manager: &'a Manager,
@@ -154,11 +150,7 @@ impl TraeBridge<'_> {
                 .is_some_and(|o| !delivered || o.selection_pending || configuration_changed),
             recovery_reason: if outbox.as_ref().is_some_and(|o| o.model_write_failed) {
                 Some(RecoveryReason::BridgeModelRejected)
-            } else if enabled
-                && !delivered
-                && launch_configured == Some(false)
-                && outbox.as_ref().is_some_and(|o| o.provider.is_some())
-            {
+            } else if enabled && !delivered && launch_configured == Some(false) {
                 Some(RecoveryReason::BridgeSetupRequired)
             } else if configuration_changed {
                 Some(RecoveryReason::ConfigurationChanged)
@@ -495,6 +487,24 @@ impl TraeBridge<'_> {
 mod tests {
     use super::*;
     use crate::{proxy::connections::Connections, services::trae_bridge::shared::Edition};
+
+    #[test]
+    fn undelivered_connection_requires_setup_before_any_provider_write() -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: directory.path().into(),
+        };
+        for edition in Edition::ALL {
+            let bridge = manager.bridge_for(edition);
+            bridge.bridge_select(true)?;
+            let missing = bridge.bridge_status_with_desktop(None, Some(false), |_, _| None)?;
+            assert!(matches!(
+                missing.recovery_reason,
+                Some(RecoveryReason::BridgeSetupRequired)
+            ));
+        }
+        Ok(())
+    }
 
     #[test]
     fn verified_catalog_recovers_an_interrupted_delivery_receipt() -> Result<(), String> {

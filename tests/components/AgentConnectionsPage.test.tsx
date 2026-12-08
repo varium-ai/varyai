@@ -3823,6 +3823,9 @@ describe("Agent connections", () => {
       expect(
         within(row).getByRole("button", { name: "agentConnections.reapply" }),
       ).toBeEnabled();
+      expect(
+        within(row).queryByRole("button", { name: "agentConnections.launch" }),
+      ).not.toBeInTheDocument();
     },
   );
 
@@ -3863,8 +3866,12 @@ describe("Agent connections", () => {
             desktopState,
           });
         });
-        expect(within(row).getByRole("status")).toHaveTextContent(
-          "agentConnections.states.bridgePending",
+        await waitFor(() =>
+          expect(within(row).getByRole("status")).toHaveTextContent(
+            desktopState === "stopped"
+              ? "agentConnections.states.desktopStopped"
+              : "agentConnections.states.bridgePending",
+          ),
         );
         expect(
           within(row).queryByRole("button", {
@@ -3885,9 +3892,14 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["trae", "trae-intl"] as const)(
-    "shows a loading indicator while %s applies its model catalog or starting model",
-    async (app) => {
+  it.each([
+    ["trae", false],
+    ["trae", true],
+    ["trae-intl", false],
+    ["trae-intl", true],
+  ] as const)(
+    "stops the %s connection spinner while starting-model confirmation is pending (compact: %s)",
+    async (app, compact) => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
@@ -3905,7 +3917,7 @@ describe("Agent connections", () => {
         [app]: true,
       });
       vi.mocked(agentConnectionsApi.list).mockResolvedValue([pending]);
-      mount(false, client);
+      mount(compact, client);
       const row = await screen.findByRole("article", { name: `apps.${app}` });
       const status = within(row).getByRole("status");
       await waitFor(() =>
@@ -3927,7 +3939,21 @@ describe("Agent connections", () => {
           "agentConnections.states.bridgeSelectionPending",
         ),
       );
-      expect(indicator()).toHaveClass("motion-safe:animate-spin");
+      expect(indicator()).toBeNull();
+      await act(async () => {
+        client.setQueryData(["agent-connections", app], {
+          ...pending,
+          configured: true,
+          recoveryReason: "bridge_selection_pending",
+          desktopState: "stopped",
+        });
+      });
+      await waitFor(() =>
+        expect(status).toHaveTextContent(
+          "agentConnections.states.desktopStopped",
+        ),
+      );
+      expect(indicator()).toBeNull();
       await act(async () => {
         client.setQueryData(["agent-connections", app], {
           ...pending,
@@ -7629,6 +7655,58 @@ it("does not show a connect button for uninstalled agents", async () => {
 });
 
 describe("stopped desktop launch action", () => {
+  it.each([
+    ["trae", false, false],
+    ["trae", true, false],
+    ["trae-intl", false, false],
+    ["trae-intl", true, false],
+    ["trae", false, true],
+    ["trae", true, true],
+    ["trae-intl", false, true],
+    ["trae-intl", true, true],
+  ] as const)(
+    "offers launch while %s is stopped (compact: %s, configured: %s)",
+    async (app, compact, configured) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured,
+          recoveryPending: !configured,
+          recoveryReason: configured ? null : "bridge_pending",
+          restartRequired: false,
+          desktopState: "stopped",
+          model: null,
+        },
+      ]);
+      mount(compact);
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      const status = within(row).getByRole("status");
+      expect(status).toHaveTextContent(
+        "agentConnections.states.desktopStopped",
+      );
+      expect(status.querySelector("svg")).toBeNull();
+      expect(status).not.toHaveClass("agent-list-ready");
+      fireEvent.click(
+        within(row).getByRole("button", { name: "agentConnections.launch" }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "agentConnections.launchTitle",
+      });
+      expect(agentConnectionsApi.restart).not.toHaveBeenCalled();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "agentConnections.launch" }),
+      );
+      await waitFor(() =>
+        expect(agentConnectionsApi.restart).toHaveBeenCalledWith(app, true),
+      );
+      expect(agentConnectionsApi.reapply).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["claude-desktop", "workbuddy", "zcode", "deepseek-harness"] as const)(
     "shows launch button when %s is enabled, configured, and stopped, and calls restart API on confirm",
     async (app) => {

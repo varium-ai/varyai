@@ -88,8 +88,7 @@ it.each(["codex", "claude", "openclaw", "hermes", "trae-intl"] as const)(
     vi.spyOn(historyTrashApi, "list").mockResolvedValue({
       entries: [],
       hiddenMatchKeys: [],
-      expiredCount: 0,
-    });
+      });
     render(
       <QueryClientProvider client={new QueryClient()}>
         <NativeHistoryBrowser
@@ -317,7 +316,6 @@ it("places redactions and cost in a dedicated metrics row after the model in nat
   vi.spyOn(historyTrashApi, "list").mockResolvedValue({
     entries: [],
     hiddenMatchKeys: [],
-    expiredCount: 0,
   });
 
   render(

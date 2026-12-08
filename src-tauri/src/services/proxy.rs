@@ -1982,6 +1982,10 @@ impl ProxyService {
         if enabled && !self.intent_runtime.connections.active(edition.app()) {
             self.prepare_shared_trae(edition).await;
         }
+        self.wake_trae_delivery(edition);
+    }
+
+    pub(crate) fn wake_trae_delivery(&self, edition: super::trae_bridge::shared::Edition) {
         self.trae_refresh[edition as usize].notify_one();
     }
 
