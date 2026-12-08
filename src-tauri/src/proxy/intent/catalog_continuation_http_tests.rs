@@ -615,7 +615,7 @@ async fn exercise(protocol: Protocol, use_expiry: bool) -> TestResult {
                     .send()
                     .await?;
                 assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
-                runtime.connections.revoke(case.app);
+                runtime.connections.revoke(case.app, "test");
                 let disabled = case
                     .request(&client, port, protocol)
                     .json(&case.body)

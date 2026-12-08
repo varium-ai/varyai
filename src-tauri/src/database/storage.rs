@@ -196,6 +196,12 @@ impl Database {
                     DROP TABLE IF EXISTS vary.routing_upstream_origins;",
                 )?;
             }
+            if previous_extension_version < 11 {
+                tx.execute(
+                    "DELETE FROM vary.intent_routing_preferences WHERE key='auto_create'",
+                    [],
+                )?;
+            }
             tx.execute_batch(&format!("PRAGMA main.user_version={SHARED_SCHEMA_VERSION}; PRAGMA vary.user_version={EXTENSION_SCHEMA_VERSION};"))?;
             Self::validate_attached_integrity(&tx)?;
             tx.commit()?;
@@ -604,6 +610,10 @@ impl Database {
                     Self::copy_attached_table(&tx, "incoming", target, &name)?;
                 }
             }
+            tx.execute(
+                "DELETE FROM vary.intent_routing_preferences WHERE key='auto_create'",
+                [],
+            )?;
             tx.execute_batch(&format!("PRAGMA main.user_version={SHARED_SCHEMA_VERSION}; PRAGMA vary.user_version={EXTENSION_SCHEMA_VERSION};"))?;
             if let Some(id) = native_id.as_deref() {
                 Self::write_native_identity(&tx, id)?;

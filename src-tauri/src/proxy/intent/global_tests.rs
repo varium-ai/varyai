@@ -1012,7 +1012,7 @@ async fn workbuddy_readable_picker_ids_and_legacy_ids_reach_the_same_upstream(
         })
         .await??;
     }
-    runtime.connections.revoke("workbuddy");
+    runtime.connections.revoke("workbuddy", "test");
     assert!(runtime.connections.active("workbuddy-ai"));
     server.stop().await?;
     task.abort();
@@ -2666,7 +2666,7 @@ async fn trae_native_origin_chat_preserves_authentication_and_browser_rejection(
         response.json::<Value>().await?["error"]["code"],
         "sensitive_data_blocked"
     );
-    runtime.connections.revoke("trae");
+    runtime.connections.revoke("trae", "test");
     let response = client
         .post(format!("{root}/trae/v1/chat/completions"))
         .bearer_auth("synthetic-trae")
@@ -2979,7 +2979,7 @@ async fn agent_connections_share_global_routes_without_agent_owned_providers(
     let blocked: Value = blocked.json().await?;
     assert_eq!(blocked["error"]["code"], "sensitive_data_blocked");
     assert!(blocked.get("type").is_none());
-    runtime.connections.revoke("claude");
+    runtime.connections.revoke("claude", "test");
     let response = client
         .post(format!(
             "http://127.0.0.1:{}/connections/claude/v1/responses",

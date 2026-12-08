@@ -604,11 +604,11 @@ mod tests {
             let publish = |receipt: Option<&Receipt>| match receipt {
                 Some(receipt) => connections.install(receipt),
                 None => {
-                    connections.revoke(app);
+                    connections.revoke(app, "test");
                     Ok(())
                 }
             };
-            let disconnect = || bridge.set_intent(false, None, || connections.revoke(app));
+            let disconnect = || bridge.set_intent(false, None, || connections.revoke(app, "test"));
             bridge.bridge_select_model(true, menu.default_model.clone())?;
             let stale = bridge.deliver(
                 Some(&menu),
@@ -645,7 +645,7 @@ mod tests {
             )?;
             assert!(connections.active(app));
             assert!(bridge.bridge_status()?.recovery_pending);
-            connections.revoke(app); // The gateway has restarted.
+            connections.revoke(app, "test"); // The gateway has restarted.
             bridge.deliver(
                 Some(&menu),
                 origin,

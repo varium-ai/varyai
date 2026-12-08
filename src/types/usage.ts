@@ -155,11 +155,14 @@ export interface ModelStats {
   avgCostPerRequest: string;
 }
 
+export type StatusOutcomeFilter = "success" | "failed";
+
 export interface LogFilters {
   appType?: string;
   providerName?: string;
   model?: string;
   statusCode?: number;
+  statusOutcome?: StatusOutcomeFilter;
   startDate?: number;
   endDate?: number;
 }

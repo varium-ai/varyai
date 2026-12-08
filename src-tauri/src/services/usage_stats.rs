@@ -112,6 +112,7 @@ pub struct LogFilters {
     pub provider_name: Option<String>,
     pub model: Option<String>,
     pub status_code: Option<u16>,
+    pub status_outcome: Option<String>,
     pub start_date: Option<i64>,
     pub end_date: Option<i64>,
 }
@@ -1805,6 +1806,17 @@ impl Database {
         if let Some(status) = filters.status_code {
             conditions.push("l.status_code = ?".to_string());
             params.push(Box::new(status as i64));
+        }
+        if let Some(ref outcome) = filters.status_outcome {
+            match outcome.as_str() {
+                "success" => {
+                    conditions.push("(l.status_code >= 200 AND l.status_code < 300)".to_string());
+                }
+                "failed" => {
+                    conditions.push("(l.status_code < 200 OR l.status_code >= 300)".to_string());
+                }
+                _ => {}
+            }
         }
         if let Some(start) = filters.start_date {
             conditions.push("l.created_at >= ?".to_string());
@@ -5673,6 +5685,66 @@ mod tests {
             |r| r.get(0),
         )?;
         assert_eq!(claude_in, 50);
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_request_logs_filters_by_status_outcome() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = chrono::Utc::now().timestamp();
+        {
+            let conn = lock_conn!(db.conn);
+            for (id, status) in [
+                ("ok-200", 200),
+                ("ok-201", 201),
+                ("err-400", 400),
+                ("err-429", 429),
+                ("err-500", 500),
+                ("err-502", 502),
+            ] {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (
+                        request_id, provider_id, app_type, model, request_model, pricing_model,
+                        input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        total_cost_usd, latency_ms, status_code, created_at, data_source
+                    ) VALUES (?1, 'prov-1', 'claude', 'gpt-6.2-sol', 'gpt-6.2-sol', 'gpt-6.2-sol',
+                              10, 5, 0, 0, '0.0001', 100, ?2, ?3, 'proxy')",
+                    params![id, status, now],
+                )?;
+            }
+        }
+
+        let all = db.get_request_logs(&LogFilters::default(), 0, 20)?;
+        assert_eq!(all.total, 6);
+
+        let success = db.get_request_logs(
+            &LogFilters {
+                status_outcome: Some("success".to_string()),
+                ..Default::default()
+            },
+            0,
+            20,
+        )?;
+        assert_eq!(success.total, 2);
+        assert!(success
+            .data
+            .iter()
+            .all(|row| row.status_code >= 200 && row.status_code < 300));
+
+        let failed = db.get_request_logs(
+            &LogFilters {
+                status_outcome: Some("failed".to_string()),
+                ..Default::default()
+            },
+            0,
+            20,
+        )?;
+        assert_eq!(failed.total, 4);
+        assert!(failed
+            .data
+            .iter()
+            .all(|row| row.status_code < 200 || row.status_code >= 300));
 
         Ok(())
     }

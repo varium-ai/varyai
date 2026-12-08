@@ -387,7 +387,8 @@ fn active_chat_sync_retries_in_background_without_a_configuration_warning(
 }
 
 #[test]
-fn gateway_chats_stay_on_provider_across_login_changes() -> Result<(), Box<dyn std::error::Error>> {
+fn chats_follow_repeated_native_and_standalone_transitions(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (dir, manager) = tests::setup();
     thread_fixture(dir.path(), "original-chat", "openai", true)?;
     manager.write_projection(&[tests::group()], "synthetic-local", BASE)?;
@@ -400,8 +401,8 @@ fn gateway_chats_stay_on_provider_across_login_changes() -> Result<(), Box<dyn s
             BASE,
             Some(NATIVE),
         )?;
-        assert_eq!(thread_provider(dir.path(), "original-chat")?, PROVIDER);
-        assert_eq!(thread_provider(dir.path(), "created-chat")?, PROVIDER);
+        assert_eq!(thread_provider(dir.path(), "original-chat")?, "openai");
+        assert_eq!(thread_provider(dir.path(), "created-chat")?, "openai");
         fs::remove_file(dir.path().join("auth.json"))?;
         manager.write_projection(&[tests::group()], "synthetic-local", BASE)?;
         assert_eq!(thread_provider(dir.path(), "original-chat")?, PROVIDER);
@@ -625,8 +626,8 @@ fn sign_in(manager: &Manager) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn chatgpt_connection_selects_gateway_and_local_catalog() -> Result<(), Box<dyn std::error::Error>>
-{
+fn chatgpt_connection_preserves_openai_provider_and_remote_catalog(
+) -> Result<(), Box<dyn std::error::Error>> {
     for original in [
         "model='native-model'\n",
         "model='native-model'\nmodel_provider='openai'\n",
@@ -646,16 +647,17 @@ fn chatgpt_connection_selects_gateway_and_local_catalog() -> Result<(), Box<dyn 
                 doc.get("model_provider")
                     .and_then(toml::Value::as_str)
                     .unwrap_or("openai"),
-                PROVIDER
+                "openai"
             );
-            assert!(doc["model_catalog_json"]
-                .as_str()
-                .is_some_and(|path| Path::new(path).is_file()));
-            assert_ne!(doc["model"].as_str(), Some("native-model"));
-            assert_eq!(doc["web_search"].as_str(), Some("disabled"));
-            assert!(doc["model_providers"][PROVIDER]
-                .get("requires_openai_auth")
-                .is_none());
+            assert!(doc.get("model_catalog_json").is_none());
+            assert_eq!(doc["model"].as_str(), Some("native-model"));
+            assert!(doc.get("web_search").is_none());
+            assert_eq!(
+                doc["model_providers"][PROVIDER]
+                    .get("requires_openai_auth")
+                    .and_then(toml::Value::as_bool),
+                Some(true)
+            );
             assert_eq!(doc["openai_base_url"].as_str(), Some(NATIVE));
             assert!(doc["model_providers"].get(PROVIDER).is_some());
             assert!(manager.status()?.configuration_owned);
@@ -663,6 +665,34 @@ fn chatgpt_connection_selects_gateway_and_local_catalog() -> Result<(), Box<dyn 
         manager.restore()?;
         tests::assert_restored_config(&manager, original);
     }
+    Ok(())
+}
+
+#[test]
+fn signed_in_connection_with_explicit_selected_model_keeps_native_provider(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, manager) = tests::setup();
+    fs::write(&manager.config, "model='native-model'\n")?;
+    sign_in(&manager)?;
+    manager.write_projection_for_intent(
+        &[tests::group()],
+        "synthetic-local",
+        BASE,
+        Some(NATIVE),
+        ApplyIntent::Connect,
+        Some("vary-auto/development"),
+    )?;
+    let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
+    assert!(doc.get("model_provider").is_none());
+    assert!(doc.get("model_catalog_json").is_none());
+    assert_eq!(doc["model"].as_str(), Some("group/development"));
+    assert_eq!(doc["openai_base_url"].as_str(), Some(NATIVE));
+    assert_eq!(
+        doc["model_providers"][PROVIDER]
+            .get("requires_openai_auth")
+            .and_then(toml::Value::as_bool),
+        Some(true)
+    );
     Ok(())
 }
 
@@ -698,7 +728,7 @@ fn user_provider_and_api_only_sign_in_keep_standalone_catalog(
 }
 
 #[test]
-fn incomplete_auth_read_does_not_switch_an_existing_gateway_connection(
+fn incomplete_auth_read_does_not_switch_an_existing_chatgpt_connection(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (dir, manager) = tests::setup();
     sign_in(&manager)?;
@@ -715,14 +745,14 @@ fn incomplete_auth_read_does_not_switch_an_existing_gateway_connection(
         doc.get("model_provider")
             .and_then(toml::Value::as_str)
             .unwrap_or("openai"),
-        PROVIDER
+        "openai"
     );
-    assert!(doc.get("model_catalog_json").is_some());
+    assert!(doc.get("model_catalog_json").is_none());
     assert_eq!(
         doc["model_providers"][PROVIDER]
             .get("requires_openai_auth")
             .and_then(toml::Value::as_bool),
-        None
+        Some(true)
     );
     fs::remove_file(dir.path().join("auth.json"))?;
     manager.write_projection(&[tests::group()], "synthetic-local", BASE)?;
@@ -738,7 +768,7 @@ fn incomplete_auth_read_does_not_switch_an_existing_gateway_connection(
 }
 
 #[test]
-fn quota_changes_preserve_gateway_provider_and_user_auth_opt_out(
+fn codex_used_up_takes_over_without_requires_openai_auth_and_preserves_user_false(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_dir, manager) = tests::setup();
     sign_in(&manager)?;
@@ -749,15 +779,15 @@ fn quota_changes_preserve_gateway_provider_and_user_auth_opt_out(
         Some(NATIVE),
     )?;
     let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
-    assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
+    assert!(doc.get("model_provider").is_none());
     assert_eq!(
         doc["model_providers"][PROVIDER]
             .get("requires_openai_auth")
             .and_then(toml::Value::as_bool),
-        None
+        Some(true)
     );
 
-    // An exhausted subscription must not change the gateway selection.
+    // Quota exhausted: switch to standalone provider and omit requires_openai_auth.
     manager.runtime.native.set_codex_used_up(true);
     manager.write_projection_with_native(
         &[tests::group()],
@@ -776,7 +806,7 @@ fn quota_changes_preserve_gateway_provider_and_user_auth_opt_out(
     );
     assert!(manager.status()?.configuration_owned);
 
-    // Renewed quota must not re-enable official login either.
+    // Quota available again: return beside sign-in and restore requires_openai_auth = true.
     manager.runtime.native.set_codex_used_up(false);
     manager.write_projection_with_native(
         &[tests::group()],
@@ -785,12 +815,12 @@ fn quota_changes_preserve_gateway_provider_and_user_auth_opt_out(
         Some(NATIVE),
     )?;
     let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
-    assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
+    assert!(doc.get("model_provider").is_none());
     assert_eq!(
         doc["model_providers"][PROVIDER]
             .get("requires_openai_auth")
             .and_then(toml::Value::as_bool),
-        None
+        Some(true)
     );
 
     // User-written requires_openai_auth = false is preserved across used-up transitions.
@@ -818,7 +848,7 @@ fn quota_changes_preserve_gateway_provider_and_user_auth_opt_out(
 }
 
 #[test]
-fn legacy_native_projection_refreshes_to_gateway_but_preserves_external_url_edits(
+fn gateway_takeover_receipt_upgrades_back_to_native_beside_chatgpt_and_detects_url_edits(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_dir, manager) = tests::setup();
     fs::write(&manager.config, "model='native-model'\n")?;
@@ -830,12 +860,22 @@ fn legacy_native_projection_refreshes_to_gateway_but_preserves_external_url_edit
         BASE,
         Some(NATIVE),
     )?;
-    // Reconstruct a receipt written by the old beside-sign-in writer.
+    // Reconstruct a receipt written by the forced-gateway build (v0.4.49..v0.5.5).
     let mut receipt = manager.load()?.ok_or("missing receipt")?;
     let mut doc: DocumentMut = receipt.installed.parse()?;
-    doc.as_table_mut().remove("model_provider");
-    doc.as_table_mut().remove("model_catalog_json");
-    doc["model_providers"][PROVIDER]["requires_openai_auth"] = toml_edit::value(true);
+    let catalog_path = receipt
+        .catalogs
+        .last()
+        .ok_or("missing catalog")?
+        .to_string_lossy()
+        .into_owned();
+    doc["model_provider"] = toml_edit::value(PROVIDER);
+    doc["model_catalog_json"] = toml_edit::value(catalog_path);
+    doc["web_search"] = toml_edit::value("disabled");
+    doc["model_providers"][PROVIDER]
+        .as_table_like_mut()
+        .ok_or("provider table")?
+        .remove("requires_openai_auth");
     receipt.installed = doc.to_string();
     fs::write(&manager.receipt, serde_json::to_vec(&receipt)?)?;
     fs::write(&manager.config, &receipt.installed)?;
@@ -846,18 +886,20 @@ fn legacy_native_projection_refreshes_to_gateway_but_preserves_external_url_edit
         Some(NATIVE),
     )?;
     let upgraded: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
-    assert_eq!(upgraded["model_provider"].as_str(), Some(PROVIDER));
-    assert!(upgraded["model_catalog_json"]
-        .as_str()
-        .is_some_and(|p| Path::new(p).is_file()));
-    assert!(upgraded["model_providers"][PROVIDER]
-        .get("requires_openai_auth")
-        .is_none());
+    assert!(upgraded.get("model_provider").is_none());
+    assert!(upgraded.get("model_catalog_json").is_none());
+    assert!(upgraded.get("web_search").is_none());
+    assert_eq!(
+        upgraded["model_providers"][PROVIDER]
+            .get("requires_openai_auth")
+            .and_then(toml::Value::as_bool),
+        Some(true)
+    );
 
-    // External changes made before upgrade must still block automatic adoption.
-    fs::write(&manager.receipt, serde_json::to_vec(&receipt)?)?;
-    doc["openai_base_url"] = toml_edit::value("https://synthetic.example/changed");
-    fs::write(&manager.config, doc.to_string())?;
+    // External changes to openai_base_url must still block automatic adoption.
+    let mut live: DocumentMut = fs::read_to_string(&manager.config)?.parse()?;
+    live["openai_base_url"] = toml_edit::value("https://synthetic.example/changed");
+    fs::write(&manager.config, live.to_string())?;
     assert!(!manager.status()?.configuration_owned);
     manager.restore()?;
     let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
@@ -1043,5 +1085,150 @@ fn historical_varyai_paginated_identity_changes_preserve_suffix_bytes(
     manager.restore()?;
     assert_eq!(thread_provider(dir.path(), "paged-history")?, "historical");
     assert_eq!(fs::read(path)?, suffix);
+    Ok(())
+}
+
+#[test]
+fn auth_store_detection_distinguishes_found_not_found_and_unavailable_keyring(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("config.toml");
+    let auth = dir.path().join("auth.json");
+    let chatgpt = json!({"auth_mode":"chatgpt","tokens":{"access_token":"synthetic-oauth","account_id":"synthetic-acct"}});
+    let apikey = json!({"auth_mode":"apikey","OPENAI_API_KEY":"synthetic-api-key","tokens":{"access_token":"stale"}});
+
+    // Explicit secret_auth_storage = false makes keyring probe behavior deterministic across OSes.
+    let auto_doc: DocumentMut =
+        "cli_auth_credentials_store = 'auto'\n[features]\nsecret_auth_storage = false\n".parse()?;
+    let keyring_doc: DocumentMut =
+        "cli_auth_credentials_store = 'keyring'\n[features]\nsecret_auth_storage = false\n"
+            .parse()?;
+    let secret_auto_doc: DocumentMut =
+        "cli_auth_credentials_store = 'auto'\n[features]\nsecret_auth_storage = true\n".parse()?;
+    let secret_keyring_doc: DocumentMut =
+        "cli_auth_credentials_store = 'keyring'\n[features]\nsecret_auth_storage = true\n"
+            .parse()?;
+
+    // 1. Keyring wins over stale auth.json in auto mode (both ChatGPT and non-ChatGPT).
+    fs::write(&auth, serde_json::to_vec(&chatgpt)?)?;
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &auto_doc, |_| KeyringLookup::Found(apikey.clone())),
+        Some(false)
+    );
+    fs::write(&config, auto_doc.to_string())?;
+    assert_eq!(
+        read_chatgpt_access_token_with_keychain(&config, |_| KeyringLookup::Found(apikey.clone())),
+        None
+    );
+
+    // 2. Keyring Found(chatgpt) works even when auth.json is absent.
+    fs::remove_file(&auth)?;
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &auto_doc, |_| KeyringLookup::Found(
+            chatgpt.clone()
+        )),
+        Some(true)
+    );
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &keyring_doc, |_| KeyringLookup::Found(
+            chatgpt.clone()
+        )),
+        Some(true)
+    );
+    assert_eq!(
+        read_chatgpt_access_token_with_keychain(&config, |_| KeyringLookup::Found(chatgpt.clone())),
+        Some((
+            "synthetic-oauth".to_owned(),
+            Some("synthetic-acct".to_owned())
+        ))
+    );
+
+    // 3. Keyring NotFound + absent auth.json reports Some(false) so auto/keyring logout leaves native mode.
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &auto_doc, |_| KeyringLookup::NotFound),
+        Some(false)
+    );
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &keyring_doc, |_| KeyringLookup::NotFound),
+        Some(false)
+    );
+
+    // 4. Keyring NotFound + auth.json present falls back to auth.json in auto mode only.
+    fs::write(&auth, serde_json::to_vec(&chatgpt)?)?;
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &auto_doc, |_| KeyringLookup::NotFound),
+        Some(true)
+    );
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &keyring_doc, |_| KeyringLookup::NotFound),
+        Some(false)
+    );
+
+    // 5. Keyring Unavailable (or secret_auth_storage = true) treats missing file as None (preserve),
+    // while still honoring a readable ChatGPT auth.json in auto mode.
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &secret_auto_doc, |_| {
+            panic!("secret_auth_storage must not query legacy keychain")
+        }),
+        Some(true)
+    );
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &secret_keyring_doc, |_| {
+            panic!("secret_auth_storage must not query legacy keychain")
+        }),
+        None
+    );
+    fs::remove_file(&auth)?;
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &auto_doc, |_| KeyringLookup::Unavailable),
+        None
+    );
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &secret_auto_doc, |_| {
+            panic!("secret_auth_storage must not query legacy keychain")
+        }),
+        None
+    );
+    assert_eq!(
+        chatgpt_sign_in_with_keychain(&config, &keyring_doc, |_| KeyringLookup::Unavailable),
+        None
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn auto_store_without_keychain_entry_leaves_native_mode_after_file_logout(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (dir, manager) = tests::setup();
+    fs::write(&manager.config, "cli_auth_credentials_store = 'auto'\n")?;
+    sign_in(&manager)?;
+    manager.write_projection_with_native(
+        &[tests::group()],
+        "synthetic-local",
+        BASE,
+        Some(NATIVE),
+    )?;
+    let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
+    assert!(doc.get("model_provider").is_none());
+    assert_eq!(
+        doc["model_providers"][PROVIDER]["requires_openai_auth"].as_bool(),
+        Some(true)
+    );
+
+    // Logging out removes auth.json; temp dir has no keychain item (NotFound), so refresh must exit native mode.
+    fs::remove_file(dir.path().join("auth.json"))?;
+    manager.write_projection_with_native(
+        &[tests::group()],
+        "synthetic-local",
+        BASE,
+        Some(NATIVE),
+    )?;
+    let doc: toml::Value = fs::read_to_string(&manager.config)?.parse()?;
+    assert_eq!(doc["model_provider"].as_str(), Some(PROVIDER));
+    assert!(doc.get("model_catalog_json").is_some());
+    assert!(doc["model_providers"][PROVIDER]
+        .get("requires_openai_auth")
+        .is_none());
     Ok(())
 }

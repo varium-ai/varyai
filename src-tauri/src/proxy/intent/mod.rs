@@ -79,8 +79,7 @@ pub(crate) struct Runtime {
     pub(crate) connections: super::connections::Connections,
     sessions: RwLock<HashMap<String, TemporarySession>>,
     menu: RwLock<Option<PublishedMenu>>,
-    global: RwLock<Option<Arc<Menu>>>,
-    global_generation: std::sync::atomic::AtomicU64,
+    global: RwLock<GlobalCatalog>,
     global_refresher: std::sync::OnceLock<CatalogRefresher>,
     menu_refresher: RwLock<Option<CatalogRefresher>>,
     reserved: RwLock<std::collections::HashSet<String>>,
@@ -93,6 +92,15 @@ pub(crate) struct Runtime {
     protocol_variant_demoted: RwLock<std::collections::HashSet<(String, String, &'static str)>>,
 }
 pub(crate) const TEMPORARY_SESSION_TTL: Duration = Duration::from_secs(3600);
+
+#[derive(Default)]
+enum GlobalCatalog {
+    #[default]
+    Empty,
+    Unavailable,
+    Published(PublishedMenu),
+}
+
 struct TemporarySession {
     snapshot: Arc<Session>,
     _catalog: Option<tempfile::TempPath>,
@@ -556,20 +564,15 @@ impl Runtime {
         }
     }
     pub(crate) fn global_snapshot(&self) -> Result<Option<Arc<Menu>>, String> {
-        self.global
-            .read()
-            .map(|menu| menu.clone())
-            .map_err(|_| "intentRouting.failed".into())
+        self.global_publication()
+            .map(|publication| publication.map(|published| published.menu))
     }
     pub(crate) fn global_publication(&self) -> Result<Option<PublishedMenu>, String> {
-        let menu = self.global.read().map_err(|_| "intentRouting.failed")?;
-        Ok(menu.as_ref().map(|menu| {
-            PublishedMenu::new(
-                menu.clone(),
-                self.global_generation
-                    .load(std::sync::atomic::Ordering::Acquire),
-            )
-        }))
+        let catalog = self.global.read().map_err(|_| "intentRouting.failed")?;
+        Ok(match &*catalog {
+            GlobalCatalog::Published(menu) => Some(menu.clone()),
+            GlobalCatalog::Empty | GlobalCatalog::Unavailable => None,
+        })
     }
     pub(crate) fn reserve_global_aliases(
         &self,
@@ -597,12 +600,10 @@ impl Runtime {
             .map_err(|_| "intentRouting.failed".into())
     }
     pub(crate) fn global_current(&self, generation: u64) -> bool {
-        self.global.read().is_ok_and(|slot| {
-            slot.is_none()
-                || self
-                    .global_generation
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    == generation
+        self.global.read().is_ok_and(|catalog| match &*catalog {
+            GlobalCatalog::Empty => true,
+            GlobalCatalog::Unavailable => false,
+            GlobalCatalog::Published(menu) => menu.current(generation),
         })
     }
     pub(crate) fn record_session_model(&self, consumer: &str, named: Option<&str>, alias: &str) {
@@ -754,18 +755,18 @@ impl Runtime {
     pub(crate) fn set_global(&self, mut menu: Menu, generation: u64) -> Result<(), String> {
         self.reserve_global_aliases(menu.groups.keys().cloned())?;
         let mut slot = self.global.write().map_err(|_| "intentRouting.failed")?;
-        if let Some(previous) = slot.as_ref() {
+        let generation_changed = if let GlobalCatalog::Published(previous) = &*slot {
             menu.preserve_from(previous);
-        }
+            !previous.current(generation)
+        } else {
+            true
+        };
         if let Some(local) = self.menu_snapshot()? {
             menu.share_scheduling(&local);
         }
-        *slot = Some(Arc::new(menu));
+        *slot = GlobalCatalog::Published(PublishedMenu::new(Arc::new(menu), generation));
         drop(slot);
-        let previous_generation = self
-            .global_generation
-            .swap(generation, std::sync::atomic::Ordering::AcqRel);
-        if previous_generation != generation {
+        if generation_changed {
             if let Ok(mut demoted) = self.protocol_variant_demoted.write() {
                 demoted.clear();
             }
@@ -773,8 +774,14 @@ impl Runtime {
         Ok(())
     }
     pub(crate) fn clear_global(&self) {
+        self.reset_global(GlobalCatalog::Empty);
+    }
+    pub(crate) fn invalidate_global(&self) {
+        self.reset_global(GlobalCatalog::Unavailable);
+    }
+    fn reset_global(&self, catalog: GlobalCatalog) {
         if let Ok(mut slot) = self.global.write() {
-            *slot = None;
+            *slot = catalog;
         }
         if let Ok(mut demoted) = self.protocol_variant_demoted.write() {
             demoted.clear();
@@ -5076,6 +5083,33 @@ async fn execute(
                     headers.remove(header::CONTENT_LENGTH);
                 }
             }
+            let mut injected_prompt_cache_key = false;
+            if !target.official
+                && !count_tokens
+                && matches!(output, Protocol::Responses | Protocol::Chat)
+            {
+                if let Some(seed) = conversation.as_deref().or(tool_session_id.as_deref()) {
+                    let cache_key = derived_prompt_cache_key(seed);
+                    if let Some(updated) = inject_prompt_cache_key_if_missing(&payload, &cache_key)
+                    {
+                        payload = updated;
+                        injected_prompt_cache_key = true;
+                        headers.remove(header::CONTENT_LENGTH);
+                    }
+                }
+            }
+            if log::log_enabled!(log::Level::Debug) {
+                if let Ok(body_val) = serde_json::from_slice::<serde_json::Value>(&payload) {
+                    super::forwarder::log_prompt_cache_trace_id(
+                        agent,
+                        &target.provider_id,
+                        url.path(),
+                        Some(output.format()),
+                        &body_val,
+                        tool_session_id.is_some() || conversation.is_some(),
+                    );
+                }
+            }
             let mut probe_recovery = super::connections::desktop::probe_recovery::Recovery::new(
                 desktop_purpose == Some(super::connections::desktop::Purpose::Probe),
                 output,
@@ -5285,7 +5319,10 @@ async fn execute(
                 } else {
                     response
                 };
-                if !responses_replay || response.status().is_success() {
+                if (!responses_replay
+                    && !(injected_prompt_cache_key && response.status() == StatusCode::BAD_REQUEST))
+                    || response.status().is_success()
+                {
                     break response;
                 }
                 let status = response.status();
@@ -5334,6 +5371,17 @@ async fn execute(
                         );
                     }
                 };
+                if injected_prompt_cache_key {
+                    if let Some(stripped) =
+                        strip_prompt_cache_key_if_refused(&payload, status.as_u16(), &error_bytes)
+                    {
+                        payload = stripped;
+                        injected_prompt_cache_key = false;
+                        headers.remove(header::CONTENT_LENGTH);
+                        trace.step(trace::Kind::Retry, Some(candidate), Some(status.as_u16()));
+                        continue;
+                    }
+                }
                 let allow_compaction = compact.is_none()
                     && !native_request
                     && parts.extensions.get::<native::ForcedTarget>().is_none();
@@ -6447,6 +6495,82 @@ fn contains_input_image(body: &Value) -> bool {
                         })
             })
         })
+}
+
+fn derived_prompt_cache_key(seed: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"prompt-cache\0");
+    hasher.update(seed.as_bytes());
+    let hex = format!("{:x}", hasher.finalize());
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+fn inject_prompt_cache_key_if_missing(payload: &[u8], cache_key: &str) -> Option<Vec<u8>> {
+    let mut body: Value = serde_json::from_slice(payload).ok()?;
+    let obj = body.as_object_mut()?;
+    if obj
+        .get("prompt_cache_key")
+        .and_then(Value::as_str)
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return None;
+    }
+    obj.insert(
+        "prompt_cache_key".to_string(),
+        Value::String(cache_key.to_string()),
+    );
+    serde_json::to_vec(&body).ok()
+}
+
+fn strip_prompt_cache_key_if_refused(
+    payload: &[u8],
+    status: u16,
+    error_bytes: &[u8],
+) -> Option<Vec<u8>> {
+    if status != 400 || !String::from_utf8_lossy(error_bytes).contains("prompt_cache_key") {
+        return None;
+    }
+    let mut body: Value = serde_json::from_slice(payload).ok()?;
+    body.as_object_mut()?.remove("prompt_cache_key")?;
+    serde_json::to_vec(&body).ok()
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::*;
+
+    #[test]
+    fn prompt_cache_key_injection_preserves_explicit_and_strips_on_400() {
+        let key = derived_prompt_cache_key("history v1:abc");
+        assert_eq!(key.len(), 36);
+        assert_eq!(key, derived_prompt_cache_key("history v1:abc"));
+
+        let raw = br#"{"model":"gpt-6.2-sol","input":[]}"#;
+        let injected = inject_prompt_cache_key_if_missing(raw, &key).expect("injected");
+        let parsed: Value = serde_json::from_slice(&injected).expect("json");
+        assert_eq!(parsed["prompt_cache_key"], key);
+
+        assert!(inject_prompt_cache_key_if_missing(&injected, "other").is_none());
+
+        let stripped = strip_prompt_cache_key_if_refused(
+            &injected,
+            400,
+            br#"{"error":{"message":"Unknown parameter: prompt_cache_key"}}"#,
+        )
+        .expect("stripped");
+        let parsed_stripped: Value = serde_json::from_slice(&stripped).expect("json");
+        assert!(parsed_stripped.get("prompt_cache_key").is_none());
+        assert!(strip_prompt_cache_key_if_refused(&injected, 400, b"bad model").is_none());
+    }
 }
 
 #[cfg(test)]

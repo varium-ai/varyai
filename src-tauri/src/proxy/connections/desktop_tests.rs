@@ -1007,7 +1007,7 @@ async fn desktop_electron_probe_keeps_authentication_and_real_upstream_failures(
             .1["model"],
         "synthetic-worker"
     );
-    runtime.connections.revoke("claude-desktop");
+    runtime.connections.revoke("claude-desktop", "test");
     let response = client
         .post(format!("{root}/messages"))
         .bearer_auth(&receipt.token)
