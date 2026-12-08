@@ -100,13 +100,18 @@ pub(super) fn append(
     Ok(())
 }
 
-fn code_file(home: &Dir, id: &str) -> Result<PathBuf> {
-    if !canonical_id(id) || !home.symlink_metadata("projects").is_ok_and(|m| m.is_dir()) {
+fn code_file(home: &Dir, projects: &Path, id: &str) -> Result<PathBuf> {
+    if !canonical_id(id)
+        || !projects
+            .ancestors()
+            .take_while(|p| !p.as_os_str().is_empty())
+            .all(|p| home.symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+    {
         return Err(STALE);
     }
     let mut found = None;
     // Only probe the named transcript in each project. Other sessions need not be opened.
-    for (i, project) in home.read_dir("projects").map_err(|_| STALE)?.enumerate() {
+    for (i, project) in home.read_dir(projects).map_err(|_| STALE)?.enumerate() {
         if i >= MAX_VISITS {
             return Err("sessionHistory.limit");
         }
@@ -114,7 +119,7 @@ fn code_file(home: &Dir, id: &str) -> Result<PathBuf> {
         if !project.file_type().map_err(|_| STALE)?.is_dir() {
             continue;
         }
-        let path = Path::new("projects")
+        let path = projects
             .join(project.file_name())
             .join(format!("{id}.jsonl"));
         if let Some(path) = compression::find(home, &path)? {
@@ -129,16 +134,39 @@ fn code_file(home: &Dir, id: &str) -> Result<PathBuf> {
 fn linked_transcript(id: &str) -> Result<(native::Parsed, String)> {
     let grant = Grant::acquire(Agent::Claude)?;
     let home = store(&grant.root)?;
-    let file = code_file(&home, id)?;
+    let file = code_file(&home, Path::new("projects"), id)?;
     trash::ensure_visible(&grant, id)?;
-    let (contents, whole) = bytes(&home, &file, MAX_BYTES)?;
-    let mut parsed = native::Parsed::empty(false, None);
-    files::claude_branch(&mut parsed, &contents, whole, id)?;
-    let revision = digest(&contents);
+    let (parsed, revision) = read_transcript(&home, &file, id)?;
     grant.finish(|| {
         trash::ensure_visible(&grant, id)?;
         Ok((parsed, revision))
     })
+}
+
+fn read_transcript(home: &Dir, file: &Path, id: &str) -> Result<(native::Parsed, String)> {
+    let (contents, whole) = bytes(home, file, MAX_BYTES)?;
+    let mut parsed = native::Parsed::empty(false, None);
+    files::claude_branch(&mut parsed, &contents, whole, id)?;
+    Ok((parsed, digest(&contents)))
+}
+
+fn cowork_transcript(
+    home: &Dir,
+    path: &Path,
+    local: &str,
+    cli: &str,
+) -> Result<(native::Parsed, String)> {
+    let uuid = local
+        .strip_prefix("local_")
+        .filter(|s| canonical_id(s))
+        .ok_or(STALE)?;
+    let projects = path
+        .parent()
+        .ok_or(STALE)?
+        .join(&uuid[..8])
+        .join(".claude/projects");
+    let file = code_file(home, &projects, cli)?;
+    read_transcript(home, &file, cli)
 }
 
 pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
@@ -148,16 +176,19 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         return Err(STALE);
     }
     let revision = digest(&bytes);
-    if pattern_matches(CODE, &file.path) {
-        if let Some(id) = meta.cli_session_id.as_deref().filter(|s| canonical_id(s)) {
-            if let Ok((mut parsed, linked_revision)) = linked_transcript(id) {
-                parsed.cwd = meta.cwd.clone();
-                parsed.title = meta.title.clone();
-                return Ok((
-                    parsed,
-                    digest(format!("{revision}/{linked_revision}").as_bytes()),
-                ));
-            }
+    if let Some(id) = meta.cli_session_id.as_deref().filter(|s| canonical_id(s)) {
+        let transcript = if pattern_matches(CODE, &file.path) {
+            linked_transcript(id)
+        } else {
+            cowork_transcript(home, &file.path, &meta.session_id, id)
+        };
+        if let Ok((mut parsed, linked_revision)) = transcript {
+            parsed.cwd = meta.cwd;
+            parsed.title = meta.title;
+            return Ok((
+                parsed,
+                digest(format!("{revision}/{linked_revision}").as_bytes()),
+            ));
         }
     }
     let mut parsed = native::Parsed::empty(false, None);

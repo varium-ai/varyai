@@ -10,6 +10,7 @@ export interface AgentConnection {
     | "connection_inactive"
     | "orphaned"
     | "bridge_pending"
+    | "bridge_setup_required"
     | "bridge_model_rejected"
     | "bridge_selection_pending"
     | null;

@@ -163,6 +163,33 @@ fn desktop_lists_code_and_cowork_metadata_without_using_config_or_audit_files() 
 }
 
 #[test]
+fn cowork_reads_assistant_replies_from_short_session_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let local = "45e50000-0000-4000-8000-000000000001";
+    let cli = "10000000-0000-4000-8000-000000000002";
+    let base = "local-agent-mode-sessions/acct/org";
+    fixture(root, &format!("{base}/local_{local}.json"),
+        serde_json::json!({"sessionId":format!("local_{local}"),"cliSessionId":cli,"initialMessage":"Question"}).to_string());
+    fixture(root, &format!("{base}/45e50000/.claude/projects/project/{cli}.jsonl"),
+        ["user","assistant"].iter().enumerate().map(|(i,role)| serde_json::json!({"sessionId":cli,"type":role,"uuid":i.to_string(),"parentUuid":if i==0 {None} else {Some("0")},"message":{"role":role,"content":role}}).to_string()).collect::<Vec<_>>().join("\n"));
+    let (rows, _) = entries(Agent::ClaudeDesktop, root, &home).unwrap();
+    assert_eq!(rows.len(), 1);
+    let detail = load(Agent::ClaudeDesktop, root, &home, &rows[0], None)
+        .unwrap()
+        .0;
+    assert_eq!(
+        detail
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["user", "assistant"]
+    );
+}
+
+#[test]
 fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -422,6 +449,27 @@ fn deepseek_suppliers_belong_to_the_selected_reply_or_model_selection() {
             Some("Vary AI"),
         ),
         (
+            vec![selection.clone(), reply("", "selected", "served")],
+            "served",
+            Some("Direct Provider"),
+            None,
+        ),
+        (
+            vec![
+                json!({"type":"model/selection","data":{"model":"selected","provider":"varyai-shared-catalog"}}),
+                reply("", "selected", "served"),
+            ],
+            "served",
+            None,
+            Some("Vary AI"),
+        ),
+        (
+            vec![selection.clone(), reply("", "different", "served")],
+            "served",
+            None,
+            None,
+        ),
+        (
             vec![selection, reply("magpie-responses", "asked", "served")],
             "served",
             None,
@@ -461,6 +509,239 @@ fn deepseek_suppliers_belong_to_the_selected_reply_or_model_selection() {
 }
 
 #[test]
+fn zcode_history_displays_catalog_suppliers_and_preserves_unmapped_selectors() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    let manager = crate::services::agent_connections::Manager { root: root.clone() };
+    let direct = format!("model-{}", "a".repeat(64));
+    let key = "vendor/demo · Supplier";
+    let unmapped = "varyai-removed/demo";
+    fixture(&root,"runtime/provider/platform/version/endpoint-sample/zcode-builtin.json",
+        json!({"config":{"providerConfigRules":{"providerRules":[{"providerId":"account:plan","providerName":"Official supplier"}]}}}).to_string());
+    let selectors = [
+        (
+            "account:plan/vendor/demo".to_owned(),
+            "vendor/demo · Official supplier".to_owned(),
+            None,
+        ),
+        (
+            format!("varyai-shared-catalog/{key}"),
+            "Catalog name".to_owned(),
+            Some("Supplier"),
+        ),
+        (
+            format!("varyai-shared-catalog/{key} · VaryAI"),
+            "Catalog name".to_owned(),
+            Some("Supplier"),
+        ),
+        (
+            "varyai-local/vendor/demo".to_owned(),
+            "vendor/demo".to_owned(),
+            Some("Local supplier"),
+        ),
+        (unmapped.to_owned(), unmapped.to_owned(), None),
+    ];
+    let source = rusqlite::Connection::open(root.join("tasks-index.sqlite")).unwrap();
+    source.execute_batch("CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES (1,'local'); CREATE TABLE tasks(task_id,title,host_id,deleted,cli_deleted,model,provider);").unwrap();
+    for (i, (selector, _, _)) in selectors.iter().enumerate() {
+        source
+            .execute(
+                "INSERT INTO tasks VALUES (?1,'Title',1,0,0,?2,'glm')",
+                rusqlite::params![format!("sess_{i}"), selector],
+            )
+            .unwrap();
+    }
+    drop(source);
+    std::fs::write(root.join("zcode.json"), json!({
+        "app":"zcode","model":"demo","token":"synthetic","model_map":{(key):format!("vary-provider/{direct}")},
+        "files":[{"path":root.join("fixture.json"),"original":null,"installed":{},"fields":[]}]
+    }).to_string()).unwrap();
+    db.remember_usage_model_labels(&[crate::services::usage_model_labels::UsageModelLabel {
+        id: direct,
+        model: "vendor/demo".into(),
+        display_name: "Catalog name".into(),
+        provider_name: "Supplier".into(),
+    }])
+    .unwrap();
+    db.save_provider(
+        "zcode",
+        &crate::provider::Provider::with_id(
+            "local".into(),
+            "Local supplier".into(),
+            json!({}),
+            None,
+        ),
+    )
+    .unwrap();
+    let agent = Agent::Zcode;
+    let mut page = list_page(
+        agent,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    usage::native(&db, &Default::default(), agent, &mut page.rows, None);
+    usage::zcode(
+        &db,
+        &manager,
+        page.rows
+            .iter_mut()
+            .filter_map(|r| Some((r.model.as_mut()?, &mut r.provider))),
+    );
+    assert_eq!(page.rows.len(), selectors.len());
+    for row in page.rows {
+        let (_, name, supplier) = &selectors[row.native_id.parse::<usize>().unwrap()];
+        assert_eq!(row.model.as_ref(), Some(name));
+        assert_eq!(row.provider.as_deref(), *supplier);
+    }
+}
+
+#[test]
+fn desktop_history_resolves_shared_model_ids_for_code_and_cowork() {
+    use crate::claude_desktop_config as desktop;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    let id = "e44ea5a8-b978-42de-b350-0427d58dfe82";
+    let group = json!({
+        "id":id, "name":"Fixture routing group", "enabled":true, "revision":0,
+        "members":[{"id":"m","providerId":"fixture","modelId":"demo"}],
+        "defaultMemberId":"m", "fallbackMemberIds":[], "intentRecognitionEnabled":false,
+        "classifierTarget":null, "classificationBudgetMs":1000, "rules":[]
+    });
+    db.extension_connection()
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO intent_routing_groups(id,revision,config) VALUES (?1,0,?2)",
+            rusqlite::params![id, group.to_string()],
+        )
+        .unwrap();
+    let alias = format!("vary-auto/{id}");
+    let direct = format!("model-{}", "3".repeat(64));
+    db.remember_usage_model_labels(&[crate::services::usage_model_labels::UsageModelLabel {
+        id: direct.clone(),
+        model: "demo".into(),
+        display_name: "Fixture model".into(),
+        provider_name: "Fixture supplier".into(),
+    }])
+    .unwrap();
+    let unknown = desktop::legacy_shared_model_name("missing");
+    for (base, wire, expected) in [
+        (
+            "local-agent-mode-sessions",
+            desktop::shared_reasoning_model_name(&alias),
+            Some("Fixture routing group"),
+        ),
+        (
+            "claude-code-sessions",
+            desktop::shared_model_name(&alias),
+            Some("Fixture routing group"),
+        ),
+        (
+            "local-agent-mode-sessions",
+            desktop::shared_plain_model_name(&format!("vary-provider/{direct}")),
+            Some("Fixture model · Fixture supplier"),
+        ),
+        (
+            "claude-code-sessions",
+            unknown.clone(),
+            Some(unknown.as_str()),
+        ),
+        (
+            "local-agent-mode-sessions",
+            "claude-mythos-5".into(),
+            Some("claude-mythos-5"),
+        ),
+    ] {
+        let root = tempfile::tempdir_in(dir.path()).unwrap();
+        fixture(
+            root.path(),
+            &format!("{base}/acct/org/local_demo.json"),
+            json!({
+                "sessionId":"local_demo","cliSessionId":"fixture","model":wire,"title":"Demo"
+            })
+            .to_string(),
+        );
+        let agent = Agent::ClaudeDesktop;
+        let mut page = list_page(
+            agent,
+            0,
+            &[(root.path(), store(root.path()).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        usage::native(&db, &Default::default(), agent, &mut page.rows, None);
+        assert_eq!(page.rows[0].model.as_deref(), expected);
+        if expected != Some(wire.as_str()) {
+            assert!(!serde_json::to_string(&page).unwrap().contains(&wire));
+        }
+    }
+}
+
+#[test]
+fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
+    let db = crate::database::Database::memory().unwrap();
+    let direct = format!("model-{}", "1".repeat(64));
+    let alias = format!("vary-provider/{direct}");
+    db.remember_usage_model_labels(&[crate::services::usage_model_labels::UsageModelLabel {
+        id: direct,
+        model: "demo".into(),
+        display_name: "Public model".into(),
+        provider_name: "Fixture".into(),
+    }])
+    .unwrap();
+    let unknown = format!(
+        "varyai/{}",
+        crate::services::agent_connections::wire_id("retired")
+    );
+    for agent in Agent::ALL {
+        for (recorded, expected) in [
+            (Some(alias.as_str()), Some("Public model · Fixture")),
+            (Some(unknown.as_str()), Some(unknown.as_str())),
+            (None, None),
+        ] {
+            let mut row = Row {
+                reference: Reference {
+                    agent,
+                    key: "fixture".into(),
+                },
+                title: None,
+                project: None,
+                updated: 0,
+                archived: false,
+                trashable: false,
+                model: None,
+                model_alias: recorded.and_then(crate::services::usage_model_labels::history_alias),
+                provider: None,
+                model_gateway: None,
+                response_id: None,
+                cost_usd: None,
+                cost_credits: None,
+                metrics: Default::default(),
+                native_usage: Default::default(),
+                native_id: "fixture".into(),
+                match_key: None,
+            };
+            usage::native(
+                &db,
+                &Default::default(),
+                agent,
+                std::slice::from_mut(&mut row),
+                None,
+            );
+            assert_eq!(row.model.as_deref(), expected, "{agent:?}");
+        }
+    }
+}
+
+#[test]
 fn direct_model_aliases_resolve_from_the_catalog_without_exposing_the_id() {
     let root = tempfile::tempdir().unwrap();
     let db = crate::database::Database::memory().unwrap();
@@ -490,7 +771,7 @@ fn direct_model_aliases_resolve_from_the_catalog_without_exposing_the_id() {
         provider_name: "Fixture".into(),
     }])
     .unwrap();
-    usage::native(&db, &Default::default(), agent, &mut page.rows);
+    usage::native(&db, &Default::default(), agent, &mut page.rows, None);
     assert_eq!(page.rows[0].model.as_deref(), Some("Demo/2 · Fixture"));
     assert_eq!(page.rows[0].provider.as_deref(), Some("Fixture"));
 }
@@ -525,6 +806,32 @@ fn session_models_use_agent_owned_records_and_preserve_the_provider() {
         assert_eq!(page.rows.len(), 1, "{agent:?}");
         assert_eq!(page.rows[0].model.as_deref(), Some(name), "{agent:?}");
     }
+}
+
+#[test]
+fn openclaw_history_prefers_an_explicit_state_directory_and_lists_a_new_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let fallback = root.join("fallback");
+    let chosen = openclaw_home(None, Some(root.clone()), fallback.clone()).unwrap();
+    assert_eq!(chosen, root);
+    assert_eq!(
+        openclaw_home(Some(fallback.clone()), Some(root.clone()), fallback.clone()),
+        Some(fallback.clone())
+    );
+    assert!(openclaw_home(None, Some(PathBuf::from("relative")), fallback).is_none());
+    fixture(&chosen,"agents/team/sessions/one.jsonl",concat!(
+        "{\"type\":\"session\",\"id\":\"one\"}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"New question\"}]}}\n"));
+    let page = list_page(
+        Agent::Openclaw,
+        0,
+        &[(&chosen, store(&chosen).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows[0].title.as_deref(), Some("New question"));
 }
 
 #[test]
@@ -946,6 +1253,56 @@ fn edition_log_titles_need_identified_events_and_never_return_log_bodies() {
 }
 
 #[test]
+fn hermes_export_survives_without_the_index_and_excludes_private_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let doc = serde_json::json!({"session_id":"one","model":"fixture","system_prompt":"excluded","messages":[
+        {"role":"system","content":"excluded"},{"role":"user","content":"A question"},{"role":"tool","content":"excluded"},
+        {"role":"assistant","content":[{"type":"text","text":"Reply"}],"reasoning":"excluded"}]});
+    let bytes = serde_json::to_string_pretty(&doc).unwrap();
+    fixture(root, "sessions/session_one.json", &bytes);
+    fixture(root, "sessions/session_other.json", &bytes);
+    let (rows, partial) = entries(Agent::Hermes, root, &home).unwrap();
+    assert!(partial);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "one");
+    assert_eq!(
+        load(Agent::Hermes, root, &home, &rows[0], None)
+            .unwrap()
+            .0
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["A question", "Reply"]
+    );
+}
+
+#[test]
+fn hermes_active_session_uses_native_message_timestamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions(id,title,started_at REAL,ended_at REAL);
+        INSERT INTO sessions VALUES ('chat','Chat',1700000000.5,NULL);
+        CREATE TABLE messages(session_id,role,content,timestamp REAL, active);
+        INSERT INTO messages VALUES ('chat','assistant','Reply',1700000001.2,1),('chat','user','Question',1700000000.5,1),('chat','assistant','Replaced',1,0);").unwrap();
+    let (rows, _) = entries(Agent::Hermes, &root, &home).unwrap();
+    assert_eq!(rows[0].modified, 1700000000);
+    let detail = load(Agent::Hermes, &root, &home, &rows[0], None).unwrap().0;
+    assert_eq!(
+        detail
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Question", "Reply"]
+    );
+}
+
+#[test]
 fn active_hermes_wal_and_t3_projection_read_only_the_requested_thread() {
     for (agent, filename) in [(Agent::Hermes, "state.db"), (Agent::T3code, "state.sqlite")] {
         let tmp = tempfile::tempdir().unwrap();
@@ -1016,6 +1373,98 @@ fn kimi_main_wire_and_qwen_linear_chat_exclude_internal_and_sibling_content() {
             p.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
             ["Hello", "Response"]
         );
+    }
+}
+
+#[test]
+fn qwen_bookkeeping_preserves_visible_turns_and_keeps_rewinds_private() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let home = store(root.path()).unwrap();
+    let path = "projects/p/chats/chat.jsonl";
+    let journal = [
+        json!({"type":"system","subtype":"ui_telemetry","uuid":"root","parentUuid":null}),
+        json!({"type":"user","provenance":"real_user","uuid":"u","parentUuid":"root","message":{"parts":[{"text":"Question"}]}}),
+        json!({"type":"system","subtype":"file_history_snapshot","uuid":"meta","parentUuid":"u"}),
+        json!({"type":"tool_result","uuid":"tool","parentUuid":"meta","message":{"parts":[{"text":"Internal result"}]}}),
+        json!({"type":"assistant","provenance":"assistant_output","uuid":"a","parentUuid":"tool","message":{"role":"model","parts":[{"thought":true,"text":"Hidden"},{"text":"Answer"}]}}),
+    ].map(|mut r| { r["sessionId"] = json!("chat"); r.to_string() }).join("\n");
+    fixture(root.path(), path, &journal);
+    let read = || {
+        let (rows, partial) = entries(Agent::Qwen, root.path(), &home).unwrap();
+        assert!(!partial);
+        load(Agent::Qwen, root.path(), &home, &rows[0], None)
+            .unwrap()
+            .0
+            .turns
+    };
+    assert_eq!(
+        read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+        ["Question", "Answer"]
+    );
+    let rewind = json!({"sessionId":"chat","uuid":"r","parentUuid":"root","type":"system","subtype":"rewind"});
+    fixture(root.path(), path, format!("{journal}\n{rewind}"));
+    assert!(read().is_empty());
+}
+
+#[test]
+fn kimi_cards_without_a_saved_title_use_the_main_user_prompt() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    fixture(
+        root.path(),
+        "sessions/w/s/state.json",
+        r#"{"sessionId":"s","workDir":"/project"}"#,
+    );
+    fixture(root.path(), "sessions/w/s/agents/main/wire.jsonl", [
+        json!({"type":"turn.prompt","origin":{"kind":"agent"},"input":"Internal"}),
+        json!({"type":"turn.prompt","origin":{"kind":"user"},"input":[{"type":"text","text":"First question"}]}),
+        json!({"type":"turn.prompt","origin":{"kind":"user"},"input":"Second question"}),
+    ].map(|row|row.to_string()).join("\n"));
+    let roots = [(root.path(), store(root.path()).unwrap())];
+    let card = || {
+        list_page(Agent::Kimi, 0, &roots, &Default::default(), None)
+            .unwrap()
+            .rows
+            .remove(0)
+    };
+    assert_eq!(card().title.as_deref(), Some("First question"));
+    fixture(
+        root.path(),
+        "sessions/w/s/state.json",
+        r#"{"sessionId":"s","title":"Saved title"}"#,
+    );
+    assert_eq!(card().title.as_deref(), Some("Saved title"));
+}
+
+/// Replay a disposable Qwen and Kimi CLI conversation produced by a loopback model.
+#[test]
+#[ignore = "requires isolated CLI histories for the synthetic question and reply"]
+fn replay_qwen_and_kimi_native_chats() {
+    let capture = PathBuf::from(std::env::var_os("VARY_HISTORY_CLIENT_CAPTURE").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(capture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for (agent, dir) in [(Agent::Qwen, ".qwen"), (Agent::Kimi, ".kimi-code")] {
+        let root = capture.join(dir);
+        let home = store(&root).unwrap();
+        let roots = [(root.as_path(), home)];
+        let page = list_page(agent, 0, &roots, &Default::default(), None).unwrap();
+        let row = page
+            .rows
+            .iter()
+            .find(|row| row.title.as_deref() == Some("Synthetic history question"))
+            .expect("missing synthetic chat title");
+        let file = locate(&roots[0].1, &root, &row.reference).unwrap();
+        let (parsed, _) = load(agent, &root, &roots[0].1, &file, None).unwrap();
+        assert!(parsed
+            .turns
+            .iter()
+            .any(|t| t.role == "user" && t.text == "Synthetic history question"));
+        assert!(parsed
+            .turns
+            .iter()
+            .any(|t| t.role == "assistant" && t.text == "Synthetic history reply"));
     }
 }
 
@@ -1194,4 +1643,60 @@ fn doubao_exposes_only_task_dialogue_across_real_profile_layouts() {
     );
     let (rows, _) = entries(Agent::DoubaoWork, root, &home).unwrap();
     assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn edition_history_keeps_dated_turns_across_rotations_without_promoting_idle_logs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let task = serde_json::json!({"sessionId":"one","session_id":"one","message_type":"task","user_message_context":{"query":"[{\"type\":\"text\",\"data\":{\"content\":\"Fixture question\"}}]","model_info":{"model":"fixture"}}});
+        fixture(root,"20261126T100000/window1/renderer.1.log",format!("2026-11-26T10:00:00Z [info] [trae-chat-core] [MetadataHandler] received metadata {task}\n"));
+        let list = || entries(agent, root, &home).unwrap().0;
+        assert_eq!(list().len(), 1);
+        let title = serde_json::json!({"chat_session_id":"one","title":"New title","updated_at":1795687201000_i64});
+        fixture(root,"20261126T100000/window1/renderer.log",format!("2026-11-26T10:00:01Z [info] [trae-chat-core] [RealtimeEventService] Session updated: one local {title}\n2026-12-07T10:00:00Z [info] idle\n"));
+        let rows = list();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].modified, 1795687201);
+        let parsed = load(agent, root, &home, &rows[0], None).unwrap().0;
+        assert_eq!(parsed.title.as_deref(), Some("New title"));
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Fixture question"]
+        );
+        fs::remove_file(root.join("20261126T100000/window1/renderer.log")).unwrap();
+    }
+}
+
+#[test]
+fn edition_session_inventory_has_no_fabricated_activity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let line = r#"2026-12-07T12:00:00Z [info] [trae-chat-core] [SessionStatusTrace] Session status changed {"source":"core.set","sessionId":"685cf837cfaa001122334455","nextStatus":5}"#;
+    fixture(
+        root,
+        "20261207T120000/window1/renderer.log",
+        format!(
+            "{line}\n{}\n{}",
+            line.replace("core.set", "other"),
+            line.replace("685cf837cfaa001122334455", "draft")
+        ),
+    );
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let (rows, _) = entries(agent, root, &home).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].modified, 0);
+        assert!(load(agent, root, &home, &rows[0], None)
+            .unwrap()
+            .0
+            .turns
+            .is_empty());
+    }
 }

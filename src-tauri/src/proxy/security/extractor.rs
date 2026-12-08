@@ -8,15 +8,36 @@ pub(crate) struct CurrentTurn {
 
 impl CurrentTurn {
     pub(crate) fn new(body: &Value) -> Self {
+        Self::for_agent(body, "")
+    }
+
+    pub(crate) fn for_agent(body: &Value, actor: &str) -> Self {
         let starts = ["messages", "input", "contents"]
             .into_iter()
             .filter_map(|key| {
                 let items = body.get(key)?.as_array()?;
-                let index = items.iter().rposition(|item| item["role"] == "user")?;
+                let mut index = items.iter().rposition(|item| item["role"] == "user")?;
+                // Harness appends user-role runtime notices to the same inference turn.
+                // Keep the real prompt in scope without crossing an assistant reply.
+                if actor == "deepseek-harness" {
+                    while index > 0
+                        && items[index - 1]["role"] == "user"
+                        && harness_notice(&items[index]["content"])
+                    {
+                        index -= 1;
+                    }
+                }
                 Some((key, index))
             })
             .collect();
         Self { starts }
+    }
+
+    pub(crate) fn index(&self, root: &str) -> Option<usize> {
+        self.starts
+            .iter()
+            .find(|(key, _)| *key == root)
+            .map(|(_, index)| *index)
     }
 
     pub(crate) fn is_historical_item(&self, root: &str, index: usize) -> bool {
@@ -34,6 +55,25 @@ impl CurrentTurn {
                 .and_then(|(index, _)| index.parse::<usize>().ok())
                 .is_some_and(|index| index < *start)
         })
+    }
+}
+
+fn harness_notice(content: &Value) -> bool {
+    let notice = |text: &str| {
+        let text = text.trim();
+        (text.starts_with("<system-reminder>") && text.ends_with("</system-reminder>"))
+            || text.starts_with("Time sampled while preparing turn ")
+    };
+    match content {
+        Value::String(text) => notice(text),
+        Value::Array(parts) => {
+            !parts.is_empty()
+                && parts.iter().all(|p| {
+                    matches!(p["type"].as_str(), Some("text" | "input_text"))
+                        && p["text"].as_str().is_some_and(notice)
+                })
+        }
+        _ => false,
     }
 }
 

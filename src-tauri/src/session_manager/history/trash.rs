@@ -37,24 +37,24 @@ pub(crate) struct TrashList {
     pub(super) expired_count: usize,
 }
 
-// Vary keeps a reversible visibility index. Limit its native actions to record
-// kinds with a trash or forget operation in the upstream session manager.
-pub(super) fn eligible_with(
-    agent: Agent,
-    file: &FileEntry,
-    cli_present: impl FnOnce(&'static str) -> bool,
-) -> bool {
+// Moving a row changes this device's visibility index only.
+pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
     match agent {
-        Agent::Claude | Agent::Codex | Agent::Grok | Agent::Pi | Agent::Omp => true,
-        Agent::Opencode => !cli_present("opencode"),
-        Agent::Kimi => !cli_present("kimi"),
-        Agent::Hermes => !cli_present("hermes"),
+        Agent::Claude
+        | Agent::Codex
+        | Agent::Grok
+        | Agent::Pi
+        | Agent::Omp
+        | Agent::Gemini
+        | Agent::Opencode
+        | Agent::Qwen
+        | Agent::Kimi
+        | Agent::Zcode
+        | Agent::DoubaoWork
+        | Agent::Hermes
+        | Agent::T3code => true,
         _ => sources::readonly::recycle_eligible(agent, &file.path),
     }
-}
-
-pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
-    eligible_with(agent, file, handoff::cli_present)
 }
 
 fn now() -> u64 {
@@ -197,14 +197,11 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
     let home = store(&grant.root)?;
     let files = Selection::read(&grant, &home, &references)?;
     let mut additions = BTreeMap::new();
-    let mut installed = None;
     for r in references {
         let file = files.get(&r)?;
         if !additions.contains_key(&file.id) {
             // Match the list's identity check, including rejection of unsupported native origins.
-            if !eligible_with(agent, file, |tool| {
-                *installed.get_or_insert_with(|| crate::commands::session_cli(tool).is_ok())
-            }) {
+            if !eligible(agent, file) {
                 return Err(UNSUPPORTED);
             }
             display_row(agent, &grant.root, &home, file, &mut 0)?;

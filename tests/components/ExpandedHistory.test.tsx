@@ -247,7 +247,7 @@ it.each(launchers)(
 );
 
 it.each(launchers)(
-  "requires explicit partial-copy consent for %s and clears it on Back",
+  "confirms a partial copy from %s with the create button",
   async (agent) => {
     const other = agent === "opencode" ? "claude" : "opencode";
     vi.mocked(nativeHistoryApi.read).mockResolvedValue({
@@ -267,14 +267,13 @@ it.each(launchers)(
         screen.getByRole("button", { name: /sessionHistory.switchAgent/ }),
       );
     enter();
-    expect(btn("sessionHistory.methods.convertCopy")).toBeDisabled();
-    expect(btn("sessionHistory.methods.convertOpen")).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByText("sessionHistory.partialCopyNotice")).toBeVisible();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(btn("sessionHistory.methods.convertCopy")).toBeEnabled();
+    expect(btn("sessionHistory.methods.convertOpen")).toBeEnabled();
     fireEvent.click(btn("common.back"));
     expect(nativeHistoryApi.act).not.toHaveBeenCalled();
     enter();
-    expect(screen.getByRole("checkbox")).not.toBeChecked();
-    fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(btn("sessionHistory.methods.convertOpen"));
     await waitFor(() =>
       expect(nativeHistoryApi.act).toHaveBeenCalledWith(
@@ -290,11 +289,31 @@ it.each(launchers)(
 );
 
 it.each(["convertOpen", "convertCopy"] as const)(
-  "uses the same reviewed history for %s",
+  "keeps %s busy until the reviewed copy is ready and then closes",
   async (method) => {
+    let finishCreation!: () => void;
+    const creation = new Promise<void>((resolve) => {
+      finishCreation = resolve;
+    });
+    vi.mocked(nativeHistoryApi.act).mockImplementation(async () => {
+      await creation;
+      return {
+        command: "fixture command",
+        id: "fixture",
+        opened: method === "convertOpen",
+      };
+    });
+    vi.mocked(nativeHistoryApi.act).mockRejectedValueOnce(
+      "sessionHistory.changed",
+    );
+    let finishWrite!: () => void;
+    const write = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
     vi.spyOn(clipboard, "copyPendingText").mockImplementation(
       async (command) => {
         await command;
+        await write;
       },
     );
     vi.mocked(nativeHistoryApi.read).mockResolvedValue({
@@ -316,6 +335,23 @@ it.each(["convertOpen", "convertCopy"] as const)(
     fireEvent.click(btn("sessionHistory.switchAgent"));
     fireEvent.click(btn("sessionHistory.methods." + method));
     await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("sessionHistory.changed"),
+    );
+    const panel = screen.getByRole("dialog");
+    const selected = btn("sessionHistory.methods." + method);
+    await waitFor(() => expect(selected).toBeEnabled());
+    expect(toast.success).not.toHaveBeenCalled();
+    fireEvent.click(selected);
+    expect(selected).toHaveAttribute("aria-busy", "true");
+    expect(selected.querySelector("svg")).toBeInTheDocument();
+    expect(btn("sessionHistory.methods.convertOpen")).toBeDisabled();
+    expect(btn("sessionHistory.methods.convertCopy")).toBeDisabled();
+    fireEvent.click(selected);
+    fireEvent.keyDown(panel, { key: "Escape" });
+    expect(panel).toBeVisible();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.queryByText("sessionHistory.methods.preparing")).toBeNull();
+    await waitFor(() =>
       expect(nativeHistoryApi.act).toHaveBeenCalledWith(
         expect.objectContaining({
           revision: "reviewed-history",
@@ -324,6 +360,16 @@ it.each(["convertOpen", "convertCopy"] as const)(
         }),
       ),
     );
+    expect(nativeHistoryApi.act).toHaveBeenCalledTimes(2);
+    await act(async () => finishCreation());
+    if (method === "convertCopy") {
+      expect(selected).toBeDisabled();
+      expect(panel).toBeVisible();
+      expect(toast.success).not.toHaveBeenCalled();
+    }
+    await act(async () => finishWrite());
+    await waitFor(() => expect(panel).not.toBeInTheDocument());
+    expect(toast.success).toHaveBeenCalledTimes(1);
   },
 );
 it("keeps a reviewed handoff available when another detail page was read after an append", async () => {
@@ -366,43 +412,55 @@ it("keeps a reviewed handoff available when another detail page was read after a
     ),
   );
 });
-it("retries the converted command from its receipt without creating another session", async () => {
-  const write = vi
-    .spyOn(clipboard, "copyPendingText")
-    .mockRejectedValueOnce(new Error("clipboard unavailable"))
-    .mockResolvedValueOnce(undefined);
-  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
-    ...detail,
-    targets: [
-      {
-        agent: "opencode",
-        scope: "target",
-        home: "/target",
-        cliAvailable: true,
-      },
-    ],
-  });
-  vi.mocked(nativeHistoryApi.act).mockResolvedValue({
-    command: "opencode --session fixture",
-    id: "fixture",
-    opened: false,
-  });
-  transcript("codex");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "sessionHistory.continue" }),
-  );
-  fireEvent.click(
-    await screen.findByRole("button", { name: /sessionHistory.switchAgent/ }),
-  );
-  fireEvent.click(btn("sessionHistory.methods.convertCopy"));
-  expect(await screen.findByText("opencode --session fixture")).toBeVisible();
-  fireEvent.click(btn("sessionHistory.copyCommand"));
-  expect(await screen.findByText("sessionHistory.copied")).toBeVisible();
-  await expect(write.mock.calls[1][0]).resolves.toBe(
-    "opencode --session fixture",
-  );
-  expect(nativeHistoryApi.act).toHaveBeenCalledTimes(1);
-});
+it.each(launchers)(
+  "retries the converted command from %s without creating another session",
+  async (agent) => {
+    const write = vi
+      .spyOn(clipboard, "copyPendingText")
+      .mockRejectedValueOnce(new Error("clipboard unavailable"))
+      .mockResolvedValueOnce(undefined);
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      targets: [
+        {
+          agent: agent === "opencode" ? "claude" : "opencode",
+          scope: "target",
+          home: "/target",
+          cliAvailable: true,
+        },
+      ],
+    });
+    vi.mocked(nativeHistoryApi.act).mockResolvedValue({
+      command: "converted fixture command",
+      id: "fixture",
+      opened: false,
+    });
+    transcript(agent);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "sessionHistory.continue" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /sessionHistory.switchAgent/ }),
+    );
+    fireEvent.click(btn("sessionHistory.methods.convertCopy"));
+    expect(await screen.findByText("converted fixture command")).toBeVisible();
+    expect(toast.success).not.toHaveBeenCalled();
+    fireEvent.click(btn("sessionHistory.copyCommand"));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+        "sessionHistory.convertedCommandCopied",
+        expect.objectContaining({ duration: 6000 }),
+      ),
+    );
+    expect(
+      screen.queryByText("sessionHistory.convertedCommandCopied"),
+    ).toBeNull();
+    await expect(write.mock.calls[1][0]).resolves.toBe(
+      "converted fixture command",
+    );
+    expect(nativeHistoryApi.act).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("does not copy an old command after its source revision becomes stale", async () => {
   const write = vi.spyOn(clipboard, "copyText").mockResolvedValue(undefined);
@@ -507,12 +565,10 @@ it.each(launchers)(
           terminal: "terminal",
         }),
       );
-      expect(
-        await within(await screen.findByRole("status")).findByText(
-          "resume fixture",
-        ),
-      ).toBeVisible();
-      expect(toast.success).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(toast.success).toHaveBeenLastCalledWith(
+        "sessionHistory.convertedOpened",
+      );
     }
   },
 );

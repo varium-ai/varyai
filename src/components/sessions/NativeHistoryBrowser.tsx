@@ -25,7 +25,7 @@ import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
-import { HistoryDetailPane } from "./HistoryDetailPane";
+import { HistoryScrollPane } from "./HistoryScrollPane";
 
 import { useHistoryRows } from "./useHistoryRows";
 import {
@@ -277,6 +277,30 @@ function HistoryBrowserContent({
   const current = currentGateway
     ? undefined
     : (visible.find((r) => historyKey(r.reference) === key) ?? visible[0]);
+  const displayedKey = current
+    ? historyKey(current.reference)
+    : currentGateway
+      ? "gateway/" + historyKey(currentGateway)
+      : "";
+  useEffect(() => {
+    if (bin) return;
+    const onFocus = () => {
+      if (displayedKey) setKey(displayedKey);
+      for (const queryKey of [
+        "session-history-access",
+        "native-history",
+        "native-history-detail",
+        "history-route-observations",
+      ]) {
+        void client.refetchQueries(
+          { queryKey: [queryKey], type: "active" },
+          { cancelRefetch: false },
+        );
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [bin, client, displayedKey]);
   const total = rows.length + gateway.length;
   const hasUnknownCount = (s: (typeof sources)[number]) =>
     s.next !== null || s.partial || s.pending || !!s.error;
@@ -430,13 +454,7 @@ function HistoryBrowserContent({
   async function refresh() {
     if (refreshing) return;
     setRefreshing(true);
-    setKey(
-      current
-        ? historyKey(current.reference)
-        : currentGateway
-          ? "gateway/" + historyKey(currentGateway)
-          : "",
-    );
+    setKey(displayedKey);
     try {
       await Promise.all([
         installations.refetch(),
@@ -609,10 +627,7 @@ function HistoryBrowserContent({
               filteredGateway.length,
             )}
         </section>
-        <section
-          className="history-list"
-          aria-label={t("workspaceNav.sessions")}
-        >
+        <HistoryScrollPane kind="list">
           <div className="history-list-header">
             <div className="history-project-heading">
               <div>
@@ -797,9 +812,11 @@ function HistoryBrowserContent({
                     />
                     <span className="sr-only">{source}</span>
                     <strong>{historyTitle(t, r)}</strong>
-                    <time dateTime={new Date(r.updated * 1000).toISOString()}>
-                      {relativeTime(r.updated, i18n.language || "en")}
-                    </time>
+                    {r.updated > 0 && (
+                      <time dateTime={new Date(r.updated * 1000).toISOString()}>
+                        {relativeTime(r.updated, i18n.language || "en")}
+                      </time>
+                    )}
                   </span>
                   <HistoryCardMetadata
                     agent={r.reference.agent}
@@ -891,8 +908,8 @@ function HistoryBrowserContent({
               {t("sessionHistory.more")}
             </button>
           )}
-        </section>
-        <HistoryDetailPane
+        </HistoryScrollPane>
+        <HistoryScrollPane
           sessionKey={
             current
               ? historyKey(current.reference)
@@ -951,7 +968,7 @@ function HistoryBrowserContent({
                 )}
             </div>
           )}
-        </HistoryDetailPane>
+        </HistoryScrollPane>
       </div>
     </>
   );

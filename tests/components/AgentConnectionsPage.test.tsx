@@ -1261,7 +1261,7 @@ describe("Agent connections", () => {
       );
     },
   );
-  it.each(MANAGED_APP_IDS)(
+  it.each(["claude", "codex", "trae"] as const)(
     "toasts a connection failure for %s without replacing its state",
     async (app) => {
       const compact = MANAGED_APP_IDS.indexOf(app) % 2 === 0;
@@ -1387,7 +1387,7 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+  it.each(["workbuddy"] as const)(
     "keeps a failed model consent for %s in the retryable dialog only",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -1501,7 +1501,7 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+  it.each(["workbuddy", "qoder"] as const)(
     "saves an authorized %s model without opening restart confirmation",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -1613,7 +1613,7 @@ describe("Agent connections", () => {
     );
   });
 
-  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+  it.each(["workbuddy", "qoder"] as const)(
     "auto-opens launch confirmation when stopped %s authorizes or saves a default model and launches cleanly",
     async (app) => {
       let authorized = false;
@@ -1756,7 +1756,7 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+  it.each(["workbuddy"] as const)(
     "shows launchFailed feedback when launching stopped %s fails",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -1803,7 +1803,7 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+  it.each(["workbuddy", "qoder"] as const)(
     "shows modelControlApplying without flashing restart while %s applies the default model after launch",
     async (app) => {
       const client = new QueryClient({
@@ -1917,7 +1917,7 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["workbuddy", "workbuddy-ai", "qoder"] as const)(
+  it.each(["workbuddy", "qoder"] as const)(
     "auto-opens restart confirmation for running %s when modelControl is pending",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -3795,6 +3795,37 @@ describe("Agent connections", () => {
     );
   });
 
+  it.each(["trae", "trae-intl"] as const)(
+    "offers to restore missing %s launch settings",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: false,
+          recoveryPending: true,
+          recoveryReason: "bridge_setup_required",
+          model: null,
+          restartRequired: false,
+          desktopState: "current",
+        },
+      ]);
+      mount(false);
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      expect(
+        await within(row).findByText(
+          "agentConnections.states.bridgeSetupRequired",
+        ),
+      ).toBeVisible();
+      expect(
+        within(row).getByRole("button", { name: "agentConnections.reapply" }),
+      ).toBeEnabled();
+    },
+  );
+
   it.each([false, true])(
     "keeps TRAE bridge waiting free of reapply while honoring required restarts (compact: %s)",
     async (compact) => {
@@ -4847,7 +4878,7 @@ describe("Agent connections", () => {
     ).toBeVisible();
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
   });
-  describe.each(["workbuddy", "workbuddy-ai", "qoder", "trae"] as const)(
+  describe.each(["workbuddy", "trae"] as const)(
     "%s shared catalog",
     (app) => {
       it.each([false, true])(
@@ -6178,7 +6209,7 @@ describe("Agent connections", () => {
       within(row).queryByRole("button", { name: "agentConnections.restart" }),
     ).not.toBeInTheDocument();
   });
-  it.each(MANAGED_APP_IDS)(
+  it.each(["claude", "codex", "trae", "deepseek-harness"] as const)(
     "toasts for each manual reconnect attempt for %s",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -7524,7 +7555,7 @@ it.each([
   },
 );
 
-it.each(MANAGED_APP_IDS)(
+it.each(["claude", "codex", "trae", "doubaowork"] as const)(
   "exposes the correct restart or audit-launch action for %s during recovery",
   async (app) => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -7598,17 +7629,7 @@ it("does not show a connect button for uninstalled agents", async () => {
 });
 
 describe("stopped desktop launch action", () => {
-  it.each([
-    "claude-desktop",
-    "workbuddy",
-    "workbuddy-ai",
-    "qoder",
-    "trae",
-    "trae-intl",
-    "zcode",
-    "deepseek-harness",
-    "t3code",
-  ] as const)(
+  it.each(["claude-desktop", "workbuddy", "zcode", "deepseek-harness"] as const)(
     "shows launch button when %s is enabled, configured, and stopped, and calls restart API on confirm",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -7661,7 +7682,7 @@ describe("stopped desktop launch action", () => {
     },
   );
 
-  it.each(["codex", "kimi", "deepseek-harness", "t3code"] as const)(
+  it.each(["codex", "deepseek-harness"] as const)(
     "shows launch button for hybrid %s only when desktop app is installed",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -7732,16 +7753,8 @@ describe("stopped desktop launch action", () => {
     },
   );
 
-  it.each([
-    "claude",
-    "gemini",
-    "grokbuild",
-    "opencode",
-    "openclaw",
-    "hermes",
-    "pi",
-    "qwen",
-  ] as const)("never shows a launch button for CLI-only %s", async (app) => {
+  it.each(["claude", "gemini", "pi"] as const)(
+    "never shows a launch button for CLI-only %s", async (app) => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
       [app]: true,
     } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);

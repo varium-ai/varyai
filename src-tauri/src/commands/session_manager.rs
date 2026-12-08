@@ -14,6 +14,8 @@ pub async fn list_native_history(
 ) -> history::Result<history::Page> {
     let store = state.proxy_service.intent_runtime.traces.clone();
     let db = state.db.clone();
+    let client = state.proxy_service.intent_client.clone();
+    let connections = state.proxy_service.agent_connections.clone();
     let permit = if search.is_some() {
         Some(
             HISTORY_SEARCH_SLOTS
@@ -27,7 +29,16 @@ pub async fn list_native_history(
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         let mut page = history::list(agent, offset, search)?;
-        history::usage::native(&db, &store, agent, &mut page.rows);
+        history::usage::native(&db, &store, agent, &mut page.rows, Some(&client));
+        if agent == access::Agent::Zcode {
+            history::usage::zcode(
+                &db,
+                &connections,
+                page.rows
+                    .iter_mut()
+                    .filter_map(|r| Some((r.model.as_mut()?, &mut r.provider))),
+            );
+        }
         Ok(page)
     })
     .await
@@ -101,9 +112,18 @@ pub(crate) async fn recent_history_observations(
     state: tauri::State<'_, crate::store::AppState>,
 ) -> history::Result<Vec<HistoryObservation>> {
     let db = state.db.clone();
+    let client = state.proxy_service.intent_client.clone();
+    let connections = state.proxy_service.agent_connections.clone();
     gateway_history(state, move |store| {
         let mut rows = store.history_observations()?;
-        history::usage::gateway(&db, store, &mut rows);
+        history::usage::gateway(&db, store, &mut rows, Some(&client));
+        history::usage::zcode(
+            &db,
+            &connections,
+            rows.iter_mut()
+                .filter(|r| r.agent == access::Agent::Zcode)
+                .map(|r| (&mut r.model, &mut r.provider)),
+        );
         Ok(rows)
     })
     .await

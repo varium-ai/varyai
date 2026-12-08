@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, Play } from "lucide-react";
+import { Check, ChevronDown, LoaderCircle, Play } from "lucide-react";
 import {
   Popover,
   PopoverContent,
@@ -36,7 +36,7 @@ interface Props {
   partial?: boolean;
   canResume: boolean;
   onTerminalChange: (id: string) => void;
-  onAction: (action: ResumeAction, allowPartial?: boolean) => void;
+  onAction: (action: ResumeAction) => void | Promise<unknown>;
   onInspect: () => void;
 }
 
@@ -108,17 +108,24 @@ export function HistoryResumePopover({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
-  const [partialConsent, setPartialConsent] = useState(false);
-  function run(action: ResumeAction) {
+  const [pending, setPending] = useState<ResumeAction | null>(null);
+  async function run(action: ResumeAction) {
+    if (disabled || pending) return;
+    if (action === "handoffTerminal" || action === "handoffCopy") {
+      setPending(action);
+      try {
+        await onAction(action);
+      } catch {
+        // The mutation reports the creation error. Keep the confirmation open for retry.
+        return;
+      } finally {
+        setPending(null);
+      }
+    } else {
+      onAction(action);
+    }
     setHandoff(null);
     setOpen(false);
-    if (
-      partial &&
-      partialConsent &&
-      (action === "handoffTerminal" || action === "handoffCopy")
-    )
-      onAction(action, true);
-    else onAction(action);
   }
   const options = getTerminalOptions();
   function terminalLabel(id: string) {
@@ -130,11 +137,12 @@ export function HistoryResumePopover({
         ? t("sessionHistory.methods.system")
         : id;
   }
-  const confirming = handoff === confirmationKey;
+  const confirming = pending !== null || handoff === confirmationKey;
   return (
     <Popover
-      open={open && !disabled}
+      open={open && (!disabled || pending !== null)}
       onOpenChange={(value) => {
+        if (pending) return;
         setOpen(value);
         if (value) onInspect();
         else setHandoff(null);
@@ -172,18 +180,7 @@ export function HistoryResumePopover({
                     home: targetHome,
                   })}
                 </p>
-                {partial && (
-                  <label className="history-partial-consent">
-                    <input
-                      type="checkbox"
-                      checked={partialConsent}
-                      onChange={(event) =>
-                        setPartialConsent(event.target.checked)
-                      }
-                    />
-                    {t("sessionHistory.partialCopyConsent")}
-                  </label>
-                )}
+                {partial && <p>{t("sessionHistory.partialCopyNotice")}</p>}
                 {!targetCliAvailable && (
                   <p>{t("sessionHistory.targetCopyOnly")}</p>
                 )}
@@ -191,9 +188,17 @@ export function HistoryResumePopover({
                   <button
                     type="button"
                     className="history-primary"
-                    disabled={partial && !partialConsent}
+                    disabled={pending !== null}
+                    aria-busy={pending === "handoffTerminal"}
                     onClick={() => run("handoffTerminal")}
                   >
+                    {pending === "handoffTerminal" && (
+                      <LoaderCircle
+                        size={14}
+                        className="motion-safe:animate-spin"
+                        aria-hidden
+                      />
+                    )}
                     {t("sessionHistory.methods.convertOpen", {
                       agent: other,
                       terminal: terminalLabel(terminal),
@@ -203,9 +208,17 @@ export function HistoryResumePopover({
                 <button
                   type="button"
                   className="history-control history-copy-command"
-                  disabled={partial && !partialConsent}
+                  disabled={pending !== null}
+                  aria-busy={pending === "handoffCopy"}
                   onClick={() => run("handoffCopy")}
                 >
+                  {pending === "handoffCopy" && (
+                    <LoaderCircle
+                      size={14}
+                      className="motion-safe:animate-spin"
+                      aria-hidden
+                    />
+                  )}
                   {t("sessionHistory.methods.convertCopy")}
                 </button>
               </>
@@ -214,6 +227,7 @@ export function HistoryResumePopover({
               autoFocus
               type="button"
               className="history-control"
+              disabled={pending !== null}
               onClick={() => setHandoff(null)}
             >
               {t("common.back")}
@@ -320,10 +334,7 @@ export function HistoryResumePopover({
                   switchUnavailable ?? t("sessionHistory.methods.switchHint")
                 }
                 disabled={false}
-                onClick={() => {
-                  setPartialConsent(false);
-                  setHandoff(confirmationKey);
-                }}
+                onClick={() => setHandoff(confirmationKey)}
               />
             </ol>
           </>

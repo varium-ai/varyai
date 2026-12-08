@@ -269,18 +269,18 @@ fn inspect_as(
     let runtime = admission.runtime;
     let detected_at = std::time::Instant::now();
     let now = chrono::Utc::now().timestamp_millis();
+    let current_turn = extractor::CurrentTurn::for_agent(body, actor);
     let history_turn = if runtime.enabled
         && actor != "external"
         && attribution.is_ok()
         && (matches!(attribution, Ok(None)) || actor == "pi")
     {
-        crate::session_manager::history::redactions::request_turn(body)
+        crate::session_manager::history::redactions::request_turn(body, &current_turn)
     } else {
         None
     };
     let session_id = attribution.ok().flatten();
-    let current_turn = extractor::CurrentTurn::new(body);
-    let inspection = SecurityAuditEngine::inspect_and_redact_with_runtime(body, &runtime);
+    let inspection = SecurityAuditEngine::redact_for_turn(body, &runtime, &current_turn);
     for finding in &inspection.findings {
         if finding.action == AuditAction::Allow || current_turn.is_historical(&finding.location) {
             continue;

@@ -243,6 +243,36 @@ pub(super) fn gemini_metadata(
     }
 }
 
+fn hermes_export_id(path: &Path) -> Option<&str> {
+    let file = compression::logical(path);
+    (file.extension()? == "json").then_some(())?;
+    file.file_stem()?
+        .to_str()?
+        .strip_prefix("session_")
+        .filter(|id| valid_id(id))
+}
+
+fn hermes_export(buf: &[u8], whole: bool, id: &str) -> Result<(native::Parsed, Option<String>)> {
+    if !whole {
+        return Err("sessionHistory.limit");
+    }
+    let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
+    if field(&doc, "session_id") != Some(id) {
+        return Err(STALE);
+    }
+    let messages = doc["messages"].as_array().ok_or(UNSUPPORTED)?;
+    let mut parsed = native::Parsed::empty(false, None);
+    for msg in messages.iter().take(MAX_RECORDS) {
+        message(
+            &mut parsed,
+            field(msg, "role"),
+            &msg["content"],
+            field(msg, "timestamp"),
+        );
+    }
+    Ok((parsed, field(&doc, "model").and_then(usage::recorded_model)))
+}
+
 pub(super) fn summary(
     agent: Agent,
     home: &Dir,
@@ -251,6 +281,14 @@ pub(super) fn summary(
 ) -> Result<Option<(Summary, Option<String>)>> {
     if !matches_path(agent, path) {
         return Ok(None);
+    }
+    if let Some(id) = (agent == Agent::Hermes)
+        .then(|| hermes_export_id(path))
+        .flatten()
+    {
+        let (buf, whole) = scan.prefix(home, path, MAX_BYTES)?;
+        let (parsed, model) = hermes_export(&buf, whole, id)?;
+        return Ok(Some(((id.to_owned(), parsed.title, parsed.cwd), model)));
     }
     let (buf, whole) = scan.prefix(home, path, HEAD)?;
     if agent == Agent::Gemini {
@@ -352,6 +390,21 @@ pub(super) fn summary(
         if let Some(card) = scan.names.get(&index).and_then(|m| m.get(&id)) {
             title = label(card.display_name.as_deref()).or(title);
             index_model = card.model.as_deref().and_then(usage::recorded_model);
+        }
+    }
+    if agent == Agent::Openclaw && title.is_none() {
+        for row in records(&buf, whole)
+            .flatten()
+            .take_while(|r| r["type"] != "session" || r["id"] == id)
+        {
+            if row["type"] == "message" && row["message"]["role"] == "user" {
+                let mut parsed = native::Parsed::empty(false, None);
+                message(&mut parsed, Some("user"), &row["message"]["content"], None);
+                if parsed.title.is_some() {
+                    title = parsed.title;
+                    break;
+                }
+            }
         }
     }
     if agent == Agent::DeepseekHarness {
@@ -497,10 +550,15 @@ fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at:
 }
 
 fn visible_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(items) => items
-            .iter()
+    visible_parts(content).collect::<Vec<_>>().join("\n")
+}
+
+fn visible_parts(content: &Value) -> impl Iterator<Item = &str> {
+    content.as_str().into_iter().chain(
+        content
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter(|p| {
                 p.get("thought").is_none_or(|v| v != true)
                     && matches!(
@@ -508,11 +566,8 @@ fn visible_text(content: &Value) -> String {
                         None | Some("text" | "input_text" | "output_text")
                     )
             })
-            .filter_map(|p| field(p, "text"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
+            .filter_map(|p| field(p, "text")),
+    )
 }
 
 fn push_text(parsed: &mut native::Parsed, role: &str, text: &str, at: Option<&str>) {
@@ -537,6 +592,9 @@ fn records(buf: &[u8], whole: bool) -> impl Iterator<Item = Result<Value>> + '_ 
 fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()> {
     for record in records(buf, whole) {
         let v = record?;
+        if field(&v, "agentId").is_some_and(|id| id != "main") {
+            continue;
+        }
         match field(&v, "type") {
             Some("turn.prompt" | "turn.steer") if v["origin"]["kind"] == "user" => {
                 message(parsed, Some("user"), &v["input"], None)
@@ -565,7 +623,7 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
 // A Qwen journal can contain removals, compression and rewinds. A simple linear
 // conversation needs no reconstruction. Leave other journals metadata-only.
 fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
-    if !whole || buf.iter().filter(|b| **b == b'\n').count() > MAX_RECORDS {
+    if !whole || buf.split_inclusive(|b| *b == b'\n').count() > MAX_RECORDS {
         return Ok(());
     }
     let mut previous = None;
@@ -578,21 +636,63 @@ fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
         let key = field(&v, "uuid");
         let role = field(&v, "type");
         if key.is_none_or(|s| s.is_empty() || !seen.insert(s.to_owned()))
-            || v.get("parentUuid").is_none()
+            || !(v.get("parentUuid") == Some(&Value::Null) || v["parentUuid"].is_string())
             || field(&v, "parentUuid") != previous.as_deref()
-            || !matches!(role, Some("user" | "assistant"))
-            || !v["subtype"].is_null()
-            || !v["agentId"].is_null()
-            || !v["backgroundTurn"].is_null()
-            || !matches!(
-                field(&v, "provenance"),
-                None | Some("real_user" | "assistant_output")
-            )
         {
             parsed.turns.clear();
             return Ok(());
         }
         previous = key.map(str::to_owned);
+        // Ordinary Qwen turns contain bookkeeping and tool results in the parent chain.
+        // A rewind or compaction changes the visible branch and needs native reconstruction.
+        match (role, field(&v, "subtype")) {
+            (Some("tool_result"), _) => continue,
+            (
+                Some("system"),
+                Some(
+                    "ui_telemetry"
+                    | "slash_command"
+                    | "file_history_snapshot"
+                    | "attribution_snapshot"
+                    | "memory_catalog_snapshot"
+                    | "session_source"
+                    | "session_model"
+                    | "session_execution_engine"
+                    | "session_approval_mode"
+                    | "custom_title"
+                    | "turn_result"
+                    | "turn_attempt"
+                    | "user_text_elements",
+                ),
+            ) => continue,
+            (Some("user" | "assistant"), None) if v["subtype"].is_null() => (),
+            _ => {
+                parsed.turns.clear();
+                return Ok(());
+            }
+        }
+        if v["isSidechain"] == true
+            || v["isMeta"] == true
+            || !v["agentId"].is_null()
+            || !v["backgroundTurn"].is_null()
+            || !matches!(
+                (role, field(&v, "provenance")),
+                (_, None)
+                    | (Some("user"), Some("real_user"))
+                    | (Some("assistant"), Some("assistant_output"))
+            )
+        {
+            continue;
+        }
+        if role == Some("user") {
+            if let Some(display) = v
+                .pointer("/systemPayload/displayText")
+                .and_then(Value::as_str)
+            {
+                push_text(parsed, "user", display, field(&v, "timestamp"));
+                continue;
+            }
+        }
         message(parsed, role, &v["message"]["parts"], field(&v, "timestamp"));
     }
     Ok(())
@@ -649,11 +749,49 @@ pub(super) fn claude_branch(
     Ok(())
 }
 
+pub(in crate::session_manager::history) fn prompt_title(
+    agent: Agent,
+    home: &Dir,
+    file: &FileEntry,
+    budget: &mut usize,
+) -> Option<String> {
+    let mut parsed = native::Parsed::empty(false, None);
+    let path = match agent {
+        Agent::Kimi => compression::find(
+            home,
+            &file.path.with_file_name("agents").join("main/wire.jsonl"),
+        )
+        .ok()??,
+        Agent::Qwen => file.path.clone(),
+        _ => return None,
+    };
+    let (buf, whole) = bytes(home, &path, MAX_BYTES.min(*budget)).ok()?;
+    *budget = budget.saturating_sub(buf.len());
+    if agent == Agent::Kimi {
+        kimi_wire(&mut parsed, &buf, whole).ok()?;
+    } else {
+        qwen_linear(&mut parsed, &buf, whole, &file.id).ok()?;
+        if parsed.turns.is_empty() {
+            return None;
+        }
+    }
+    parsed.title
+}
+
 pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
     let (buf, whole) = bytes(home, &file.path, MAX_BYTES)?;
     let revision = digest(&buf);
     let mut parsed = native::Parsed::empty(false, None);
     (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
+    if let Some(id) = (agent == Agent::Hermes)
+        .then(|| hermes_export_id(&file.path))
+        .flatten()
+    {
+        if id != file.id {
+            return Err(STALE);
+        }
+        return Ok((hermes_export(&buf, whole, id)?.0, revision));
+    }
     if agent == Agent::Gemini {
         let journal = compression::logical(&file.path)
             .extension()
@@ -747,7 +885,13 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     .pointer("/data/content")
                     .or_else(|| v.pointer("/data/message/content"))
                 {
-                    message(&mut parsed, role, content, at);
+                    let time = v["time"].as_i64().map(|stamp| stamp.to_string());
+                    message(
+                        &mut parsed,
+                        role,
+                        content,
+                        time.as_deref().or_else(|| field(&v, "time")).or(at),
+                    );
                 }
             }
             Agent::Qoder => {

@@ -18,7 +18,7 @@ fn write_journal(root: &Path, id: &str, prompt: &str, at: &str) {
         format!(
             "{}\n{}\n",
             json!({"sessionId":id,"projectHash":"project"}),
-            json!({"id":"msg","type":"user","timestamp":at,"content":[{"text":prompt}]})
+            json!({"id":"msg","type":"user","timestamp":at,"content":[{"text":"<session_context>CLI setup</session_context>"},{"text":prompt}]})
         ),
     )
     .unwrap();
@@ -68,7 +68,20 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         json!({"type":"session","version":3,"id":"omp-example"}),
         json!({"type":"message","id":"u","parentId":null,"timestamp":now,"message":{"role":"user","content":prompt}})
     )).unwrap();
-    for agent in [Agent::Gemini, Agent::Omp] {
+    let harness = root.join(".dsh/sessions/project/session-example");
+    fs::create_dir_all(&harness).unwrap();
+    let events = [
+        json!({"type":"session","id":"session-example"}),
+        json!({"type":"user/message","time":chrono::Utc::now().timestamp_millis(),"data":{"source":{"kind":"user"},"content":prompt}}),
+        json!({"type":"assistant/message","data":{"content":"Synthetic answer"}}),
+    ];
+    fs::write(
+        harness.join("session.v4.jsonl"),
+        events.map(|e| e.to_string()).join("\n"),
+    )
+    .unwrap();
+    super::super::compression::pack_fixture(&harness.join("session.v4.jsonl"));
+    for agent in [Agent::Gemini, Agent::Omp, Agent::DeepseekHarness] {
         let native = agent.home().unwrap().canonicalize().unwrap();
         assert!(native.starts_with(root));
         access::update(
@@ -91,6 +104,11 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
             AppType::Gemini => {
                 json!({"contents":[{"role":"user","parts":[{"text":"<session_context>CLI setup</session_context>"},{"text":input}]}]})
             }
+            AppType::DeepSeekHarness => json!({"messages":[
+                {"role":"user","content":input},
+                {"role":"user","content":[{"type":"text","text":"<system-reminder>Fixture runtime context</system-reminder>"}]},
+                {"role":"user","content":"Time sampled while preparing turn 1, fixture clock"}
+            ]}),
             AppType::Codex | AppType::GrokBuild | AppType::T3Code => {
                 json!({"input":[{"role":"user","content":[{"type":"input_text","text":input}]}]})
             }
@@ -114,6 +132,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         }
     }
     send(&AppType::Gemini, None, prompt, true);
+    send(&AppType::DeepSeekHarness, None, prompt, true);
     send(&AppType::Gemini, None, ambiguous, true);
     send(&AppType::Pi, Some("omp-example"), prompt, true);
 
@@ -127,10 +146,13 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         .unwrap()
     };
     let deadline = Instant::now() + Duration::from_secs(15);
-    while count(&db, Agent::Gemini, "correct") != 1 || count(&db, Agent::Omp, "omp-example") != 1 {
+    while count(&db, Agent::Gemini, "correct") != 1
+        || count(&db, Agent::Omp, "omp-example") != 1
+        || count(&db, Agent::DeepseekHarness, "session-example") != 1
+    {
         assert!(
             Instant::now() < deadline,
-            "missing Gemini or oh-my-pi attribution"
+            "missing native redaction attribution"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -145,6 +167,10 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         assert_eq!(count(&reopened, agent, "unrelated"), 0, "{agent:?}");
     }
     assert_eq!(count(&reopened, Agent::Gemini, "correct"), 1);
+    assert_eq!(
+        count(&reopened, Agent::DeepseekHarness, "session-example"),
+        1
+    );
     assert_eq!(count(&reopened, Agent::Omp, "omp-example"), 1);
     for id in ["duplicate-a", "duplicate-b"] {
         assert_eq!(count(&reopened, Agent::Gemini, id), 0);
@@ -157,6 +183,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         &crate::proxy::intent::trace::Store::default(),
         Agent::Gemini,
         &mut rows,
+        None,
     );
     let card = rows.iter().find(|row| row.native_id == "correct").unwrap();
     assert_eq!(
@@ -198,21 +225,39 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
 #[test]
 #[ignore = "requires an isolated Gemini CLI loopback capture"]
 fn replay_native_gemini_redaction_capture() {
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("VARY_TEST_GEMINI_REDACTION_CAPTURE").unwrap())
-            .canonicalize()
-            .unwrap();
+    replay_native_capture(
+        Agent::Gemini,
+        "VARY_TEST_GEMINI_REDACTION_CAPTURE",
+        ".gemini",
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated DeepSeek Harness headless loopback capture"]
+fn replay_native_harness_redaction_capture() {
+    replay_native_capture(
+        Agent::DeepseekHarness,
+        "VARY_TEST_HARNESS_REDACTION_CAPTURE",
+        ".dsh",
+    );
+}
+
+fn replay_native_capture(agent: Agent, variable: &str, home: &str) {
+    let dir = std::path::PathBuf::from(std::env::var_os(variable).unwrap())
+        .canonicalize()
+        .unwrap();
     assert!(dir.starts_with(std::env::temp_dir().canonicalize().unwrap()));
     let meta: Value =
         serde_json::from_slice(&fs::read(dir.join("redaction-capture.json")).unwrap()).unwrap();
     let mut body: Value =
         serde_json::from_slice(&fs::read(dir.join("sample.json")).unwrap()).unwrap();
+    let turn = security::extractor::CurrentTurn::for_agent(&body, agent.gateway_id());
     let finding = Finding {
         at: meta["at"].as_i64().unwrap(),
         audit_id: 1,
-        agent: Agent::Gemini,
+        agent,
         explicit_id: None,
-        turn: request_turn(&body).unwrap(),
+        turn: request_turn(&body, &turn).unwrap(),
     };
     let result = security::SecurityAuditEngine::inspect_and_redact_with_runtime(
         &mut body,
@@ -224,12 +269,13 @@ fn replay_native_gemini_redaction_capture() {
                 .findings
                 .iter()
                 .any(|f| f.rule_id == "chinese_phone_number"
-                    && f.action == security::AuditAction::Redact)
+                    && f.action == security::AuditAction::Redact
+                    && !turn.is_historical(&f.location))
     );
-    let root = dir.join(".gemini");
+    let root = dir.join(home);
     let mut candidates = Candidates::new(1);
     scan(
-        Agent::Gemini,
+        agent,
         &root,
         &store(&root).unwrap(),
         &[finding],

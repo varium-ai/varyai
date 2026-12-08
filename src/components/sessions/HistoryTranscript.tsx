@@ -158,7 +158,14 @@ function GrantedTranscript({
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
   const convertedCopy = useMutation({
-    mutationFn: (write: Promise<void>) => write,
+    mutationFn: ({ write }: { write: Promise<void>; to: HistoryTargetAgent }) =>
+      write,
+    onSuccess: (_, { to }) => {
+      toast.success(
+        t("sessionHistory.convertedCommandCopied", { agent: agentName(t, to) }),
+        { duration: 6000, closeButton: true },
+      );
+    },
   });
   const copyFailed = convertedCopy.isError;
   const detail = useInfiniteQuery({
@@ -286,6 +293,12 @@ function GrantedTranscript({
               : "sessionHistory.copied",
           ),
         );
+      } else if (input.open) {
+        toast.success(
+          t("sessionHistory.convertedOpened", {
+            agent: agentName(t, input.to),
+          }),
+        );
       }
     },
   });
@@ -316,7 +329,8 @@ function GrantedTranscript({
   );
   const offset = expanded ? 0 : Math.max(0, turns.length - 1);
   const receipt = action.data;
-  const openFailed = action.variables?.open && receipt?.opened === false;
+  const receiptInput = action.variables;
+  const openFailed = receiptInput?.open && receipt?.opened === false;
   const command =
     preview.data ||
     (action.variables?.to === agent && receipt?.command) ||
@@ -377,7 +391,7 @@ function GrantedTranscript({
     switchUnavailable: unavailable ? t(unavailable) : undefined,
     partial: !first.complete,
     onTerminalChange: setTerminal,
-    onAction: (method: ResumeAction, allowPartial?: boolean) => {
+    onAction: (method: ResumeAction) => {
       if (method === "copy") {
         if (canResume && !disabled && !copy.isPending) copy.mutate();
         return;
@@ -388,20 +402,24 @@ function GrantedTranscript({
       if (disabled || !launchable || (handoff && !target)) return;
       const input = {
         to: handoff && target ? target.agent : agent,
-        allowPartial: handoff && allowPartial,
+        allowPartial: handoff && !first.complete,
         open: openTerminal || method === "original",
         launcher: openTerminal ? terminal : undefined,
         desktop: method === "original" && desktopAvailable,
       };
       if (method === "handoffCopy") {
-        const command = action
-          .mutateAsync(input)
-          .then((receipt) => receipt.command);
-        convertedCopy.mutate(copyPendingText(command));
-      } else {
-        convertedCopy.reset();
-        action.mutate(input);
+        const created = action.mutateAsync(input);
+        const write = copyPendingText(
+          created.then((receipt) => receipt.command),
+        );
+        // A saved copy can still be resumed from its receipt if the clipboard fails.
+        return convertedCopy
+          .mutateAsync({ write, to: input.to })
+          .catch(() => created);
       }
+      convertedCopy.reset();
+      if (method === "handoffTerminal") return action.mutateAsync(input);
+      action.mutate(input);
     },
     onInspect: () => {
       setInspect(true);
@@ -466,41 +484,28 @@ function GrantedTranscript({
           </DropdownMenu>
         </div>
       </div>
-      {action.isPending && action.variables.to !== agent && (
-        <p role="status" className="history-notice" data-tone="info">
-          {t("sessionHistory.methods.preparing", {
-            agent: agentName(t, action.variables.to),
-          })}
-        </p>
-      )}
       {receipt &&
+        receiptInput &&
         !convertedCopy.isPending &&
-        (action.variables?.to !== agent || copyFailed || openFailed) && (
+        (copyFailed || openFailed) && (
           <div
             role="status"
             className="history-notice"
-            data-tone={
-              openFailed ? "error" : copyFailed ? "warning" : "success"
-            }
+            data-tone={openFailed ? "error" : "warning"}
           >
             {t(
-              action.variables?.open
-                ? receipt.opened
-                  ? action.variables.desktop
-                    ? "sessionHistory.desktopOpened"
-                    : "sessionHistory.opened"
-                  : "sessionHistory.openFailed"
-                : copyFailed
-                  ? "sessionHistory.manual"
-                  : "sessionHistory.copied",
+              copyFailed
+                ? "sessionHistory.manual"
+                : "sessionHistory.openFailed",
             )}
             {copyFailed && (
               <button
                 className="history-control"
                 onClick={() =>
-                  convertedCopy.mutate(
-                    copyPendingText(Promise.resolve(receipt.command)),
-                  )
+                  convertedCopy.mutate({
+                    write: copyPendingText(Promise.resolve(receipt.command)),
+                    to: receiptInput.to,
+                  })
                 }
               >
                 {t("sessionHistory.copyCommand")}
