@@ -279,6 +279,7 @@ fn has_chatgpt_tokens(auth: &Value) -> bool {
     chatgpt_tokens_from_auth(auth).is_some()
 }
 
+#[cfg_attr(not(target_os = "macos"), expect(dead_code))]
 #[derive(Debug)]
 enum KeyringLookup {
     Found(Value),
