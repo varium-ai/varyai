@@ -5176,6 +5176,24 @@ fn log_prompt_cache_trace(
     body: &Value,
     session_client_provided: bool,
 ) {
+    log_prompt_cache_trace_id(
+        app_label,
+        &provider.id,
+        endpoint,
+        api_format,
+        body,
+        session_client_provided,
+    );
+}
+
+pub(crate) fn log_prompt_cache_trace_id(
+    app_label: &str,
+    provider_id: &str,
+    endpoint: &str,
+    api_format: Option<&str>,
+    body: &Value,
+    session_client_provided: bool,
+) {
     if !log::log_enabled!(log::Level::Debug) {
         return;
     }
@@ -5198,7 +5216,7 @@ fn log_prompt_cache_trace(
     log::debug!(
         "[CacheTrace] app={}, provider={}, endpoint={}, api_format={}, session_client_provided={}, prompt_cache_key={}, store={}, stream={}, instructions_hash={}, system_hash={}, tools_hash={}, input_hash={}, messages_hash={}, include_hash={}, cache_controls={}, body_hash={}",
         app_label,
-        provider.id,
+        provider_id,
         // Gemini 的 endpoint 带 ?key=<API_KEY>；脱敏剥掉 query 再落盘。
         crate::redact_url_for_log(endpoint),
         api_format.unwrap_or("native"),

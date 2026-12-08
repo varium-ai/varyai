@@ -1966,9 +1966,11 @@ impl ProxyService {
         let manager = self.agent_connections.clone();
         let runtime = self.intent_runtime.clone();
         tokio::task::spawn_blocking(move || {
-            manager
-                .bridge_for(edition)
-                .set_intent(enabled, model, || runtime.connections.revoke(edition.app()))
+            manager.bridge_for(edition).set_intent(enabled, model, || {
+                runtime
+                    .connections
+                    .revoke(edition.app(), "trae_intent_disabled")
+            })
         })
         .await
         .map_err(|_| super::agent_connections::FAILED)?
@@ -2039,7 +2041,9 @@ impl ProxyService {
             .get_bool_flag(edition.consent_key())
             .unwrap_or(false)
         {
-            self.intent_runtime.connections.revoke(edition.app());
+            self.intent_runtime
+                .connections
+                .revoke(edition.app(), "trae_consent_unavailable");
             return;
         }
         let running = self.is_running().await && !suspend && !self.catalog_sync.clients_paused();
@@ -2068,7 +2072,9 @@ impl ProxyService {
                         runtime.connections.install(receipt)
                     }
                     _ => {
-                        runtime.connections.revoke(edition.app());
+                        runtime
+                            .connections
+                            .revoke(edition.app(), "trae_admission_unavailable");
                         Ok(())
                     }
                 },
@@ -3038,7 +3044,9 @@ impl ProxyService {
         if !self.agent_connections.owns(app) {
             return Ok(());
         }
-        self.intent_runtime.connections.revoke(app);
+        self.intent_runtime
+            .connections
+            .revoke(app, "agent_settings_restored");
         let manager = self.agent_connections.clone();
         if let Some(edition) = Edition::parse(app) {
             if keep_trae_catalogs && manager.bridge_for(edition).bridge_enabled() {
@@ -3513,7 +3521,7 @@ impl ProxyService {
         .await;
         if result.is_err() {
             // Never leave a previous account or deleted resource executable after a failed refresh.
-            intent_runtime.clear_global();
+            intent_runtime.invalidate_global();
         }
         result
     }
@@ -3578,7 +3586,8 @@ impl ProxyService {
             return;
         }
         let Some(menu) = self.intent_runtime.global_snapshot().ok().flatten() else {
-            self.intent_runtime.connections.revoke(app);
+            // Admission belongs to the Agent connection. Catalog readiness is
+            // checked independently before model discovery or forwarding.
             return;
         };
         let port = match self.get_status().await {
@@ -3594,8 +3603,12 @@ impl ProxyService {
             }
             Ok(Ok(None)) => {}
             _ => {
-                self.intent_runtime.connections.revoke(app);
-                log::warn!("Agent catalog could not be synchronized; reconnect is required");
+                self.intent_runtime
+                    .connections
+                    .revoke(app, "agent_catalog_sync_failed");
+                log::warn!(
+                    "Agent catalog could not be synchronized; reconnect is required: agent={app}"
+                );
             }
         }
     }
@@ -3662,7 +3675,7 @@ impl ProxyService {
             {
                 return runtime.connections.install(&receipt);
             }
-            runtime.connections.revoke(&app_id);
+            runtime.connections.revoke(&app_id, "connection_reapplied");
             if app_id == "claude-desktop" {
                 manager.model_visibility(&app_id)?;
             }
@@ -3673,7 +3686,11 @@ impl ProxyService {
         })
         .await
         .unwrap_or_else(|_| Err(FAILED.into()));
-        result.inspect_err(|_| self.intent_runtime.connections.revoke(app))
+        result.inspect_err(|_| {
+            self.intent_runtime
+                .connections
+                .revoke(app, "connection_reapply_failed")
+        })
     }
 
     pub(crate) async fn connect_codex_menu(
@@ -8361,7 +8378,7 @@ mod tests {
             service
                 .intent_runtime
                 .connections
-                .revoke("deepseek-harness");
+                .revoke("deepseek-harness", "test");
             let preview = profile_bundle::ProfileBundleService::preview(&state, &saved.id)?;
             let restored =
                 profile_bundle::ProfileBundleService::apply(&state, &saved.id, &preview.revision)?;
@@ -9651,7 +9668,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn codex_unified_menu_selects_gateway_model_and_restores_original() {
+    async fn codex_unified_native_menu_keeps_current_model_and_restores_original() {
         let _home = TempHome::new();
         crate::settings::reload_settings().expect("settings");
         let db = Arc::new(Database::memory().expect("db"));
@@ -9695,11 +9712,13 @@ mod tests {
         let projection = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("group config");
         let configured: toml::Value = projection.parse().expect("config");
-        assert_eq!(configured["model_provider"].as_str(), Some("varyai"));
-        assert_eq!(configured["model"].as_str(), Some("group/fixture"));
-        assert!(configured["model_providers"]["varyai"]
-            .get("requires_openai_auth")
-            .is_none());
+        assert!(configured.get("model_provider").is_none());
+        assert!(configured.get("model_catalog_json").is_none());
+        assert_eq!(configured["model"].as_str(), Some("fixture-model"));
+        assert_eq!(
+            configured["model_providers"]["varyai"]["requires_openai_auth"].as_bool(),
+            Some(true)
+        );
         assert_eq!(
             configured["openai_base_url"].as_str(),
             Some(format!("http://127.0.0.1:{port}/backend-api/codex").as_str())
@@ -9725,6 +9744,55 @@ mod tests {
             crate::config::read_json_file::<Value>(&crate::codex_config::get_codex_auth_path())
                 .expect("auth"),
             auth
+        );
+        service.stop().await.expect("stop");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn codex_unified_unsigned_menu_selects_gateway_without_openai_auth() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("settings");
+        let db = Arc::new(Database::memory().expect("db"));
+        use_ephemeral_proxy_port(&db).await;
+        db.init_default_official_providers().expect("seed");
+        let config_path = crate::codex_config::get_codex_config_path();
+        if let Some(parent) = config_path.parent() {
+            std::fs::create_dir_all(parent).expect("codex dir");
+        }
+        let original = "model = 'fixture-model'\n";
+        std::fs::write(&config_path, original).expect("unsigned config");
+        let mut service = ProxyService::new(db.clone());
+        service.intent_client = Arc::new(super::super::intent_routing::client::Manager::new(
+            config_path.clone(),
+            crate::config::get_app_config_dir().join("intent-unsigned-test.json"),
+            service.intent_runtime.clone(),
+        ));
+        service.start().await.expect("start proxy");
+        let port = service.get_status().await.expect("status").port;
+        let base = format!("http://127.0.0.1:{port}/intent/v1");
+        let guard = service.lock_switch_for_app("codex").await;
+        service
+            .activate_codex_groups(synthetic_codex_menu(), base)
+            .await
+            .expect("groups");
+        drop(guard);
+        let projection = std::fs::read_to_string(&config_path).expect("group config");
+        let configured: toml::Value = projection.parse().expect("config");
+        assert_eq!(configured["model_provider"].as_str(), Some("varyai"));
+        assert!(configured.get("model_catalog_json").is_some());
+        assert_eq!(configured["model"].as_str(), Some("group/fixture"));
+        assert!(configured.get("openai_base_url").is_none());
+        assert!(configured["model_providers"]["varyai"]
+            .get("requires_openai_auth")
+            .is_none());
+        service
+            .set_takeover_for_app("codex", false)
+            .await
+            .expect("unified disable");
+        crate::services::intent_routing::client::tests::assert_restored_config(
+            &service.intent_client,
+            original,
         );
         service.stop().await.expect("stop");
     }

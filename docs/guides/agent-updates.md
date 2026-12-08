@@ -114,6 +114,14 @@ enable Vary AI routing before first launch. When the backend manifest is
 unavailable, installation falls back to opening the official vendor download
 website.
 
+On Windows, clicking install requests UAC elevation before the first
+`Add-AppxPackage` call and waits for the elevated process to finish. The
+elevated process checks the package hash again and only installs for the same
+Windows account. Cancelling UAC, supplying credentials for a different account,
+or a failure returns the existing installation error. `varyai.log` records
+deployment HRESULTs and fixed failure reasons. Raw PowerShell errors can contain
+local paths and are discarded.
+
 In **Tools/Agent → Not installed**, Claude Desktop and Codex can download at
 the same time. Use **Stop download** on the corresponding row, including while
 it shows 0%. The row becomes available for a new install once the installer

@@ -224,7 +224,7 @@ impl Database {
             || !matches!(main_version, 24 | NATIVE_MAIN_SCHEMA_VERSION)
             || !matches!(
                 Self::get_user_version(&extension)?,
-                6 | 7 | 8 | 9 | NATIVE_EXTENSION_SCHEMA_VERSION
+                6 | 7 | 8 | 9 | 10 | NATIVE_EXTENSION_SCHEMA_VERSION
             )
         {
             return Err(invalid());
@@ -280,6 +280,12 @@ impl Database {
                 let template = Connection::open_in_memory()?;
                 Self::create_extension_tables_on_conn(&template)?;
                 Self::create_attached_extension_tables(&tx, &template)?;
+                if extension_version < 11 {
+                    tx.execute(
+                        "DELETE FROM vary.intent_routing_preferences WHERE key='auto_create'",
+                        [],
+                    )?;
+                }
                 tx.execute_batch(&format!(
                     "PRAGMA vary.user_version={NATIVE_EXTENSION_SCHEMA_VERSION}"
                 ))?;

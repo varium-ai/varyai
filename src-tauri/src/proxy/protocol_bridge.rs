@@ -70,7 +70,14 @@ pub(crate) fn copy_caller_headers(
         let name_str = name.as_str();
         if matches!(
             name_str,
-            "openai-beta" | "x-client-request-id" | "session-id" | "thread-id"
+            "openai-beta"
+                | "x-client-request-id"
+                | "session-id"
+                | "session_id"
+                | "x-session-id"
+                | "x-session-affinity"
+                | "x-conversation-id"
+                | "thread-id"
         ) || (protocol == Protocol::Anthropic
             && matches!(name_str, "anthropic-version" | "anthropic-beta"))
             || (claude_code
@@ -506,5 +513,28 @@ mod tests {
             gemini.endpoint("/v1beta/models/a:streamGenerateContent?alt=sse&key=private&custom=1"),
             "/v1/messages?custom=1"
         );
+    }
+
+    #[test]
+    fn copy_caller_headers_preserves_session_affinity_without_credentials() {
+        let mut source = http::HeaderMap::new();
+        source.insert("session_id", "sess_underscore".parse().unwrap());
+        source.insert("session-id", "sess-hyphen".parse().unwrap());
+        source.insert("x-session-id", "sess-x".parse().unwrap());
+        source.insert("x-session-affinity", "affinity-1".parse().unwrap());
+        source.insert("x-conversation-id", "conv-1".parse().unwrap());
+        source.insert("authorization", "Bearer secret".parse().unwrap());
+        source.insert("x-api-key", "secret".parse().unwrap());
+
+        let mut dest = http::HeaderMap::new();
+        copy_caller_headers(Protocol::Responses, &source, &mut dest);
+
+        assert_eq!(dest.get("session_id").unwrap(), "sess_underscore");
+        assert_eq!(dest.get("session-id").unwrap(), "sess-hyphen");
+        assert_eq!(dest.get("x-session-id").unwrap(), "sess-x");
+        assert_eq!(dest.get("x-session-affinity").unwrap(), "affinity-1");
+        assert_eq!(dest.get("x-conversation-id").unwrap(), "conv-1");
+        assert!(dest.get("authorization").is_none());
+        assert!(dest.get("x-api-key").is_none());
     }
 }

@@ -291,7 +291,7 @@ fn native_storage_recovers_an_interrupted_owned_transaction() {
         .unwrap();
         std::process::exit(0);
     }
-    for extension_version in [7, 8, 9, super::NATIVE_EXTENSION_SCHEMA_VERSION] {
+    for extension_version in [7, 8, 9, 10, super::NATIVE_EXTENSION_SCHEMA_VERSION] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("varyai.db");
         let db = Database::init_native_at(&path).unwrap();
@@ -436,4 +436,32 @@ fn native_v9_upgrade_preserves_existing_redactions_and_cascades_history_links() 
         .unwrap(),
         0
     );
+}
+
+#[test]
+fn native_v10_upgrade_disables_auto_create_routing_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("varyai.db");
+    drop(Database::init_native_at(&path).unwrap());
+    let conn = Connection::open(dir.path().join("varyai-ext.db")).unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version=10;
+        INSERT OR REPLACE INTO intent_routing_preferences(key, value) VALUES ('auto_create', 'true');",
+    )
+    .unwrap();
+    drop(conn);
+    let db = Database::init_native_at(&path).unwrap();
+    let conn = db.extension_connection().lock().unwrap();
+    assert_eq!(
+        Database::get_user_version(&conn).unwrap(),
+        super::NATIVE_EXTENSION_SCHEMA_VERSION
+    );
+    let auto_create_count: u32 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM intent_routing_preferences WHERE key='auto_create'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(auto_create_count, 0);
 }

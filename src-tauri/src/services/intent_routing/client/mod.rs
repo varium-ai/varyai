@@ -179,6 +179,79 @@ fn read(path: &Path) -> Result<Option<String>, String> {
         Err(_) => Err(FAILED.into()),
     }
 }
+fn read_private_file(path: &Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(FAILED.into()),
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 1024 * 1024 {
+        return Err(FAILED.into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(FAILED.into());
+        }
+    }
+    let mut text = String::new();
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000);
+    }
+    let file = options.open(path).map_err(|_| FAILED)?;
+    if !file
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 1024 * 1024)
+    {
+        return Err(FAILED.into());
+    }
+    file.take(1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| FAILED)?;
+    if text.len() > 1024 * 1024 {
+        return Err(FAILED.into());
+    }
+    Ok(Some(text))
+}
+
+fn own_no_auth(doc: &DocumentMut) -> bool {
+    doc.get("model_providers")
+        .and_then(|providers| providers.get(PROVIDER))
+        .and_then(|provider| provider.get("requires_openai_auth"))
+        .and_then(|value| value.as_bool())
+        == Some(false)
+}
+
+/// Keep `requires_openai_auth = true` while Codex is signed in to ChatGPT with
+/// available quota so Codex retains its logged-in state, Work chats and projects.
+/// When the ChatGPT account is used up or absent, omit `requires_openai_auth`
+/// so Send does not grey out, while preserving a user-written `false`.
+fn requires_openai_auth(config: &Path, doc: &DocumentMut, codex_used_up: bool) -> Option<bool> {
+    if own_no_auth(doc) {
+        return Some(false);
+    }
+    match chatgpt_sign_in(config, doc) {
+        Some(true) => (!codex_used_up).then_some(true),
+        Some(false) => None,
+        None => doc
+            .get("model_providers")
+            .and_then(|providers| providers.get(PROVIDER))
+            .and_then(|provider| provider.get("requires_openai_auth"))
+            .and_then(|value| value.as_bool()),
+    }
+}
+
 fn chatgpt_tokens_from_auth(auth: &Value) -> Option<(String, Option<String>)> {
     let object = auth.as_object()?;
     let mode = object.get("auth_mode").and_then(Value::as_str);
@@ -202,9 +275,31 @@ fn chatgpt_tokens_from_auth(auth: &Value) -> Option<(String, Option<String>)> {
     Some((token, account_id))
 }
 
+fn has_chatgpt_tokens(auth: &Value) -> bool {
+    chatgpt_tokens_from_auth(auth).is_some()
+}
+
+#[cfg_attr(not(target_os = "macos"), expect(dead_code))]
+#[derive(Debug)]
+enum KeyringLookup {
+    Found(Value),
+    NotFound,
+    Unavailable,
+}
+
+fn secret_auth_storage_enabled(doc: &DocumentMut) -> bool {
+    doc.get("features")
+        .and_then(|features| features.get("secret_auth_storage"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(cfg!(windows))
+}
+
 #[cfg(target_os = "macos")]
-fn keychain_chatgpt_auth(config: &Path) -> Option<Value> {
-    let home = config.parent()?;
+fn keychain_chatgpt_auth(config: &Path) -> KeyringLookup {
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = 44;
+    let Some(home) = config.parent() else {
+        return KeyringLookup::Unavailable;
+    };
     let canonical = home.canonicalize().unwrap_or_else(|_| home.to_owned());
     use sha2::{Digest, Sha256};
     let digest = format!(
@@ -212,7 +307,7 @@ fn keychain_chatgpt_auth(config: &Path) -> Option<Value> {
         Sha256::digest(canonical.to_string_lossy().as_bytes())
     );
     let account = format!("cli|{}", &digest[..16]);
-    let output = std::process::Command::new("security")
+    let Ok(output) = std::process::Command::new("security")
         .args([
             "find-generic-password",
             "-s",
@@ -222,43 +317,137 @@ fn keychain_chatgpt_auth(config: &Path) -> Option<Value> {
             "-w",
         ])
         .output()
-        .ok()?;
+    else {
+        return KeyringLookup::Unavailable;
+    };
     if !output.status.success() {
-        return None;
+        return if output.status.code() == Some(ERR_SEC_ITEM_NOT_FOUND) {
+            KeyringLookup::NotFound
+        } else {
+            KeyringLookup::Unavailable
+        };
     }
-    let text = String::from_utf8(output.stdout).ok()?;
+    let Ok(text) = String::from_utf8(output.stdout) else {
+        return KeyringLookup::Unavailable;
+    };
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return None;
+        return KeyringLookup::Unavailable;
     }
-    serde_json::from_str(trimmed).ok()
+    match serde_json::from_str(trimmed) {
+        Ok(auth) => KeyringLookup::Found(auth),
+        Err(_) => KeyringLookup::Unavailable,
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn keychain_chatgpt_auth(_config: &Path) -> Option<Value> {
-    None
+fn keychain_chatgpt_auth(_config: &Path) -> KeyringLookup {
+    KeyringLookup::Unavailable
 }
 
-pub(crate) fn read_chatgpt_access_token(config: &Path) -> Option<(String, Option<String>)> {
+fn file_chatgpt_sign_in(config: &Path) -> Option<bool> {
+    let path = config.parent()?.join("auth.json");
+    let Some(text) = read_private_file(&path).ok()? else {
+        return Some(false);
+    };
+    let auth: Value = serde_json::from_str(&text).ok()?;
+    if !auth.is_object() {
+        return None;
+    }
+    Some(has_chatgpt_tokens(&auth))
+}
+
+fn read_chatgpt_access_token_with_keychain(
+    config: &Path,
+    keychain_probe: impl FnOnce(&Path) -> KeyringLookup,
+) -> Option<(String, Option<String>)> {
     use crate::codex_config::{codex_config_auth_store_mode, CodexAuthStoreMode};
-    let doc = read(config).ok().flatten().unwrap_or_default();
-    let mode = codex_config_auth_store_mode(&doc);
+    let text = read_private_file(config).ok()?.unwrap_or_default();
+    let doc: DocumentMut = text.parse().ok()?;
+    let secret_storage = secret_auth_storage_enabled(&doc);
+    let mode = codex_config_auth_store_mode(&text);
     let file_tokens = || {
         let path = config.parent()?.join("auth.json");
-        let text = read(&path).ok().flatten()?;
+        let text = read_private_file(&path).ok().flatten()?;
         let auth: Value = serde_json::from_str(&text).ok()?;
         chatgpt_tokens_from_auth(&auth)
     };
+    let probe_keychain = || {
+        if secret_storage {
+            KeyringLookup::Unavailable
+        } else {
+            keychain_probe(config)
+        }
+    };
     match mode {
         CodexAuthStoreMode::File => file_tokens(),
-        CodexAuthStoreMode::Keyring => {
-            keychain_chatgpt_auth(config).and_then(|auth| chatgpt_tokens_from_auth(&auth))
-        }
-        CodexAuthStoreMode::Auto => keychain_chatgpt_auth(config)
-            .and_then(|auth| chatgpt_tokens_from_auth(&auth))
-            .or_else(file_tokens),
+        CodexAuthStoreMode::Keyring => match probe_keychain() {
+            KeyringLookup::Found(auth) => chatgpt_tokens_from_auth(&auth),
+            KeyringLookup::NotFound | KeyringLookup::Unavailable => None,
+        },
+        CodexAuthStoreMode::Auto => match probe_keychain() {
+            KeyringLookup::Found(auth) => chatgpt_tokens_from_auth(&auth),
+            KeyringLookup::NotFound | KeyringLookup::Unavailable => file_tokens(),
+        },
         CodexAuthStoreMode::Ephemeral | CodexAuthStoreMode::Unknown => None,
     }
+}
+
+pub(crate) fn read_chatgpt_access_token(config: &Path) -> Option<(String, Option<String>)> {
+    read_chatgpt_access_token_with_keychain(config, keychain_chatgpt_auth)
+}
+
+/// Unknown reads preserve the installed mode while Codex rotates its login file.
+fn chatgpt_sign_in_with_keychain(
+    config: &Path,
+    doc: &DocumentMut,
+    keychain_probe: impl FnOnce(&Path) -> KeyringLookup,
+) -> Option<bool> {
+    use crate::codex_config::{codex_config_auth_store_mode, CodexAuthStoreMode};
+    if doc
+        .get("forced_login_method")
+        .and_then(|v| v.as_str())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("api"))
+    {
+        return Some(false);
+    }
+    let secret_storage = secret_auth_storage_enabled(doc);
+    let probe_keychain = || {
+        if secret_storage {
+            KeyringLookup::Unavailable
+        } else {
+            keychain_probe(config)
+        }
+    };
+    match codex_config_auth_store_mode(&doc.to_string()) {
+        CodexAuthStoreMode::File => file_chatgpt_sign_in(config),
+        CodexAuthStoreMode::Ephemeral => Some(false),
+        CodexAuthStoreMode::Keyring => match probe_keychain() {
+            KeyringLookup::Found(auth) => Some(has_chatgpt_tokens(&auth)),
+            KeyringLookup::NotFound => Some(false),
+            KeyringLookup::Unavailable => None,
+        },
+        CodexAuthStoreMode::Auto => match probe_keychain() {
+            KeyringLookup::Found(auth) => Some(has_chatgpt_tokens(&auth)),
+            KeyringLookup::NotFound => file_chatgpt_sign_in(config),
+            KeyringLookup::Unavailable => match file_chatgpt_sign_in(config) {
+                Some(true) => Some(true),
+                // Keyring could not be inspected; avoid claiming logged-out while a keyring login may exist.
+                Some(false) | None => None,
+            },
+        },
+        CodexAuthStoreMode::Unknown => None,
+    }
+}
+
+fn chatgpt_sign_in(config: &Path, doc: &DocumentMut) -> Option<bool> {
+    chatgpt_sign_in_with_keychain(config, doc, keychain_chatgpt_auth)
+}
+
+pub(crate) fn chatgpt_sign_in_for_config(config: &Path) -> Option<bool> {
+    let text = read_private_file(config).ok()?.unwrap_or_default();
+    let doc: DocumentMut = text.parse().ok()?;
+    chatgpt_sign_in(config, &doc)
 }
 
 fn openai_mode(doc: &toml::Value) -> bool {
@@ -268,22 +457,67 @@ fn openai_mode(doc: &toml::Value) -> bool {
         == "openai"
 }
 
+fn beside_sign_in(
+    config: &Path,
+    doc: &DocumentMut,
+    old: Option<&Receipt>,
+    native: bool,
+    codex_used_up: bool,
+) -> bool {
+    if !native || codex_used_up {
+        return false;
+    }
+    // A user's named provider remains standalone; an OpenAI mirror can join sign-in.
+    let baseline = old
+        .map(|r| r.original.as_deref().unwrap_or(""))
+        .map(str::to_owned)
+        .unwrap_or_else(|| doc.to_string());
+    let Ok(baseline) = baseline.parse::<toml::Value>() else {
+        return false;
+    };
+    let source = baseline
+        .get("model_provider")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("openai");
+    let mirror = baseline
+        .get("model_providers")
+        .and_then(|providers| providers.get(source))
+        .is_some_and(|provider| {
+            provider.get("name").and_then(toml::Value::as_str) == Some("OpenAI")
+                && provider
+                    .get("requires_openai_auth")
+                    .and_then(toml::Value::as_bool)
+                    == Some(true)
+                && provider.get("base_url").is_none_or(|url| {
+                    url.as_str().is_some_and(|url| {
+                        valid_native_url(url)
+                            && Some(url) == doc.get("openai_base_url").and_then(|v| v.as_str())
+                    })
+                })
+        });
+    if !matches!(source, "openai" | PROVIDER) && !mirror {
+        return false;
+    }
+    match chatgpt_sign_in(config, doc) {
+        Some(signed_in) => signed_in,
+        None => old
+            .and_then(|r| r.installed.parse::<toml::Value>().ok())
+            .is_some_and(|doc| openai_mode(&doc)),
+    }
+}
+
 fn provider_table(
     base: &str,
     token: &str,
+    keep_login: Option<bool>,
     previous: Option<&toml_edit::Item>,
 ) -> Result<toml_edit::Table, String> {
     let mut provider = toml_edit::Table::new();
     provider["name"] = toml_edit::value("VaryAI models and routing groups");
     provider["base_url"] = toml_edit::value(base);
     provider["wire_api"] = toml_edit::value("responses");
-    // Preserve an explicit opt-out, but never require official login for the gateway.
-    if previous
-        .and_then(|table| table.get("requires_openai_auth"))
-        .and_then(|v| v.as_bool())
-        == Some(false)
-    {
-        provider["requires_openai_auth"] = toml_edit::value(false);
+    if let Some(keep_login) = keep_login {
+        provider["requires_openai_auth"] = toml_edit::value(keep_login);
     }
     provider["experimental_bearer_token"] = toml_edit::value(token);
     provider["supports_websockets"] = toml_edit::value(false);
@@ -1027,12 +1261,26 @@ impl Manager {
         let previous_catalog = read(&catalog_path)?;
         let catalog_changed = previous_catalog.as_deref() != Some(catalog_text.as_str());
         self.runtime.native.set_codex_config_path(&self.config);
+        let codex_used_up = self.runtime.native.codex_used_up();
+        let native_mode = beside_sign_in(
+            &self.config,
+            &doc,
+            old.as_ref(),
+            native.is_some(),
+            codex_used_up,
+        );
         let current_model = doc.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        let keep_native_model = native_mode
+            && !current_model.is_empty()
+            && !model_map.contains_key(current_model)
+            && !["vary-auto/", "vary-provider/", "auto/"]
+                .iter()
+                .any(|prefix| current_model.starts_with(prefix));
         if let Some(selected) = selected {
             let selected = aliases::selected(&aliases, &model_map, selected)
                 .ok_or("agentConnections.noModels")?;
             doc["model"] = toml_edit::value(selected);
-        } else {
+        } else if !keep_native_model {
             let canonical = model_map
                 .get(current_model)
                 .map(String::as_str)
@@ -1048,12 +1296,38 @@ impl Manager {
                 .unwrap_or(first_alias);
             doc["model"] = toml_edit::value(default);
         }
-        doc["model_provider"] = toml_edit::value(PROVIDER);
-        doc["model_catalog_json"] = toml_edit::value(catalog_path.to_string_lossy().as_ref());
-        doc["web_search"] = toml_edit::value("disabled");
+        let keep_login = requires_openai_auth(&self.config, &doc, codex_used_up);
+        if native_mode {
+            doc.as_table_mut().remove("model_provider");
+            doc.as_table_mut().remove("model_catalog_json");
+            if let Some(old) = &old {
+                let previous: DocumentMut = old.installed.parse().map_err(|_| FAILED)?;
+                if doc.get("web_search").and_then(|value| value.as_str())
+                    == previous.get("web_search").and_then(|value| value.as_str())
+                {
+                    let original: DocumentMut = old
+                        .original
+                        .as_deref()
+                        .unwrap_or("")
+                        .parse()
+                        .map_err(|_| FAILED)?;
+                    if let Some(value) = original.get("web_search") {
+                        doc["web_search"] = value.clone();
+                    } else {
+                        doc.as_table_mut().remove("web_search");
+                    }
+                }
+            }
+        } else {
+            doc["model_provider"] = toml_edit::value(PROVIDER);
+            doc["model_catalog_json"] = toml_edit::value(catalog_path.to_string_lossy().as_ref());
+            doc["web_search"] = toml_edit::value("disabled");
+        }
+        // Keep account discovery alive; the local bearer token still owns request authentication.
         let provider = provider_table(
             base,
             token,
+            keep_login,
             doc.get("model_providers")
                 .and_then(|providers| providers.get(PROVIDER)),
         )?;

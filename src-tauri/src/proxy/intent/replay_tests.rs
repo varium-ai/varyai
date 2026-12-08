@@ -292,11 +292,27 @@ async fn codex_new_conversations_forward_optional_and_unobserved_state_intact(
             let _: Value = response.json().await?;
             let mut expected = body.clone();
             expected["model"] = json!("synthetic-model");
+            let observed = seen
+                .lock()
+                .map_err(|_| "synthetic capture poisoned")?
+                .last()
+                .cloned()
+                .ok_or("synthetic capture missing")?;
+            assert!(
+                observed
+                    .get("prompt_cache_key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|key| key.len() == 36),
+                "case {index}, named={named}"
+            );
+            let mut observed_without_cache_key = observed;
+            observed_without_cache_key
+                .as_object_mut()
+                .ok_or("synthetic captured body must be an object")?
+                .remove("prompt_cache_key");
             assert_eq!(
-                seen.lock()
-                    .map_err(|_| "synthetic capture poisoned")?
-                    .last(),
-                Some(&expected)
+                observed_without_cache_key, expected,
+                "case {index}, named={named}"
             );
         }
     }

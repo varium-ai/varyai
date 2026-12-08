@@ -6,7 +6,54 @@ use std::io::Read;
 use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
+mod deployment;
+
+#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppxFailure {
+    Deployment(u32),
+    ConsentDenied,
+    DifferentAccount,
+    PackageChanged,
+    Other,
+}
+
+impl AppxFailure {
+    fn from_exit_code(code: Option<i32>) -> Self {
+        match code.map(|value| value as u32) {
+            Some(code) if code & 0xffff0000 == 0x80070000 => Self::Deployment(code),
+            Some(1223) => Self::ConsentDenied,
+            Some(2) => Self::DifferentAccount,
+            Some(3) => Self::PackageChanged,
+            _ => Self::Other,
+        }
+    }
+
+    fn log(self) {
+        // Only structured codes and fixed labels reach varyai.log.
+        match self {
+            Self::Deployment(code) => {
+                log::warn!("MSIX deployment failed (HRESULT=0x{code:08X})");
+            }
+            Self::ConsentDenied => log::warn!("MSIX UAC request declined or cancelled"),
+            Self::DifferentAccount => log::warn!("MSIX elevation used a different Windows account"),
+            Self::PackageChanged => log::warn!("MSIX elevated package verification failed"),
+            Self::Other => log::warn!("MSIX elevated installation failed"),
+        }
+    }
+}
+
+fn appx_result(code: Option<i32>) -> Result<(), String> {
+    match code {
+        Some(0) => Ok(()),
+        _ => {
+            AppxFailure::from_exit_code(code).log();
+            Err("install".to_owned())
+        }
+    }
+}
 
 /// Computes the 13-character Crockford Base32 Windows Package Family Name publisher suffix.
 pub(super) fn msix_publisher_id(publisher: &str) -> String {
@@ -158,7 +205,8 @@ fn expected_windows_identity(
 #[cfg(target_os = "windows")]
 fn verify_authenticode(path: &Path, expected_tokens: &[&str]) -> Result<(), String> {
     let script = "$sig = Get-AuthenticodeSignature -LiteralPath $env:VARYAI_MSIX_PATH; Write-Output ('STATUS=' + $sig.Status); if ($sig.SignerCertificate) { Write-Output ('SUBJECT=' + $sig.SignerCertificate.Subject) }";
-    let output = std::process::Command::new("powershell.exe")
+    let powershell = deployment::system_powershell().map_err(|_| "signature".to_owned())?;
+    let output = std::process::Command::new(powershell)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -176,27 +224,6 @@ fn verify_authenticode(path: &Path, expected_tokens: &[&str]) -> Result<(), Stri
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     parse_authenticode_output(&stdout, expected_tokens)
-}
-
-#[cfg(target_os = "windows")]
-fn run_add_appx(path: &Path) -> Result<(), String> {
-    let output = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "Add-AppxPackage -Path $env:VARYAI_MSIX_PATH",
-        ])
-        .env("VARYAI_MSIX_PATH", path)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|_| "install".to_owned())?;
-    if !output.status.success() {
-        return Err("install".to_owned());
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -272,7 +299,7 @@ where
         downloaded_bytes: resolved.main.size_bytes,
         total_bytes: Some(resolved.main.size_bytes),
     });
-    run_add_appx(&package)
+    deployment::install_msix(&package, &resolved.main.sha256)
 }
 
 #[cfg(target_os = "windows")]
@@ -327,6 +354,31 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn elevated_msix_exit_codes_map_to_the_existing_install_error() {
+        assert_eq!(appx_result(Some(0)), Ok(()));
+        assert_eq!(
+            appx_result(Some(0x80073D28u32 as i32)),
+            Err("install".into())
+        );
+        assert_eq!(appx_result(Some(1223)), Err("install".into()));
+        assert_eq!(appx_result(None), Err("install".into()));
+    }
+
+    #[test]
+    fn appx_failure_diagnostics_only_expose_deployment_codes_and_fixed_reasons() {
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(0x80073d28u32 as i32)),
+            AppxFailure::Deployment(0x80073D28)
+        );
+        assert_eq!(AppxFailure::from_exit_code(Some(1)), AppxFailure::Other);
+        assert_eq!(AppxFailure::from_exit_code(None), AppxFailure::Other);
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(1223)),
+            AppxFailure::ConsentDenied
+        );
+    }
 
     fn write_synthetic_msix(path: &Path, manifest_xml: Option<&str>, include_signature: bool) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());

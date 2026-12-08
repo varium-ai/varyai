@@ -487,8 +487,9 @@ pub(crate) async fn set_intent_routing_auto_create(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
+    let _ = enabled;
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.set_intent_routing_auto_create(enabled))
+    tauri::async_runtime::spawn_blocking(move || db.set_intent_routing_auto_create(false))
         .await
         .map_err(|_| "intentRouting.failed")??;
     crate::services::intent_routing::menu::refresh_after_change(&state.proxy_service).await;

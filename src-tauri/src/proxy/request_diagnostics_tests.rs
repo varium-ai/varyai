@@ -332,6 +332,35 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
             .send()
             .await?;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{app} 401");
+        let denied = res.bytes().await?;
+        let missing = client.post(&url).send().await?;
+        assert_eq!(
+            missing.status(),
+            StatusCode::UNAUTHORIZED,
+            "{app} missing credential"
+        );
+        assert!(
+            missing.bytes().await? == denied,
+            "{app} changed the public error"
+        );
+        runtime.connections.revoke(app, "test");
+        let unregistered = client
+            .post(&url)
+            .bearer_auth(format!("synthetic-{app}"))
+            .send()
+            .await?;
+        assert_eq!(
+            unregistered.status(),
+            StatusCode::UNAUTHORIZED,
+            "{app} unregistered"
+        );
+        assert!(
+            unregistered.bytes().await? == denied,
+            "{app} changed the public error"
+        );
+        runtime
+            .connections
+            .install(&connection_receipt(app, &group_alias))?;
 
         // 400 invalid JSON
         let res = client
@@ -398,13 +427,20 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
         );
 
         let lines = capture.take();
-        assert!(
-            lines.iter().any(|l| l.contains("[AgentDiag] HTTP_ERROR")
-                && l.contains(&format!("agent={app} "))
-                && l.contains("status=401")
-                && l.contains("code=agent_connection_unavailable")),
-            "missing 401 diag for {app}: {lines:?}"
-        );
+        for detail in [
+            "credential_missing",
+            "credential_mismatch",
+            "registration_missing",
+        ] {
+            assert!(
+                lines.iter().any(|l| l.contains("[AgentDiag] HTTP_ERROR")
+                    && l.contains(&format!("agent={app} "))
+                    && l.contains("status=401")
+                    && l.contains("code=agent_connection_unavailable")
+                    && l.contains(&format!("detail={detail} "))),
+                "missing 401 diagnostic detail {detail} for {app}"
+            );
+        }
         assert!(
             lines.iter().any(|l| l.contains("[AgentDiag] HTTP_ERROR")
                 && l.contains(&format!("agent={app} "))

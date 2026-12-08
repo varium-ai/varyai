@@ -3,9 +3,10 @@
 use http::{header, HeaderMap, StatusCode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::io::Read;
 use std::{
     collections::BTreeMap,
-    io::Read,
     path::Path,
     sync::{Arc, RwLock},
     time::Instant,
@@ -328,81 +329,10 @@ fn is_codex_usage_limit_reached(bytes: &[u8]) -> bool {
     error.get("type").and_then(Value::as_str) == Some("usage_limit_reached")
         || error.get("code").and_then(Value::as_str) == Some("usage_limit_reached")
 }
-fn read_private(path: &Path) -> Result<Option<String>, &'static str> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(FAILED),
-    };
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 1024 * 1024 {
-        return Err(FAILED);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err(FAILED);
-        }
-    }
-    let mut text = String::new();
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x00200000);
-    }
-    let file = options.open(path).map_err(|_| FAILED)?;
-    if !file
-        .metadata()
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 1024 * 1024)
-    {
-        return Err(FAILED);
-    }
-    file.take(1024 * 1024 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| FAILED)?;
-    if text.len() > 1024 * 1024 {
-        return Err(FAILED);
-    }
-    Ok(Some(text))
-}
 /// Discovery only controls how the client is configured. An incomplete read is
 /// unknown, not a logout; forwarding always uses the request's own credentials.
 pub(crate) fn signed_in(config: &Path) -> Option<bool> {
-    use crate::codex_config::{codex_config_auth_store_mode, CodexAuthStoreMode};
-    let text = read_private(config).ok()?.unwrap_or_default();
-    let doc: toml::Value = text.parse().ok()?;
-    if doc
-        .get("forced_login_method")
-        .and_then(toml::Value::as_str)
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("api"))
-    {
-        return Some(false);
-    }
-    let auth = match codex_config_auth_store_mode(&text) {
-        CodexAuthStoreMode::File | CodexAuthStoreMode::Auto => {
-            read_private(&config.parent()?.join("auth.json")).ok()?
-        }
-        CodexAuthStoreMode::Ephemeral => return Some(false),
-        CodexAuthStoreMode::Keyring | CodexAuthStoreMode::Unknown => return None,
-    };
-    let Some(auth) = auth else {
-        return Some(false);
-    };
-    let auth: Value = serde_json::from_str(&auth).ok()?;
-    let auth = auth.as_object()?;
-    Some(
-        auth.get("tokens")
-            .and_then(|t| t.get("access_token"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty()),
-    )
+    crate::services::intent_routing::client::chatgpt_sign_in_for_config(config)
 }
 
 /// Preserve untouched wire lexemes even when a checkpoint/control adapter edits structure.

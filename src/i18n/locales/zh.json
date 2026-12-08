@@ -2282,6 +2282,12 @@
       "workbuddy": "WorkBuddy（中国版）",
       "workbuddy-ai": "WorkBuddy AI（国际版）",
       "qoder": "Qoder CN",
+      "doubaowork": "豆包工作",
+      "trae": "TRAE CN",
+      "kimi": "Kimi Code",
+      "qwen": "Qwen Code",
+      "zcode": "ZCode",
+      "deepseek-harness": "DeepSeek Harness",
       "all": "全部",
       "claude": "Claude Code",
       "codex": "Codex",
@@ -2343,6 +2349,10 @@
     "modelIdPlaceholder": "例如: claude-3-5-sonnet-20241022",
     "displayNamePlaceholder": "例如: Claude 3.5 Sonnet",
     "appType": "应用类型",
+    "statusFilter": {
+      "success": "成功",
+      "failed": "失败"
+    },
     "statusCode": "状态码",
     "allSources": "全部来源",
     "allModels": "全部模型",

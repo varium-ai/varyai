@@ -1,5 +1,41 @@
 # Agent feature coverage
 
+## Codex dual-mode connection and sign-in preservation (2026-12-08)
+
+Restores dual-mode Codex projection on macOS and Windows so connecting Vary AI never makes a signed-in Codex session appear logged out, while signed-out, API-key-only, `ephemeral`, custom-provider, and quota-exhausted (`codex_used_up`) sessions continue using standalone `model_provider = "varyai"` without `requires_openai_auth`. Unifies ChatGPT sign-in detection across `services::intent_routing::client` and `proxy::intent::native::signed_in`, distinguishes macOS Keychain `errSecItemNotFound` (`44`) from unreadable/unavailable storage, and respects `features.secret_auth_storage` (default `true` on Windows, `false` on macOS).
+
+| Agent ID | Entry points and native adapter | Runtime and UI behavior | Verification status |
+| --- | --- | --- | --- |
+| `claude` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `claude-desktop` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `codex` | Shared Codex connection writer (`services::intent_routing::client`), native gateway (`proxy::intent::native::signed_in`), `services::proxy` unified activation, and `codex_app_server` reload watcher on macOS and Windows (CLI and desktop) | Signed-in ChatGPT sessions with available quota keep built-in `openai` + `openai_base_url` + `requires_openai_auth = true` on `[model_providers.varyai]`; signed-out, API-key, `ephemeral`, custom-provider, and `codex_used_up` sessions use standalone `model_provider = "varyai"` + local catalog without `requires_openai_auth`; `v0.4.49`–`v0.5.5` forced-gateway receipts upgrade back to native mode on refresh; `auto` logout with absent Keychain item and absent `auth.json` exits native mode cleanly; credentials are never rewritten | Synthetic unit and unified proxy regressions on macOS; native installed Codex desktop/CLI and Windows CI acceptance pending |
+| `gemini` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `grokbuild` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `opencode` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `openclaw` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `hermes` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `pi` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `workbuddy` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `workbuddy-ai` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `qoder` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `doubaowork` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `trae` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `trae-intl` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `kimi` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `qwen` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `zcode` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `deepseek-harness` | Independent Agent connection adapter and UI | Unchanged: does not read or write `~/.codex/config.toml` or `requires_openai_auth` | Registry and source audit; existing suites unchanged |
+| `glm` | Historical non-managed ID (`APP_IDS` only) | Unchanged: no managed connection adapter | Registry audit |
+| `t3code` | Isolated `t3code` Codex home under `userdata/settings.json` (`services::agent_connections::t3code`) | Unchanged: keeps an isolated VaryAI `homePath` alongside personal provider instances without touching `~/.codex` | Registry and source audit; existing suite unchanged |
+
+Verification on the working tree over `af5ce548` (macOS 15.3.1 x86_64, Rust 1.98.1, Node 24.11.0, pnpm 10.12.3):
+
+- Passed: `pnpm typecheck`, `pnpm format:check`, `pnpm build:renderer`, `cargo fmt --check --manifest-path src-tauri/Cargo.toml`, `cargo check --manifest-path src-tauri/Cargo.toml`, `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings`, targeted Codex dual-mode suite (`services::intent_routing::client::`, `proxy::intent::native::`, `services::proxy::tests::codex_unified_`: 203 passed, 0 failed), and `tests/config/agentFeatureCoverage.test.ts` (1 passed).
+- Full `pnpm test:unit` (5,419 passed; the single failure was the initial table-row check in `tests/config/agentFeatureCoverage.test.ts`, fixed and re-verified passing).
+- Full `cargo test --lib --manifest-path src-tauri/Cargo.toml`: 8,260 passed, 33 ignored, 2 pre-existing unrelated failures (`proxy::intent::replay_tests::codex_new_conversations_forward_optional_and_unobserved_state_intact` from pre-existing uncommitted `prompt_cache_key` injection in `proxy/intent/mod.rs`, and `proxy::qoder_codec::tests::qoder_installed_runtime_decodes_redacts_and_resigns_large_native_payload` from host Qoder CN SDK version).
+- Integration `cargo test --test '*' --no-fail-fast --manifest-path src-tauri/Cargo.toml -- --test-threads=1`: all non-`profile_bundle` suites passed (including `provider_service` 44/44, `mcp_commands` 23/23, `proxy_commands` 2/2, `skill_sync` 7/7); `profile_bundle` had 30 passed and 3 pre-existing unrelated Qwen failures (`added_agents_apply_and_undo_through_their_real_configuration_adapters`, `profiles_capture_only_the_current_supplier_for_clients_with_one_selection`, `supported_file_based_agents_apply_as_one_bundle_and_undo_together`).
+- Native installed Codex desktop/CLI testing, Windows execution, and remote CI acceptance remain pending.
+
 ## December 4 open tracker follow-up
 
 | Agent inventory | Entry points and behavior under review | Verification |
@@ -55,6 +91,15 @@ Windows MSIX identity verification covers these install and update paths in Tool
 | `codex` (desktop) | The shared parser accepts the plain publisher attribute. Invalid identities surface the existing verification error. | Codex archive and signer regressions. |
 
 macOS uses the DMG verifier. The remaining directory, CLI and historical entries in the matrix use separate install paths. On Windows x64, a read-only check of the published Claude Desktop 18.35363.0.0 package matched the catalog SHA-256 and returned a valid Anthropic Authenticode signature. The revised parser computed `pzs8sxrjxfjjc` from its embedded manifest. Native installation on both platforms remains unverified for this change.
+
+### Windows MSIX UAC elevation
+
+| Agent | Entry point and native adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| Claude Desktop (`claude-desktop`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Windows requests UAC before the first `Add-AppxPackage` call. Tools keeps the installation pending until the elevated process completes and uses the existing failure message. | Synthetic failure and package validation cases. Native install/update, UAC and Windows CI pending. |
+| Codex Desktop (`codex`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Same Windows UAC rules as Claude Desktop. Existing version detection and UI status apply. | Synthetic failure and package validation cases. Native install/update, UAC and Windows CI pending. |
+| Claude Code (`claude`), Codex CLI, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen` | Tools CLI lifecycle adapters on supported platforms. | CLI install, repair and update do not run the MSIX adapter. | Existing CLI lifecycle and renderer regressions. |
+| `workbuddy`, `workbuddy-ai`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Existing desktop/CLI discovery, updater and vendor website entry points on supported platforms. | These IDs do not enter the managed MSIX adapter. | Existing desktop/CLI regressions and managed installer allowlist. |
 
 ## One-time operation feedback in Tools/Agent
 
@@ -5295,6 +5340,7 @@ Running every Rust integration target with `cargo test --no-fail-fast --test '*'
 | `doubaowork` | Official-session auditing only; no managed group classifier or deadline behavior to change |
 | `glm` | Inactive historical identity; no managed group classifier or deadline behavior to change |
 
+
 ### December 7 conversation history fixes
 
 The list scroll control applies to every row rendered by NativeHistoryBrowser, including gateway-only rows. The following matrix identifies the native entry points targeted on macOS and Windows. Native verification and fixture verification are tracked separately.
@@ -5335,3 +5381,37 @@ History cards and details resolve recorded Vary model IDs against the local mode
 On macOS, all seven inspected ZCode shared-catalog task records matched a saved model and supplier, including the three records with a legacy gateway suffix. All nine official-account records matched a supplier in ZCode's bundled catalog. Eleven older provider-scoped selectors had no corresponding configured supplier and kept their recorded IDs. Native Windows verification and a live selection in each other client remain pending.
 
 The working tree based on `4ca9de08` passed the renderer build, type and format checks, 5,105 frontend tests, CI helper tests and production dependency audit on arm64 macOS 26.6.2 with Node 22.22.0 and pnpm 10.12.3. Rust 1.98.1 passed formatting, Cargo check, strict Clippy and the integration suites. The library run passed 8,271 tests and ignored 35. Linux and Windows CI results are unavailable for this revision.
+
+## Local Agent authentication during catalog outages (2026-12-08)
+
+Scope: keep an existing shared Agent registration separate from catalog readiness. A failed publication must not make the old targets executable; explicit disconnect and configuration ownership failures must still revoke admission. On `/connections`, authentication errors remain identical in the client response; only private diagnostics distinguish missing registration, missing credential, credential mismatch, and registry failure. Agent settings, native process launch, picker, and UI contracts remain unchanged. TRAE editions keep their dedicated admission lifecycle; this change adds diagnostics to their shared HTTP authentication, not a TRAE recovery change. Other routing surfaces retain their own credentials and admission; the shared publication still fails closed. Native incident reproduction and acceptance are pending.
+
+| Agent ID | Entry / native variant | Runtime and UI scope | Synthetic coverage |
+| --- | --- | --- | --- |
+| `claude` | Claude Code CLI; Messages | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and native-protocol HTTP fixture |
+| `claude-desktop` | Claude Desktop; Messages | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and native-protocol HTTP fixture |
+| `codex` | CLI / desktop; Responses | Separate local token/session and native worker unchanged; shared publication can be retried independently | Existing Codex HTTP and publication fixtures |
+| `gemini` | Gemini CLI; Gemini native | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and native-protocol HTTP fixture |
+| `grokbuild` | Grok Build CLI; Chat and Responses | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Responses HTTP fixture; shared Chat regression |
+| `opencode` | OpenCode CLI / desktop; Chat | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `openclaw` | OpenClaw; Chat | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `hermes` | Hermes CLI; Chat and Messages | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture; shared Messages regression |
+| `pi` | Pi CLI; managed Chat, Messages and Responses, plus independent Pi route | Shared lifecycle and auth diagnostics on `/connections`; dedicated Pi authentication unchanged | Shared lifecycle and Chat HTTP fixture; existing Pi and protocol fixtures |
+| `workbuddy` | WorkBuddy desktop; Chat | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `workbuddy-ai` | WorkBuddy AI desktop; Chat | Independent registration, same lifecycle and diagnostics as other shared Agents; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `qoder` | Qoder CN CLI / desktop; Chat | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `doubaowork` | Doubao Work desktop; official-session adapter | No `/connections` registration or client-facing change | Existing dedicated route diagnostic fixture |
+| `trae` | TRAE China desktop; Chat and Responses | Shared auth diagnostics only; native bridge and UI unchanged | TRAE-specific admission fixtures and shared HTTP diagnostics |
+| `trae-intl` | TRAE International desktop; Chat and Responses | Shared auth diagnostics only; native bridge and UI unchanged | TRAE-specific admission fixtures and shared HTTP diagnostics |
+| `kimi` | Kimi Code CLI; Chat | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `qwen` | Qwen Code CLI; Chat | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `zcode` | ZCode CLI / desktop; Chat | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture |
+| `deepseek-harness` | DeepSeek Harness CLI; Chat, Messages and Responses | Shared lifecycle and auth diagnostics; UI unchanged | Shared lifecycle and Chat HTTP fixture; shared Messages/Responses regressions |
+| `glm` | Historical identity only | No active managed connection or client-facing change | Inventory check |
+| `t3code` | T3 Code Desktop / standalone server, isolated Codex instance; Responses | Shared lifecycle and auth diagnostics; existing provider config and UI unchanged | Native-format receipt and localhost HTTP fixtures; live T3 reproduction pending |
+
+Verification is synthetic across the portable runtime; macOS and Windows native runs are tracked separately and have not been accepted. Linux-native desktop runs are not inferred from the portable tests.
+
+The T3 regression exercises the actual isolated configuration in a temporary home. It reproduces loss of registration on the previous implementation, then verifies HTTP 503 for discovery and generation while publication is unavailable, on-demand republication with the existing credential, and HTTP 401 after explicit disconnect. The HTTP diagnostics test covers registered credentials, missing and mismatched credentials, removed registrations, malformed requests and untrusted origins. The shared continuation fixtures cover Chat, Messages, Responses and Gemini. Both TRAE bridge test suites and the Codex publication tests passed.
+
+Local verification used the working tree over `af5ce548` on macOS 15.3.1 arm64 with Rust 1.98.1, Node.js 24.11.0 and pnpm 10.12.3. Typecheck, renderer build, frontend formatting, 5,420 frontend unit tests, Rust formatting, Cargo check, strict Clippy and the production dependency audit passed. Development and packaging helpers, TRAE bridge, model default, Pi session, WorkBuddy credentials, Doubao check-in, Agent rewards, CI policy and shared-storage recovery checks passed. The installed Qoder CN codec test failed in both the standalone helper and Rust library. The Rust library run reported 8,256 passes, two failures and 33 ignored tests. Its other failure was the Codex replay fixture, which observed an extra `prompt_cache_key` from pre-existing working-tree changes. `cargo test --no-fail-fast` repeated those library results and reported 164 integration passes and three previously documented `profile_bundle` failures. Native T3 and other Agent acceptance on macOS and Windows, and remote Linux, Windows and macOS CI, remain pending.
