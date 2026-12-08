@@ -92,12 +92,12 @@ Windows MSIX identity verification covers these install and update paths in Tool
 
 macOS uses the DMG verifier. The remaining directory, CLI and historical entries in the matrix use separate install paths. On Windows x64, a read-only check of the published Claude Desktop 18.35363.0.0 package matched the catalog SHA-256 and returned a valid Anthropic Authenticode signature. The revised parser computed `pzs8sxrjxfjjc` from its embedded manifest. Native installation on both platforms remains unverified for this change.
 
-### Windows MSIX elevation on packaged-service deployment errors
+### Windows MSIX UAC elevation
 
 | Agent | Entry point and native adapter | Runtime and UI | Verification |
 | --- | --- | --- | --- |
-| Claude Desktop (`claude-desktop`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Windows retries once through UAC for `0x80073D28`. Tools keeps the installation pending until the retry completes and uses the existing failure message. | Synthetic retry, failure, and package validation cases. Native install/update, UAC and Windows CI pending. |
-| Codex Desktop (`codex`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Same Windows retry rules as Claude Desktop. Existing version detection and UI status apply. | Synthetic retry, failure, and package validation cases. Native install/update, UAC and Windows CI pending. |
+| Claude Desktop (`claude-desktop`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Windows requests UAC before the first `Add-AppxPackage` call. Tools keeps the installation pending until the elevated process completes and uses the existing failure message. | Synthetic failure and package validation cases. Native install/update, UAC and Windows CI pending. |
+| Codex Desktop (`codex`) | Tools install and desktop update use the verified Windows x64/arm64 MSIX adapter. macOS uses the existing DMG adapter. | Same Windows UAC rules as Claude Desktop. Existing version detection and UI status apply. | Synthetic failure and package validation cases. Native install/update, UAC and Windows CI pending. |
 | Claude Code (`claude`), Codex CLI, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen` | Tools CLI lifecycle adapters on supported platforms. | CLI install, repair and update do not run the MSIX adapter. | Existing CLI lifecycle and renderer regressions. |
 | `workbuddy`, `workbuddy-ai`, `qoder`, `doubaowork`, `trae`, `trae-intl`, `kimi`, `zcode`, `deepseek-harness`, `t3code`, historical `glm` | Existing desktop/CLI discovery, updater and vendor website entry points on supported platforms. | These IDs do not enter the managed MSIX adapter. | Existing desktop/CLI regressions and managed installer allowlist. |
 
