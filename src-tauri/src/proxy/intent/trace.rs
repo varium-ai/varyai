@@ -747,15 +747,17 @@ impl Request {
     }
 
     pub(crate) fn step(&self, kind: Kind, candidate: Option<usize>, status: Option<u16>) {
-        if kind == Kind::Attempt
-            && self
-                .attempts
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |attempts| {
-                    (attempts < 2).then_some(attempts + 1)
-                })
-                == Ok(1)
-        {
-            self.store.rerouted.fetch_add(1, Ordering::Relaxed);
+        if kind == Kind::Attempt {
+            #[allow(deprecated)]
+            let was_one =
+                self.attempts
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |attempts| {
+                        (attempts < 2).then_some(attempts + 1)
+                    })
+                    == Ok(1);
+            if was_one {
+                self.store.rerouted.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let mut active_key = None;
         self.update(|row| {
