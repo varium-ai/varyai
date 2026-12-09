@@ -750,7 +750,7 @@ impl Request {
         if kind == Kind::Attempt
             && self
                 .attempts
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |attempts| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |attempts| {
                     (attempts < 2).then_some(attempts + 1)
                 })
                 == Ok(1)
