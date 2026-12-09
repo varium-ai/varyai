@@ -1,7 +1,7 @@
 //! Claude Desktop's Code and Cowork cards persist the native archive flag.
+use super::archive::document;
 use super::*;
 use serde_json::Value;
-use std::io::Write;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Card {
@@ -9,17 +9,6 @@ pub(super) struct Card {
     native_id: String,
     created_at: Option<u64>,
     was_archived: Option<bool>,
-}
-
-fn document(home: &Dir, path: &Path) -> Result<(Vec<u8>, Value)> {
-    let (parent, name) = files::parent(home, path)?;
-    let file = sources::pi::regular(&parent, Path::new(&name))?;
-    let (bytes, whole) = compression::prefix(file, path, 8 << 20)?;
-    if !whole {
-        return Err("sessionHistory.limit");
-    }
-    let value = serde_json::from_slice(&bytes).map_err(|_| UNSUPPORTED)?;
-    Ok((bytes, value))
 }
 
 impl Card {
@@ -102,40 +91,13 @@ impl Card {
     }
 
     pub(super) fn set_archived(&self, home: &Dir, path: &Path, trash: bool) -> Result<()> {
-        let (original, mut value) = document(home, path)?;
-        if !self.matches(&value) {
-            return Err(STALE);
-        }
-        let archived = if trash { Some(true) } else { self.was_archived };
-        if value.get("isArchived").is_some_and(|v| !v.is_boolean()) {
-            return Err(STALE);
-        }
-        if value["isArchived"].as_bool() == archived {
-            return Ok(());
-        }
-        let fields = value.as_object_mut().ok_or(STALE)?;
-        if let Some(archived) = archived {
-            fields.insert("isArchived".into(), Value::Bool(archived));
-        } else {
-            fields.remove("isArchived");
-        }
-        let (parent, name) = files::parent(home, path)?;
-        let temp = format!(".vary-{}.tmp", Uuid::new_v4());
-        let mut file = handoff::pi::new_file(&parent, &temp)?;
-        let result = (|| {
-            file.write_all(&serde_json::to_vec(&value).map_err(|_| FAILED)?)
-                .and_then(|_| file.sync_all())
-                .map_err(|_| FAILED)?;
-            drop(file);
-            if document(home, path)?.0 != original {
-                return Err(STALE);
-            }
-            parent.rename(&temp, &parent, name).map_err(|_| FAILED)
-        })();
-        if result.is_err() {
-            let _ = parent.remove_file(temp);
-        }
-        result
+        archive::set_flag(
+            home,
+            path,
+            "isArchived",
+            if trash { Some(true) } else { self.was_archived },
+            |v| self.matches(v),
+        )
     }
 }
 

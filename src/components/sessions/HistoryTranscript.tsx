@@ -61,8 +61,10 @@ function Text({ text, term }: { text: string; term?: string }) {
 }
 function timeline(messages: Message[]) {
   const turns: Message[][] = [];
+  let hasUser = false;
   for (const m of messages) {
-    if (m.role === "user" || !turns.length) turns.push([]);
+    if (!turns.length || (hasUser && m.role === "user")) turns.push([]);
+    if (m.role === "user") hasUser = true;
     turns[turns.length - 1].push(m);
   }
   return turns;
@@ -390,13 +392,17 @@ function GrantedTranscript({
     );
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
-  const turns = timeline(
+  const messages =
     account.data ??
-      detail.data?.pages
-        .filter((p) => p.revision === first.revision)
-        .flatMap((p) => p.messages) ??
-      [],
-  );
+    detail.data?.pages
+      .filter((p) => p.revision === first.revision)
+      .flatMap((p) => p.messages) ??
+    [];
+  const turns = timeline(messages);
+  const visibleCount = messages.filter((m) => m.role === "user").length;
+  const confirmedCount = account.data ? visibleCount : first.turnCount;
+  const uncertain =
+    first.turnCount === null || detail.hasNextPage || !first.complete;
   const offset = expanded || query ? 0 : Math.max(0, turns.length - 1);
   const receipt = action.data;
   const receiptInput = action.variables;
@@ -506,18 +512,15 @@ function GrantedTranscript({
           <p>
             {agentName(t, agent)}
             {first.project && ` · ${basename(first.project)}`}
-            {turns.length > 0 && (
+            {(turns.length > 0 || confirmedCount != null) && (
               <>
                 {" "}
                 ·{" "}
                 {t("sessionHistory.turnCount", {
-                  count: account.data
-                    ? turns.length
-                    : (first.turnCount ?? turns.length),
-                  number: account.data
-                    ? turns.length
-                    : (first.turnCount ??
-                      `${turns.length}${!account.data && (detail.hasNextPage || !first.complete) ? "+" : ""}`),
+                  count: confirmedCount ?? visibleCount,
+                  number:
+                    confirmedCount ??
+                    (uncertain ? `${visibleCount}+` : visibleCount),
                 })}
               </>
             )}

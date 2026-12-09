@@ -252,6 +252,7 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
 pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
     if catalog_path(&file.path) {
         let mut parsed = native::Parsed::empty(false, None);
+        parsed.native_prompt_count = Some(0);
         (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
         let revision = digest(
             &serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, file.modified))

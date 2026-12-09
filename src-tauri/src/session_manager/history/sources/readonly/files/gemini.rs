@@ -16,6 +16,7 @@ pub(super) fn messages<'a>(
     parsed: &mut native::Parsed,
 ) -> Option<String> {
     let mut model = None;
+    let mut prompts = 0;
     for msg in rows.take(MAX_RECORDS) {
         let role = match field(msg, "type") {
             Some("user") => Some("user"),
@@ -27,6 +28,9 @@ pub(super) fn messages<'a>(
             }
             _ => None,
         };
+        if field(msg, "type").is_none() {
+            parsed.countable_history = false;
+        }
         if let Some(role) = role {
             let text_for = |key: &str| {
                 visible_parts(&msg[key])
@@ -43,9 +47,24 @@ pub(super) fn messages<'a>(
             } else {
                 display
             };
+            if role == "user"
+                && (!text.trim().is_empty()
+                    || has_attachment(&msg["content"])
+                    || has_attachment(&msg["displayContent"]))
+            {
+                prompts += 1;
+            } else if role == "user"
+                && visible_parts(&msg["content"])
+                    .chain(visible_parts(&msg["displayContent"]))
+                    .next()
+                    .is_none()
+            {
+                parsed.countable_history = false;
+            }
             push_text(parsed, role, &text, field(msg, "timestamp"));
         }
     }
+    parsed.native_prompt_count = Some(prompts);
     model
 }
 
@@ -113,6 +132,9 @@ pub(in super::super) fn read_journal(
         } else {
             let reset = v.get("$set").is_some();
             let mut meta = if reset { v["$set"].take() } else { v };
+            if meta.get("type").is_some() {
+                parsed.countable_history = false;
+            }
             if field(&meta, "sessionId").is_some_and(|other| other != id) {
                 return Err(STALE);
             }
@@ -130,6 +152,8 @@ pub(in super::super) fn read_journal(
                 for item in items {
                     if let Some(key) = field(item, "id") {
                         rows.insert(key.to_owned(), item.take());
+                    } else {
+                        parsed.countable_history = false;
                     }
                 }
             }

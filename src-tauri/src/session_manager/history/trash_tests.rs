@@ -292,6 +292,10 @@ fn recycle_bin_with_disposable_grants() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].trashable);
     let reference = rows[0].reference.clone();
+    assert_eq!(detail(reference.clone(), 0).unwrap().turn_count, Some(1));
+    let short = trash::short_sessions(agent, vec![reference.clone()]).unwrap();
+    assert_eq!(short.len(), 1);
+    assert_eq!(short[0].key, reference.key);
     trash::move_sessions(agent, vec![reference.clone()]).unwrap();
     assert!(list(agent, 0, None).unwrap().rows.is_empty());
     assert!(!path.exists());
@@ -392,6 +396,7 @@ fn native_recycle_actions_follow_the_source_record() {
         file.path = match agent {
             Agent::Workbuddy | Agent::WorkbuddyAi => "projects/p/id.jsonl",
             Agent::DeepseekHarness => "sessions/p/session-id/session.jsonl",
+            Agent::Kimi => "sessions/p/fixture/state.json",
             Agent::Qoder => "projects/p/transcript/id.jsonl",
             _ => "conversation.jsonl",
         }
@@ -405,6 +410,7 @@ fn native_recycle_actions_follow_the_source_record() {
                 | Agent::Grok
                 | Agent::Gemini
                 | Agent::Zcode
+                | Agent::Kimi
                 | Agent::Qwen
                 | Agent::DeepseekHarness
                 | Agent::Qoder
@@ -412,7 +418,6 @@ fn native_recycle_actions_follow_the_source_record() {
                 | Agent::WorkbuddyAi
         );
         let forget = match agent {
-            Agent::Kimi => !handoff::cli_present("kimi"),
             Agent::Hermes => !handoff::cli_present("hermes"),
             Agent::Opencode => !handoff::cli_present("opencode"),
             _ => false,

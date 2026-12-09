@@ -33,6 +33,9 @@ fn native_files_validate_identity_and_never_follow_sibling_paths() {
         assert!(row.summary.is_some());
         let (parsed, rev) = load(agent, &root, &home, &row, None).unwrap();
         assert_eq!(parsed.turns.len(), 1);
+        if agent != Agent::Openclaw {
+            assert!(parsed.is_short(), "{agent:?}");
+        }
         assert_eq!(parsed.turns[0].text, "Hello");
         assert_eq!(rev.len(), 64);
         use std::io::Write;
@@ -262,6 +265,7 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
         let row = rows.iter().find(|r| r.id == "one").unwrap();
         assert_eq!(row.summary.as_ref().unwrap().0.as_deref(), Some("DB title"));
         assert!(recycle_eligible(a, &row.path));
+        assert!(load(a, &root, &home, row, None).unwrap().0.is_short());
         assert_eq!(
             load(a, &root, &home, row, None).unwrap().0.turns[0].text,
             "Buddy text"
@@ -271,6 +275,34 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
             &rows.iter().find(|r| r.id == "two").unwrap().path
         ));
     }
+}
+
+#[test]
+fn gemini_short_count_includes_file_only_prompts_and_skips_unreadable_history() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let path = "tmp/project/chats/session-a.json";
+    let read = |messages| {
+        fixture(
+            root,
+            path,
+            json!({"sessionId":"one","messages":messages}).to_string(),
+        );
+        let entry = entries(Agent::Gemini, root, &home).unwrap().0.remove(0);
+        load(Agent::Gemini, root, &home, &entry, None).unwrap().0
+    };
+    assert!(read(json!([])).is_short());
+    let question = json!({"type":"user","content":[{"text":"One"},{"text":"prompt"}]});
+    let reply = json!({"type":"gemini","content":[{"text":"One reply"}]});
+    assert_eq!(read(json!([question, reply, reply])).turn_count(), Some(1));
+    let attachment = json!({"type":"user","content":[{"inlineData":{"mimeType":"image/png"}}]});
+    assert_eq!(
+        read(json!([question, reply, attachment])).turn_count(),
+        Some(2)
+    );
+    assert!(!read(json!([question,{"type":"user","content":null}])).is_short());
 }
 
 #[test]
@@ -298,6 +330,8 @@ fn deepseek_turns_skip_harness_generated_user_records() {
     let (rows, _) = entries(Agent::DeepseekHarness, root, &home).unwrap();
     let (parsed, _) = load(Agent::DeepseekHarness, root, &home, &rows[0], None).unwrap();
     assert_eq!(parsed.title.as_deref(), Some("user"));
+    assert_eq!(parsed.turn_count(), Some(2));
+    assert!(!parsed.is_short());
     assert_eq!(parsed.turns.len(), 2);
 }
 
@@ -726,6 +760,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 cost_credits: None,
                 metrics: Default::default(),
                 native_usage: Default::default(),
+                hermes_audit_scope: None,
                 native_id: "fixture".into(),
                 match_key: None,
             };
@@ -1347,6 +1382,7 @@ fn hermes_active_session_uses_native_message_timestamp() {
     let (rows, _) = entries(Agent::Hermes, &root, &home).unwrap();
     assert_eq!(rows[0].modified, 1700000000);
     let detail = load(Agent::Hermes, &root, &home, &rows[0], None).unwrap().0;
+    assert_eq!(detail.turn_count(), Some(1));
     assert_eq!(
         detail
             .turns
@@ -1457,9 +1493,24 @@ fn qwen_bookkeeping_preserves_visible_turns_and_keeps_rewinds_private() {
         read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
         ["Question", "Answer"]
     );
+    let count = || {
+        let row = entries(Agent::Qwen, root.path(), &home)
+            .unwrap()
+            .0
+            .remove(0);
+        load(Agent::Qwen, root.path(), &home, &row, None)
+            .unwrap()
+            .0
+            .turn_count()
+    };
+    assert_eq!(count(), Some(1));
+    let image = json!({"sessionId":"chat","uuid":"image","parentUuid":"a","type":"user","message":{"parts":[{"inlineData":{"mimeType":"image/png"}}]}});
+    fixture(root.path(), path, format!("{journal}\n{image}"));
+    assert_eq!(count(), Some(2));
     let rewind = json!({"sessionId":"chat","uuid":"r","parentUuid":"root","type":"system","subtype":"rewind"});
     fixture(root.path(), path, format!("{journal}\n{rewind}"));
     assert!(read().is_empty());
+    assert_eq!(count(), None);
     let resume = json!({"sessionId":"chat","uuid":"new","parentUuid":"r","type":"user","message":{"parts":[{"text":"New question"}]}});
     let reply = json!({"sessionId":"chat","uuid":"answer","parentUuid":"new","type":"assistant","message":{"parts":[{"text":"New answer"}]}});
     let notification = json!({"sessionId":"chat","uuid":"n","parentUuid":"answer","type":"user","subtype":"notification","message":{"parts":[{"text":"Internal notification"}]}});
@@ -1871,6 +1922,7 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
         .pop()
         .unwrap();
     let read = || load(Agent::Zcode, &root, &home, &row, None).unwrap();
+    assert_eq!(read().0.turn_count(), Some(0));
     assert!(read().0.turns.is_empty());
     fs::create_dir_all(base.join("cli/db")).unwrap();
     let db = rusqlite::Connection::open(base.join("cli/db/db.sqlite")).unwrap();
@@ -1896,7 +1948,14 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
           ('x','a','one',3,110,'{"type":"text","text":"mismatched session"}');"#,
     )
     .unwrap();
+    db.execute("UPDATE session SET id='unrelated' WHERE id='sess_one'", [])
+        .unwrap();
+    assert!(read().0.is_short());
+    assert_eq!(read().0.turn_count(), Some(0));
+    db.execute("UPDATE session SET id='sess_one' WHERE id='unrelated'", [])
+        .unwrap();
     let (parsed, rev) = read();
+    assert!(parsed.is_short());
     assert_eq!(
         parsed
             .turns
@@ -1922,17 +1981,32 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
     )
     .unwrap();
     assert_ne!(read().1, rev);
+    db.execute_batch(
+        r#"INSERT INTO message VALUES ('q2','sess_one',4,110,'{"role":"user"}');
+        INSERT INTO part VALUES ('f','q2','sess_one',1,110,'{"type":"file"}');"#,
+    )
+    .unwrap();
+    assert_eq!(read().0.turn_count(), Some(2));
+    assert!(!read().0.is_short());
     db.execute(
         "UPDATE session SET revert=json_object('messageID','a','partID','p2') WHERE id='sess_one'",
         [],
     )
     .unwrap();
+    assert_eq!(read().0.turn_count(), None);
     assert_eq!(read().0.turns[1].text, "first");
     db.execute(
         "UPDATE session SET time_deleted=111 WHERE id='sess_one'",
         [],
     )
     .unwrap();
+    assert_eq!(read().0.turn_count(), None);
+    db.execute_batch(
+        "UPDATE session SET time_deleted=NULL, revert=NULL WHERE id='sess_one';
+        DELETE FROM message WHERE session_id='sess_one';",
+    )
+    .unwrap();
+    assert_eq!(read().0.turn_count(), Some(0));
     assert!(read().0.turns.is_empty());
 }
 
@@ -2105,6 +2179,64 @@ fn hermes_prices_only_reconciled_main_conversation_model_usage() {
 }
 
 #[test]
+fn hermes_local_cache_scope_counts_existing_redactions_on_the_owning_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY,source,session_key,chat_id,parent_session_id);
+        CREATE TABLE conversation_generations(source,session_key,generation);
+        INSERT INTO sessions VALUES ('local-first','local','agent:main:local:dm:local-first','local-first',NULL),
+          ('local-other','local','agent:main:local:dm:local-other','local-other',NULL),
+          ('local-child','local','agent:main:local:dm:local-child','local-child','local-first');
+        INSERT INTO conversation_generations VALUES ('cli','agent:main:local:dm:local-other',2);").unwrap();
+    let mut page = list_page(
+        Agent::Hermes,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let audit = crate::database::Database::memory().unwrap();
+    let conn = audit.extension_connection().lock().unwrap();
+    let declared = format!(
+        "hermes_gwk_{}",
+        &digest(b"cli|agent:main:local:dm:local-first|")[..24]
+    );
+    let other = format!(
+        "hermes_gwk_{}",
+        &digest(b"cli|agent:main:local:dm:local-other|2")[..24]
+    );
+    for (i, id, action) in [(1, &declared, "redact"), (2, &other, "audit")] {
+        conn.execute("INSERT INTO security_audit_logs(id,timestamp,request_id,app_type,provider_id,rule_id,rule_name,rule_category,risk_level,action_taken,session_id,matched_snippet_masked)
+            VALUES (?1,1,'fixture','hermes','fixture','fixture','fixture','pii','warning',?3,?2,'[masked]')",rusqlite::params![i,id,action]).unwrap();
+    }
+    conn.execute(
+        "INSERT INTO security_history_redactions VALUES(1,'hermes','hermes_local-first')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let store = crate::proxy::intent::trace::Store::default();
+    for linked in [true, false] {
+        if !linked {
+            audit
+                .extension_connection()
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM security_history_redactions", [])
+                .unwrap();
+        }
+        usage::native(&audit, &store, Agent::Hermes, &mut page.rows, None);
+        assert!(page
+            .rows
+            .iter()
+            .all(|r| serde_json::to_value(&r.metrics).unwrap()["redactions"]
+                == u64::from(r.native_id == "local-first")));
+    }
+}
+
+#[test]
 fn hermes_uses_its_sessions_recorded_price_and_fractional_message_clock() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -2145,8 +2277,11 @@ fn qoder_and_kimi_short_selection_counts_native_prompts_conservatively() {
         for agent in [Agent::Qoder, Agent::Kimi] {
             let (rows, _) = entries(agent, &root, &home).unwrap();
             assert_eq!(
-                files::short_prompt_count(agent, &home, &rows[0]),
-                Some(count < 2)
+                load(agent, &root, &home, &rows[0], None)
+                    .unwrap()
+                    .0
+                    .turn_count(),
+                Some(count)
             );
             if agent == Agent::Qoder {
                 assert_eq!(

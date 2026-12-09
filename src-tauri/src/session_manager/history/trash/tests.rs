@@ -315,7 +315,7 @@ fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
             display_row(Agent::ClaudeDesktop, &root, &home, file, &mut 0).unwrap(),
         )
         .unwrap();
-        let patch = plan.desktop_card.as_ref().unwrap();
+        let patch = plan.archive.as_ref().unwrap();
         patch.set_archived(&home, &card, true).unwrap();
         let archived: serde_json::Value =
             serde_json::from_slice(&home.read(&card).unwrap()).unwrap();
@@ -347,4 +347,82 @@ fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
             assert!(!root.join(&folder).exists());
         }
     }
+}
+
+#[test]
+fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let bin = store(bin_dir.path()).unwrap();
+    let session = Path::new("sessions/work/session_case");
+    let state = session.join("state.json");
+    let original =
+        json!({"id":"session_case","createdAt":1001,"archived":false,"custom":{"fixture":true}});
+    let journal = session.join("agents/main/wire.jsonl");
+    write(root, &state, original.to_string().as_bytes());
+    write(root, &journal, b"fixture context");
+    let sibling = Path::new("sessions/work/session_other/state.json");
+    write(root, sibling, b"{}");
+    let file = FileEntry {
+        id: "session_case".into(),
+        key: "fixture".into(),
+        path: state.clone(),
+        modified: 0,
+        summary: Some((Some("Fixture".into()), None)),
+        archived: false,
+        model: None,
+    };
+    let plan = || {
+        files::plan(
+            &home,
+            root,
+            Agent::Kimi,
+            &file,
+            display_row(Agent::Kimi, root, &home, &file, &mut 0).unwrap(),
+        )
+    };
+    assert!(matches!(plan(), Err("sessionHistory.nativeActive")));
+    age(root);
+    let lock = Path::new("locks/sessions/session_case.lock");
+    write(root, lock, b"fixture");
+    assert!(matches!(plan(), Err("sessionHistory.nativeActive")));
+    fs::remove_file(root.join(lock)).unwrap();
+    let manifest = plan().unwrap();
+    assert_eq!(manifest.paths, [session]);
+    let card = manifest.archive.as_ref().unwrap();
+    card.set_archived(&home, session, true).unwrap();
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(&state)).unwrap()).unwrap()
+    };
+    assert_eq!(read()["archived"], true);
+    card.set_archived(&home, session, false).unwrap();
+    assert_eq!(read(), original);
+    assert_eq!(fs::read(root.join(&journal)).unwrap(), b"fixture context");
+    assert!(card.verify_purge(&home, &bin, &manifest.paths).is_err());
+    write(
+        root,
+        &state,
+        br#"{"id":"session_other","createdAt":1001,"archived":true}"#,
+    );
+    assert!(card.verify_purge(&home, &bin, &manifest.paths).is_err());
+    assert!(card.set_archived(&home, session, false).is_err());
+    write(root, &state, original.to_string().as_bytes());
+    card.set_archived(&home, session, true).unwrap();
+    write(root, lock, b"fixture");
+    assert_eq!(
+        card.verify_purge(&home, &bin, &manifest.paths),
+        Err("sessionHistory.nativeActive")
+    );
+    fs::remove_file(root.join(lock)).unwrap();
+    card.verify_purge(&home, &bin, &manifest.paths).unwrap();
+    files::transfer(&home, &bin, &manifest, false).unwrap();
+    card.verify_purge(&home, &bin, &manifest.paths).unwrap();
+    assert!(bin_dir
+        .path()
+        .join("item-0/agents/main/wire.jsonl")
+        .is_file());
+    assert!(!root.join(session).exists());
+    assert!(root.join(sibling).is_file());
 }

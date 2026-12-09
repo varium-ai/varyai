@@ -5561,3 +5561,36 @@ Verification is synthetic across the portable runtime; macOS and Windows native 
 The T3 regression exercises the actual isolated configuration in a temporary home. It reproduces loss of registration on the previous implementation, then verifies HTTP 503 for discovery and generation while publication is unavailable, on-demand republication with the existing credential, and HTTP 401 after explicit disconnect. The HTTP diagnostics test covers registered credentials, missing and mismatched credentials, removed registrations, malformed requests and untrusted origins. The shared continuation fixtures cover Chat, Messages, Responses and Gemini. Both TRAE bridge test suites and the Codex publication tests passed.
 
 Local verification used the working tree over `af5ce548` on macOS 15.3.1 arm64 with Rust 1.98.1, Node.js 24.11.0 and pnpm 10.12.3. Typecheck, renderer build, frontend formatting, 5,420 frontend unit tests, Rust formatting, Cargo check, strict Clippy and the production dependency audit passed. Development and packaging helpers, TRAE bridge, model default, Pi session, WorkBuddy credentials, Doubao check-in, Agent rewards, CI policy and shared-storage recovery checks passed. The installed Qoder CN codec test failed in both the standalone helper and Rust library. The Rust library run reported 8,256 passes, two failures and 33 ignored tests. Its other failure was the Codex replay fixture, which observed an extra `prompt_cache_key` from pre-existing working-tree changes. `cargo test --no-fail-fast` repeated those library results and reported 164 integration passes and three previously documented `profile_bundle` failures. Native T3 and other Agent acceptance on macOS and Windows, and remote Linux, Windows and macOS CI, remain pending.
+
+### Short conversation selection
+
+The detail header and the cleanup selector count user submissions. Assistant replies, tools and leading assistant messages add no turns. The selector operates on eligible rows in the displayed project and Agent scope. A source with an unknown count cannot contribute a match.
+
+| Agent entry points (macOS and Windows) | Source and check |
+| --- | --- |
+| Claude Code, Codex CLI/Desktop, Grok Build, Pi, oh-my-pi, OpenCode CLI/Desktop | Check the native journal or database, including branch and completeness safeguards. OpenCode follows its existing CLI-dependent cleanup eligibility. |
+| Claude Desktop Code and Cowork | Check the linked or embedded journal. An index-only desktop card counts as zero when no transcript or initial message is present. |
+| Gemini CLI, Qwen Code | Check the active Gemini message collection or Qwen parent chain, including generated context and multipart messages. |
+| WorkBuddy China and International, DeepSeek Harness | Check the complete native message journal for user-authored submissions. WorkBuddy database-only rows have no selectable transcript. |
+| Kimi Code, Qoder China | Count native main-user prompt events and exclude tool results. Keep inherited or ambiguous history out of bulk selection. |
+| Hermes | Check native messages in the session journal, export or SQLite database under the existing CLI-dependent cleanup policy. |
+| ZCode Desktop | Check the exact native session in the companion message database. An index entry without a native session counts as zero. A failed read or a partially readable transcript has an unknown count. |
+| OpenClaw, Doubao Work, TRAE China and International, T3 Code | Local history is read-only for cleanup. Gateway-only observations across all Agents count as zero for cleanup. |
+| Legacy GLM | Outside the conversation history inventory. |
+
+A read-only check of the reported macOS ZCode stores found 54 indexed local conversations. The native message records identified 14 with fewer than two user submissions and 16 with at least two. The other 24 had no matching live session in the message database and count as zero, giving 38 short local entries. Native client UI acceptance on macOS and Windows is pending.
+
+### Kimi Code cleanup and Agent switching
+
+| Entry point | Native storage and runtime | History UI and verification scope |
+| --- | --- | --- |
+| Kimi Code CLI and Desktop on macOS and Windows | A session owns one directory under its workspace. Its state file stores the native archive flag. | Single and bulk cleanup, restore by original ID and permanent removal. The installed macOS CLI 2.9.1 hid the disposable session from its active list, resumed it with the earlier prompt and reply after restore, and dropped it from both lists after purge. Desktop UI and native Windows acceptance are pending. |
+| Doubao Work desktop and account CLI on macOS and Windows | Local task journals cover a subset of the synchronized account list. Several conversations share a sidebar database. | Switching here exits cleanup. Local Doubao rows keep their existing read-only status. Account cleanup is deferred. |
+| Claude Code, Claude Desktop, Codex CLI/Desktop, Gemini, Grok, OpenCode, OpenClaw, Hermes, Pi, oh-my-pi, WorkBuddy China and International, Qoder, TRAE China and International, Qwen, ZCode, DeepSeek Harness, T3 Code, legacy GLM | Existing native or gateway adapters and grants. | Changing the Agent filter exits cleanup and clears the selection and pending scans. |
+
+### Hermes redaction counts in Conversation History
+
+| Entry point | Audit and native identifiers | Verification |
+| --- | --- | --- |
+| Hermes CLI local gateway, macOS and Windows | The gateway can send its declared CLI cache scope for a local direct chat. Match the scope derived from the owning native session to an existing audit finding. | A read-only comparison on macOS matched one existing finding to the reported conversation and zero to its neighboring conversation. Native Windows acceptance is pending. |
+| Other Hermes transports and all other history Agents listed above | Existing explicit native identity and consented turn matching. | Shared history fixtures. |

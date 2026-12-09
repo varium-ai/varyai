@@ -189,7 +189,7 @@ pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
     }
 }
 
-pub(in crate::session_manager::history) fn hermes_costs<'a>(
+pub(in crate::session_manager::history) fn hermes_metadata<'a>(
     root: &Path,
     home: &Dir,
     rows: impl Iterator<Item = &'a mut Row>,
@@ -230,7 +230,32 @@ pub(in crate::session_manager::history) fn hermes_costs<'a>(
                  FROM main HAVING COUNT(*)<=?2)
          )"
     ).ok();
+    // Hermes maps the local DM transport to the CLI cache scope. Only use a route owned by this
+    // physical session. A fork or a shared chat key cannot identify a unique conversation.
+    let mut scope = db.conn.prepare(
+        "SELECT s.session_key, COALESCE(g.generation,0) FROM sessions s
+         LEFT JOIN conversation_generations g ON g.source='cli' AND g.session_key=s.session_key
+         WHERE s.id=?1 AND s.source='local' AND s.parent_session_id IS NULL AND s.chat_id=s.id
+           AND length(s.session_key)<=1024 AND s.session_key LIKE 'agent:%'
+           AND substr(s.session_key,-length(':local:dm:'||s.id))=':local:dm:'||s.id
+           AND NOT EXISTS (SELECT 1 FROM sessions sibling WHERE sibling.session_key=s.session_key AND sibling.id<>s.id)"
+    ).ok();
     for row in rows {
+        if let Some(stmt) = scope.as_mut() {
+            row.hermes_audit_scope = stmt
+                .query_row([&row.native_id], |r| {
+                    let key: String = r.get(0)?;
+                    let generation: i64 = r.get(1)?;
+                    let boundary = if generation > 0 {
+                        generation.to_string()
+                    } else {
+                        String::new()
+                    };
+                    let hash = digest(format!("cli|{key}|{boundary}").as_bytes());
+                    Ok(format!("hermes_gwk_{}", &hash[..24]))
+                })
+                .ok();
+        }
         if let Ok(value) = stmt.query_row([&row.native_id], |r| r.get::<_, String>(0)) {
             if let Ok(n) = value.parse::<Decimal>() {
                 if n >= Decimal::ZERO {
@@ -432,6 +457,9 @@ pub(super) fn load(
     let meta =
         serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, updated)).map_err(|_| FAILED)?;
     hash.update(meta);
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+        parsed.native_prompt_count = Some(0);
+    }
     if agent == Agent::Zcode {
         zcode_transcript::load(root, &db.conn, &file.id, &mut parsed, &mut hash)?;
     }
@@ -444,6 +472,17 @@ pub(super) fn load(
             let columns = schema(&db.conn, "messages")?;
             let time = if columns.contains("timestamp") { "timestamp" } else { "created_at" };
             let active = if columns.contains("active") { " AND active=1" } else { "" };
+            // A full role count remains valid even when the preview stops at its byte or row limit.
+            let sessions = schema(&db.conn, "sessions")?;
+            let parent = if sessions.contains("parent_session_id") { "AND s.parent_session_id IS NULL" } else { "" };
+            parsed.native_prompt_count = if columns.is_empty() {
+                Some(0)
+            } else {
+                db.conn.query_row(
+                    &format!("SELECT (SELECT COUNT(*) FROM messages WHERE session_id=s.id AND role='user'{active})
+                        FROM sessions s WHERE s.id=?1 {parent}"), [&file.id], |r| r.get(0),
+                ).ok()
+            };
             hermes_query = format!("SELECT role,substr(content,1,65536),CAST({time} AS TEXT) FROM messages
                 WHERE session_id=?1 AND role IN ('user','assistant'){active} ORDER BY {time},rowid LIMIT 4096");
             Some(hermes_query.as_str())
@@ -463,7 +502,9 @@ pub(super) fn load(
         if let Ok(mut stmt) = db.conn.prepare(query) {
             let mut rows = stmt.query([&file.id]).map_err(|_| UNSUPPORTED)?;
             let mut total = 0;
+            let mut any = false;
             while let Some(row) = rows.next().map_err(|_| UNSUPPORTED)? {
+                any = true;
                 let role: String = row.get(0).map_err(|_| UNSUPPORTED)?;
                 let text: Option<String> = row.get(1).map_err(|_| UNSUPPORTED)?;
                 let at: Option<String> = row.get(2).map_err(|_| UNSUPPORTED)?;
@@ -480,6 +521,9 @@ pub(super) fn load(
                     hash.update(part.as_bytes());
                 }
                 parsed.turns.push(Turn::text(&role, &text, &at));
+            }
+            if agent == Agent::T3code && !any {
+                parsed.native_prompt_count = Some(0);
             }
         }
     }
@@ -576,6 +620,9 @@ fn openclaw_messages(
         let msg = &event["message"];
         let at: String = row.get(2).map_err(|_| UNSUPPORTED)?;
         files::message(parsed, msg["role"].as_str(), &msg["content"], Some(&at));
+    }
+    if count == 0 {
+        parsed.native_prompt_count = Some(0);
     }
     parsed.turns.drain(..first_visible);
     Ok(())

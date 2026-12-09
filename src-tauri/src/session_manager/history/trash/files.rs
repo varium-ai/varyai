@@ -9,7 +9,8 @@ pub(super) struct Manifest {
     #[serde(default)]
     pub task_scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) desktop_card: Option<claude_desktop::Card>,
+    #[serde(rename = "desktop_card")]
+    pub(super) archive: Option<archive::Archive>,
     pub title: Option<String>,
     pub project: Option<String>,
     pub paths: Vec<PathBuf>,
@@ -114,7 +115,7 @@ pub(super) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
     }
 }
 
-fn check_idle(dir: &Dir, path: &Path, budget: &mut usize) -> Result<()> {
+pub(super) fn check_idle(dir: &Dir, path: &Path, budget: &mut usize) -> Result<()> {
     if *budget == 0 {
         return Err("sessionHistory.limit");
     }
@@ -148,9 +149,13 @@ pub(super) fn plan(
 ) -> Result<Manifest> {
     let mut paths = Vec::new();
     let mut ids = Vec::new();
-    let mut desktop_card = None;
+    let mut archive = None;
     if agent == Agent::ClaudeDesktop {
-        (paths, desktop_card) = claude_desktop::artifacts(home, f)?;
+        let (owned, card) = claude_desktop::artifacts(home, f)?;
+        paths = owned;
+        archive = card.map(archive::Archive::Claude);
+    } else if agent == Agent::Kimi {
+        (paths, archive) = archive::Archive::kimi(home, f)?;
     } else if agent != Agent::Zcode {
         let logical = compression::logical(&f.path);
         let parent = logical.parent().ok_or(STALE)?;
@@ -277,7 +282,7 @@ pub(super) fn plan(
         check_idle(&dir, Path::new(&name), &mut budget)?;
     }
     Ok(Manifest {
-        desktop_card,
+        archive,
         task_scope: if agent == Agent::Zcode {
             zcode::scope(root, &f.id)?
         } else {

@@ -216,8 +216,56 @@ it.each(["workbuddy", "workbuddy-ai"] as const)(
     expect(within(priced).queryByText(/credits/)).toBeNull();
   },
 );
-it.each(["gemini", "deepseek-harness"] as const)(
-  "shows the native user turn count for %s read-only history",
+it("keeps short matches from another Agent when one scan fails", async () => {
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [{ ...row(agent), trashable: true }],
+    next: null,
+    partial: false,
+  }));
+  vi.spyOn(historyTrashApi, "short").mockImplementation(async (agent, refs) => {
+    if (agent === "gemini") throw "sessionHistory.denied";
+    return refs;
+  });
+  browse([access("pi"), access("gemini")]);
+  await screen.findByRole("heading", { name: /^(pi|gemini)$/ });
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  await waitFor(() =>
+    expect(screen.getByRole("checkbox", { name: "pi" })).toBeChecked(),
+  );
+  expect(screen.getByRole("checkbox", { name: "gemini" })).not.toBeChecked();
+  expect(screen.getByRole("alert")).toBeVisible();
+});
+
+it("starts turn one with the first user even after an assistant greeting", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      { role: "assistant", text: "Welcome", images: 0 },
+      { role: "user", text: "First question", images: 0 },
+      { role: "assistant", text: "First reply", images: 0 },
+    ],
+  });
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTranscript
+        row={row("pi")}
+        stores={[access("pi")]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText(/Turns: 1$/)).toBeVisible();
+  expect(screen.getByText("You · Turn 1")).toBeVisible();
+  expect(screen.getByText("Welcome")).toBeVisible();
+});
+
+it.each(inventory)(
+  "shows the confirmed native user turn count for %s history",
   async (agent) => {
     const i18n = createInstance();
     await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -925,6 +973,42 @@ it("refreshes changed cursors without displaying detached pages, and counts only
     await screen.findByRole("button", { name: /pi page 3/ }),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: /pi page 5/ })).toBeNull();
+});
+
+it("exits cleanup when changing Agent and ignores the previous Agent's pending scan", async () => {
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [{ ...row(agent), trashable: agent === "kimi" }],
+    next: null,
+    partial: false,
+  }));
+  let finishScan!: (refs: HistoryRow["reference"][]) => void;
+  vi.spyOn(historyTrashApi, "short").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishScan = resolve;
+      }),
+  );
+  browse([access("kimi"), access("doubaowork")]);
+  await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+  selectAgent(inventoryLabel("kimi"));
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "kimi" }));
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  selectAgent(inventoryLabel("doubaowork"));
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.cleanup.exit" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.cleanup.start" }),
+  ).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByText("sessionHistory.readOnly")).toBeVisible();
+  selectAgent(inventoryLabel("kimi"));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  await act(async () => finishScan([row("kimi").reference]));
+  expect(screen.getByRole("checkbox", { name: "kimi" })).not.toBeChecked();
+  expect(btn("sessionHistory.cleanup.moveCount")).toBeDisabled();
 });
 
 it("switches away from a project the selected Agent does not have", async () => {

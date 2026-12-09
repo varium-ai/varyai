@@ -105,14 +105,19 @@ pub(super) fn append(
     Ok(())
 }
 
-fn code_file(home: &Dir, projects: &Path, id: &str) -> Result<PathBuf> {
-    if !canonical_id(id)
-        || !projects
-            .ancestors()
-            .take_while(|p| !p.as_os_str().is_empty())
-            .all(|p| home.symlink_metadata(p).is_ok_and(|m| m.is_dir()))
-    {
+fn code_file(home: &Dir, projects: &Path, id: &str) -> Result<Option<PathBuf>> {
+    if !canonical_id(id) {
         return Err(STALE);
+    }
+    for parent in projects
+        .ancestors()
+        .take_while(|p| !p.as_os_str().is_empty())
+    {
+        match home.symlink_metadata(parent) {
+            Ok(m) if m.is_dir() => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            _ => return Err(STALE),
+        }
     }
     let mut found = None;
     // Only probe the named transcript in each project. Other sessions need not be opened.
@@ -133,18 +138,20 @@ fn code_file(home: &Dir, projects: &Path, id: &str) -> Result<PathBuf> {
             }
         }
     }
-    found.ok_or(STALE)
+    Ok(found)
 }
 
-fn linked_transcript(id: &str) -> Result<(native::Parsed, String)> {
+fn linked_transcript(id: &str) -> Result<Option<(native::Parsed, String)>> {
     let grant = Grant::acquire(Agent::Claude)?;
     let home = store(&grant.root)?;
     let file = code_file(&home, Path::new("projects"), id)?;
     trash::ensure_visible(&grant, id)?;
-    let (parsed, revision) = read_transcript(&home, &file, id)?;
+    let result = file
+        .map(|path| read_transcript(&home, &path, id))
+        .transpose()?;
     grant.finish(|| {
         trash::ensure_visible(&grant, id)?;
-        Ok((parsed, revision))
+        Ok(result)
     })
 }
 
@@ -160,7 +167,7 @@ fn cowork_transcript(
     path: &Path,
     local: &str,
     cli: &str,
-) -> Result<(native::Parsed, String)> {
+) -> Result<Option<(native::Parsed, String)>> {
     let uuid = local
         .strip_prefix("local_")
         .filter(|s| canonical_id(s))
@@ -171,7 +178,8 @@ fn cowork_transcript(
         .join(&uuid[..8])
         .join(".claude/projects");
     let file = code_file(home, &projects, cli)?;
-    read_transcript(home, &file, cli)
+    file.map(|path| read_transcript(home, &path, cli))
+        .transpose()
 }
 
 pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
@@ -181,13 +189,15 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         return Err(STALE);
     }
     let revision = digest(&bytes);
+    let mut index_only = meta.cli_session_id.is_none();
     if let Some(id) = meta.cli_session_id.as_deref().filter(|s| canonical_id(s)) {
         let transcript = if pattern_matches(CODE, &file.path) {
             linked_transcript(id)
         } else {
             cowork_transcript(home, &file.path, &meta.session_id, id)
         };
-        if let Ok((mut parsed, linked_revision)) = transcript {
+        index_only = matches!(transcript, Ok(None));
+        if let Ok(Some((mut parsed, linked_revision))) = transcript {
             parsed.cwd = meta.cwd;
             parsed.title = meta.title;
             return Ok((
@@ -197,11 +207,12 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         }
     }
     let mut parsed = native::Parsed::empty(false, None);
-    parsed.countable_history = false;
     parsed.cwd = meta.cwd;
     parsed.title = meta.title;
     if let Some(text) = meta.initial_message.filter(|s| !s.trim().is_empty()) {
         parsed.turns.push(Turn::text("user", &text, ""));
+    } else if index_only {
+        parsed.native_prompt_count = Some(0);
     }
     Ok((parsed, revision))
 }

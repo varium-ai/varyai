@@ -13,8 +13,8 @@ pub(in crate::session_manager::history) use desktop_index::is_index as desktop_c
 mod doubao;
 mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
-pub(in crate::session_manager::history) use files::{prompt_title, short_prompt_count};
-pub(in crate::session_manager::history) use indexes::{hermes_costs, workbuddy_credits};
+pub(in crate::session_manager::history) use files::prompt_title;
+pub(in crate::session_manager::history) use indexes::{hermes_metadata, workbuddy_credits};
 mod indexes;
 mod standard_usage;
 pub(in crate::session_manager::history) use standard_usage::card_usage as standard_card_usage;
@@ -229,9 +229,11 @@ fn pattern_matches(layout: &[&str], path: &Path) -> bool {
 pub(crate) fn recycle_eligible(agent: Agent, path: &Path) -> bool {
     match agent {
         Agent::ClaudeDesktop => desktop_card_path(path) || matches_path(agent, path),
-        Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Qoder | Agent::DeepseekHarness => {
-            matches_path(agent, path)
-        }
+        Agent::Kimi
+        | Agent::Workbuddy
+        | Agent::WorkbuddyAi
+        | Agent::Qoder
+        | Agent::DeepseekHarness => matches_path(agent, path),
         _ => false,
     }
 }

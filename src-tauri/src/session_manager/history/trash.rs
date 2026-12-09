@@ -1,4 +1,5 @@
 //! Native session trash and legacy device-local visibility records.
+mod archive;
 mod catalog;
 mod claude_desktop;
 mod family;
@@ -65,7 +66,6 @@ pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
         | Agent::Qwen
         | Agent::Zcode => true,
         Agent::Opencode => !handoff::cli_present("opencode"),
-        Agent::Kimi => !handoff::cli_present("kimi"),
         Agent::Hermes => !handoff::cli_present("hermes"),
         _ => sources::readonly::recycle_eligible(agent, &file.path),
     }
@@ -257,7 +257,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             let row = display_row(agent, root, &home, file, &mut 0)?;
             let key = digest(Uuid::new_v4().as_bytes());
-            let forget = matches!(agent, Agent::Kimi | Agent::Opencode | Agent::Hermes);
+            let forget = matches!(agent, Agent::Opencode | Agent::Hermes);
             let plan = if forget {
                 None
             } else {
@@ -297,7 +297,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             if let Some(plan) = plan {
                 let bin = files::bin(&home, &key, false)?;
-                let result = if let Some(card) = &plan.desktop_card {
+                let result = if let Some(card) = &plan.archive {
                     card.set_archived(&home, &plan.paths[0], true)
                 } else if agent == Agent::Zcode {
                     zcode::archive(&grant.root, &id, &plan.task_scope, true)
@@ -379,7 +379,7 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                 let bin = files::bin(&home, &reference.key, false)?;
                 let plan = files::read(&bin, &hash)?;
                 if purge {
-                    if let Some(card) = &plan.desktop_card {
+                    if let Some(card) = &plan.archive {
                         if phase == Phase::Ready {
                             card.verify_purge(&home, &bin, &plan.paths)?;
                             record(&mut index, Phase::StagingPurge)?;
@@ -421,7 +421,7 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                     }
                     record(&mut index, Phase::Purged)?;
                 } else {
-                    if let Some(card) = &plan.desktop_card {
+                    if let Some(card) = &plan.archive {
                         card.set_archived(&home, &plan.paths[0], false)?;
                     } else if grant.agent == Agent::Zcode {
                         zcode::archive(&grant.root, &id, &plan.task_scope, false)?;
@@ -474,29 +474,12 @@ pub(crate) fn short_sessions(agent: Agent, references: Vec<Reference>) -> Result
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => e.insert(store(root)?),
         };
-        if matches!(agent, Agent::Qoder | Agent::Kimi) {
-            if sources::readonly::short_prompt_count(agent, home, file) == Some(true) {
-                selected.push(r);
-            }
-            continue;
-        }
-        if !matches!(agent, Agent::Codex | Agent::Claude) {
-            if sources::load(agent, root, home, file, None).is_ok_and(|(p, _)| {
-                if agent == Agent::ClaudeDesktop {
-                    p.countable_history
-                        && p.turns.iter().filter(|t| t.role == "user").take(2).count() == 1
-                } else {
-                    p.is_short()
-                }
-            }) {
-                selected.push(r);
-            }
-            continue;
-        }
-        let Ok((bytes, true)) = read(home, &file.path, MAX_BYTES) else {
-            continue;
+        let result = if matches!(agent, Agent::Codex | Agent::Claude) {
+            load_journal(agent, home, file, None, &verifier)
+        } else {
+            sources::load(agent, root, home, file, None)
         };
-        if decode_full(agent, &verifier, file, &bytes, true).is_ok_and(|p| p.is_short()) {
+        if result.is_ok_and(|(p, _)| p.is_short()) {
             selected.push(r);
         }
     }
