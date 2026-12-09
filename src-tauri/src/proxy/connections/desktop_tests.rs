@@ -323,7 +323,7 @@ async fn desktop_startup_probe_retries_required_thinking_on_native_and_translate
             let response = client.post(format!("http://127.0.0.1:{}/connections/claude-desktop/v1/messages", info.port))
                 .bearer_auth(&receipt.token)
                 .json(&json!({"model":"vary-provider/chat","max_tokens":2,"messages":[{"role":"user","content":"."}]})).send().await?;
-            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let (_, ordinary) = rx.recv().await.ok_or("missing ordinary Desktop request")?;
             assert_eq!(ordinary["max_tokens"], 2);
             assert!(ordinary.get("thinking").is_none());
@@ -343,7 +343,7 @@ async fn desktop_startup_probe_retries_required_thinking_on_native_and_translate
                 if matches!(app, "codex" | "doubaowork") {
                     assert_eq!(response.status(), StatusCode::NOT_FOUND, "{app}");
                 } else {
-                    assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{app}");
+                    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{app}");
                     let (_, body) = rx.recv().await.ok_or("missing non-Desktop request")?;
                     assert_eq!(body["max_tokens"], 1, "{app}");
                     assert!(body.get("thinking").is_none(), "{app}");
