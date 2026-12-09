@@ -1395,6 +1395,9 @@ pub fn run() {
                 for edition in crate::services::trae_bridge::shared::Edition::ALL {
                     let trae_proxy = state.proxy_service.clone();
                     tauri::async_runtime::spawn(async move {
+                        // Exit restores launch preferences while preserving the enabled catalog.
+                        let enabled = trae_proxy.agent_connections.bridge_for(edition).bridge_enabled();
+                        trae_proxy.schedule_trae_delivery(edition, enabled);
                         loop {
                             trae_proxy.wait_for_trae_refresh(edition).await;
                             trae_proxy.refresh_shared_trae(edition).await;
@@ -1916,14 +1919,15 @@ pub fn run() {
             commands::native_history_trash_list,
             commands::native_history_trash_move,
             commands::native_history_trash_restore,
-            commands::native_history_trash_clear_expired,
+            commands::native_history_trash_purge,
             commands::native_history_short_sessions,
             commands::recent_history_observations,
             commands::gateway_history_trash_list,
             commands::gateway_history_trash_move,
             commands::gateway_history_trash_restore,
-            commands::gateway_history_trash_clear_expired,
+            commands::gateway_history_trash_purge,
             commands::read_native_history,
+            commands::read_doubao_account_history,
             commands::continue_native_history,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,

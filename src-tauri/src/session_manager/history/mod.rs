@@ -1,5 +1,6 @@
 mod compression;
 mod desktop;
+pub(crate) mod doubao_account;
 pub(crate) mod export;
 #[cfg(test)]
 mod export_tests;
@@ -100,6 +101,8 @@ pub struct Row {
     cost_credits: Option<String>,
     #[serde(skip)]
     native_usage: usage::NativeUsage,
+    #[serde(skip)]
+    hermes_audit_scope: Option<String>,
     pub native_id: String,
     pub match_key: Option<String>,
 }
@@ -338,7 +341,8 @@ pub fn list(agent: Agent, offset: usize, search: Option<HistorySearch>) -> Resul
     grant.finish(|| {
         if search.is_some() {
             let hidden = trash::load(&grant)?;
-            page.rows.retain(|row| !hidden.contains_key(&row.native_id));
+            page.rows
+                .retain(|row| !trash::hides_native(&hidden, &row.native_id));
         }
         Ok(page)
     })
@@ -369,7 +373,7 @@ fn list_page(
         files.extend(
             entries
                 .into_iter()
-                .filter(|f| !duplicates.contains(&f.id) && !hidden.contains_key(&f.id))
+                .filter(|f| !duplicates.contains(&f.id) && !trash::hides_native(hidden, &f.id))
                 .map(|f| (index, f)),
         );
     }
@@ -378,6 +382,12 @@ fn list_page(
     });
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
+    let page_end = end.min(files.len());
+    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+        if let Some(page) = files.get_mut(offset..page_end) {
+            sources::readonly::fill_missing_models(agent, page);
+        }
+    }
     let mut rows = Vec::new();
     let mut candidates = Vec::new();
     let mut metadata_budget = 64 * 1024 * 1024;
@@ -399,13 +409,17 @@ fn list_page(
             Err(_) => partial = true,
         };
     }
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && !rows.is_empty() {
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes) && !rows.is_empty() {
         for (index, (root, home)) in roots.iter().enumerate() {
             let scoped = rows
                 .iter_mut()
                 .zip(&candidates)
                 .filter_map(|(row, (i, _))| (*i == index).then_some(row));
-            sources::readonly::workbuddy_credits(agent, root, home, scoped);
+            if agent == Agent::Hermes {
+                sources::readonly::hermes_metadata(root, home, scoped);
+            } else {
+                sources::readonly::workbuddy_credits(agent, root, home, scoped);
+            }
         }
     }
     if agent == Agent::Codex && !rows.is_empty() {
@@ -487,7 +501,7 @@ fn display_row(
         let (parsed, _) = sources::load(agent, root, home, f, None)?;
         (parsed.title, parsed.cwd)
     };
-    if matches!(agent, Agent::Kimi | Agent::Qwen)
+    if matches!(agent, Agent::Kimi | Agent::Qwen | Agent::Qoder)
         && title
             .as_deref()
             .and_then(|s| titles::label(s, &f.id))
@@ -501,13 +515,18 @@ fn display_row(
     }
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
         (cost_usd, cost_credits) =
-            sources::readonly::workbuddy_cost(home, f, metadata_budget).unwrap_or_default();
+            sources::readonly::workbuddy_cost(home, f, metadata_budget, &mut native_usage)
+                .unwrap_or_default();
     }
     if agent == Agent::Opencode {
         if let Ok((name, cost)) = sources::opencode::card_usage(root, home, f) {
             model = name;
             cost_usd = cost;
         }
+    }
+    if let Some(estimated) = sources::readonly::standard_card_usage(agent, home, f, metadata_budget)
+    {
+        native_usage = estimated;
     }
     let mut provider = None;
     let mut provider_alias = None;
@@ -537,6 +556,7 @@ fn display_row(
         metrics: Default::default(),
         cost_credits,
         native_usage,
+        hermes_audit_scope: None,
         reference: Reference {
             agent,
             key: f.key.clone(),
@@ -627,43 +647,35 @@ fn load_snapshot(
     if !matches!(agent, Agent::Codex | Agent::Claude) {
         return sources::load(agent, root, home, file, export);
     }
+    load_journal(agent, home, file, export, &publish::Verification::new(root))
+}
+
+fn load_journal(
+    agent: Agent,
+    home: &Dir,
+    file: &FileEntry,
+    export: Option<bool>,
+    verifier: &publish::Verification,
+) -> Result<(native::Parsed, String)> {
     let handle = home.open(&file.path).map_err(|_| STALE)?;
     let (mut parsed, revision, size, current_size) =
         native::stream(handle, &file.path, agent, &file.id, export)?;
     if agent == Agent::Codex
         && parsed.complete
-        && !publish::Verification::new(root).verified(&file.id, &parsed, size, current_size)
+        && !verifier.verified(&file.id, &parsed, size, current_size)
     {
         parsed.complete = false;
     }
     Ok((parsed, revision))
 }
 
-fn decode_full(
-    agent: Agent,
-    verifier: &publish::Verification,
-    file: &FileEntry,
-    bytes: &[u8],
-    whole: bool,
-) -> Result<native::Parsed> {
-    let mut parsed = native::decode(agent, &file.id, bytes, whole)?;
-    if agent == Agent::Codex
-        && parsed.complete
-        && !verifier.verified(&file.id, &parsed, bytes.len(), bytes.len() as u64)
-    {
-        parsed.complete = false;
-    }
-    Ok(parsed)
-}
 pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let grant = Grant::acquire(r.agent)?;
     let s = snapshot(&store(&grant.root)?, &grant, &r)?;
     let end = offset.saturating_add(40);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
-    let turn_count = (matches!(r.agent, Agent::Gemini | Agent::DeepseekHarness)
-        && s.parsed.countable_history)
-        .then(|| s.parsed.turns.iter().filter(|t| t.role == "user").count());
+    let turn_count = s.parsed.turn_count();
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
     let continuation_revision =
         if offset == 0 && complete && has_user && handoff::Target::for_source(r.agent).is_some() {

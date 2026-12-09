@@ -111,6 +111,8 @@ pub(crate) struct Item {
     pub from: String,
     pub host: String,
     pub model_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_catalog_models: Option<usize>,
     pub status: String,
     pub existing: Option<String>,
     pub skip: Option<String>,
@@ -496,7 +498,13 @@ fn scan(
                         .as_ref()
                         .map_or(0, |s| s.models.len()),
                 };
+                let missing_catalog_models = if id == "cc-switch" {
+                    cc_switch_catalog_misses(&candidate.record, have)
+                } else {
+                    None
+                };
                 public.items.push(Item {
+                    missing_catalog_models,
                     reference: candidate.reference.clone(),
                     fingerprint: fingerprint(candidate).unwrap_or_default(),
                     name: candidate.record.name.clone(),
@@ -514,6 +522,31 @@ fn scan(
         })
         .collect())
 }
+
+fn cc_switch_catalog_misses(record: &RoutingUpstream, have: &[RoutingUpstream]) -> Option<usize> {
+    use crate::services::routing_upstreams::model_id;
+    let UpstreamSource::Api { models, .. } = &record.source else {
+        return None;
+    };
+    let ids: HashSet<_> = have
+        .iter()
+        .filter(|r| same_vendor(r, record))
+        .filter_map(|r| match &r.source {
+            UpstreamSource::Api { catalog, .. } => Some(catalog),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(model_id)
+        .collect();
+    (!ids.is_empty()).then(|| {
+        models
+            .iter()
+            .filter_map(model_id)
+            .filter(|id| !ids.contains(id))
+            .count()
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn preview(db: &Database, paths: &ImportPaths) -> Result<Vec<Source>, String> {
     let have = db.private_routing_upstreams()?;

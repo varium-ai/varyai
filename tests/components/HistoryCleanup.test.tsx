@@ -52,7 +52,6 @@ it("cleans only selected project rows and restores them from the bin", async () 
       .filter((r) => deleted.has(r.nativeId))
       .map((r) => ({ ...r, deletedAt: Math.floor(Date.now() / 1000) })),
     hiddenMatchKeys: [...deleted],
-    expiredCount: 0,
   }));
   const short = vi
     .spyOn(historyTrashApi, "short")
@@ -92,6 +91,11 @@ it("cleans only selected project rows and restores them from the bin", async () 
   expect(screen.getByRole("checkbox", { name: "Alpha" })).not.toBeChecked();
   expect(screen.getByRole("checkbox", { name: "Other" })).not.toBeChecked();
   expect(clear).toBeDisabled();
+  short.mockResolvedValueOnce([]);
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  expect(
+    await screen.findByText("sessionHistory.cleanup.noShortMatches"),
+  ).toBeVisible();
   let finishScan!: (refs: (typeof rows)[number]["reference"][]) => void;
   short.mockImplementationOnce(
     () =>
@@ -120,6 +124,8 @@ it("cleans only selected project rows and restores them from the bin", async () 
     rows.slice(0, 2).map((r) => r.reference),
   );
   fireEvent.click(btn("sessionHistory.cleanup.moveCount"));
+  expect(move).not.toHaveBeenCalled();
+  fireEvent.click(btn("common.confirm"));
   await waitFor(() =>
     expect(move).toHaveBeenCalledWith("codex", [rows[0].reference]),
   );

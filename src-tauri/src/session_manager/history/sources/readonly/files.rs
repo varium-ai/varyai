@@ -1,5 +1,5 @@
 use super::*;
-mod gemini;
+pub(super) mod gemini;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -227,10 +227,8 @@ pub(super) fn gemini_metadata(
     parsed: &mut native::Parsed,
 ) -> Result<Option<String>> {
     if journal {
-        if gemini::journal_id(buf, true)? != id {
-            return Err(STALE);
-        }
-        gemini::read_journal(buf, id, parsed)
+        let rows = gemini::read_journal(buf, id, parsed)?;
+        Ok(gemini::messages(rows.values(), parsed))
     } else {
         let doc: Value = serde_json::from_slice(buf).map_err(|_| UNSUPPORTED)?;
         if field(&doc, "sessionId") != Some(id) {
@@ -262,6 +260,9 @@ fn hermes_export(buf: &[u8], whole: bool, id: &str) -> Result<(native::Parsed, O
     }
     let messages = doc["messages"].as_array().ok_or(UNSUPPORTED)?;
     let mut parsed = native::Parsed::empty(false, None);
+    parsed.native_prompt_count = (messages.len() <= MAX_RECORDS
+        && doc["parent_session_id"].is_null())
+    .then(|| messages.iter().filter(|m| m["role"] == "user").count());
     for msg in messages.iter().take(MAX_RECORDS) {
         message(
             &mut parsed,
@@ -334,8 +335,22 @@ pub(super) fn summary(
         let v: Value = serde_json::from_slice(&buf).map_err(|_| UNSUPPORTED)?;
         header(agent, path, &v)?
     } else {
-        identity(agent, path, &buf, whole)?
+        match identity(agent, path, &buf, whole) {
+            Err(_) if agent == Agent::Qwen && !whole => {
+                let (larger, whole) = scan.prefix(home, path, MAX_BYTES)?;
+                identity(agent, path, &larger, whole)?
+            }
+            result => result?,
+        }
     };
+    if agent == Agent::Qwen {
+        let sidecar = compression::logical(path).with_extension("title.json");
+        if let Ok((buf, true)) = scan.prefix(home, &sidecar, HEAD) {
+            if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+                title = label(field(&v, "displayName")).or(title);
+            }
+        }
+    }
     if dir.is_none() && matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
         let metadata = compression::logical(path).with_extension("meta.json");
         if let Ok(Some(metadata)) = compression::find(home, &metadata) {
@@ -542,11 +557,44 @@ pub(super) fn update_deepseek_title(title: &mut Option<String>, id: &str, record
     }
 }
 
-fn message(parsed: &mut native::Parsed, role: Option<&str>, content: &Value, at: Option<&str>) {
+pub(super) fn message(
+    parsed: &mut native::Parsed,
+    role: Option<&str>,
+    content: &Value,
+    at: Option<&str>,
+) {
     let Some(role @ ("user" | "assistant")) = role else {
         return;
     };
     push_text(parsed, role, &visible_text(content), at);
+}
+
+fn workbuddy_prompt(text: &str) -> Option<&str> {
+    let mut rest = text.trim();
+    while rest.starts_with("<system-reminder>") || rest.starts_with("<system-reminder ") {
+        rest = rest.split_once("</system-reminder>")?.1.trim_start();
+    }
+    if let Some(body) = rest.strip_prefix("<user_query>") {
+        return body.trim_end().strip_suffix("</user_query>").map(str::trim);
+    }
+    Some(rest)
+}
+
+fn record_prompt(parsed: &mut native::Parsed) {
+    if let Some(count) = &mut parsed.native_prompt_count {
+        *count += 1;
+    }
+}
+
+fn has_attachment(content: &Value) -> bool {
+    content.as_array().into_iter().flatten().any(|part| {
+        part.get("inlineData").is_some()
+            || part.get("fileData").is_some()
+            || matches!(
+                field(part, "type"),
+                Some("image" | "image_url" | "input_image" | "file" | "input_file")
+            )
+    })
 }
 
 fn visible_text(content: &Value) -> String {
@@ -581,6 +629,16 @@ fn push_text(parsed: &mut native::Parsed, role: &str, text: &str, at: Option<&st
     }
 }
 
+fn whole_journal(buf: &[u8], whole: bool) -> bool {
+    whole
+        && !buf.is_empty()
+        && buf
+            .split_inclusive(|b| *b == b'\n')
+            .take(MAX_RECORDS + 1)
+            .count()
+            <= MAX_RECORDS
+}
+
 fn records(buf: &[u8], whole: bool) -> impl Iterator<Item = Result<Value>> + '_ {
     buf.split_inclusive(|b| *b == b'\n')
         .take(MAX_RECORDS)
@@ -590,23 +648,30 @@ fn records(buf: &[u8], whole: bool) -> impl Iterator<Item = Result<Value>> + '_ 
 }
 
 fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()> {
+    let mut prompts = 0;
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "agentId").is_some_and(|id| id != "main") {
             continue;
         }
+        let time = v["time"].as_i64().filter(|n| *n > 0).map(|n| n.to_string());
+        let at = time.as_deref().or_else(|| field(&v, "time"));
         match field(&v, "type") {
             Some("turn.prompt" | "turn.steer") if v["origin"]["kind"] == "user" => {
-                message(parsed, Some("user"), &v["input"], None)
+                prompts += 1;
+                message(parsed, Some("user"), &v["input"], at)
             }
             Some("context.append_loop_event")
                 if v["event"]["type"] == "content.part" && v["event"]["part"]["type"] == "text" =>
             {
-                message(parsed, Some("assistant"), &v["event"]["part"]["text"], None)
+                message(parsed, Some("assistant"), &v["event"]["part"]["text"], at)
             }
             Some("context.append_message")
                 if v.get("time").is_none_or(|t| t.as_i64() == Some(0)) =>
             {
+                if v["message"]["role"] == "user" {
+                    prompts += 1;
+                }
                 message(
                     parsed,
                     field(&v["message"], "role"),
@@ -614,69 +679,90 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
                     None,
                 )
             }
+            Some(k) if k.contains("fork") || k.contains("compact") || k.contains("restore") => {
+                parsed.countable_history = false
+            }
+            None => parsed.countable_history = false,
             _ => (),
         }
     }
+    parsed.native_prompt_count =
+        (whole_journal(buf, whole) && (prompts > 0 || !parsed.turns.is_empty())).then_some(prompts);
     Ok(())
 }
 
-// A Qwen journal can contain removals, compression and rewinds. A simple linear
-// conversation needs no reconstruction. Leave other journals metadata-only.
-fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
-    if !whole || buf.split_inclusive(|b| *b == b'\n').count() > MAX_RECORDS {
+// Qwen resumes from the last conversation record and follows its parent links.
+// Side-channel snapshots have their own chains and never select the active leaf.
+fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
+    if !whole_journal(buf, whole) {
         return Ok(());
     }
-    let mut previous = None;
-    let mut seen = HashSet::new();
+    let mut nodes = HashMap::<String, Vec<Value>>::new();
+    let mut leaf = None;
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "sessionId") != Some(id) {
             return Err(STALE);
         }
-        let key = field(&v, "uuid");
-        let role = field(&v, "type");
-        if key.is_none_or(|s| s.is_empty() || !seen.insert(s.to_owned()))
-            || !(v.get("parentUuid") == Some(&Value::Null) || v["parentUuid"].is_string())
-            || field(&v, "parentUuid") != previous.as_deref()
+        if field(&v, "type") == Some("system")
+            && matches!(
+                field(&v, "subtype"),
+                Some(
+                    "session_artifact_event"
+                        | "session_artifact_snapshot"
+                        | "session_sources_snapshot"
+                        | "managed_session_header_v1"
+                        | "managed_session_event_v1"
+                        | "managed_session_commit_v1"
+                )
+            )
         {
-            parsed.turns.clear();
+            continue;
+        }
+        let Some(key) = field(&v, "uuid").filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        if !(v.get("parentUuid") == Some(&Value::Null) || v["parentUuid"].is_string()) {
             return Ok(());
         }
-        previous = key.map(str::to_owned);
+        let pieces = nodes.entry(key.to_owned()).or_default();
+        if pieces.first().is_some_and(|first| {
+            first["parentUuid"] != v["parentUuid"] || first["type"] != v["type"]
+        }) {
+            return Ok(());
+        }
+        leaf = Some(key.to_owned());
+        pieces.push(v);
+    }
+    let mut branch = Vec::new();
+    while let Some(key) = leaf {
+        let Some(pieces) = nodes.remove(&key) else {
+            return Ok(());
+        };
+        leaf = field(&pieces[0], "parentUuid").map(str::to_owned);
+        branch.push(pieces);
+    }
+
+    let mut prompt_ids = HashSet::new();
+    let mut visible_id = None;
+    for v in branch.iter().rev().flatten() {
+        let role = field(v, "type");
         // Ordinary Qwen turns contain bookkeeping and tool results in the parent chain.
-        // A rewind or compaction changes the visible branch and needs native reconstruction.
-        match (role, field(&v, "subtype")) {
-            (Some("tool_result"), _) => continue,
-            (
-                Some("system"),
-                Some(
-                    "ui_telemetry"
-                    | "slash_command"
-                    | "file_history_snapshot"
-                    | "attribution_snapshot"
-                    | "memory_catalog_snapshot"
-                    | "session_source"
-                    | "session_model"
-                    | "session_execution_engine"
-                    | "session_approval_mode"
-                    | "custom_title"
-                    | "turn_result"
-                    | "turn_attempt"
-                    | "user_text_elements",
-                ),
-            ) => continue,
+        // A rewind is represented by its new parent. Compacted content stays private.
+        match (role, field(v, "subtype")) {
             (Some("user" | "assistant"), None) if v["subtype"].is_null() => (),
-            _ => {
-                parsed.turns.clear();
-                return Ok(());
-            }
+            (Some("user"), Some("mid_turn_user_message" | "realtime_message"))
+            | (Some("assistant"), Some("realtime_message")) => (),
+            // Metadata and injected prompts can be part of the active parent chain.
+            // They connect visible messages but have no user-visible content of their own.
+            _ => continue,
         }
         if v["isSidechain"] == true
             || v["isMeta"] == true
             || !v["agentId"].is_null()
             || !v["backgroundTurn"].is_null()
             || !matches!(
-                (role, field(&v, "provenance")),
+                (role, field(v, "provenance")),
                 (_, None)
                     | (Some("user"), Some("real_user"))
                     | (Some("assistant"), Some("assistant_output"))
@@ -685,20 +771,61 @@ fn qwen_linear(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -
             continue;
         }
         if role == Some("user") {
-            if let Some(display) = v
+            let parts = &v["message"]["parts"];
+            let text = match v
                 .pointer("/systemPayload/displayText")
                 .and_then(Value::as_str)
             {
-                push_text(parsed, "user", display, field(&v, "timestamp"));
-                continue;
+                Some(display) => display.to_owned(),
+                None => visible_parts(parts)
+                    .filter(|text| {
+                        let text = text.trim();
+                        !(text.starts_with("<qwen:user-prompt-submit-context>")
+                            && text.ends_with("</qwen:user-prompt-submit-context>"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            let key = field(v, "uuid");
+            if !text.trim().is_empty() || has_attachment(parts) {
+                prompt_ids.insert(key);
+            } else if !parts.is_array() && !parts.is_string() {
+                parsed.countable_history = false;
             }
+            if !text.trim().is_empty() {
+                if visible_id == key {
+                    if let Some(turn) = parsed.turns.last_mut() {
+                        turn.text.push('\n');
+                        turn.text.push_str(&text);
+                    }
+                } else {
+                    push_text(parsed, "user", &text, field(v, "timestamp"));
+                }
+                visible_id = key;
+            }
+        } else {
+            message(parsed, role, &v["message"]["parts"], field(v, "timestamp"));
         }
-        message(parsed, role, &v["message"]["parts"], field(&v, "timestamp"));
+    }
+    if !branch.is_empty()
+        && nodes
+            .values()
+            .flatten()
+            .all(|v| field(v, "type") != Some("user"))
+        && !branch.iter().flatten().any(|v| {
+            matches!(
+                field(v, "subtype"),
+                Some("compact_boundary" | "compaction" | "rewind")
+            )
+        })
+    {
+        parsed.native_prompt_count = Some(prompt_ids.len());
     }
     Ok(())
 }
 
 pub(super) fn claude_branch(
+    agent: Agent,
     parsed: &mut native::Parsed,
     buf: &[u8],
     whole: bool,
@@ -706,13 +833,31 @@ pub(super) fn claude_branch(
 ) -> Result<()> {
     let mut nodes = HashMap::new();
     let mut leaf = None;
+    parsed.countable_history &= whole_journal(buf, whole);
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "sessionId").is_some_and(|s| s != id) {
             return Err(STALE);
         }
+        if v["isCompactSummary"] == true
+            || matches!(field(&v, "type"), Some("summary" | "compact_boundary"))
+            || v["subtype"] == "compact_boundary"
+        {
+            parsed.countable_history = false;
+        }
         if v["isSidechain"] == true {
             continue;
+        }
+        if agent == Agent::Qoder && field(&v, "type") == Some("active-leaf") {
+            if let Some(id) = field(&v, "leafUuid") {
+                leaf = Some(id.to_owned());
+            }
+        }
+        if field(&v, "type") == Some("user")
+            && v["isMeta"] != true
+            && (field(&v, "uuid").is_none() || v["message"]["role"] != "user")
+        {
+            parsed.countable_history = false;
         }
         if let Some(key) = field(&v, "uuid").map(str::to_owned) {
             if matches!(field(&v, "type"), Some("user" | "assistant")) {
@@ -726,18 +871,49 @@ pub(super) fn claude_branch(
             }
         }
     }
+    if leaf.is_none() {
+        parsed.countable_history = false;
+    }
     let mut branch = Vec::new();
     while let Some(key) = leaf {
-        let Some(v) = nodes.remove(&key) else { break };
+        let Some(v) = nodes.remove(&key) else {
+            parsed.countable_history = false;
+            break;
+        };
         leaf = field(&v, "parentUuid").map(str::to_owned);
         branch.push(v);
     }
+    // Archiving the session also affects inactive branches.
+    if nodes
+        .values()
+        .any(|v| v["type"] == "user" && v["isMeta"] != true)
+    {
+        parsed.countable_history = false;
+    }
+    let mut prompts = 0;
     for v in branch.iter().rev() {
         if v["isMeta"] == true || v["isCompactSummary"] == true {
             continue;
         }
         let role = field(v, "type");
+        if agent == Agent::Qoder && role == Some("user") && v["origin"]["kind"] == "human" {
+            if let Some(text) = field(&v["humanInput"], "text") {
+                prompts += 1;
+                push_text(parsed, "user", text, field(v, "timestamp"));
+                continue;
+            }
+        }
         if field(&v["message"], "role") == role {
+            if role == Some("user") {
+                let content = &v["message"]["content"];
+                if !visible_text(content).trim().is_empty() || has_attachment(content) {
+                    prompts += 1;
+                } else if !content.as_array().is_some_and(|parts| {
+                    !parts.is_empty() && parts.iter().all(|p| p["type"] == "tool_result")
+                }) {
+                    parsed.countable_history = false;
+                }
+            }
             message(
                 parsed,
                 role,
@@ -746,6 +922,7 @@ pub(super) fn claude_branch(
             );
         }
     }
+    parsed.native_prompt_count = Some(prompts);
     Ok(())
 }
 
@@ -762,15 +939,36 @@ pub(in crate::session_manager::history) fn prompt_title(
             &file.path.with_file_name("agents").join("main/wire.jsonl"),
         )
         .ok()??,
-        Agent::Qwen => file.path.clone(),
+        Agent::Qwen | Agent::Qoder => file.path.clone(),
         _ => return None,
     };
     let (buf, whole) = bytes(home, &path, MAX_BYTES.min(*budget)).ok()?;
     *budget = budget.saturating_sub(buf.len());
     if agent == Agent::Kimi {
         kimi_wire(&mut parsed, &buf, whole).ok()?;
+    } else if agent == Agent::Qoder {
+        if !whole {
+            return None;
+        }
+        if path.components().count() == 3 {
+            claude_branch(agent, &mut parsed, &buf, true, &file.id).ok()?;
+        } else {
+            for row in records(&buf, true) {
+                let row = row.ok()?;
+                if row["type"] == "user"
+                    && row["isSidechain"] != true
+                    && row["isMeta"] != true
+                    && field(&row, "sessionId") == Some(&file.id)
+                {
+                    message(&mut parsed, Some("user"), &row["message"]["content"], None);
+                    if parsed.title.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
     } else {
-        qwen_linear(&mut parsed, &buf, whole, &file.id).ok()?;
+        qwen_branch(&mut parsed, &buf, whole, &file.id).ok()?;
         if parsed.turns.is_empty() {
             return None;
         }
@@ -819,11 +1017,14 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         }
         parsed.title = title;
         parsed.cwd = cwd;
-        let wire = compression::find(
+        let Some(wire) = compression::find(
             home,
             &file.path.with_file_name("agents").join("main/wire.jsonl"),
         )?
-        .ok_or(STALE)?;
+        else {
+            parsed.native_prompt_count = Some(0);
+            return Ok((parsed, revision));
+        };
         let (wire_bytes, wire_whole) = bytes(home, &wire, MAX_BYTES)?;
         kimi_wire(&mut parsed, &wire_bytes, wire_whole)?;
         let mut hash = Sha256::new();
@@ -835,7 +1036,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         return Err(STALE);
     }
     if agent == Agent::Qwen {
-        qwen_linear(&mut parsed, &buf, whole, &file.id)?;
+        qwen_branch(&mut parsed, &buf, whole, &file.id)?;
         if parsed.turns.is_empty() {
             parsed.title = file.summary.as_ref().and_then(|s| s.0.clone());
         }
@@ -844,16 +1045,18 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     if agent == Agent::ClaudeDesktop
         || (agent == Agent::Qoder && file.path.components().count() == 3)
     {
-        claude_branch(&mut parsed, &buf, whole, &file.id)?;
+        claude_branch(agent, &mut parsed, &buf, whole, &file.id)?;
         return Ok((parsed, revision));
     }
-    if agent == Agent::DeepseekHarness {
-        parsed.countable_history = whole
-            && buf
-                .split_inclusive(|b| *b == b'\n')
-                .take(MAX_RECORDS + 1)
-                .count()
-                <= MAX_RECORDS;
+    if matches!(
+        agent,
+        Agent::DeepseekHarness
+            | Agent::Workbuddy
+            | Agent::WorkbuddyAi
+            | Agent::Hermes
+            | Agent::Qoder
+    ) {
+        parsed.native_prompt_count = whole_journal(&buf, whole).then_some(0);
     }
     for record in records(&buf, whole) {
         let v = record?;
@@ -864,12 +1067,30 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             return Err(STALE);
         }
         let at = field(&v, "timestamp");
+        if matches!(ty, Some("summary" | "compact_boundary" | "compaction"))
+            || v["isCompactSummary"] == true
+        {
+            parsed.countable_history = false;
+        }
         if field(&v, "sessionId").is_some_and(|id| id != file.id) {
             return Err(STALE);
         }
         match agent {
             Agent::Workbuddy | Agent::WorkbuddyAi if ty == Some("message") => {
-                message(&mut parsed, field(&v, "role"), &v["content"], at)
+                if field(&v, "role") == Some("user") {
+                    let words = visible_parts(&v["content"])
+                        .filter_map(workbuddy_prompt)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !words.trim().is_empty() || has_attachment(&v["content"]) {
+                        record_prompt(&mut parsed);
+                    } else if visible_parts(&v["content"]).next().is_none() {
+                        parsed.countable_history = false;
+                    }
+                    push_text(&mut parsed, "user", &words, at);
+                } else {
+                    message(&mut parsed, field(&v, "role"), &v["content"], at);
+                }
             }
             Agent::Workbuddy | Agent::WorkbuddyAi => (),
             Agent::DeepseekHarness => {
@@ -881,6 +1102,9 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                     Some("assistant/message") => Some("assistant"),
                     _ => None,
                 };
+                if role == Some("user") {
+                    record_prompt(&mut parsed);
+                }
                 if let Some(content) = v
                     .pointer("/data/content")
                     .or_else(|| v.pointer("/data/message/content"))
@@ -903,6 +1127,16 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 {
                     return Err(STALE);
                 }
+                if ty == Some("user") {
+                    let content = &v["message"]["content"];
+                    if !visible_text(content).trim().is_empty() || has_attachment(content) {
+                        record_prompt(&mut parsed);
+                    } else if !content.as_array().is_some_and(|parts| {
+                        !parts.is_empty() && parts.iter().all(|p| p["type"] == "tool_result")
+                    }) {
+                        parsed.countable_history = false;
+                    }
+                }
                 if matches!(ty, Some("assistant" | "user"))
                     && v["message"]["role"].as_str().is_none_or(|r| Some(r) == ty)
                 {
@@ -917,6 +1151,9 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 } else {
                     continue;
                 };
+                if agent == Agent::Hermes && field(msg, "role") == Some("user") {
+                    record_prompt(&mut parsed);
+                }
                 message(&mut parsed, field(msg, "role"), &msg["content"], at);
             }
             _ => return Err(UNSUPPORTED),

@@ -8,7 +8,7 @@ const CACHE_KEY: &str = "usage_model_labels_v1";
 const FAILED: &str = "usage.modelLabelsUnavailable";
 const MAX_HISTORY: usize = 4096;
 const MAX_HISTORY_BYTES: usize = 2 * 1024 * 1024;
-const MAX_REQUEST_IDS: usize = 512;
+pub(crate) const MAX_REQUEST_IDS: usize = 512;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

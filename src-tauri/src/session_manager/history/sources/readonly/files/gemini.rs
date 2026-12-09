@@ -16,6 +16,7 @@ pub(super) fn messages<'a>(
     parsed: &mut native::Parsed,
 ) -> Option<String> {
     let mut model = None;
+    let mut prompts = 0;
     for msg in rows.take(MAX_RECORDS) {
         let role = match field(msg, "type") {
             Some("user") => Some("user"),
@@ -27,6 +28,9 @@ pub(super) fn messages<'a>(
             }
             _ => None,
         };
+        if field(msg, "type").is_none() {
+            parsed.countable_history = false;
+        }
         if let Some(role) = role {
             let text_for = |key: &str| {
                 visible_parts(&msg[key])
@@ -43,17 +47,35 @@ pub(super) fn messages<'a>(
             } else {
                 display
             };
+            if role == "user"
+                && (!text.trim().is_empty()
+                    || has_attachment(&msg["content"])
+                    || has_attachment(&msg["displayContent"]))
+            {
+                prompts += 1;
+            } else if role == "user"
+                && visible_parts(&msg["content"])
+                    .chain(visible_parts(&msg["displayContent"]))
+                    .next()
+                    .is_none()
+            {
+                parsed.countable_history = false;
+            }
             push_text(parsed, role, &text, field(msg, "timestamp"));
         }
     }
+    parsed.native_prompt_count = Some(prompts);
     model
 }
 
-pub(super) fn read_journal(
+pub(in super::super) fn read_journal(
     buf: &[u8],
     id: &str,
     parsed: &mut native::Parsed,
-) -> Result<Option<String>> {
+) -> Result<IndexMap<String, Value>> {
+    if journal_id(buf, true)? != id {
+        return Err(STALE);
+    }
     let mut rows = IndexMap::<String, Value>::new();
     let mut title = None;
     let mut work = 0usize;
@@ -98,7 +120,7 @@ pub(super) fn read_journal(
             let mut updates = patch["updates"].take();
             for edit in std::iter::once(patch).chain(updates.as_array_mut().into_iter().flatten()) {
                 if let Some(target) = field(edit, "id").and_then(|id| rows.get_mut(id)) {
-                    for field in ["content", "displayContent", "model"] {
+                    for field in ["content", "displayContent", "model", "tokens"] {
                         if let Some(value) = edit.get_mut(field) {
                             target[field] = value.take();
                         }
@@ -110,6 +132,9 @@ pub(super) fn read_journal(
         } else {
             let reset = v.get("$set").is_some();
             let mut meta = if reset { v["$set"].take() } else { v };
+            if meta.get("type").is_some() {
+                parsed.countable_history = false;
+            }
             if field(&meta, "sessionId").is_some_and(|other| other != id) {
                 return Err(STALE);
             }
@@ -127,11 +152,13 @@ pub(super) fn read_journal(
                 for item in items {
                     if let Some(key) = field(item, "id") {
                         rows.insert(key.to_owned(), item.take());
+                    } else {
+                        parsed.countable_history = false;
                     }
                 }
             }
         }
     }
     parsed.title = title;
-    Ok(messages(rows.values(), parsed))
+    Ok(rows)
 }

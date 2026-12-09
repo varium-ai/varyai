@@ -20,6 +20,21 @@ fn security() -> RestoreSecurity {
     crate::proxy::security::runtime::set_security_runtime_for_test(Default::default());
     old
 }
+fn phone_restoration() -> RestoreSecurity {
+    use crate::proxy::security::{
+        runtime::set_security_runtime_for_test, AuditAction, SecurityRuntimeConfig,
+    };
+    let previous = security();
+    let mut policy = SecurityRuntimeConfig::default();
+    policy
+        .builtin_action_overrides
+        .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+    policy
+        .builtin_action_overrides
+        .insert("chinese_id_card".into(), AuditAction::Block);
+    set_security_runtime_for_test(policy);
+    previous
+}
 #[derive(Clone, Copy)]
 enum Reply {
     Text,
@@ -650,6 +665,60 @@ async fn workbuddy_official_malformed_or_incomplete_sse_never_reports_success(
 
 #[tokio::test]
 #[serial_test::serial]
+async fn routed_official_masks_current_and_historical_matches(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _security = phone_restoration();
+    let mut fixture = Fixture::new("workbuddy", Reply::Text).await?;
+    let contact = "13800001234";
+    for followup in [false, true] {
+        let mut messages = vec![json!({"role":"user","content":contact})];
+        if followup {
+            messages.push(json!({"role":"assistant","content":contact}));
+            messages.push(json!({"role":"user","content":"Continue the synthetic conversation"}));
+        }
+        for (path, body) in [
+            (
+                "responses",
+                json!({"model":fixture.alias,"input":messages,"instructions":"Synthetic instructions","tools":[],"stream":true,"store":false}),
+            ),
+            (
+                "chat/completions",
+                json!({"model":fixture.alias,"messages":messages}),
+            ),
+        ] {
+            let response = fixture.send(path, &body).await?;
+            let status = response.status();
+            let reply = response.text().await?;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{path} followup={followup} sends={}",
+                fixture.sends.load(Ordering::SeqCst)
+            );
+            assert!(reply.contains("Synthetic official answer"));
+            let captured = fixture.request().await?.to_string();
+            assert!(!captured.contains(contact) && !captured.contains("rredact-"));
+            assert!(captured.contains("[REDACTED"));
+            assert_eq!(
+                captured.contains("Continue the synthetic conversation"),
+                followup
+            );
+        }
+    }
+    let before = fixture.sends.load(Ordering::SeqCst);
+    let response = fixture.send("chat/completions", &json!({"model":fixture.alias,
+        "messages":[{"role":"user","content":"Synthetic contacts 13800001234 110101199001010015"}]})).await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response.json::<Value>().await?["error"]["code"],
+        "dlp_blocked"
+    );
+    assert_eq!(fixture.sends.load(Ordering::SeqCst), before);
+    fixture.stop().await
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn official_native_responses_keep_their_existing_gates(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _security = security();
@@ -693,21 +762,25 @@ async fn workbuddy_official_sse_with_missing_media_type_uses_the_stream_contract
 #[serial_test::serial]
 async fn every_shared_agent_converts_each_native_protocol_to_official_responses(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _security = security();
+    let _security = phone_restoration();
     for app in crate::services::agent_connections::APPS
         .iter()
         .copied()
-        .chain(std::iter::once("trae"))
+        .chain(["trae", "trae-intl"])
         .filter(|app| *app != "codex")
     {
         let mut fixture = Fixture::new(app, Reply::Text).await?;
         for protocol in [Protocol::Chat, Protocol::Anthropic, Protocol::Gemini] {
             for streaming in [false, true] {
                 let (path, body) = match protocol {
-                    Protocol::Chat => ("/v1/chat/completions".to_owned(), fixture.chat(streaming)),
+                    Protocol::Chat => {
+                        let mut chat = fixture.chat(streaming);
+                        chat["messages"][1]["content"] = json!("13800001234");
+                        ("/v1/chat/completions".to_owned(), chat)
+                    }
                     Protocol::Anthropic => (
                         "/v1/messages".to_owned(),
-                        json!({"model":fixture.alias,"stream":streaming,"max_tokens":128,"system":"Synthetic official instructions","messages":[{"role":"user","content":"Synthetic official question"}]}),
+                        json!({"model":fixture.alias,"stream":streaming,"max_tokens":128,"system":"Synthetic official instructions","messages":[{"role":"user","content":"13800001234"}]}),
                     ),
                     Protocol::Gemini => (
                         format!(
@@ -720,7 +793,7 @@ async fn every_shared_agent_converts_each_native_protocol_to_official_responses(
                             },
                             if streaming { "?alt=sse" } else { "" }
                         ),
-                        json!({"systemInstruction":{"parts":[{"text":"Synthetic official instructions"}]},"contents":[{"role":"user","parts":[{"text":"Synthetic official question"}]}]}),
+                        json!({"systemInstruction":{"parts":[{"text":"Synthetic official instructions"}]},"contents":[{"role":"user","parts":[{"text":"13800001234"}]}]}),
                     ),
                     Protocol::Responses => unreachable!(),
                 };
@@ -747,6 +820,11 @@ async fn every_shared_agent_converts_each_native_protocol_to_official_responses(
                     "{app} {protocol:?}"
                 );
                 let sent = fixture.request().await?;
+                assert!(sent.to_string().contains("[REDACTED]"));
+                assert!(
+                    !sent.to_string().contains("13800001234")
+                        && !sent.to_string().contains("rredact-")
+                );
                 assert_eq!(sent["instructions"], "Synthetic official instructions");
                 assert_eq!(sent["model"], "exact-model");
             }

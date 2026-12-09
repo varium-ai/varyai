@@ -170,7 +170,7 @@ export function ProviderEditorDialog({
   onFetchProbeModels: (format: Format) => Promise<FetchedModel[]>;
   onProbe: (model: string) => Promise<ProtocolDetection[]>;
   onProbedEndpoints?: (endpoints: Partial<Record<Format, string>>) => void;
-  onSave: (event: React.FormEvent, stagedModels?: unknown[]) => Promise<void>;
+  onSave: (event: React.FormEvent) => Promise<void>;
   onClose: () => void;
   onReturnFocus: () => void;
   onError: ProviderErrorHandler;

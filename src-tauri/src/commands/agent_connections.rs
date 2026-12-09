@@ -650,56 +650,16 @@ async fn reapply_agent_connection_inner(
     state: State<'_, AppState>,
     app: String,
 ) -> Result<(), String> {
-    if app == "trae-intl" {
-        let edition = Edition::International;
-        if state
-            .proxy_service
-            .agent_connections
-            .bridge_for(edition)
-            .bridge_enabled()
-        {
-            state.proxy_service.start().await?;
+    if let Some(edition) = Edition::parse(&app) {
+        let manager = state.proxy_service.agent_connections.clone();
+        let enabled = manager.bridge_for(edition).bridge_enabled();
+        if enabled {
+            state.proxy_service.ensure_trae_routing().await?;
         }
-        state.proxy_service.refresh_global_routing().await?;
-        {
-            let _guard = state.proxy_service.lock_switch_for_app(edition.app()).await;
-            state
-                .proxy_service
-                .agent_connections
-                .bridge_for(edition)
-                .bridge_retry()?;
-        }
-        if !state
-            .proxy_service
-            .agent_connections
-            .bridge_for(edition)
-            .bridge_enabled()
-            || state.proxy_service.prepare_shared_trae(edition).await
-        {
-            state.proxy_service.sync_shared_trae_intl(false).await;
-        }
-        return Ok(());
-    }
-    if app == "trae" {
-        if state.proxy_service.agent_connections.bridge_enabled() {
-            state.proxy_service.start().await?;
-        }
-        state.proxy_service.refresh_global_routing().await?;
-        {
-            let _guard = state.proxy_service.lock_switch_for_app("trae").await;
-            let manager = state.proxy_service.agent_connections.clone();
-            tokio::task::spawn_blocking(move || manager.bridge_retry())
-                .await
-                .map_err(|_| FAILED)??;
-        }
-        if !state.proxy_service.agent_connections.bridge_enabled()
-            || state
-                .proxy_service
-                .prepare_shared_trae(Edition::China)
-                .await
-        {
-            state.proxy_service.sync_shared_trae(false).await;
-        }
+        tokio::task::spawn_blocking(move || manager.bridge_for(edition).bridge_retry())
+            .await
+            .map_err(|_| FAILED)??;
+        state.proxy_service.schedule_trae_delivery(edition, enabled);
         return Ok(());
     }
     state
@@ -838,8 +798,7 @@ async fn set_agent_connection_inner(
                 return Err("agentConnections.restartUnsupported".into());
             }
             super::proxy::ensure_trae_edition_consent(&app_handle, state.inner(), edition).await?;
-            state.proxy_service.start().await?;
-            state.proxy_service.ensure_global_routing().await?;
+            state.proxy_service.ensure_trae_routing().await?;
             let catalog = state
                 .proxy_service
                 .intent_runtime
@@ -859,17 +818,13 @@ async fn set_agent_connection_inner(
             .proxy_service
             .set_shared_trae_intent(edition, enabled, model)
             .await?;
-        state
-            .proxy_service
-            .finish_shared_trae_connection(edition, enabled)
-            .await;
+        state.proxy_service.schedule_trae_delivery(edition, enabled);
         return Ok(());
     }
     if app == "trae" {
         if enabled {
             super::proxy::ensure_trae_consent(&app_handle, state.inner()).await?;
-            state.proxy_service.start().await?;
-            state.proxy_service.ensure_global_routing().await?;
+            state.proxy_service.ensure_trae_routing().await?;
             let catalog = state
                 .proxy_service
                 .intent_runtime
@@ -893,8 +848,7 @@ async fn set_agent_connection_inner(
             .await?;
         state
             .proxy_service
-            .finish_shared_trae_connection(Edition::China, enabled)
-            .await;
+            .schedule_trae_delivery(Edition::China, enabled);
         return Ok(());
     }
     if app == "glm" {

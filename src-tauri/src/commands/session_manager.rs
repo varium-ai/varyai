@@ -77,10 +77,10 @@ pub(crate) async fn native_history_trash_restore(
 }
 
 #[tauri::command]
-pub(crate) async fn native_history_trash_clear_expired(
-    agent: access::Agent,
+pub(crate) async fn native_history_trash_purge(
+    reference: history::Reference,
 ) -> history::Result<()> {
-    tauri::async_runtime::spawn_blocking(move || history::trash::clear_expired(agent))
+    tauri::async_runtime::spawn_blocking(move || history::trash::purge(reference))
         .await
         .map_err(|_| "sessionHistory.readFailed")?
 }
@@ -149,11 +149,19 @@ pub(crate) async fn gateway_history_trash_restore(
     gateway_history(state, move |store| store.gateway_trash_restore(&reference)).await
 }
 #[tauri::command]
-pub(crate) async fn gateway_history_trash_clear_expired(
+pub(crate) async fn gateway_history_trash_purge(
+    reference: GatewayRef,
     state: tauri::State<'_, crate::store::AppState>,
 ) -> history::Result<()> {
-    gateway_history(state, Store::gateway_trash_clear_expired).await
+    gateway_history(state, move |store| store.gateway_trash_purge(&reference)).await
 }
+#[tauri::command]
+pub async fn read_doubao_account_history(
+    reference: history::Reference,
+) -> history::Result<Vec<history::Message>> {
+    history::doubao_account::read(reference).await
+}
+
 #[tauri::command]
 pub async fn read_native_history(
     reference: history::Reference,

@@ -9,12 +9,17 @@ use std::path::Component;
 
 mod deepseek_usage;
 mod desktop_index;
+pub(in crate::session_manager::history) use desktop_index::is_index as desktop_card_path;
 mod doubao;
 mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
 pub(in crate::session_manager::history) use files::prompt_title;
-pub(in crate::session_manager::history) use indexes::workbuddy_credits;
+pub(in crate::session_manager::history) use indexes::{hermes_metadata, workbuddy_credits};
 mod indexes;
+mod standard_usage;
+pub(in crate::session_manager::history) use standard_usage::card_usage as standard_card_usage;
+mod trae_native;
+pub(in crate::session_manager::history) use trae_native::fill_missing_models;
 mod workbuddy_usage;
 pub(in crate::session_manager::history) use workbuddy_usage::journal_cost as workbuddy_cost;
 #[cfg(test)]
@@ -223,9 +228,12 @@ fn pattern_matches(layout: &[&str], path: &Path) -> bool {
 // a file-backed session, so an Agent-level switch alone cannot decide this.
 pub(crate) fn recycle_eligible(agent: Agent, path: &Path) -> bool {
     match agent {
-        Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Qoder | Agent::DeepseekHarness => {
-            matches_path(agent, path)
-        }
+        Agent::ClaudeDesktop => desktop_card_path(path) || matches_path(agent, path),
+        Agent::Kimi
+        | Agent::Workbuddy
+        | Agent::WorkbuddyAi
+        | Agent::Qoder
+        | Agent::DeepseekHarness => matches_path(agent, path),
         _ => false,
     }
 }
@@ -333,6 +341,16 @@ impl Scan {
     }
 }
 
+pub(in crate::session_manager::history) fn grok_summaries(home: &Dir) -> Result<Vec<PathBuf>> {
+    let mut scan = Scan::new();
+    scan.walk(home, Path::new(""), &["*", "*", "summary.json"])?;
+    if scan.partial {
+        return Err(UNSUPPORTED);
+    }
+    compression::prefer_plain(&mut scan.paths, |(path, _)| path);
+    Ok(scan.paths.into_iter().map(|(path, _)| path).collect())
+}
+
 pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
     recent_entries(agent, root, home, 0)
 }
@@ -350,6 +368,25 @@ pub(in crate::session_manager::history) fn recent_entries(
     }
     let mut rows = Vec::new();
     scan.walk(home, Path::new(""), layout(agent))?;
+    if agent == Agent::Openclaw {
+        let mut legacy = std::mem::take(&mut scan.paths);
+        scan.walk(home, Path::new(""), indexes::OPENCLAW_STORE)?;
+        for (path, modified) in std::mem::take(&mut scan.paths) {
+            if !indexes::is_index(agent, &path) {
+                continue;
+            }
+            let owner = path.ancestors().nth(2).ok_or(STALE)?;
+            legacy.retain(|(p, _)| !p.starts_with(owner));
+            match indexes::rows(agent, root, home, &path, modified, &mut Vec::new()) {
+                Ok((sessions, partial)) => {
+                    rows.extend(sessions);
+                    scan.partial |= partial;
+                }
+                Err(_) => scan.partial = true,
+            }
+        }
+        scan.paths = legacy;
+    }
     if agent == Agent::Qoder {
         scan.walk(home, Path::new(""), &["projects", "*", "*.jsonl"])?;
     }
@@ -385,6 +422,7 @@ pub(in crate::session_manager::history) fn recent_entries(
     let mut file_ids = HashSet::new();
     if matches!(agent, Agent::Trae | Agent::TraeIntl) {
         rows = indexes::logs(agent, root, home, &mut scan, paths)?;
+        scan.partial |= trae_native::append(agent, root, &mut rows);
     } else {
         for (path, timestamp) in paths {
             match files::summary(agent, home, &path, &mut scan) {
@@ -478,11 +516,11 @@ pub(super) fn load(
     if agent == Agent::ClaudeDesktop && desktop_index::is_index(&file.path) {
         return desktop_index::load(home, file);
     }
+    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+        return trae_native::load(agent, home, file);
+    }
     if !matches_path(agent, &file.path) {
         return Err(STALE);
-    }
-    if matches!(agent, Agent::Trae | Agent::TraeIntl) {
-        return indexes::load_log(home, file);
     }
     files::load(agent, home, file)
 }

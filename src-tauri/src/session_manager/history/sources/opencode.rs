@@ -94,6 +94,30 @@ fn layouts(db: &Connection) -> Result<Vec<&'static str>> {
     Ok(tables)
 }
 
+fn projected_messages(db: &Connection, header: &str, id: &str) -> Result<bool> {
+    if header == "session_v2" {
+        return Ok(true);
+    }
+    // Desktop 1.17 stores both session formats under the same header table.
+    let shared: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('session_message')
+        WHERE \"table\"='session' AND \"from\"='session_id')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    if !shared {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_message WHERE session_id=?1)",
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(db_error)
+}
+
 pub(in crate::session_manager::history) fn card_usage(
     root: &Path,
     home: &Dir,
@@ -103,12 +127,15 @@ pub(in crate::session_manager::history) fn card_usage(
         let (parsed, _) = load(Agent::Opencode, root, home, f, None)?;
         return Ok((parsed.model, None));
     };
-    let v2 = f.path == path.join("session_v2").join(&f.id);
-    if !v2 && f.path != path.join("session").join(&f.id) {
+    let header = if f.path == path.join("session_v2").join(&f.id) {
+        "session_v2"
+    } else if f.path == path.join("session").join(&f.id) {
+        "session"
+    } else {
         return Err(STALE);
-    }
+    };
     transaction(&path, |db| {
-        let (table, model, condition, order) = if v2 {
+        let (table, model, condition, order) = if projected_messages(db, header, &f.id)? {
             (
                 "session_message",
                 "$.model.modelID",
@@ -345,7 +372,7 @@ fn db_load(db: &Connection, path: &Path, file: &FileEntry, s: &mut Snapshot) -> 
         s.feed(&serde_json::to_vec(&(&title, &cwd, created, updated)).map_err(|_| FAILED)?)?;
         s.parsed.title = title;
         s.parsed.cwd = cwd;
-        if table == "session_v2" {
+        if projected_messages(db, table, id)? {
             return db_v2(db, id, s);
         }
         // Before revert is finalized, the database can contain abandoned turns.
@@ -1067,6 +1094,56 @@ mod tests {
             .unwrap()
             .success());
         false
+    }
+
+    #[test]
+    fn desktop_117_reads_projected_messages_from_the_shared_session_header() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let db = Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(V1).unwrap();
+        db.execute_batch("CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT REFERENCES session(id),type TEXT,seq INTEGER,time_created INTEGER,data TEXT)").unwrap();
+        for sid in [A, B] {
+            db.execute(
+                "INSERT INTO session VALUES(?,'title','/project',1,3,NULL)",
+                [sid],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO message VALUES(?,?,1,?)",
+                params![sid, sid, r#"{"role":"user"}"#],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO part VALUES(?,?,?,?)",
+                params![sid, sid, sid, r#"{"type":"text","text":"legacy prompt"}"#],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO session_message VALUES('q',?,'user',1,1,?)",
+            params![A, r#"{"text":"Question?"}"#],
+        )
+        .unwrap();
+        db.execute("INSERT INTO session_message VALUES('a',?,'assistant',2,2,?)", params![A,r#"{"model":{"providerID":"example","modelID":"fixture"},"cost":0.01,"content":[{"type":"reasoning","text":"internal"},{"type":"text","id":"out","text":"Answer."}]}"#]).unwrap();
+        let files = list(root, &home);
+        assert_eq!(files.len(), 2);
+        for file in files {
+            let (p, _) = load(Agent::Opencode, root, &home, &file, None).unwrap();
+            let texts: Vec<_> = p.turns.iter().map(|t| t.text.as_str()).collect();
+            if file.id == A {
+                assert_eq!(texts, ["Question?", "Answer."]);
+                assert_eq!(
+                    card_usage(root, &home, &file).unwrap(),
+                    (Some("fixture".into()), Some("0.01".into()))
+                );
+            } else {
+                assert_eq!(texts, ["legacy prompt"]);
+            }
+        }
     }
 
     #[test]

@@ -1,20 +1,37 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
-pub(crate) fn local_task_titles(has_model: bool) -> String {
-    let model = if has_model { "tasks.model" } else { "NULL" };
-    format!(
+pub(crate) fn transcript_store(index_root: &Path) -> Option<(&Path, &'static Path)> {
+    let base = index_root.parent()?;
+    index_root
+        .ends_with("v2")
+        .then(|| (base, Path::new("cli/db/db.sqlite")))
+}
+
+pub(crate) fn local_tasks(connection: &Connection) -> rusqlite::Result<String> {
+    let mut stmt = connection.prepare("SELECT name FROM pragma_table_info('tasks')")?;
+    let columns = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    let col = |name: &'static str| if columns.contains(name) { name } else { "NULL" };
+    let (model, cli_title, cwd) = (col("model"), col("cli_title"), col("workspace_path"));
+    let (updated, cli_updated, created) =
+        (col("updated_at"), col("cli_updated_at"), col("created_at"));
+    let cli_created = col("cli_created_at");
+    Ok(format!(
         "WITH local_tasks AS (
             SELECT CASE WHEN SUBSTR(task_id, 1, 5) = 'sess_'
                         THEN SUBSTR(task_id, 6) ELSE task_id END AS session_id,
-                   title, {model} AS model
+                   task_id, COALESCE(NULLIF(TRIM(title),''),NULLIF(TRIM({cli_title}),'')) AS title,
+                   {model} AS model, {cwd} AS cwd,
+                   NULLIF(MAX(COALESCE({updated},0),COALESCE({cli_updated},0),COALESCE({created},0),COALESCE({cli_created},0)),0) AS updated
             FROM tasks JOIN hosts USING (host_id)
             WHERE hosts.kind = 'local' AND deleted = 0 AND COALESCE(cli_deleted, 0) = 0
         )
-        SELECT session_id, SUBSTR(TRIM(title), 1, 256) AS title, model FROM local_tasks
+        SELECT session_id, SUBSTR(TRIM(title), 1, 256) AS title, model, cwd, updated, task_id FROM local_tasks
         GROUP BY session_id
-        HAVING COUNT(*) = 1 AND TRIM(title) <> '' AND session_id <> ''"
-    )
+        HAVING COUNT(*) = 1 AND session_id <> ''"
+    ))
 }
 
 pub(crate) fn load_task_titles(path: &Path) -> Vec<(String, String)> {
@@ -29,7 +46,12 @@ pub(crate) fn load_task_titles(path: &Path) -> Vec<(String, String)> {
     }
 
     // The desktop task index keeps the sess_ prefix that ZCode drops from x-session-id.
-    let Ok(mut query) = connection.prepare(&local_task_titles(false)) else {
+    let Ok(sql) = local_tasks(&connection) else {
+        return Vec::new();
+    };
+    let Ok(mut query) = connection.prepare(&format!(
+        "SELECT session_id,title FROM ({sql}) WHERE title IS NOT NULL"
+    )) else {
         return Vec::new();
     };
     let Ok(rows) = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) else {

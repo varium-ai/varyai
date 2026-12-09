@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use std::{pin::Pin, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use super::security::http_restoration::TransportMask;
+
 mod workbuddy;
 
 /// Classify a subscription upstream rejection from fixed numeric metadata
@@ -195,6 +197,7 @@ pub(crate) async fn workbuddy_classifier_request(
         false,
         None,
         model_name,
+        None,
     )
     .await
     .map_err(|err| match err {
@@ -277,6 +280,7 @@ pub(crate) async fn forward(
     history: Arc<super::providers::codex_chat_history::CodexChatHistoryStore>,
     client: reqwest::Client,
     app: Option<&tauri::AppHandle>,
+    mask: Option<TransportMask<'_>>,
 ) -> Result<ProxyResponse, ProxyError> {
     let binding = crate::services::subscription_provider::binding(provider).ok_or_else(invalid)?;
     let account = if binding.provider == SubscriptionProvider::XaiOauth {
@@ -289,8 +293,8 @@ pub(crate) async fn forward(
         )
     };
     let mut payload = payload.clone();
-    if protocol == Protocol::Responses {
-        let (_, owners) = history
+    let _history_owner = if protocol == Protocol::Responses {
+        let (added, owners) = history
             .enrich_request_with_provenance(
                 &mut payload,
                 None,
@@ -307,7 +311,18 @@ pub(crate) async fn forward(
         }
         super::security::http_restoration::validate_unleased_enriched_body(&payload)
             .map_err(ProxyError::DlpForward)?;
-    }
+        if let Some(mask) = mask.filter(|_| added != 0) {
+            let (masked, owner) = mask
+                .project(protocol, &payload)
+                .map_err(ProxyError::DlpForward)?;
+            payload = masked;
+            Some(owner)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut request = ir::parse::request(protocol, &payload, endpoint)?;
     if endpoint
         .split('?')
@@ -329,12 +344,23 @@ pub(crate) async fn forward(
     };
     let context =
         super::providers::transform_codex_chat::build_codex_tool_context_from_request(&payload);
+    let mut body = if protocol == source_protocol
+        && (binding.provider.is_workbuddy() || binding.provider == SubscriptionProvider::XaiOauth)
+    {
+        payload
+    } else {
+        ir::build::request(&request, source_protocol)?
+    };
+    if binding.provider == SubscriptionProvider::ChatgptApi {
+        body = chatgpt_body(body)?;
+    }
+    // WorkBuddy performs this check in its encoder after applying vendor repairs.
+    let _wire_owner = mask
+        .filter(|_| !binding.provider.is_workbuddy())
+        .map(|mask| mask.prepare_send(source_protocol, &mut body))
+        .transpose()
+        .map_err(ProxyError::DlpForward)?;
     let source = if binding.provider.is_workbuddy() {
-        let body = if protocol == source_protocol {
-            payload.clone()
-        } else {
-            ir::build::request(&request, source_protocol)?
-        };
         let catalog_row = provider
             .settings_config
             .pointer("/modelCatalog/models")
@@ -354,6 +380,7 @@ pub(crate) async fn forward(
             protocol == Protocol::Anthropic && endpoint.ends_with("?beta=true"),
             default_effort,
             model_name,
+            mask,
         )
         .await?;
         if streaming && protocol == source_protocol && names.is_empty() {
@@ -377,11 +404,6 @@ pub(crate) async fn forward(
             workbuddy::restore_tool_names(Box::pin(mapped), names, source_protocol)
         }
     } else if binding.provider == SubscriptionProvider::XaiOauth {
-        let body = if protocol == Protocol::Responses {
-            payload.clone()
-        } else {
-            ir::build::request(&request, Protocol::Responses)?
-        };
         let token = provider
             .settings_config
             .pointer("/auth/OPENAI_API_KEY")
@@ -427,10 +449,15 @@ pub(crate) async fn forward(
             chunk.map_err(|_| std::io::Error::other("Subscription stream interrupted"))
         })) as ByteStream
     } else if binding.provider == SubscriptionProvider::Claude {
-        claude(account.as_ref().ok_or_else(invalid)?, &request).await?
+        claude_with_command(
+            account.as_ref().ok_or_else(invalid)?,
+            &request,
+            body,
+            accounts::claude_command(),
+        )
+        .await?
     } else if binding.provider == SubscriptionProvider::ChatgptApi {
         let account = account.as_ref().ok_or_else(invalid)?;
-        let body = chatgpt_body(ir::build::request(&request, Protocol::Responses)?)?;
         // Sign in with ChatGPT requires stateless streamed Responses inference.
         let response = client
             .post(format!("{}/responses", binding.provider.endpoint()))
@@ -464,13 +491,7 @@ pub(crate) async fn forward(
         } else {
             request.model.clone()
         };
-        let body = envelope(
-            binding.provider,
-            &project,
-            &model,
-            ir::build::request(&request, Protocol::Gemini)?,
-            session,
-        );
+        let body = envelope(binding.provider, &project, &model, body, session);
         let mut upstream = client
             .post(format!(
                 "{}/v1internal:streamGenerateContent?alt=sse",
@@ -664,18 +685,12 @@ fn cli_event(value: &Value) -> Option<Value> {
     }
     Some(event)
 }
-async fn claude(
-    account: &accounts::Account,
-    request: &ir::Request,
-) -> Result<ByteStream, ProxyError> {
-    claude_with_command(account, request, accounts::claude_command()).await
-}
 async fn claude_with_command(
     account: &accounts::Account,
     request: &ir::Request,
+    body: Value,
     mut command: tokio::process::Command,
 ) -> Result<ByteStream, ProxyError> {
-    let body = ir::build::request(request, Protocol::Anthropic)?;
     let tools = body["tools"].as_array().into_iter().flatten().map(|tool| json!({"name":tool["name"],"description":tool["description"],"inputSchema":tool["input_schema"]})).collect();
     let (server, url) = tool_server(tools).await?;
     let temporary = tempfile::tempdir().map_err(|_| invalid())?;
@@ -887,8 +902,13 @@ for event in [{'type':'message_start','message':{'id':'fixture-reply','role':'as
         )?;
         let body = json!({"model":"fixture","messages":[{"role":"user","content":[{"type":"text","text":"synthetic"}]},{"role":"assistant","content":[{"type":"tool_use","id":"fixture-call","name":"fixture","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"fixture-call","content":"synthetic result"}]}]});
         let request = ir::parse::request(Protocol::Anthropic, &body, "/v1/messages")?;
-        let source =
-            claude_with_command(&account, &request, tokio::process::Command::new(script)).await?;
+        let source = claude_with_command(
+            &account,
+            &request,
+            ir::build::request(&request, Protocol::Anthropic)?,
+            tokio::process::Command::new(script),
+        )
+        .await?;
         let reply = ir::stream::collect(source, Protocol::Anthropic).await?;
         assert!(reply
             .parts

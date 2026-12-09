@@ -7,6 +7,7 @@ export interface ProviderImportItem {
   from?: string;
   host: string;
   modelCount: number;
+  missingCatalogModels?: number;
   status: "new" | "same" | "vendor" | "taken";
   existing?: string | null;
   skip?: string | null;

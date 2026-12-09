@@ -1014,6 +1014,7 @@ export function AgentConnectionsPage({
         )}
       </Button>
     );
+    const traeStopped = isTrae(app) && state?.desktopState === "stopped";
     const status =
       connection.isPending || (enabled && gateway.isPending)
         ? "checking"
@@ -1068,8 +1069,20 @@ export function AgentConnectionsPage({
                       : supportsConnection
                         ? "off"
                         : "unavailable";
+    const displayStatus =
+      traeStopped &&
+      (status === "configured" ||
+        status === "gatewayStopped" ||
+        status === "bridgePending" ||
+        status === "bridgeSelectionPending")
+        ? "desktopStopped"
+        : isTrae(app) &&
+            state?.desktopState === "restart_required" &&
+            (status === "bridgePending" || status === "bridgeSelectionPending")
+          ? "restartRequired"
+          : status;
     const statusLabel = t(
-      `agentConnections.states.${operation && operation !== "visibility" ? operation : status}`,
+      `agentConnections.states.${operation && operation !== "visibility" ? operation : displayStatus}`,
       { app: name(app) },
     );
     const traeLoading =
@@ -1077,16 +1090,16 @@ export function AgentConnectionsPage({
       (operation === "connecting" ||
         operation === "reapplying" ||
         (!operation &&
-          (status === "bridgePending" ||
-            status === "bridgeSelectionPending" ||
-            status === "bridgeCleanupPending")));
+          !traeStopped &&
+          (displayStatus === "bridgePending" ||
+            displayStatus === "bridgeCleanupPending")));
     const statusLoading =
       traeLoading || (!operation && status === "modelControlApplying");
     const bypassed = status === "recovery";
     const ready =
       !compact &&
       !operation &&
-      (status === "configured" || status === "auditConnected");
+      (displayStatus === "configured" || displayStatus === "auditConnected");
     const reapplyButton = supportsConnection &&
       state?.recoveryPending &&
       !["bridge_pending", "bridge_selection_pending"].includes(
@@ -1287,7 +1300,7 @@ export function AgentConnectionsPage({
       app !== "deepseek-harness" &&
       !!state &&
       enabled &&
-      !state.recoveryPending &&
+      (!state.recoveryPending || isTrae(app)) &&
       state.desktopState === "stopped" &&
       desktopInstalledForLaunch;
     const desktopActionBusy =

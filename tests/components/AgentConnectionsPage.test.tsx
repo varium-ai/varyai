@@ -3823,6 +3823,9 @@ describe("Agent connections", () => {
       expect(
         within(row).getByRole("button", { name: "agentConnections.reapply" }),
       ).toBeEnabled();
+      expect(
+        within(row).queryByRole("button", { name: "agentConnections.launch" }),
+      ).not.toBeInTheDocument();
     },
   );
 
@@ -3863,8 +3866,12 @@ describe("Agent connections", () => {
             desktopState,
           });
         });
-        expect(within(row).getByRole("status")).toHaveTextContent(
-          "agentConnections.states.bridgePending",
+        await waitFor(() =>
+          expect(within(row).getByRole("status")).toHaveTextContent(
+            desktopState === "stopped"
+              ? "agentConnections.states.desktopStopped"
+              : "agentConnections.states.bridgePending",
+          ),
         );
         expect(
           within(row).queryByRole("button", {
@@ -3885,9 +3892,14 @@ describe("Agent connections", () => {
     },
   );
 
-  it.each(["trae", "trae-intl"] as const)(
-    "shows a loading indicator while %s applies its model catalog or starting model",
-    async (app) => {
+  it.each([
+    ["trae", false],
+    ["trae", true],
+    ["trae-intl", false],
+    ["trae-intl", true],
+  ] as const)(
+    "stops the %s connection spinner while starting-model confirmation is pending (compact: %s)",
+    async (app, compact) => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
@@ -3905,7 +3917,7 @@ describe("Agent connections", () => {
         [app]: true,
       });
       vi.mocked(agentConnectionsApi.list).mockResolvedValue([pending]);
-      mount(false, client);
+      mount(compact, client);
       const row = await screen.findByRole("article", { name: `apps.${app}` });
       const status = within(row).getByRole("status");
       await waitFor(() =>
@@ -3927,7 +3939,21 @@ describe("Agent connections", () => {
           "agentConnections.states.bridgeSelectionPending",
         ),
       );
-      expect(indicator()).toHaveClass("motion-safe:animate-spin");
+      expect(indicator()).toBeNull();
+      await act(async () => {
+        client.setQueryData(["agent-connections", app], {
+          ...pending,
+          configured: true,
+          recoveryReason: "bridge_selection_pending",
+          desktopState: "stopped",
+        });
+      });
+      await waitFor(() =>
+        expect(status).toHaveTextContent(
+          "agentConnections.states.desktopStopped",
+        ),
+      );
+      expect(indicator()).toBeNull();
       await act(async () => {
         client.setQueryData(["agent-connections", app], {
           ...pending,
@@ -3955,37 +3981,53 @@ describe("Agent connections", () => {
     },
   );
 
-  it("offers only restart when a running TRAE predates its configured bridge", async () => {
-    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({ trae: true });
-    vi.mocked(agentConnectionsApi.list).mockResolvedValue([
-      {
-        app: "trae",
-        enabled: true,
-        configured: false,
-        recoveryPending: true,
-        recoveryReason: "bridge_pending",
-        restartRequired: true,
-        desktopState: "restart_required",
-        model: "vary-auto/shared",
-      },
-    ]);
-    mount();
-    const row = await screen.findByRole("article", { name: "apps.trae" });
-    expect(
-      within(row).queryByRole("button", { name: "agentConnections.reapply" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      within(row).getByRole("button", { name: "agentConnections.restart" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(
-      within(dialog).getByRole("button", { name: "agentConnections.restart" }),
-    );
-    await waitFor(() =>
-      expect(agentConnectionsApi.restart).toHaveBeenCalledWith("trae", true),
-    );
-    expect(agentConnectionsApi.reapply).not.toHaveBeenCalled();
-  });
+  it.each([
+    ["trae", "bridge_pending"],
+    ["trae-intl", "bridge_pending"],
+    ["trae", "bridge_selection_pending"],
+    ["trae-intl", "bridge_selection_pending"],
+  ] as const)(
+    "shows restart when running %s predates its bridge during %s",
+    async (app, recoveryReason) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: recoveryReason === "bridge_selection_pending",
+          recoveryPending: true,
+          recoveryReason,
+          restartRequired: true,
+          desktopState: "restart_required",
+          model: "vary-auto/shared",
+        },
+      ]);
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      expect(within(row).getByRole("status")).toHaveTextContent(
+        "agentConnections.states.restartRequired",
+      );
+      expect(within(row).getByRole("status").querySelector("svg")).toBeNull();
+      expect(
+        within(row).queryByRole("button", { name: "agentConnections.reapply" }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(
+        within(row).getByRole("button", { name: "agentConnections.restart" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name: "agentConnections.restart",
+        }),
+      );
+      await waitFor(() =>
+        expect(agentConnectionsApi.restart).toHaveBeenCalledWith(app, true),
+      );
+      expect(agentConnectionsApi.reapply).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps TRAE repair available for confirmed native configuration drift", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({ trae: true });
@@ -4878,103 +4920,100 @@ describe("Agent connections", () => {
     ).toBeVisible();
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
   });
-  describe.each(["workbuddy", "trae"] as const)(
-    "%s shared catalog",
-    (app) => {
-      it.each([false, true])(
-        "browses and searches models without changing the connection when enabled is %s",
-        async (enabled) => {
-          vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
-            [app]: true,
-          } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
-          const pending = app === "trae" && enabled;
-          vi.mocked(agentConnectionsApi.list).mockResolvedValue([
-            {
-              app,
-              enabled,
-              configured: enabled && !pending,
-              recoveryPending: pending,
-              recoveryReason: pending ? "bridge_pending" : null,
-              restartRequired: false,
-              model: enabled ? "vary-auto/shared" : null,
-            },
-          ]);
-          vi.mocked(agentConnectionsApi.models).mockResolvedValue([
-            {
-              id: "vary-auto/shared",
-              name: "Shared group",
-              contextWindow: 1000000,
-            },
-            { id: "direct-model", name: "Direct model", contextWindow: 200000 },
-          ]);
-          mount(app === "trae");
-          const row = await screen.findByRole("article", {
-            name: `apps.${app}`,
-          });
-          if (app === "trae") {
-            fireEvent.click(
-              within(row).getByRole("button", {
-                name: "agentConnections.details apps.trae",
-              }),
-            );
-          }
-          const trigger = within(row).getByRole("button", {
-            name: `agentConnections.${app === "trae" ? "modelList" : "model"} apps.${app}`,
-          });
-          if (app !== "trae") {
-            expect(
-              within(row).queryByRole("button", {
-                name: `agentConnections.modelList apps.${app}`,
-              }),
-            ).not.toBeInTheDocument();
-          }
-          await waitFor(() => expect(trigger).toBeEnabled());
-          fireEvent.click(trigger);
-          const dialog = await screen.findByRole("dialog");
-          if (app === "trae")
-            expect(dialog).toHaveTextContent(
-              pending
-                ? "agentConnections.nativeCatalogPendingHint"
-                : enabled
-                  ? "agentConnections.nativeCatalogHint"
-                  : "agentConnections.nativeCatalogDisconnectedHint",
-            );
-          if (app === "trae")
-            fireEvent.click(
-              within(dialog).getByRole("listitem", {
-                name: "Shared group",
-              }),
-            );
-          fireEvent.change(within(dialog).getByRole("searchbox"), {
-            target: { value: "Direct" },
-          });
-          expect(
-            within(dialog).getByRole(app === "trae" ? "listitem" : "radio", {
-              name: /Direct model/,
+  describe.each(["workbuddy", "trae"] as const)("%s shared catalog", (app) => {
+    it.each([false, true])(
+      "browses and searches models without changing the connection when enabled is %s",
+      async (enabled) => {
+        vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+          [app]: true,
+        } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
+        const pending = app === "trae" && enabled;
+        vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+          {
+            app,
+            enabled,
+            configured: enabled && !pending,
+            recoveryPending: pending,
+            recoveryReason: pending ? "bridge_pending" : null,
+            restartRequired: false,
+            model: enabled ? "vary-auto/shared" : null,
+          },
+        ]);
+        vi.mocked(agentConnectionsApi.models).mockResolvedValue([
+          {
+            id: "vary-auto/shared",
+            name: "Shared group",
+            contextWindow: 1000000,
+          },
+          { id: "direct-model", name: "Direct model", contextWindow: 200000 },
+        ]);
+        mount(app === "trae");
+        const row = await screen.findByRole("article", {
+          name: `apps.${app}`,
+        });
+        if (app === "trae") {
+          fireEvent.click(
+            within(row).getByRole("button", {
+              name: "agentConnections.details apps.trae",
             }),
-          ).toBeVisible();
+          );
+        }
+        const trigger = within(row).getByRole("button", {
+          name: `agentConnections.${app === "trae" ? "modelList" : "model"} apps.${app}`,
+        });
+        if (app !== "trae") {
           expect(
-            within(dialog).queryByRole(app === "trae" ? "listitem" : "radio", {
-              name: /Shared group/,
+            within(row).queryByRole("button", {
+              name: `agentConnections.modelList apps.${app}`,
             }),
           ).not.toBeInTheDocument();
-          if (app === "trae")
-            expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
-          expect(agentConnectionsApi.set).not.toHaveBeenCalled();
-          expect(agentConnectionsApi.reapply).not.toHaveBeenCalled();
-          expect(agentConnectionsApi.modelVisibility).not.toHaveBeenCalledWith(
-            app,
+        }
+        await waitFor(() => expect(trigger).toBeEnabled());
+        fireEvent.click(trigger);
+        const dialog = await screen.findByRole("dialog");
+        if (app === "trae")
+          expect(dialog).toHaveTextContent(
+            pending
+              ? "agentConnections.nativeCatalogPendingHint"
+              : enabled
+                ? "agentConnections.nativeCatalogHint"
+                : "agentConnections.nativeCatalogDisconnectedHint",
           );
-          expect(agentConnectionsApi.setModelVisibility).not.toHaveBeenCalled();
-          expect(
-            within(row).getByRole("switch", {
-              name: row.getAttribute("aria-label") ?? undefined,
+        if (app === "trae")
+          fireEvent.click(
+            within(dialog).getByRole("listitem", {
+              name: "Shared group",
             }),
-          ).toHaveAttribute("aria-checked", String(enabled));
-        },
-      );
-    },
-  );
+          );
+        fireEvent.change(within(dialog).getByRole("searchbox"), {
+          target: { value: "Direct" },
+        });
+        expect(
+          within(dialog).getByRole(app === "trae" ? "listitem" : "radio", {
+            name: /Direct model/,
+          }),
+        ).toBeVisible();
+        expect(
+          within(dialog).queryByRole(app === "trae" ? "listitem" : "radio", {
+            name: /Shared group/,
+          }),
+        ).not.toBeInTheDocument();
+        if (app === "trae")
+          expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
+        expect(agentConnectionsApi.set).not.toHaveBeenCalled();
+        expect(agentConnectionsApi.reapply).not.toHaveBeenCalled();
+        expect(agentConnectionsApi.modelVisibility).not.toHaveBeenCalledWith(
+          app,
+        );
+        expect(agentConnectionsApi.setModelVisibility).not.toHaveBeenCalled();
+        expect(
+          within(row).getByRole("switch", {
+            name: row.getAttribute("aria-label") ?? undefined,
+          }),
+        ).toHaveAttribute("aria-checked", String(enabled));
+      },
+    );
+  });
 
   describe.each([false, true])("TRAE details (compact: %s)", (compact) => {
     it.each([
@@ -7629,7 +7668,64 @@ it("does not show a connect button for uninstalled agents", async () => {
 });
 
 describe("stopped desktop launch action", () => {
-  it.each(["claude-desktop", "workbuddy", "zcode", "deepseek-harness"] as const)(
+  it.each([
+    ["trae", false, false],
+    ["trae", true, false],
+    ["trae-intl", false, false],
+    ["trae-intl", true, false],
+    ["trae", false, true],
+    ["trae", true, true],
+    ["trae-intl", false, true],
+    ["trae-intl", true, true],
+  ] as const)(
+    "offers launch while %s is stopped (compact: %s, configured: %s)",
+    async (app, compact, configured) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      });
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured,
+          recoveryPending: !configured,
+          recoveryReason: configured ? null : "bridge_pending",
+          restartRequired: false,
+          desktopState: "stopped",
+          model: null,
+        },
+      ]);
+      mount(compact);
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      const status = within(row).getByRole("status");
+      expect(status).toHaveTextContent(
+        "agentConnections.states.desktopStopped",
+      );
+      expect(status.querySelector("svg")).toBeNull();
+      expect(status).not.toHaveClass("agent-list-ready");
+      fireEvent.click(
+        within(row).getByRole("button", { name: "agentConnections.launch" }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "agentConnections.launchTitle",
+      });
+      expect(agentConnectionsApi.restart).not.toHaveBeenCalled();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "agentConnections.launch" }),
+      );
+      await waitFor(() =>
+        expect(agentConnectionsApi.restart).toHaveBeenCalledWith(app, true),
+      );
+      expect(agentConnectionsApi.reapply).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "claude-desktop",
+    "workbuddy",
+    "zcode",
+    "deepseek-harness",
+  ] as const)(
     "shows launch button when %s is enabled, configured, and stopped, and calls restart API on confirm",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
@@ -7754,27 +7850,29 @@ describe("stopped desktop launch action", () => {
   );
 
   it.each(["claude", "gemini", "pi"] as const)(
-    "never shows a launch button for CLI-only %s", async (app) => {
-    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
-      [app]: true,
-    } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
-    vi.mocked(agentConnectionsApi.list).mockResolvedValue([
-      {
-        app,
-        enabled: true,
-        configured: true,
-        recoveryPending: false,
-        restartRequired: false,
-        desktopState: null,
-        model: "vary-auto/shared",
-      },
-    ]);
-    mount();
-    const row = await screen.findByRole("article", { name: `apps.${app}` });
-    expect(
-      within(row).queryByRole("button", { name: "agentConnections.launch" }),
-    ).not.toBeInTheDocument();
-  });
+    "never shows a launch button for CLI-only %s",
+    async (app) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
+      } as Awaited<ReturnType<typeof proxyApi.getAgentInstallations>>);
+      vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+        {
+          app,
+          enabled: true,
+          configured: true,
+          recoveryPending: false,
+          restartRequired: false,
+          desktopState: null,
+          model: "vary-auto/shared",
+        },
+      ]);
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      expect(
+        within(row).queryByRole("button", { name: "agentConnections.launch" }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("keeps doubaowork on its dedicated audit launcher instead of adding a generic launch button", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({

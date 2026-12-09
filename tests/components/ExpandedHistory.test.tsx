@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createInstance } from "i18next";
 import { toast } from "sonner";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -61,7 +61,7 @@ const detail: HistoryDetail = {
   terminals: ["terminal"],
   commandPreview: "resume fixture",
   originalScope: "cli-scope",
-  messages: [],
+  messages: [{ role: "user", text: "Fixture question", images: 0 }],
   complete: true,
   next: null,
   revision: "r",
@@ -125,10 +125,35 @@ beforeEach(() => {
   vi.spyOn(historyTrashApi, "list").mockResolvedValue({
     entries: [],
     hiddenMatchKeys: [],
-    expiredCount: 0,
   });
 });
 afterEach(() => vi.restoreAllMocks());
+it("reads a Doubao account transcript only after selecting the account action", async () => {
+  const account = vi
+    .spyOn(nativeHistoryApi, "readDoubaoAccount")
+    .mockResolvedValue([
+      { role: "user", text: "Suggested prompt", images: 0 },
+      { role: "assistant", text: "Account reply", images: 0 },
+    ]);
+  const selected = { ...row("doubaowork"), nativeId: "123" };
+  mount(
+    <HistoryTranscript
+      row={selected}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  await screen.findByText("Fixture question");
+  expect(account).not.toHaveBeenCalled();
+  fireEvent.click(btn("sessionHistory.doubaoReadAccount"));
+  await screen.findByText("Account reply");
+  expect(screen.getByText("Suggested prompt")).toBeInTheDocument();
+  expect(screen.queryByText("Fixture question")).not.toBeInTheDocument();
+  expect(account).toHaveBeenCalledWith(selected.reference);
+});
+
 it.each(["en", "zh", "ja", "zh-TW"])(
   "shows a plain dollar sign for session cost and cache savings in %s",
   async (language) => {
@@ -191,8 +216,56 @@ it.each(["workbuddy", "workbuddy-ai"] as const)(
     expect(within(priced).queryByText(/credits/)).toBeNull();
   },
 );
-it.each(["gemini", "deepseek-harness"] as const)(
-  "shows the native user turn count for %s read-only history",
+it("keeps short matches from another Agent when one scan fails", async () => {
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [{ ...row(agent), trashable: true }],
+    next: null,
+    partial: false,
+  }));
+  vi.spyOn(historyTrashApi, "short").mockImplementation(async (agent, refs) => {
+    if (agent === "gemini") throw "sessionHistory.denied";
+    return refs;
+  });
+  browse([access("pi"), access("gemini")]);
+  await screen.findByRole("heading", { name: /^(pi|gemini)$/ });
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  await waitFor(() =>
+    expect(screen.getByRole("checkbox", { name: "pi" })).toBeChecked(),
+  );
+  expect(screen.getByRole("checkbox", { name: "gemini" })).not.toBeChecked();
+  expect(screen.getByRole("alert")).toBeVisible();
+});
+
+it("starts turn one with the first user even after an assistant greeting", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      { role: "assistant", text: "Welcome", images: 0 },
+      { role: "user", text: "First question", images: 0 },
+      { role: "assistant", text: "First reply", images: 0 },
+    ],
+  });
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTranscript
+        row={row("pi")}
+        stores={[access("pi")]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(await screen.findByText(/Turns: 1$/)).toBeVisible();
+  expect(screen.getByText("You · Turn 1")).toBeVisible();
+  expect(screen.getByText("Welcome")).toBeVisible();
+});
+
+it.each(inventory)(
+  "shows the confirmed native user turn count for %s history",
   async (agent) => {
     const i18n = createInstance();
     await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -653,6 +726,7 @@ it.each(["Fixture", "Fixture · Example Provider"])(
 it("keeps empty native transcripts distinct from gateway metadata and never guesses a new original scope", async () => {
   vi.mocked(nativeHistoryApi.read).mockResolvedValue({
     ...detail,
+    messages: [],
     originalScope: null,
   });
   transcript("pi");
@@ -899,6 +973,42 @@ it("refreshes changed cursors without displaying detached pages, and counts only
     await screen.findByRole("button", { name: /pi page 3/ }),
   ).toBeVisible();
   expect(screen.queryByRole("button", { name: /pi page 5/ })).toBeNull();
+});
+
+it("exits cleanup when changing Agent and ignores the previous Agent's pending scan", async () => {
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [{ ...row(agent), trashable: agent === "kimi" }],
+    next: null,
+    partial: false,
+  }));
+  let finishScan!: (refs: HistoryRow["reference"][]) => void;
+  vi.spyOn(historyTrashApi, "short").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishScan = resolve;
+      }),
+  );
+  browse([access("kimi"), access("doubaowork")]);
+  await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+  selectAgent(inventoryLabel("kimi"));
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "kimi" }));
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  selectAgent(inventoryLabel("doubaowork"));
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.cleanup.exit" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.cleanup.start" }),
+  ).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByText("sessionHistory.readOnly")).toBeVisible();
+  selectAgent(inventoryLabel("kimi"));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  await act(async () => finishScan([row("kimi").reference]));
+  expect(screen.getByRole("checkbox", { name: "kimi" })).not.toBeChecked();
+  expect(btn("sessionHistory.cleanup.moveCount")).toBeDisabled();
 });
 
 it("switches away from a project the selected Agent does not have", async () => {
@@ -1185,6 +1295,7 @@ it("finds an unopened conversation from a later page by body text and clears the
   expect(
     await screen.findByRole("button", { name: /Older fixture/ }),
   ).toBeVisible();
+  expect(screen.getByText("部署失败", { selector: "mark" })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Recent fixture/ })).toBeNull();
   expect(nativeHistoryApi.list).not.toHaveBeenCalledWith(
     "claude",
@@ -1230,4 +1341,97 @@ it("keeps body results within the selected project, Agent and current keyword", 
   expect(screen.queryByRole("button", { name: /Outdated result/ })).toBeNull();
   expect(screen.getByRole("button", { name: /Current result/ })).toBeVisible();
   expect(list).not.toHaveBeenCalledWith("claude", 0, expect.anything());
+});
+
+it("renders Doubao Work answer formatting and highlights literal search text without loading remote media", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      {
+        role: "assistant",
+        text: "## Result\n\n- **a+b**\n- `code`\n\n![private](https://example.invalid/image.png)",
+        images: 0,
+      },
+    ],
+  });
+  mount(
+    <HistoryTranscript
+      row={row("doubaowork")}
+      stores={[access("doubaowork")]}
+      term="A+B"
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Result", level: 2 }),
+  ).toBeVisible();
+  expect(screen.getByText("a+b", { selector: "li strong mark" })).toBeVisible();
+  expect(screen.getByText("code", { selector: "li code" })).toBeVisible();
+  expect(screen.queryByRole("img", { name: "private" })).toBeNull();
+});
+
+it("expands the loaded Claude transcript on the first load-more click", async () => {
+  vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
+    ...detail,
+    next: offset ? null : 40,
+    messages: (offset ? ["Second", "Third"] : ["First"]).map((text) => ({
+      role: "user" as const,
+      text,
+      images: 0,
+    })),
+  }));
+  transcript("claude");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sessionHistory.more" }),
+  );
+  expect(await screen.findByText("Third")).toBeVisible();
+  expect(screen.getByText("Second")).toBeVisible();
+  expect(screen.getByText("First")).toBeVisible();
+});
+
+it("omits continue for an empty Claude file", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [],
+  });
+  transcript("claude");
+  await screen.findByText("sessionHistory.noReadableMessages");
+  expect(
+    screen.queryByRole("button", { name: "sessionHistory.continue" }),
+  ).toBeNull();
+});
+
+it("opens the matching turn even when the search hit is on another transcript page", async () => {
+  const original = HTMLElement.prototype.scrollIntoView;
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  onTestFinished(() => {
+    HTMLElement.prototype.scrollIntoView = original;
+  });
+  vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
+    ...detail,
+    next: offset ? null : 1,
+    messages: [
+      {
+        role: "user",
+        text: offset ? "Earlier needle" : "Recent question",
+        images: 0,
+      },
+    ],
+  }));
+  mount(
+    <HistoryTranscript
+      row={row("claude")}
+      stores={[access("claude")]}
+      term="needle"
+      onRefresh={vi.fn()}
+      trashBusy={false}
+      onTrash={vi.fn()}
+    />,
+  );
+  const match = await screen.findByText("needle", { selector: "mark" });
+  expect(match).toBeVisible();
+  await waitFor(() => expect(scroll.mock.contexts).toContain(match));
 });

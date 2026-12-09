@@ -1,17 +1,21 @@
-//! Doubao Work agent-mode task journals. Browser storage and SDK databases stay outside discovery.
+//! Doubao Work task journals and the active desktop sidebar catalog.
 use super::*;
+mod catalog;
+mod store;
 
-const LAYOUT: &[&str] = &[
-    ".doubaowork",
-    "agent_mode",
-    "workspace",
-    ".sessions",
-    "*",
-    "agents",
-    "m_*",
-    "system",
-    "trajectory.jsonl",
-];
+fn layout(filename: &str) -> [&str; 9] {
+    [
+        ".doubaowork",
+        "agent_mode",
+        "workspace",
+        ".sessions",
+        "*",
+        "agents",
+        "m_*",
+        "system",
+        filename,
+    ]
+}
 
 fn profile(name: &str) -> bool {
     name == "Default" || name.strip_prefix("Profile ").is_some_and(decimal)
@@ -26,10 +30,79 @@ fn task_dir(path: &Path) -> Option<&Path> {
         return None;
     };
     let dir = path.ancestors().nth(4)?;
+    let filename = compression::logical(path).file_name()?.to_str()?;
     (profile(name.to_str()?)
-        && pattern_matches(LAYOUT, parts.as_path())
+        && matches!(filename, "trajectory.jsonl" | "assignment.md")
+        && pattern_matches(&layout(filename), parts.as_path())
         && decimal(dir.file_name()?.to_str()?))
     .then_some(dir)
+}
+
+// The main agent writes user requests in timestamped sections of its own assignment.
+fn requests(path: &Path, buf: &[u8]) -> Option<Vec<Turn>> {
+    let text = std::str::from_utf8(buf).ok()?;
+    let (header, body) = text.split_once("> append-only:")?;
+    let run = path.parent()?.parent()?.file_name()?.to_str()?;
+    if header.lines().next()? != "# Assignment"
+        || !header
+            .lines()
+            .any(|l| l.strip_prefix("- Agent ID: ") == Some(run))
+        || !header.lines().any(|l| l == "- Assigned by: user")
+        || !header.lines().any(|l| l == "- Role: main")
+    {
+        return None;
+    }
+    let mut turns = vec![];
+    let (_, sections) = body.split_once('\n')?;
+    let mut section = None;
+    let mut start = 0;
+    for line in sections.split_inclusive('\n') {
+        let next = start + line.len();
+        if let Some(heading) = line.trim_end().strip_prefix("## [") {
+            let (at, kind) = heading.split_once("] ")?;
+            chrono::DateTime::parse_from_rfc3339(at).ok()?;
+            if kind != "需求" || turns.len() >= MAX_RECORDS {
+                return None;
+            }
+            if let Some((previous, from)) = section {
+                turns.push(Turn::text("user", sections[from..start].trim(), previous));
+            }
+            section = Some((at, next));
+        }
+        start = next;
+    }
+    let (at, from) = section?;
+    turns.push(Turn::text("user", sections[from..].trim(), at));
+    turns
+        .iter()
+        .all(|turn| !turn.text.is_empty())
+        .then_some(turns)
+}
+
+fn merge_requests(parsed: &mut native::Parsed, saved: Vec<Turn>) {
+    if saved.len() == 1 && parsed.turns.iter().all(|t| t.role == "assistant") {
+        parsed.turns.splice(0..0, saved);
+    } else if parsed.turns.iter().all(|t| t.role == "user") {
+        let mut remaining = saved.iter();
+        if parsed
+            .turns
+            .iter()
+            .all(|t| remaining.any(|r| r.text == t.text))
+        {
+            parsed.turns = saved;
+        }
+    } else {
+        let mut remaining = saved.into_iter();
+        let mut users = parsed.turns.iter().filter(|t| t.role == "user").peekable();
+        if users.peek().is_some()
+            && users.all(|t| remaining.next().is_some_and(|r| r.text == t.text))
+        {
+            parsed.turns.extend(remaining);
+        }
+    }
+    if let Some(first) = parsed.turns.iter().find(|t| t.role == "user") {
+        parsed.title = label(Some(&first.text));
+    }
 }
 
 fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
@@ -75,6 +148,7 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
 }
 
 pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<FileEntry>> {
+    let mut catalogs = HashMap::new();
     for entry in home.entries().map_err(|_| FAILED)? {
         scan.visited += 1;
         if scan.visited > MAX_VISITS {
@@ -83,7 +157,16 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         let entry = entry.map_err(|_| FAILED)?;
         let name = entry.file_name();
         if name.to_str().is_some_and(profile) && entry.file_type().map_err(|_| FAILED)?.is_dir() {
-            scan.walk(home, Path::new(&name), LAYOUT)?;
+            match catalog::read(home, Path::new(&name), &mut scan.remaining) {
+                Ok(Some(catalog)) => {
+                    catalogs.insert(PathBuf::from(&name), catalog);
+                }
+                Ok(None) => (),
+                Err(_) => scan.partial = true,
+            }
+            for filename in ["trajectory.jsonl", "assignment.md"] {
+                scan.walk(home, Path::new(&name), &layout(filename))?;
+            }
         }
     }
     // A task can have several agent runs. Display its latest journal without stitching branches.
@@ -97,17 +180,50 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         }
     }
     let mut rows = Vec::new();
-    for (dir, (time, path)) in latest {
+    for (dir, (time, mut path)) in latest {
         let id = dir.file_name().and_then(|n| n.to_str()).ok_or(STALE)?;
-        let preview = scan.prefix(home, &path, HEAD).and_then(|(buf, whole)| {
-            let parsed = dialogue(&buf, whole, true)?;
-            let model = files::journal_model(Agent::DoubaoWork, id, home, &path, &buf, whole, scan);
-            Ok((parsed, model))
+        let profile = dir.components().next().ok_or(STALE)?.as_os_str();
+        let mut card = None;
+        if let Some(catalog) = catalogs.get_mut(Path::new(profile)) {
+            card = catalog.active.remove(id);
+            if catalog.archived.contains(id) || (catalog.complete && card.is_none()) {
+                continue;
+            }
+        }
+        let assignment = compression::find(home, &path.with_file_name("assignment.md"))
+            .ok()
+            .flatten();
+        let prompt = assignment.as_deref().and_then(|source| {
+            let (b, whole) = scan.prefix(home, source, HEAD).ok()?;
+            let end = if whole {
+                b.len()
+            } else {
+                std::str::from_utf8(&b).map_or_else(|e| e.valid_up_to(), str::len)
+            };
+            let saved = requests(source, &b[..end])?;
+            label(Some(&saved.first()?.text))
         });
+        if let Ok(Some(journal)) = compression::find(home, &path.with_file_name("trajectory.jsonl"))
+        {
+            path = journal;
+        } else if prompt.is_none() {
+            scan.partial = true;
+            continue;
+        }
+        let preview = if assignment.as_ref() == Some(&path) {
+            Ok((native::Parsed::empty(false, None), None))
+        } else {
+            scan.prefix(home, &path, HEAD).and_then(|(buf, whole)| {
+                let parsed = dialogue(&buf, whole, true)?;
+                let model =
+                    files::journal_model(Agent::DoubaoWork, id, home, &path, &buf, whole, scan);
+                Ok((parsed, model))
+            })
+        };
         let mut row = entry(Agent::DoubaoWork, root, id.to_owned(), path, time);
         match preview {
             Ok((p, model)) => {
-                row.summary = Some((p.title, None));
+                row.summary = Some((prompt.or(p.title), None));
                 row.model = model;
             }
             Err(_) => {
@@ -115,12 +231,35 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
                 row.summary = Some((None, None));
             }
         }
+        if let Some(card) = card {
+            let (title, _) = row.summary.take().unwrap_or_default();
+            row.summary = Some((title.or(card.name), card.project));
+            row.modified = row.modified.max(card.updated);
+        }
         rows.push(row);
+    }
+    for (profile, catalog) in catalogs {
+        let marker = profile.join(catalog::DATABASE).join(catalog::MARKER);
+        for (id, card) in catalog.active {
+            let mut row = entry(Agent::DoubaoWork, root, id, marker.clone(), card.updated);
+            row.summary = Some((card.name, card.project));
+            rows.push(row);
+        }
     }
     Ok(rows)
 }
 
 pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
+    if catalog_path(&file.path) {
+        let mut parsed = native::Parsed::empty(false, None);
+        parsed.native_prompt_count = Some(0);
+        (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
+        let revision = digest(
+            &serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, file.modified))
+                .map_err(|_| FAILED)?,
+        );
+        return Ok((parsed, revision));
+    }
     if task_dir(&file.path)
         .and_then(Path::file_name)
         .and_then(|n| n.to_str())
@@ -128,6 +267,39 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
     {
         return Err(STALE);
     }
-    let (buf, whole) = bytes(home, &file.path, MAX_BYTES)?;
-    Ok((dialogue(&buf, whole, false)?, digest(&buf)))
+    let assignment = compression::find(home, &file.path.with_file_name("assignment.md"))
+        .ok()
+        .flatten();
+    let assignment_only = compression::logical(&file.path)
+        .file_name()
+        .is_some_and(|n| n == "assignment.md");
+    let mut hash = Sha256::new();
+    let mut parsed = if assignment_only {
+        native::Parsed::empty(false, None)
+    } else {
+        let (buf, whole) = bytes(home, &file.path, MAX_BYTES)?;
+        hash.update((buf.len() as u64).to_be_bytes());
+        hash.update(&buf);
+        dialogue(&buf, whole, false)?
+    };
+    if let Some((turns, buf)) = assignment.and_then(|path| {
+        let (buf, true) = bytes(home, &path, MAX_BYTES).ok()? else {
+            return None;
+        };
+        Some((requests(&path, &buf)?, buf))
+    }) {
+        merge_requests(&mut parsed, turns);
+        hash.update(&buf);
+    }
+    if assignment_only && parsed.turns.is_empty() {
+        return Err(STALE);
+    }
+    parsed.cwd = file.summary.as_ref().and_then(|s| s.1.clone());
+    Ok((parsed, format!("{:x}", hash.finalize())))
+}
+
+fn catalog_path(path: &Path) -> bool {
+    let mut parts = path.components();
+    matches!(parts.next(), Some(Component::Normal(n)) if n.to_str().is_some_and(profile))
+        && parts.as_path() == Path::new(catalog::DATABASE).join(catalog::MARKER)
 }

@@ -3,6 +3,39 @@ use crate::session_manager::access::Agent;
 use http::{HeaderMap, HeaderValue};
 use serde_json::{json, Value};
 
+#[test]
+fn explicit_history_accounting_ids_are_agent_scoped_and_exclude_side_requests() {
+    let store = Store::default();
+    for agent in Agent::ALL {
+        let app = agent.gateway_id();
+        let mut headers = HeaderMap::new();
+        let body = serde_json::json!({"session_id":"fixture-history"});
+        let expected = format!(
+            "history v1:{}",
+            store.history_match_key(app, "fixture-history")
+        );
+        assert_eq!(
+            store.accounting_history_id(app, &headers, &body),
+            Some(expected)
+        );
+        assert_eq!(
+            store.accounting_history_id(app, &headers, &Value::Null),
+            None
+        );
+        headers.insert(
+            "x-session-id",
+            HeaderValue::from_static("conflicting-history"),
+        );
+        assert_eq!(store.accounting_history_id(app, &headers, &body), None);
+        headers.remove("x-session-id");
+        headers.insert(
+            "x-openai-subagent",
+            HeaderValue::from_static("thread_title"),
+        );
+        assert_eq!(store.accounting_history_id(app, &headers, &body), None);
+    }
+}
+
 fn listed(store: &Store) -> Value {
     serde_json::to_value(store.history_observations().unwrap()).unwrap()
 }
@@ -128,13 +161,24 @@ fn native_carriers_keep_ids_and_editions_distinct() {
 #[test]
 fn gateway_bin_survives_restart_and_only_hides_through_observed_cutoff(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    for source in Agent::ALL {
+        let other = match source {
+            Agent::Trae => Agent::TraeIntl,
+            Agent::TraeIntl => Agent::Trae,
+            Agent::WorkbuddyAi => Agent::Workbuddy,
+            _ => Agent::WorkbuddyAi,
+        };
+        verify_gateway_bin(source, other).map_err(|e| format!("{source:?}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn verify_gateway_bin(source: Agent, other: Agent) -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let home = root.path();
     let make = || Arc::new(Store::default().with_gateway_index(home));
     let store = make();
     let id = "synthetic-private-conversation-id";
-    let source = Agent::Qoder;
-    let other = Agent::WorkbuddyAi;
     let now = chrono::Utc::now().timestamp();
     let old = (now - 100) * 1000;
     let seen = |store: &Arc<Store>, agent: Agent, at: i64| {
@@ -170,7 +214,9 @@ fn gateway_bin_survives_restart_and_only_hides_through_observed_cutoff(
         .is_err());
     assert_eq!(listed(&store).as_array().unwrap().len(), 2);
     store.gateway_trash_move(std::slice::from_ref(&selected))?;
-    assert_eq!(listed(&store).as_array().unwrap().len(), 1);
+    let remaining = listed(&store);
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["agent"], serde_json::to_value(other)?);
     let bin = serde_json::to_value(store.gateway_trash_list()?)?;
     assert_eq!(bin["entries"][0]["key"], key);
     assert_eq!(bin["entries"][0]["updated"], old);
@@ -223,14 +269,18 @@ fn gateway_bin_survives_restart_and_only_hides_through_observed_cutoff(
         .ok_or("missing fixture index")?;
     let live = store.recent_observations()?;
     idx.move_rows(std::slice::from_ref(&next), live, (now + 61) * 1000)?;
-    assert!(idx.restore(&selected, now + 61).is_err());
-    let later = now + 61 + 7 * 86400;
-    let expired = serde_json::to_value(idx.bin(later)?)?;
-    assert_eq!(expired["entries"], json!([]));
-    assert_eq!(expired["expiredCount"], 1);
-    assert!(idx.restore(&next, later).is_err());
-    idx.clear_expired(later)?;
-    assert_eq!(serde_json::to_value(idx.bin(later)?)?["expiredCount"], 0);
+    assert!(idx.restore(&selected).is_err());
+    assert!(idx.purge(&selected).is_err());
+    assert_eq!(
+        serde_json::to_value(idx.bin()?)?["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    idx.purge(&next)?;
+    assert!(idx.restore(&next).is_err());
+    assert_eq!(serde_json::to_value(idx.bin()?)?["entries"], json!([]));
     assert_eq!(listed(&store), json!([]));
     drop(store);
     for file in std::fs::read_dir(home)? {
@@ -383,6 +433,30 @@ fn history_model_ids_resolve_or_keep_the_original_for_every_agent() {
             assert_eq!(row.model, expected, "{:?}", row.agent);
         }
     }
+}
+
+#[test]
+fn kimi_native_cache_carrier_is_scoped_and_rejects_conflicts() {
+    use super::session_history::checked_client_id;
+    let id = "session_14d2d1d2-8e41-4d1c-ae97-7490612dc068";
+    let headers = HeaderMap::new();
+    let native = json!({"prompt_cache_key": id});
+    assert_eq!(checked_client_id("kimi", &headers, &native), Ok(Some(id)));
+    assert_eq!(checked_client_id("codex", &headers, &native), Ok(None));
+    assert_eq!(
+        checked_client_id(
+            "kimi",
+            &headers,
+            &json!({"prompt_cache_key":"shared-cache"})
+        ),
+        Ok(None)
+    );
+    assert!(checked_client_id(
+        "kimi",
+        &headers,
+        &json!({"prompt_cache_key":id,"session_id":"other"})
+    )
+    .is_err());
 }
 
 #[test]

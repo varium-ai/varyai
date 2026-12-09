@@ -992,13 +992,22 @@ fn conversation_headers(
     Ok(())
 }
 
-async fn encode(body: Value, protocol: Protocol) -> Result<Bytes, ProxyError> {
+async fn encode(
+    mut body: Value,
+    protocol: Protocol,
+    mask: Option<TransportMask<'_>>,
+) -> Result<Bytes, ProxyError> {
+    let owner = mask
+        .map(|mask| mask.prepare_send(protocol, &mut body))
+        .transpose()
+        .map_err(ProxyError::DlpForward)?;
     if protocol == Protocol::Anthropic {
         return serde_json::to_vec(&body)
             .map(Bytes::from)
             .map_err(|_| invalid());
     }
     tokio::task::spawn_blocking(move || {
+        let _owner = owner;
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         serde_json::to_writer(&mut gzip, &body).map_err(|_| invalid())?;
         gzip.finish().map(Bytes::from).map_err(|_| invalid())
@@ -1133,6 +1142,7 @@ pub(super) async fn send(
     beta: bool,
     default_effort: Option<&str>,
     model_name: Option<&str>,
+    mask: Option<TransportMask<'_>>,
 ) -> Result<(reqwest::Response, ToolNames), ProxyError> {
     let (mut body, names) = prepare(body, protocol)?;
     if protocol == Protocol::Chat
@@ -1171,7 +1181,7 @@ pub(super) async fn send(
             );
         }
     }
-    let encoded = encode(body.clone(), protocol).await?;
+    let encoded = encode(body.clone(), protocol, mask).await?;
     let send = |account: &accounts::Account, encoded: &Bytes| {
         request(
             client,
@@ -1210,10 +1220,15 @@ pub(super) async fn send(
         }
     }
     if response.status() == StatusCode::BAD_REQUEST && protocol == Protocol::Chat {
-        response = repair_chat(client, account, protocol, &body, &headers, beta, response).await?;
+        response = repair_chat(
+            client, account, protocol, &body, &headers, beta, response, mask,
+        )
+        .await?;
     } else if response.status().is_client_error() && protocol == Protocol::Anthropic {
-        response =
-            repair_signature(client, account, protocol, &body, &headers, beta, response).await?;
+        response = repair_signature(
+            client, account, protocol, &body, &headers, beta, response, mask,
+        )
+        .await?;
     }
     if !response.status().is_success() {
         let status = response.status().as_u16();
@@ -1234,6 +1249,7 @@ pub(super) async fn send(
     Ok((response, names))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn repair_chat(
     client: &reqwest::Client,
     account: &accounts::Account,
@@ -1242,6 +1258,7 @@ async fn repair_chat(
     headers: &HeaderMap,
     beta: bool,
     response: reqwest::Response,
+    mask: Option<TransportMask<'_>>,
 ) -> Result<reqwest::Response, ProxyError> {
     let send = |encoded: &Bytes| {
         request(
@@ -1262,7 +1279,7 @@ async fn repair_chat(
     let mut response = None;
     if workbuddy_code(&bytes).as_deref() == Some("11128") && !repair_known(COMMA_SYSTEMS, &key) {
         if let Some(paused) = pause_refused_openers(&body) {
-            let encoded = encode(paused.clone(), protocol).await?;
+            let encoded = encode(paused.clone(), protocol, mask).await?;
             let next =
                 crate::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait).await?;
             if next.status().is_success() && !key.is_empty() {
@@ -1283,7 +1300,7 @@ async fn repair_chat(
     {
         if let Some(moved) = move_refused_system(&body) {
             remember_repair(MOVED_SYSTEMS, key);
-            let encoded = encode(moved, protocol).await?;
+            let encoded = encode(moved, protocol, mask).await?;
             let next =
                 crate::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait).await?;
             if next.status() == StatusCode::BAD_REQUEST {
@@ -1300,7 +1317,7 @@ async fn repair_chat(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             remember_repair(TOOL_MODELS, model.to_owned());
-            let encoded = encode(separated, protocol).await?;
+            let encoded = encode(separated, protocol, mask).await?;
             response = Some(
                 crate::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait).await?,
             );
@@ -1309,6 +1326,7 @@ async fn repair_chat(
     response.ok_or_else(|| rejection_from(status, &bytes))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn repair_signature(
     client: &reqwest::Client,
     account: &accounts::Account,
@@ -1317,6 +1335,7 @@ async fn repair_signature(
     headers: &HeaderMap,
     beta: bool,
     response: reqwest::Response,
+    mask: Option<TransportMask<'_>>,
 ) -> Result<reqwest::Response, ProxyError> {
     let status = response.status().as_u16();
     let bytes = bounded_error_body(response).await;
@@ -1326,7 +1345,7 @@ async fn repair_signature(
     let Some(stripped) = drop_signed_thinking(body) else {
         return Err(rejection_from(status, &bytes));
     };
-    let encoded = encode(stripped, protocol).await?;
+    let encoded = encode(stripped, protocol, mask).await?;
     let request = request(
         client,
         account,

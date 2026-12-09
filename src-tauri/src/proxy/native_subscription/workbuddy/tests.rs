@@ -24,7 +24,7 @@ async fn workbuddy_chat_wire_preserves_tools_and_model() -> Result<(), Box<dyn s
     assert_eq!(result["messages"][1]["tool_calls"][0]["id"], "call-1");
     assert_eq!(result["messages"][2]["tool_call_id"], "call-1");
     assert_eq!(result["stream"], true);
-    let encoded = encode(result.clone(), Protocol::Chat).await?;
+    let encoded = encode(result.clone(), Protocol::Chat, None).await?;
     let mut decoded = String::new();
     flate2::read::GzDecoder::new(encoded.as_ref()).read_to_string(&mut decoded)?;
     assert_eq!(result, serde_json::from_str::<Value>(&decoded)?);
@@ -101,11 +101,40 @@ fn workbuddy_tool_continuation_keeps_the_account_scoped_turn() -> Result<(), Pro
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn regional_http_transport_delivers_structured_streamed_tool_calls(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::services::routing_upstreams::SubscriptionProvider;
     use axum::{extract::Request, routing::post, Router};
 
+    use crate::proxy::security::{
+        get_security_runtime,
+        http_restoration::{admit_routed_http_request, RestorationAdmission, RestorationGateway},
+        runtime::set_security_runtime_for_test,
+        AuditAction,
+    };
+    let previous = (*get_security_runtime()).clone();
+    let mut policy = crate::proxy::security::SecurityRuntimeConfig::default();
+    policy
+        .builtin_action_overrides
+        .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+    set_security_runtime_for_test(policy);
+    let admission = admit_routed_http_request(
+        &RestorationGateway::new_default(),
+        &crate::app_config::AppType::Codex,
+        Protocol::Responses,
+        "/v1/responses",
+        &mut json!({"model":"deepseek-fixture","input":"13800001234"}),
+        &HeaderMap::new(),
+    );
+    set_security_runtime_for_test(previous);
+    let RestorationAdmission::Admitted(request_policy) = admission? else {
+        return Err("synthetic Responses rule was not admitted".into());
+    };
+    let mask = TransportMask {
+        request: &request_policy,
+        provider: "synthetic-workbuddy",
+    };
     let chat = concat!(
         "data: {\"id\":\"fixture\",\"model\":\"claude-fixture\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fixture\",\"function\":{\"name\":\"repo_lookup\",\"arguments\":\"{\\\"q\\\":1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
         "data: [DONE]\n\n",
@@ -158,6 +187,11 @@ async fn regional_http_transport_delivers_structured_streamed_tool_calls(
             "/v2/chat/completions",
         ),
         (
+            SubscriptionProvider::Workbuddy,
+            "deepseek-v4-pro",
+            "/v2/chat/completions",
+        ),
+        (
             SubscriptionProvider::WorkbuddyAi,
             "glm-fixture",
             "/v2/chat/completions",
@@ -180,12 +214,22 @@ async fn regional_http_transport_delivers_structured_streamed_tool_calls(
             "id":"fixture", "provider":provider, "login":"Fixture", "access":"synthetic",
             "workbuddy":{"uid":"fixture-user","domain":"fixture.example","enterprise":"fixture-team","refreshExpires":0}
         }))?;
-        let mut input = json!({"model":model,"tools":[tool],"messages":[{"role":"user","content":"fixture prompt"}]});
+        let mut input = json!({"model":model,"tools":[tool],"messages":[{"role":"user","content":"13800001234"}]});
         if protocol == Protocol::Chat {
             input["messages"] = json!([
                 {"role":"system","content":"You are powered by a service. You are an assistant powered by a service."},
-                {"role":"user","content":"fixture prompt"}
+                {"role":"user","content":"13800001234"}
             ]);
+        }
+        if model == "deepseek-v4-pro" {
+            let source = json!({"model":model,"input":[{"role":"user","content":"13800001234"},{"role":"assistant","content":"Synthetic previous answer"},{"role":"user","content":"Synthetic follow-up"}],
+                "instructions":input["messages"][0]["content"],
+                "tools":[{"type":"function","name":"repo.lookup","parameters":{"type":"object"}}]});
+            let (masked, _owner) = mask
+                .project(Protocol::Responses, &source)
+                .map_err(ProxyError::DlpForward)?;
+            let parsed = ir::parse::request(Protocol::Responses, &masked, "/v1/responses")?;
+            input = ir::build::request(&parsed, protocol)?;
         }
         let (body, names) = prepare(input, protocol)?;
         if protocol == Protocol::Chat {
@@ -198,7 +242,16 @@ async fn regional_http_transport_delivers_structured_streamed_tool_calls(
             body.pointer(name_pointer).and_then(Value::as_str),
             Some("repo_lookup")
         );
-        let bytes = encode(body.clone(), protocol).await?;
+        // WorkBuddy can move an excluded system message into editable user text on retry.
+        // Exercise the same encoder used for that repaired send before capturing its wire bytes.
+        let body = if protocol == Protocol::Chat {
+            let mut repair_input = body;
+            repair_input["messages"][0]["content"] = json!("Synthetic system contact 13900004321");
+            move_refused_system(&repair_input).ok_or("missing synthetic repair")?
+        } else {
+            body
+        };
+        let bytes = encode(body.clone(), protocol, Some(mask)).await?;
         let response = request(
             &client,
             &account,
@@ -224,7 +277,18 @@ async fn regional_http_transport_delivers_structured_streamed_tool_calls(
             assert_eq!(parts.uri.query(), Some("beta=true"));
             assert_eq!(parts.headers["anthropic-version"], "2023-06-01");
         }
-        assert_eq!(payload.ok_or("Missing captured request body")?, bytes);
+        let payload = payload.ok_or("Missing captured request body")?;
+        assert_eq!(payload, bytes);
+        let wire: Value = if protocol == Protocol::Chat {
+            serde_json::from_reader(flate2::read::GzDecoder::new(payload.as_ref()))?
+        } else {
+            serde_json::from_slice(&payload)?
+        };
+        assert!(wire.to_string().contains("[REDACTED]"));
+        assert!(!wire.to_string().contains("13900004321"));
+        assert!(
+            !wire.to_string().contains("13800001234") && !wire.to_string().contains("rredact-")
+        );
 
         let source: ByteStream = Box::pin(
             response

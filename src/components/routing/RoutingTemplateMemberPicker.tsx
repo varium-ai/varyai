@@ -211,6 +211,7 @@ export function RoutingTemplateMemberPicker({
                   </PopoverTrigger>
                   <ModelPickerPopoverContent
                     data-variant="agent"
+                    data-routing-members
                     onDismiss={() => setOpenIndex(null)}
                     aria-label={t("agentConnections.modelListTitle", {
                       agent: label,
@@ -306,6 +307,7 @@ export function RoutingTemplateMemberPicker({
               </PopoverTrigger>
               <ModelPickerPopoverContent
                 data-variant="agent"
+                data-routing-members
                 onDismiss={() => setOpenIndex(null)}
                 aria-label={t("intentRouting.templateMemberAdd")}
               >

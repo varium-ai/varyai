@@ -523,7 +523,7 @@ export function RoutingUpstreamsPanel({
       ].map((key) => client.invalidateQueries({ queryKey: [key] })),
     ).catch((cause) => report("loadProviders", cause));
   }
-  async function save(event: React.FormEvent, stagedModels?: unknown[]) {
+  async function save(event: React.FormEvent) {
     event.preventDefault();
     if (!draft) return;
     if (nameError) {
@@ -597,7 +597,7 @@ export function RoutingUpstreamsPanel({
     }
     let raw: unknown;
     try {
-      raw = stagedModels ?? JSON.parse(models);
+      raw = JSON.parse(models);
     } catch {
       report("save", "invalidModels");
       return;
@@ -676,9 +676,7 @@ export function RoutingUpstreamsPanel({
               : copyFrom
                 ? "vendor"
                 : source.mode
-            : stagedModels?.some((row) => !isImageGenerationModel(row))
-              ? "picked"
-              : source.mode,
+            : source.mode,
           catalog,
           ...(apiKey ? { apiKey } : {}),
         },

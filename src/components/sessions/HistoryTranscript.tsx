@@ -1,7 +1,9 @@
+import { HistoryMarkdown } from "./HistoryMarkdown";
+import { HistoryHighlight } from "./HistoryHighlight";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
 import { HistoryExport } from "./HistoryExport";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -33,16 +35,25 @@ import {
 } from "./historyDisplay";
 
 type Message = HistoryDetail["messages"][number];
-function Text({ text }: { text: string }) {
+function Text({ text, term }: { text: string; term?: string }) {
   return (
     <>
       {text.split(/(```[^\n]*\n[\s\S]*?(?:\n```|$))/g).map((part, i) =>
         part.startsWith("```") ? (
           <pre key={i}>
-            <code>{part.replace(/^```[^\n]*\n|\n```$/g, "")}</code>
+            <code>
+              <HistoryHighlight
+                text={part.replace(/^```[^\n]*\n|\n```$/g, "")}
+                term={term}
+              />
+            </code>
           </pre>
         ) : (
-          part && <p key={i}>{part}</p>
+          part && (
+            <p key={i}>
+              <HistoryHighlight text={part} term={term} />
+            </p>
+          )
         ),
       )}
     </>
@@ -50,8 +61,10 @@ function Text({ text }: { text: string }) {
 }
 function timeline(messages: Message[]) {
   const turns: Message[][] = [];
+  let hasUser = false;
   for (const m of messages) {
-    if (m.role === "user" || !turns.length) turns.push([]);
+    if (!turns.length || (hasUser && m.role === "user")) turns.push([]);
+    if (m.role === "user") hasUser = true;
     turns[turns.length - 1].push(m);
   }
   return turns;
@@ -65,11 +78,15 @@ function isTool(m: Message) {
 function Turn({
   messages,
   index,
+  markdown,
   model,
+  term,
 }: {
   messages: Message[];
   index: number;
+  markdown: boolean;
   model: string;
+  term?: string;
 }) {
   const { t } = useTranslation();
   const groups: Message[][] = [];
@@ -89,7 +106,9 @@ function Turn({
               {t("sessionHistory.toolRecords", { count: g.length })}
             </summary>
             {g.map((v, n) => (
-              <pre key={n}>{v.text}</pre>
+              <pre key={n}>
+                <HistoryHighlight text={v.text} term={term} />
+              </pre>
             ))}
           </details>
         ) : (
@@ -102,7 +121,11 @@ function Turn({
                 ? t("sessionHistory.userTurn", { turn: index + 1 })
                 : model}
             </small>
-            <Text text={m.text} />
+            {markdown && m.role === "assistant" ? (
+              <HistoryMarkdown text={m.text} term={term} />
+            ) : (
+              <Text text={m.text} term={term} />
+            )}
             {m.images > 0 && (
               <small>{t("sessionHistory.images", { count: m.images })}</small>
             )}
@@ -114,6 +137,7 @@ function Turn({
 }
 
 interface TranscriptProps {
+  term?: string;
   onTrash: () => void;
   onRefresh: () => void;
   trashBusy: boolean;
@@ -146,6 +170,7 @@ export function HistoryTranscript({
 
 function GrantedTranscript({
   row,
+  term,
   store,
   route,
   onTrash,
@@ -157,6 +182,8 @@ function GrantedTranscript({
   const [selectedTerminal, setTerminal] = useState<string>();
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
+  const article = useRef<HTMLElement>(null);
+  const located = useRef<string | undefined>(undefined);
   const convertedCopy = useMutation({
     mutationFn: ({ write }: { write: Promise<void>; to: HistoryTargetAgent }) =>
       write,
@@ -181,8 +208,51 @@ function GrantedTranscript({
     retry: false,
     gcTime: 0,
   });
+  const account = useMutation({
+    mutationFn: () => nativeHistoryApi.readDoubaoAccount(row.reference),
+    onError: (e) => toast.error(t(historyError(e))),
+    gcTime: 0,
+  });
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
+  const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
+  const query = term?.trim().toLowerCase();
+  useEffect(() => {
+    if (!query) {
+      located.current = undefined;
+      return;
+    }
+    if (located.current === query) return;
+    located.current = undefined;
+    const hit =
+      article.current?.querySelector<HTMLElement>(
+        ".history-message mark, .history-steps mark",
+      ) ?? article.current?.querySelector<HTMLElement>("h2 mark");
+    if (hit) {
+      const disclosure = hit.closest("details");
+      if (disclosure) disclosure.open = true;
+      hit.scrollIntoView?.({ block: "center" });
+      located.current = query;
+    }
+  }, [query, detail.data, account.data]);
+  const needsSearchPage =
+    !!query &&
+    !!first &&
+    !account.data &&
+    !changed &&
+    !isError &&
+    hasNextPage &&
+    ![historyTitle(t, row), row.project ?? ""].some((text) =>
+      text.toLowerCase().includes(query),
+    ) &&
+    !detail.data?.pages.some((page) =>
+      page.messages.some((message) =>
+        message.text.toLowerCase().includes(query),
+      ),
+    );
+  useEffect(() => {
+    if (needsSearchPage && !isFetching) void fetchNextPage();
+  }, [needsSearchPage, isFetching, fetchNextPage]);
   const staleSelection = !!changed && !first?.continuationRevision;
   const continuationRevision = first?.continuationRevision ?? first?.revision;
   const agent = row.reference.agent;
@@ -322,12 +392,18 @@ function GrantedTranscript({
     );
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
-  const turns = timeline(
+  const messages =
+    account.data ??
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
-      .flatMap((p) => p.messages) ?? [],
-  );
-  const offset = expanded ? 0 : Math.max(0, turns.length - 1);
+      .flatMap((p) => p.messages) ??
+    [];
+  const turns = timeline(messages);
+  const visibleCount = messages.filter((m) => m.role === "user").length;
+  const confirmedCount = account.data ? visibleCount : first.turnCount;
+  const uncertain =
+    first.turnCount === null || detail.hasNextPage || !first.complete;
+  const offset = expanded || query ? 0 : Math.max(0, turns.length - 1);
   const receipt = action.data;
   const receiptInput = action.variables;
   const openFailed = receiptInput?.open && receipt?.opened === false;
@@ -427,22 +503,24 @@ function GrantedTranscript({
     },
   };
   return (
-    <article className="history-article">
+    <article ref={article} className="history-article">
       <div className="history-detail-title">
         <div>
-          <h2>{historyTitle(t, row)}</h2>
+          <h2>
+            <HistoryHighlight text={historyTitle(t, row)} term={term} />
+          </h2>
           <p>
             {agentName(t, agent)}
             {first.project && ` · ${basename(first.project)}`}
-            {turns.length > 0 && (
+            {(turns.length > 0 || confirmedCount != null) && (
               <>
                 {" "}
                 ·{" "}
                 {t("sessionHistory.turnCount", {
-                  count: first.turnCount ?? turns.length,
+                  count: confirmedCount ?? visibleCount,
                   number:
-                    first.turnCount ??
-                    `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
+                    confirmedCount ??
+                    (uncertain ? `${visibleCount}+` : visibleCount),
                 })}
               </>
             )}
@@ -451,7 +529,9 @@ function GrantedTranscript({
         <div className="history-detail-actions">
           {launchable && (
             <>
-              <HistoryResumePopover {...popover} />
+              {(agent !== "claude" ||
+                turns.length > 0 ||
+                detail.hasNextPage) && <HistoryResumePopover {...popover} />}
               <HistoryExport
                 row={row}
                 revision={first.revision}
@@ -515,8 +595,36 @@ function GrantedTranscript({
           </div>
         )}
       <HistorySource row={row} route={route} project={first.project} />
-      {((!first.complete && turns.length > 0) ||
-        agent === "doubaowork" ||
+      {agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId) && (
+        <div className="history-detail-actions">
+          <button
+            className="history-control"
+            disabled={account.isPending}
+            onClick={() => account.mutate()}
+          >
+            {t(
+              account.isPending
+                ? "common.loading"
+                : account.data
+                  ? "sessionHistory.doubaoRefreshAccount"
+                  : "sessionHistory.doubaoReadAccount",
+            )}
+          </button>
+          <button
+            className="history-control"
+            onClick={() => {
+              void copyText(`doubao --resume ${row.nativeId}`).then(
+                () => toast.success(t("sessionHistory.doubaoResumeCopied")),
+                () => toast.error(t("sessionHistory.copyCommandFailed")),
+              );
+            }}
+          >
+            {t("sessionHistory.doubaoCopyResume")}
+          </button>
+        </div>
+      )}
+      {((!account.data && !first.complete && turns.length > 0) ||
+        (!account.data && agent === "doubaowork") ||
         changed) && (
         <p className="history-notice" data-tone="warning">
           {t(
@@ -535,7 +643,7 @@ function GrantedTranscript({
           {t("sessionHistory.noReadableMessages")}
         </p>
       )}
-      {turns.length > 1 && (
+      {turns.length > 1 && !query && (
         <button
           className="history-more"
           aria-expanded={expanded}
@@ -548,19 +656,28 @@ function GrantedTranscript({
       )}
       {turns.slice(offset).map((msgs, i) => (
         <Turn
+          markdown={agent === "doubaowork"}
           key={i + offset}
           messages={msgs}
+          term={term}
           index={i + offset}
           model={agentName(t, agent)}
         />
       ))}
-      {detail.hasNextPage && !changed && (
+      {!account.data && detail.hasNextPage && !changed && (
         <button
           className="history-more"
           disabled={detail.isFetching}
-          onClick={() => void detail.fetchNextPage()}
+          onClick={() => {
+            setExpanded(true);
+            void detail.fetchNextPage();
+          }}
         >
-          {t("sessionHistory.more")}
+          {t(
+            detail.isFetchingNextPage
+              ? "common.loading"
+              : "sessionHistory.more",
+          )}
         </button>
       )}
     </article>

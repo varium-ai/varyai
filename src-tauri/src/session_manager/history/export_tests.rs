@@ -433,10 +433,22 @@ fn export_command_checks_consent_and_recycle_bin_in_disposable_homes() {
         assert_eq!(preview(), Ok(1));
         let copied = export().unwrap();
         assert!(copied.contains("visible fixture") && !copied.contains("synthetic-export-value"));
+        assert_eq!(
+            trash::move_sessions(agent, vec![r.clone()]),
+            Err("sessionHistory.nativeActive")
+        );
+        trash_tests::idle(&path);
         trash::move_sessions(agent, vec![r.clone()]).unwrap();
+        assert!(!path.exists());
         assert_eq!(preview(), Err(STALE));
         assert_eq!(export(), Err(STALE));
-        trash::restore(r.clone()).unwrap();
+        let receipt = trash::list(agent, |_| String::new())
+            .unwrap()
+            .entries
+            .remove(0)
+            .reference;
+        trash::restore(receipt).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(preview(), Ok(1));
         assert!(export().unwrap().contains("visible fixture"));
         super::super::access::update(agent, None).unwrap();

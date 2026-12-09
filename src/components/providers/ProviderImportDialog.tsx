@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { Box, FolderOpen, Loader2 } from "lucide-react";
 import { open as chooseFile } from "@tauri-apps/plugin-dialog";
-import { toast } from "sonner";
 import {
   providerImportApi,
   type FilteredImportModels,
@@ -399,6 +399,18 @@ export function ProviderImportDialog({
                             .filter(Boolean)
                             .join(" · ")}
                         </div>
+                        {tab === "cc-switch" &&
+                          pickable(item) &&
+                          item.modelCount > 0 &&
+                          item.missingCatalogModels !== 0 && (
+                            <div className="pv-import-sub">
+                              {item.missingCatalogModels === undefined
+                                ? t("providerImport.catalogUnchecked")
+                                : t("providerImport.catalogMisses", {
+                                    count: item.missingCatalogModels,
+                                  })}
+                            </div>
+                          )}
                         {item.skip && (
                           <div className="pv-import-sub">
                             {t(

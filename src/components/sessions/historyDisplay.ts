@@ -69,6 +69,8 @@ const historyErrors = new Set([
   "sessionHistory.copyCommandFailed",
   "sessionHistory.denied",
   "sessionHistory.duplicate",
+  "sessionHistory.doubaoAccountUnavailable",
+  "sessionHistory.noReadableMessages",
   "sessionHistory.error",
   "sessionHistory.gatewayActive",
   "sessionHistory.incomplete",
@@ -79,6 +81,8 @@ const historyErrors = new Set([
   "sessionHistory.projectMissing",
   "sessionHistory.providerChanged",
   "sessionHistory.readOnly",
+  "sessionHistory.nativeActive",
+  "sessionHistory.nativeUnavailable",
   "sessionHistory.readFailed",
   "sessionHistory.terminalUnavailable",
 ]);

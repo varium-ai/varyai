@@ -2259,6 +2259,25 @@ describe("global upstream editor", () => {
     expect(routingUpstreamsApi.probe).not.toHaveBeenCalled();
     expect(detectProviderProtocols).not.toHaveBeenCalled();
   });
+  it("closes after a successful protocol check without prompting to discard changes", async () => {
+    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
+    vi.mocked(routingUpstreamsApi.probe).mockResolvedValueOnce([
+      { format: "openai_chat", text: { status: "verified" }, stream: null },
+    ]);
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "common.edit Synthetic primary",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerEditor.detect" }),
+    );
+    await screen.findByText(/providerEditor.verified/);
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
+  });
   it("dismisses a protocol result without closing or discarding the edited provider", async () => {
     vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
     vi.mocked(routingUpstreamsApi.probe).mockRejectedValueOnce(
