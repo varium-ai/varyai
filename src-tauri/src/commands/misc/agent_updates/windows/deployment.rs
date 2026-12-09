@@ -416,8 +416,9 @@ mod tests {
             .unwrap();
         let failure = AppxFailure::from_exit_code(status.code());
         assert!(
-            matches!(failure, AppxFailure::Deployment(code) if code != 0x8007_0020),
-            "expected non-sharing-violation Appx deployment HRESULT, got {failure:?} (raw={:?})",
+            matches!(failure, AppxFailure::ImportModuleFailed)
+                || matches!(failure, AppxFailure::Deployment(code) if code != 0x8007_0020),
+            "expected non-sharing-violation Appx deployment HRESULT (or ImportModuleFailed on Server), got {failure:?} (raw={:?})",
             status.code()
         );
     }
