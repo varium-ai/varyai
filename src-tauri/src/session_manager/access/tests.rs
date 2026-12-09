@@ -27,6 +27,36 @@ fn grants_are_explicit_device_local_and_do_not_follow_an_agent_to_another_home()
 }
 
 #[test]
+fn zcode_requires_permission_for_the_companion_message_database() {
+    let dir = tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap().join(".zcode");
+    let root = base.join("v2");
+    fs::create_dir_all(&root).unwrap();
+    let prefs = base.join("preferences.json");
+    let mut settings = Settings::default();
+    let old = format!("{:x}", Sha256::digest(root.to_str().unwrap().as_bytes()));
+    settings.grants.insert(Agent::Zcode, old);
+    let state = discover(&prefs, &mut settings, [(Agent::Zcode, root.clone())])
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(!state.granted && state.has_saved_grant);
+    assert!(state
+        .home
+        .unwrap()
+        .contains(base.join("cli/db/db.sqlite").to_str().unwrap()));
+    set_grant(
+        &prefs,
+        &mut settings,
+        Agent::Zcode,
+        &root,
+        state.scope.as_deref(),
+    )
+    .unwrap();
+    assert!(probe(Agent::Zcode, &root, &settings).granted);
+}
+
+#[test]
 fn missing_store_cannot_be_created_by_granting_and_invalid_preferences_fail_closed() {
     let dir = tempdir().unwrap();
     let prefs = dir.path().join("history.json");

@@ -8,6 +8,9 @@ const DIRECTORY: &str = ".varyai-session-trash";
 pub(super) struct Manifest {
     #[serde(default)]
     pub task_scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "desktop_card")]
+    pub(super) archive: Option<archive::Archive>,
     pub title: Option<String>,
     pub project: Option<String>,
     pub paths: Vec<PathBuf>,
@@ -103,7 +106,7 @@ fn parent_dir(home: &Dir, path: &Path, create: bool) -> Result<(Dir, String)> {
     Ok((dir, name.into()))
 }
 
-fn exists(dir: &Dir, path: &Path) -> Result<bool> {
+pub(super) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
     match dir.symlink_metadata(path) {
         Ok(m) if m.is_file() || m.is_dir() => Ok(true),
         Ok(_) => Err(STALE),
@@ -112,7 +115,7 @@ fn exists(dir: &Dir, path: &Path) -> Result<bool> {
     }
 }
 
-fn check_idle(dir: &Dir, path: &Path, budget: &mut usize) -> Result<()> {
+pub(super) fn check_idle(dir: &Dir, path: &Path, budget: &mut usize) -> Result<()> {
     if *budget == 0 {
         return Err("sessionHistory.limit");
     }
@@ -146,7 +149,14 @@ pub(super) fn plan(
 ) -> Result<Manifest> {
     let mut paths = Vec::new();
     let mut ids = Vec::new();
-    if agent != Agent::Zcode {
+    let mut archive = None;
+    if agent == Agent::ClaudeDesktop {
+        let (owned, card) = claude_desktop::artifacts(home, f)?;
+        paths = owned;
+        archive = card.map(archive::Archive::Claude);
+    } else if agent == Agent::Kimi {
+        (paths, archive) = archive::Archive::kimi(home, f)?;
+    } else if agent != Agent::Zcode {
         let logical = compression::logical(&f.path);
         let parent = logical.parent().ok_or(STALE)?;
         let id = &f.id;
@@ -272,6 +282,7 @@ pub(super) fn plan(
         check_idle(&dir, Path::new(&name), &mut budget)?;
     }
     Ok(Manifest {
+        archive,
         task_scope: if agent == Agent::Zcode {
             zcode::scope(root, &f.id)?
         } else {

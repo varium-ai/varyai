@@ -153,6 +153,10 @@ export const nativeHistoryApi = {
       "list_native_history",
       search ? { agent, offset, search } : { agent, offset },
     ),
+  readDoubaoAccount: (reference: HistoryRef) =>
+    invoke<HistoryDetail["messages"]>("read_doubao_account_history", {
+      reference,
+    }),
   read: (reference: HistoryRef, offset: number) =>
     invoke<HistoryDetail>("read_native_history", { reference, offset }),
   resumeCommand: async (

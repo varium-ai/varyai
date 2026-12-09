@@ -626,6 +626,11 @@ button.mp-am-row:hover,
   opacity: 1;
   cursor: default;
 }
+[data-routing-members] .mp-am-row:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  background: transparent;
+}
 .mp-am-words {
   display: flex;
   flex: 1;

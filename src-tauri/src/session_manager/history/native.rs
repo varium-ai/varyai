@@ -12,6 +12,7 @@ pub(super) struct Parsed {
     pub turns: Vec<Turn>,
     pub complete: bool,
     pub(super) countable_history: bool,
+    pub(super) native_prompt_count: Option<usize>,
     pub paginated: bool,
     pub records: usize,
 }
@@ -26,21 +27,25 @@ impl Parsed {
             turns: Vec::new(),
             complete,
             countable_history: true,
+            native_prompt_count: None,
             paginated: false,
             records: 0,
             export_tools,
         }
     }
 
+    pub(super) fn turn_count(&self) -> Option<usize> {
+        if !self.countable_history {
+            return None;
+        }
+        self.native_prompt_count.or_else(|| {
+            self.complete
+                .then(|| self.turns.iter().filter(|t| t.role == "user").count())
+        })
+    }
+
     pub fn is_short(&self) -> bool {
-        self.complete
-            && self.countable_history
-            && self
-                .turns
-                .iter()
-                .filter(|turn| turn.role == "user")
-                .nth(1)
-                .is_none()
+        self.turn_count().is_some_and(|n| n < 2)
     }
 
     pub(super) fn blocks(&mut self, role: &str, content: &Value, at: &str, native_tools: bool) {
@@ -442,7 +447,7 @@ fn decode_records(
             _ => return Err(UNSUPPORTED),
         }
     }
-    if mirrored_users >= 2 {
+    if mirrored_users > out.turns.iter().filter(|t| t.role == "user").count() {
         out.countable_history = false;
     }
     if !identity {

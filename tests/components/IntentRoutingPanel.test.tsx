@@ -2151,6 +2151,12 @@ describe("IntentRoutingPanel", () => {
       expect(rows()).toHaveLength(3);
       expect(within(dialog).getAllByRole("list")).toHaveLength(1);
       await user.click(
+        rows()[0].querySelector<HTMLButtonElement>(".rt-template-member")!,
+      );
+      expect(screen.getByRole("radio", { checked: true })).toBeDisabled();
+      expect(screen.getByRole("radio", { name: /Extra model/ })).toBeEnabled();
+      await user.keyboard("{Escape}");
+      await user.click(
         within(dialog).getByRole("button", {
           name: "intentRouting.templateMemberAdd",
         }),

@@ -22,6 +22,10 @@ test-hooks = []
 tauri-build = { version = "2.4.0", features = [] }
 
 [dependencies]
+leveldb-core = "0.1.2"
+v8_valueserializer = "0.1.2"
+snap = "1"
+crc32c = "0.6"
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"

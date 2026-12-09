@@ -1,5 +1,7 @@
 //! Native session trash and legacy device-local visibility records.
+mod archive;
 mod catalog;
+mod claude_desktop;
 mod family;
 mod files;
 #[cfg(test)]
@@ -12,6 +14,7 @@ use std::{collections::BTreeMap, fs, io::ErrorKind};
 enum Phase {
     #[default]
     Ready,
+    StagingPurge,
     Purging,
     Restored,
     Purged,
@@ -22,6 +25,8 @@ enum Phase {
 pub(super) struct Deleted {
     pub(super) key: String,
     deleted_at: u64,
+    #[serde(default)]
+    root_index: usize,
     #[serde(default)]
     gateway_cutoff: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,7 +66,6 @@ pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
         | Agent::Qwen
         | Agent::Zcode => true,
         Agent::Opencode => !handoff::cli_present("opencode"),
-        Agent::Kimi => !handoff::cli_present("kimi"),
         Agent::Hermes => !handoff::cli_present("hermes"),
         _ => sources::readonly::recycle_eligible(agent, &file.path),
     }
@@ -77,8 +81,19 @@ pub(super) fn index_path(agent: Agent, scope: &str) -> PathBuf {
         .join(format!("{agent:?}-{scope}.json"))
 }
 
+fn grant_index_path(grant: &Grant) -> PathBuf {
+    // ZCode's trash belongs to its original task index across transcript permission upgrades.
+    if grant.agent == Agent::Zcode {
+        return index_path(
+            grant.agent,
+            &digest(grant.root.to_string_lossy().as_bytes()),
+        );
+    }
+    index_path(grant.agent, &grant.scope)
+}
+
 pub(super) fn load(grant: &Grant) -> Result<Index> {
-    match fs::read(index_path(grant.agent, &grant.scope)) {
+    match fs::read(grant_index_path(grant)) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| FAILED),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Index::new()),
         Err(_) => Err(FAILED),
@@ -101,38 +116,53 @@ pub(super) fn hides_native(index: &Index, id: &str) -> bool {
 }
 
 struct Selection {
-    by_key: HashMap<String, FileEntry>,
+    by_key: HashMap<String, (usize, FileEntry)>,
     duplicates: HashSet<String>,
 }
 
 impl Selection {
-    fn read(grant: &Grant, home: &Dir, refs: &[Reference]) -> Result<Self> {
+    fn read(grant: &Grant, refs: &[Reference]) -> Result<Self> {
         let mut keys = HashSet::new();
         for r in refs {
             r.validate(grant.agent)?;
             keys.insert(&r.key);
         }
-        let (files, _) = if keys.is_empty() {
-            (Vec::new(), false)
-        } else {
-            walk(home, grant.agent, &grant.root)?
-        };
-        let duplicates = duplicate_ids(&files);
-        let by_key = files
-            .into_iter()
-            .filter(|f| keys.contains(&f.key))
-            .map(|f| (f.key.clone(), f))
-            .collect();
+        let mut by_key = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut duplicates = HashSet::new();
+        if !keys.is_empty() {
+            for (i, root) in std::iter::once(&grant.root)
+                .chain(&grant.additional_roots)
+                .enumerate()
+            {
+                for f in walk(&store(root)?, grant.agent, root)?.0 {
+                    if !seen.insert(f.id.clone()) {
+                        duplicates.insert(f.id.clone());
+                    }
+                    if keys.contains(&f.key) {
+                        by_key.insert(f.key.clone(), (i, f));
+                    }
+                }
+            }
+        }
         Ok(Self { by_key, duplicates })
     }
 
-    fn get(&self, r: &Reference) -> Result<&FileEntry> {
+    fn get(&self, r: &Reference) -> Result<&(usize, FileEntry)> {
         let file = self.by_key.get(&r.key).ok_or(STALE)?;
-        if self.duplicates.contains(&file.id) {
+        if self.duplicates.contains(&file.1.id) {
             return Err("sessionHistory.duplicate");
         }
         Ok(file)
     }
+}
+
+fn owner_root(grant: &Grant, index: usize) -> Result<&Path> {
+    std::iter::once(&grant.root)
+        .chain(&grant.additional_roots)
+        .nth(index)
+        .map(PathBuf::as_path)
+        .ok_or(STALE)
 }
 
 pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<TrashList> {
@@ -142,7 +172,6 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
     let mut hidden_match_keys = Vec::with_capacity(index.len());
     let mut active = HashMap::new();
     let mut hidden_through = BTreeMap::new();
-    let home = store(&grant.root)?;
     for (id, record) in index {
         let key = match_key(&id);
         hidden_match_keys.push(key.clone());
@@ -156,7 +185,8 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
             let (title, project) = if matches!(deleted.phase, Phase::Restored | Phase::Purged) {
                 (None, None)
             } else if let Some(hash) = &deleted.manifest {
-                let plan = files::read(&files::bin(&home, &deleted.key, false)?, hash)?;
+                let owner = store(owner_root(&grant, deleted.root_index)?)?;
+                let plan = files::read(&files::bin(&owner, &deleted.key, false)?, hash)?;
                 (plan.title, plan.project)
             } else {
                 active.insert(id, entries.len());
@@ -208,29 +238,30 @@ pub(crate) fn move_sessions(agent: Agent, references: Vec<Reference>) -> Result<
 
 pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64) -> Result<()> {
     let grant = Grant::acquire(agent)?;
-    let home = store(&grant.root)?;
-    let files = Selection::read(&grant, &home, &references)?;
+    let files = Selection::read(&grant, &references)?;
     let mut selected = BTreeMap::new();
     for reference in references {
-        let file = files.get(&reference)?;
+        let (root_index, file) = files.get(&reference)?;
         if !eligible(agent, file) {
             return Err(UNSUPPORTED);
         }
-        selected.insert(file.id.clone(), file);
+        selected.insert(file.id.clone(), (*root_index, file));
     }
     grant.finish(|| {
         let mut index = load(&grant)?;
-        for (id, file) in selected {
+        for (id, (root_index, file)) in selected {
+            let root = owner_root(&grant, root_index)?;
+            let home = store(root)?;
             if hides_native(&index, &id) {
                 return Err(STALE);
             }
-            let row = display_row(agent, &grant.root, &home, file, &mut 0)?;
+            let row = display_row(agent, root, &home, file, &mut 0)?;
             let key = digest(Uuid::new_v4().as_bytes());
-            let forget = matches!(agent, Agent::Kimi | Agent::Opencode | Agent::Hermes);
+            let forget = matches!(agent, Agent::Opencode | Agent::Hermes);
             let plan = if forget {
                 None
             } else {
-                Some(files::plan(&home, &grant.root, agent, file, row)?)
+                Some(files::plan(&home, root, agent, file, row)?)
             };
             let mut manifest = None;
             if let Some(plan) = &plan {
@@ -247,6 +278,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             index.insert(
                 id.clone(),
                 Some(Deleted {
+                    root_index,
                     key: key.clone(),
                     deleted_at,
                     gateway_cutoff: plan
@@ -265,7 +297,9 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             if let Some(plan) = plan {
                 let bin = files::bin(&home, &key, false)?;
-                let result = if agent == Agent::Zcode {
+                let result = if let Some(card) = &plan.archive {
+                    card.set_archived(&home, &plan.paths[0], true)
+                } else if agent == Agent::Zcode {
                     zcode::archive(&grant.root, &id, &plan.task_scope, true)
                 } else {
                     catalog::apply(&plan.catalogs, &grant.root, false).and_then(|()| {
@@ -295,7 +329,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
 
 fn save_index(grant: &Grant, index: &Index) -> Result<()> {
     crate::config::atomic_write_private(
-        &index_path(grant.agent, &grant.scope),
+        &grant_index_path(grant),
         &serde_json::to_vec(index).map_err(|_| FAILED)?,
     )
     .map_err(|_| FAILED)
@@ -332,19 +366,38 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
         };
         let deleted = index[&id].as_ref().ok_or(STALE)?;
         let phase = deleted.phase;
+        let root = owner_root(&grant, deleted.root_index)?;
         let hash = deleted.manifest.clone();
         if (purge && phase == Phase::Restored)
-            || (!purge && matches!(phase, Phase::Purging | Phase::Purged))
+            || (!purge && matches!(phase, Phase::StagingPurge | Phase::Purging | Phase::Purged))
         {
             return Err(STALE);
         }
-        let home = store(&grant.root)?;
+        let home = store(root)?;
         if let Some(hash) = hash {
             if !matches!(phase, Phase::Restored | Phase::Purged) {
                 let bin = files::bin(&home, &reference.key, false)?;
                 let plan = files::read(&bin, &hash)?;
                 if purge {
-                    if grant.agent == Agent::Zcode {
+                    if let Some(card) = &plan.archive {
+                        if phase == Phase::Ready {
+                            card.verify_purge(&home, &bin, &plan.paths)?;
+                            record(&mut index, Phase::StagingPurge)?;
+                        }
+                        if matches!(phase, Phase::Ready | Phase::StagingPurge) {
+                            if phase == Phase::StagingPurge {
+                                card.verify_purge(&home, &bin, &plan.paths)?;
+                            }
+                            if let Err(e) = files::transfer(&home, &bin, &plan, false) {
+                                if files::all_at_source(&home, &plan) {
+                                    record(&mut index, Phase::Ready)?;
+                                }
+                                return Err(e);
+                            }
+                            files::require_staged(&bin, &plan)?;
+                            record(&mut index, Phase::Purging)?;
+                        }
+                    } else if grant.agent == Agent::Zcode {
                         zcode::purge(
                             &grant,
                             &id,
@@ -368,7 +421,9 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                     }
                     record(&mut index, Phase::Purged)?;
                 } else {
-                    if grant.agent == Agent::Zcode {
+                    if let Some(card) = &plan.archive {
+                        card.set_archived(&home, &plan.paths[0], false)?;
+                    } else if grant.agent == Agent::Zcode {
                         zcode::archive(&grant.root, &id, &plan.task_scope, false)?;
                     } else {
                         files::transfer(&home, &bin, &plan, true)?;
@@ -398,37 +453,33 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
 
 pub(crate) fn short_sessions(agent: Agent, references: Vec<Reference>) -> Result<Vec<Reference>> {
     let grant = Grant::acquire(agent)?;
-    let home = store(&grant.root)?;
-    let files = Selection::read(&grant, &home, &references)?;
+    let files = Selection::read(&grant, &references)?;
     let hidden = load(&grant)?;
     let verifier = publish::Verification::new(&grant.root);
     let mut selected = Vec::new();
     let mut seen = HashSet::new();
+    let mut homes = HashMap::new();
     for r in references {
-        let Ok(file) = files.get(&r) else { continue };
+        let Ok((root_index, file)) = files.get(&r) else {
+            continue;
+        };
+        let root = owner_root(&grant, *root_index)?;
         if !seen.insert(&file.id) || hides_native(&hidden, &file.id) {
             continue;
         }
         if !eligible(agent, file) {
             continue;
         }
-        if matches!(agent, Agent::Qoder | Agent::Kimi) {
-            if sources::readonly::short_prompt_count(agent, &home, file) == Some(true) {
-                selected.push(r);
-            }
-            continue;
-        }
-        if !matches!(agent, Agent::Codex | Agent::Claude) {
-            if sources::load(agent, &grant.root, &home, file, None).is_ok_and(|(p, _)| p.is_short())
-            {
-                selected.push(r);
-            }
-            continue;
-        }
-        let Ok((bytes, true)) = read(&home, &file.path, MAX_BYTES) else {
-            continue;
+        let home = match homes.entry(*root_index) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(store(root)?),
         };
-        if decode_full(agent, &verifier, file, &bytes, true).is_ok_and(|p| p.is_short()) {
+        let result = if matches!(agent, Agent::Codex | Agent::Claude) {
+            load_journal(agent, home, file, None, &verifier)
+        } else {
+            sources::load(agent, root, home, file, None)
+        };
+        if result.is_ok_and(|(p, _)| p.is_short()) {
             selected.push(r);
         }
     }

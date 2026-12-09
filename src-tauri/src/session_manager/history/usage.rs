@@ -156,19 +156,22 @@ pub(crate) fn audit_prefix(agent: Agent) -> &'static str {
 
 // Count attributable findings, not repeat triggers that older audit rows can
 // aggregate across sessions. No matched text is needed for this projection.
-pub(super) const REDACTIONS: &str = "SELECT session_id,COUNT(*) FROM (
+pub(super) const REDACTIONS: &str = "SELECT session_id,COUNT(DISTINCT id) FROM (
     SELECT id,session_id FROM security_audit_logs WHERE app_type=?1
       AND action_taken IN ('redact','redact_restore') AND session_id IS NOT NULL
     UNION SELECT audit_id,session_id FROM security_history_redactions WHERE app_type=?1
 ) WHERE 1=1";
 
 fn native_redactions(conn: &Connection, agent: Agent, rows: &mut [Row]) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare_cached(&format!("{REDACTIONS} AND session_id=?2"))?;
+    let mut stmt = conn.prepare_cached(&format!("{REDACTIONS} AND session_id IN (?2,?3)"))?;
     for row in rows {
         let Some(id) = super::redactions::session_id(agent, &row.native_id) else {
             continue;
         };
-        row.metrics.redactions = stmt.query_row(params![agent.gateway_id(), id], |r| r.get(1))?;
+        row.metrics.redactions = stmt.query_row(
+            params![agent.gateway_id(), id, row.hermes_audit_scope],
+            |r| r.get(1),
+        )?;
     }
     Ok(())
 }

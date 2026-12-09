@@ -61,8 +61,10 @@ function Text({ text, term }: { text: string; term?: string }) {
 }
 function timeline(messages: Message[]) {
   const turns: Message[][] = [];
+  let hasUser = false;
   for (const m of messages) {
-    if (m.role === "user" || !turns.length) turns.push([]);
+    if (!turns.length || (hasUser && m.role === "user")) turns.push([]);
+    if (m.role === "user") hasUser = true;
     turns[turns.length - 1].push(m);
   }
   return turns;
@@ -206,6 +208,11 @@ function GrantedTranscript({
     retry: false,
     gcTime: 0,
   });
+  const account = useMutation({
+    mutationFn: () => nativeHistoryApi.readDoubaoAccount(row.reference),
+    onError: (e) => toast.error(t(historyError(e))),
+    gcTime: 0,
+  });
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
@@ -227,10 +234,11 @@ function GrantedTranscript({
       hit.scrollIntoView?.({ block: "center" });
       located.current = query;
     }
-  }, [query, detail.data]);
+  }, [query, detail.data, account.data]);
   const needsSearchPage =
     !!query &&
     !!first &&
+    !account.data &&
     !changed &&
     !isError &&
     hasNextPage &&
@@ -384,11 +392,17 @@ function GrantedTranscript({
     );
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
-  const turns = timeline(
+  const messages =
+    account.data ??
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
-      .flatMap((p) => p.messages) ?? [],
-  );
+      .flatMap((p) => p.messages) ??
+    [];
+  const turns = timeline(messages);
+  const visibleCount = messages.filter((m) => m.role === "user").length;
+  const confirmedCount = account.data ? visibleCount : first.turnCount;
+  const uncertain =
+    first.turnCount === null || detail.hasNextPage || !first.complete;
   const offset = expanded || query ? 0 : Math.max(0, turns.length - 1);
   const receipt = action.data;
   const receiptInput = action.variables;
@@ -498,15 +512,15 @@ function GrantedTranscript({
           <p>
             {agentName(t, agent)}
             {first.project && ` · ${basename(first.project)}`}
-            {turns.length > 0 && (
+            {(turns.length > 0 || confirmedCount != null) && (
               <>
                 {" "}
                 ·{" "}
                 {t("sessionHistory.turnCount", {
-                  count: first.turnCount ?? turns.length,
+                  count: confirmedCount ?? visibleCount,
                   number:
-                    first.turnCount ??
-                    `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
+                    confirmedCount ??
+                    (uncertain ? `${visibleCount}+` : visibleCount),
                 })}
               </>
             )}
@@ -581,8 +595,36 @@ function GrantedTranscript({
           </div>
         )}
       <HistorySource row={row} route={route} project={first.project} />
-      {((!first.complete && turns.length > 0) ||
-        agent === "doubaowork" ||
+      {agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId) && (
+        <div className="history-detail-actions">
+          <button
+            className="history-control"
+            disabled={account.isPending}
+            onClick={() => account.mutate()}
+          >
+            {t(
+              account.isPending
+                ? "common.loading"
+                : account.data
+                  ? "sessionHistory.doubaoRefreshAccount"
+                  : "sessionHistory.doubaoReadAccount",
+            )}
+          </button>
+          <button
+            className="history-control"
+            onClick={() => {
+              void copyText(`doubao --resume ${row.nativeId}`).then(
+                () => toast.success(t("sessionHistory.doubaoResumeCopied")),
+                () => toast.error(t("sessionHistory.copyCommandFailed")),
+              );
+            }}
+          >
+            {t("sessionHistory.doubaoCopyResume")}
+          </button>
+        </div>
+      )}
+      {((!account.data && !first.complete && turns.length > 0) ||
+        (!account.data && agent === "doubaowork") ||
         changed) && (
         <p className="history-notice" data-tone="warning">
           {t(
@@ -622,7 +664,7 @@ function GrantedTranscript({
           model={agentName(t, agent)}
         />
       ))}
-      {detail.hasNextPage && !changed && (
+      {!account.data && detail.hasNextPage && !changed && (
         <button
           className="history-more"
           disabled={detail.isFetching}

@@ -230,15 +230,16 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
   expect(historyTrashApi.move).not.toHaveBeenCalled();
   expect(nativeHistoryApi.read).not.toHaveBeenCalled();
 });
-it("selects gateway records individually for cleanup without using native turn counts", async () => {
+it("selects gateway-only entries as zero turns without reading native transcripts", async () => {
   fixtures();
   await mount();
   await screen.findByRole("heading", { name: "First model" });
   fireEvent.click(button("Clean up"));
   const boxes = await screen.findAllByRole("checkbox");
   expect(boxes).toHaveLength(2);
-  expect(screen.queryByRole("button", { name: "Select <2 turns" })).toBeNull();
-  boxes.forEach((el) => fireEvent.click(el));
+  expect(screen.getByText(/Turns: 0/)).toBeVisible();
+  fireEvent.click(button("Select <2 turns"));
+  await waitFor(() => boxes.forEach((el) => expect(el).toBeChecked()));
   fireEvent.click(button("Move to trash (2)"));
   await waitFor(() =>
     expect(gatewayTrashApi.move).toHaveBeenCalledWith([first, second]),

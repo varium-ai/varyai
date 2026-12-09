@@ -5504,13 +5504,29 @@ The working tree based on `97b604bc63` passed renderer type checking, formatting
 | Claude Code and Claude Desktop | Loading another page expands the transcript. Empty sessions have no continue action. Cleanup indicates read-only records. | Renderer states and native storage ownership. |
 | WorkBuddy China and International | Extract the authored request from its native envelope. Use per-step token totals when a priced model is available. | Both editions have fixtures for tool mirrors, prompt envelopes and billing. |
 | Qoder CN, Kimi, Hermes, ZCode | Read Qoder's authored prompt, Kimi's prompt timestamp, Hermes activity and reported price, and untitled ZCode index rows. Short selection counts native prompts where reversible cleanup is supported. | Format-specific fixtures and session IDs. |
+| ZCode desktop | Conversation detail and body search use the local task index and its companion CLI message database on macOS and Windows. Read visible user and assistant text from the exact indexed session. | On macOS, replaying a copy of the reported session returned the question and expected reply and excluded five injected reminders. Fixtures cover live WAL rows, message order, ID collisions, edits, reverts, deleted sessions, body search and the expanded access grant. Windows desktop verification is pending. |
 | Kimi Code CLI and Desktop | On macOS and Windows, the shared gateway attributes a phone redaction to the authored prompt when Kimi appends consecutive user-role system reminders. Resent older turns do not increase the current conversation's count. | The saved 2.4.1 CLI journal and the 2.9.1 macOS CLI request both contained two trailing reminders. The installed CLI passed the loopback block, redact and alert checks. Regression fixtures verified routed audit events and the persisted conversation count. Desktop UI and native Windows acceptance are pending. |
 | Doubao Work | Read timestamped requests assigned by the user to the same main task agent, including tasks with only a reply in the journal. Keep the native journal order when message alignment is ambiguous. | Main-task assignment and dialogue fixtures. Native project listing, archive propagation and account-synced history were deferred for this batch. Both local profiles had empty project snapshots. |
 | Codex CLI/Desktop, Gemini, DeepSeek Harness | Known direct model aliases can resolve to their priced model when the journal records usage. | Billing fixtures. A journal with insufficient accounting evidence can still lack a price. |
+| Hermes CLI | When Hermes has no recorded price, estimate the main conversation using each model's input, output and cache counters. Require the counters to add up to the session totals and every model to have a price. | All five unpriced sessions with usage in the local macOS store had matching counters. Four had a direct price match for every model. A two-model fixture covers auxiliary calls, mismatched totals and the estimate. Native Windows acceptance is pending. |
+| OpenCode CLI and Desktop | Read new-format messages linked to the shared session table, including visible replies. Keep reading legacy messages for sessions without a new-format transcript. Detail and card pricing use the same source. | Confirmed the shared-header layout in macOS Desktop 1.17.15. A mixed-format fixture covers both conversation bodies, duplicate prompts, model and cost. The installed macOS CLI 1.19.5 passed an isolated import, export and history read. The reported conversation and native Windows UI still need acceptance. |
 | Grok, OpenCode, Pi, oh-my-pi, T3 Code, TRAE China and International | Search opens the matching page and scrolls to the highlighted text. Short selection reports when there are no eligible records. | Shared renderer coverage. |
 | Model and supplier import | Successful standalone import returns to the supplier list. CC Switch previews compare configured models with saved catalogs for the same vendor. A protocol probe alone leaves the editor clean. | Dialog, save, discard and local catalog fixtures. |
+| Routing templates (shared renderer) | Close the new-route template chooser without creating a route. Member pickers disable and dim models already in the route. | Renderer fixtures cover dismissal and which models remain selectable when editing the route. |
 
 On macOS, 11 local Doubao Work task runs had a user-owned main-agent assignment. Two journals had no user message although their assignments each contained one timestamped request. Desktop acceptance on the affected machines and Windows verification remain pending for this batch.
+
+### Desktop history cleanup and Doubao account history
+
+ZCode Desktop on macOS and Windows orders local tasks by their own desktop or CLI update and creation times. Rows without any of these timestamps remain undated and sort last. A list fixture covers opening a recently written shared index containing both dated and undated tasks. On the reported Mac, 24 of 54 local rows lacked all four timestamps. Native Windows UI acceptance is pending.
+
+| Agent and entry point | Storage and UI behavior | Verification |
+| --- | --- | --- |
+| Claude Desktop Code, standard and third-party profiles | Cleanup archives the native card. Restore preserves its session identity and previous archive state. Purge removes the Desktop card and any matching compressed copies. Independent Claude Code project journals remain with their owner. | An isolated profile test exercises list, select, recycle, list trash, restore and purge through the public history operations. The installed macOS third-party profile contained 13 Code cards during read-only inspection. |
+| Claude Desktop Cowork, standard and third-party profiles | The same actions cover the native card and its uniquely identified workspace. Short selection requires a readable branch with one user turn. Metadata alone cannot establish the turn count. | Fixtures cover archive flags, preserved fields, chat content after restore and overlapping workspace prefixes. The installed macOS third-party profile contained 29 Cowork cards. Native UI continuation and Windows acceptance remain pending. |
+| Claude Desktop cloud Chat | No native Chat archive or restore operation is exposed by these local Code and Cowork sources. | Cloud Chat is outside the verified storage formats. |
+| Doubao Work desktop profiles | Join local task journals with current sidebar lists by profile and conversation ID. Include device-specific cards and project names. Honor archived entries and removals from complete lists. | The macOS installation returned 28 active cards across two profiles, including 15 with only sidebar metadata. Project grouping and archive filtering use native-format fixtures. Both installed project lists were empty. |
+| Doubao Work official CLI | The user can explicitly read the selected conversation through the signed-in CLI account and copy its resume command. The account must list the selected ID. Local browsing works independently. | Export and renderer fixtures cover questions, replies and explicit user initiation. Signed-in cross-device reading and continuation, and native Windows behavior, await acceptance. Reversible bulk cleanup of Doubao account sessions is pending. |
 
 ## Local Agent authentication during catalog outages (2026-12-08)
 
@@ -5545,3 +5561,36 @@ Verification is synthetic across the portable runtime; macOS and Windows native 
 The T3 regression exercises the actual isolated configuration in a temporary home. It reproduces loss of registration on the previous implementation, then verifies HTTP 503 for discovery and generation while publication is unavailable, on-demand republication with the existing credential, and HTTP 401 after explicit disconnect. The HTTP diagnostics test covers registered credentials, missing and mismatched credentials, removed registrations, malformed requests and untrusted origins. The shared continuation fixtures cover Chat, Messages, Responses and Gemini. Both TRAE bridge test suites and the Codex publication tests passed.
 
 Local verification used the working tree over `af5ce548` on macOS 15.3.1 arm64 with Rust 1.98.1, Node.js 24.11.0 and pnpm 10.12.3. Typecheck, renderer build, frontend formatting, 5,420 frontend unit tests, Rust formatting, Cargo check, strict Clippy and the production dependency audit passed. Development and packaging helpers, TRAE bridge, model default, Pi session, WorkBuddy credentials, Doubao check-in, Agent rewards, CI policy and shared-storage recovery checks passed. The installed Qoder CN codec test failed in both the standalone helper and Rust library. The Rust library run reported 8,256 passes, two failures and 33 ignored tests. Its other failure was the Codex replay fixture, which observed an extra `prompt_cache_key` from pre-existing working-tree changes. `cargo test --no-fail-fast` repeated those library results and reported 164 integration passes and three previously documented `profile_bundle` failures. Native T3 and other Agent acceptance on macOS and Windows, and remote Linux, Windows and macOS CI, remain pending.
+
+### Short conversation selection
+
+The detail header and the cleanup selector count user submissions. Assistant replies, tools and leading assistant messages add no turns. The selector operates on eligible rows in the displayed project and Agent scope. A source with an unknown count cannot contribute a match.
+
+| Agent entry points (macOS and Windows) | Source and check |
+| --- | --- |
+| Claude Code, Codex CLI/Desktop, Grok Build, Pi, oh-my-pi, OpenCode CLI/Desktop | Check the native journal or database, including branch and completeness safeguards. OpenCode follows its existing CLI-dependent cleanup eligibility. |
+| Claude Desktop Code and Cowork | Check the linked or embedded journal. An index-only desktop card counts as zero when no transcript or initial message is present. |
+| Gemini CLI, Qwen Code | Check the active Gemini message collection or Qwen parent chain, including generated context and multipart messages. |
+| WorkBuddy China and International, DeepSeek Harness | Check the complete native message journal for user-authored submissions. WorkBuddy database-only rows have no selectable transcript. |
+| Kimi Code, Qoder China | Count native main-user prompt events and exclude tool results. Keep inherited or ambiguous history out of bulk selection. |
+| Hermes | Check native messages in the session journal, export or SQLite database under the existing CLI-dependent cleanup policy. |
+| ZCode Desktop | Check the exact native session in the companion message database. An index entry without a native session counts as zero. A failed read or a partially readable transcript has an unknown count. |
+| OpenClaw, Doubao Work, TRAE China and International, T3 Code | Local history is read-only for cleanup. Gateway-only observations across all Agents count as zero for cleanup. |
+| Legacy GLM | Outside the conversation history inventory. |
+
+A read-only check of the reported macOS ZCode stores found 54 indexed local conversations. The native message records identified 14 with fewer than two user submissions and 16 with at least two. The other 24 had no matching live session in the message database and count as zero, giving 38 short local entries. Native client UI acceptance on macOS and Windows is pending.
+
+### Kimi Code cleanup and Agent switching
+
+| Entry point | Native storage and runtime | History UI and verification scope |
+| --- | --- | --- |
+| Kimi Code CLI and Desktop on macOS and Windows | A session owns one directory under its workspace. Its state file stores the native archive flag. | Single and bulk cleanup, restore by original ID and permanent removal. The installed macOS CLI 2.9.1 hid the disposable session from its active list, resumed it with the earlier prompt and reply after restore, and dropped it from both lists after purge. Desktop UI and native Windows acceptance are pending. |
+| Doubao Work desktop and account CLI on macOS and Windows | Local task journals cover a subset of the synchronized account list. Several conversations share a sidebar database. | Switching here exits cleanup. Local Doubao rows keep their existing read-only status. Account cleanup is deferred. |
+| Claude Code, Claude Desktop, Codex CLI/Desktop, Gemini, Grok, OpenCode, OpenClaw, Hermes, Pi, oh-my-pi, WorkBuddy China and International, Qoder, TRAE China and International, Qwen, ZCode, DeepSeek Harness, T3 Code, legacy GLM | Existing native or gateway adapters and grants. | Changing the Agent filter exits cleanup and clears the selection and pending scans. |
+
+### Hermes redaction counts in Conversation History
+
+| Entry point | Audit and native identifiers | Verification |
+| --- | --- | --- |
+| Hermes CLI local gateway, macOS and Windows | The gateway can send its declared CLI cache scope for a local direct chat. Match the scope derived from the owning native session to an existing audit finding. | A read-only comparison on macOS matched one existing finding to the reported conversation and zero to its neighboring conversation. Native Windows acceptance is pending. |
+| Other Hermes transports and all other history Agents listed above | Existing explicit native identity and consented turn matching. | Shared history fixtures. |

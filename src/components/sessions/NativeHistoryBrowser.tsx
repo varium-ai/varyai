@@ -1,5 +1,5 @@
 import { HistoryHighlight } from "./HistoryHighlight";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Folder,
@@ -181,13 +181,19 @@ function HistoryBrowserContent({
   const [noShortMatches, setNoShortMatches] = useState(false);
   const [scanError, setScanError] = useState<unknown>();
   const selectionVersion = useRef(0);
-  function resetSelection() {
+  const resetSelection = useCallback(() => {
     selectionVersion.current++;
     setScanning(false);
     setScanError(null);
     setNoShortMatches(false);
     setChecked(new Set());
-  }
+  }, []);
+  const endCleanup = useCallback(() => {
+    resetSelection();
+    setMoveSelection(null);
+    setCleaning(false);
+  }, [resetSelection]);
+  useEffect(endCleanup, [agent, endCleanup]);
   const input = useRef<HTMLInputElement>(null);
   const sources = useHistoryRows(stores);
   const term = search.trim().toLowerCase();
@@ -373,8 +379,7 @@ function HistoryBrowserContent({
         aria-pressed={active}
         className="history-folder"
         onClick={() => {
-          resetSelection();
-          setCleaning(false);
+          endCleanup();
           setProject(value);
           setKey("");
         }}
@@ -428,10 +433,6 @@ function HistoryBrowserContent({
     });
   }
   const busy = trash.change.isPending;
-  function endCleanup() {
-    resetSelection();
-    setCleaning(false);
-  }
   function startCleanup() {
     if (cleaning) {
       endCleanup();
@@ -446,15 +447,22 @@ function HistoryBrowserContent({
     setScanError(null);
     setNoShortMatches(false);
     try {
-      const sets = await Promise.all(
+      const sets = await Promise.allSettled(
         byAgent(trashable.map((r) => r.reference)).map((g) =>
           historyTrashApi.short(g.agent, g.refs),
         ),
       );
       if (selectionVersion.current === version) {
-        const matches = new Set(sets.flat().map(historyKey));
+        const matches = new Set(
+          sets.flatMap((s) =>
+            s.status === "fulfilled" ? s.value.map(historyKey) : [],
+          ),
+        );
+        for (const row of via) matches.add(gatewaySelectionKey(row));
+        const failed = sets.find((s) => s.status === "rejected");
+        if (failed) setScanError(failed.reason ?? "sessionHistory.readFailed");
         setChecked(matches);
-        setNoShortMatches(matches.size === 0);
+        setNoShortMatches(!failed && matches.size === 0);
       }
     } catch (e) {
       if (selectionVersion.current === version) setScanError(e);
@@ -608,7 +616,6 @@ function HistoryBrowserContent({
             disabled={accessStatus === "loading" || installations.isPending}
             value={agent}
             onChange={(next) => {
-              resetSelection();
               if (
                 next &&
                 project.kind === "project" &&
@@ -748,7 +755,7 @@ function HistoryBrowserContent({
                 >
                   {t("sessionHistory.cleanup.clearSelection")}
                 </button>
-                {trashable.length > 0 && (
+                {(trashable.length > 0 || via.length > 0) && (
                   <button
                     className="history-control"
                     disabled={busy || scanning}
@@ -997,6 +1004,7 @@ function HistoryBrowserContent({
               <p>{t("sessionHistory.metadataOnly")}</p>
               <small>
                 {agentName(t, currentGateway.agent)} ·{" "}
+                {t("sessionHistory.turnCount", { count: 0, number: 0 })} ·{" "}
                 {new Date(currentGateway.updated).toLocaleString(i18n.language)}
               </small>
             </div>

@@ -286,3 +286,143 @@ fn codex_catalog_round_trip_preserves_remote_hosts_and_versioned_columns() {
         7
     );
 }
+
+#[test]
+fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let local = "local_12345678-0000-4000-8000-000000000001";
+    let cli = "80000000-0000-4000-8000-000000000002";
+    for mode in ["claude-code-sessions", "local-agent-mode-sessions"] {
+        let base = Path::new(mode).join("acct/org");
+        let card = base.join(format!("{local}.json"));
+        let original = json!({"sessionId":local,"cliSessionId":cli,"isArchived":false,"createdAt":1000,"title":"fixture","retainedField":{"v":1}});
+        write(&root, &card, &serde_json::to_vec(&original).unwrap());
+        let folder = base.join("12345678");
+        if mode == "local-agent-mode-sessions" {
+            write(&root, &folder.join("uploads/fixture.txt"), b"original");
+        }
+        age(&root);
+        let (entries, _) = walk(&home, Agent::ClaudeDesktop, &root).unwrap();
+        let file = entries.iter().find(|f| f.path == card).unwrap();
+        assert!(eligible(Agent::ClaudeDesktop, file));
+        let plan = files::plan(
+            &home,
+            &root,
+            Agent::ClaudeDesktop,
+            file,
+            display_row(Agent::ClaudeDesktop, &root, &home, file, &mut 0).unwrap(),
+        )
+        .unwrap();
+        let patch = plan.archive.as_ref().unwrap();
+        patch.set_archived(&home, &card, true).unwrap();
+        let archived: serde_json::Value =
+            serde_json::from_slice(&home.read(&card).unwrap()).unwrap();
+        assert_eq!(archived["isArchived"], true);
+        assert_eq!(archived["retainedField"], original["retainedField"]);
+        patch.set_archived(&home, &card, false).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&home.read(&card).unwrap()).unwrap(),
+            original
+        );
+        assert_eq!(
+            plan.paths.contains(&folder),
+            mode == "local-agent-mode-sessions"
+        );
+        patch.set_archived(&home, &card, true).unwrap();
+        let bin_dir = tempfile::tempdir_in(&root).unwrap();
+        let bin = store(bin_dir.path()).unwrap();
+        if mode == "local-agent-mode-sessions" {
+            let other = base.join("local_12345678-0000-4000-8000-000000000099.json");
+            write(&root, &other, b"{}");
+            assert!(patch.verify_purge(&home, &bin, &plan.paths).is_err());
+            assert!(root.join(&folder).exists());
+            home.remove_file(other).unwrap();
+        }
+        assert!(patch.verify_purge(&home, &bin, &plan.paths).is_ok());
+        files::transfer(&home, &bin, &plan, false).unwrap();
+        assert!(!root.join(&card).exists());
+        if mode == "local-agent-mode-sessions" {
+            assert!(!root.join(&folder).exists());
+        }
+    }
+}
+
+#[test]
+fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let bin = store(bin_dir.path()).unwrap();
+    let session = Path::new("sessions/work/session_case");
+    let state = session.join("state.json");
+    let original =
+        json!({"id":"session_case","createdAt":1001,"archived":false,"custom":{"fixture":true}});
+    let journal = session.join("agents/main/wire.jsonl");
+    write(root, &state, original.to_string().as_bytes());
+    write(root, &journal, b"fixture context");
+    let sibling = Path::new("sessions/work/session_other/state.json");
+    write(root, sibling, b"{}");
+    let file = FileEntry {
+        id: "session_case".into(),
+        key: "fixture".into(),
+        path: state.clone(),
+        modified: 0,
+        summary: Some((Some("Fixture".into()), None)),
+        archived: false,
+        model: None,
+    };
+    let plan = || {
+        files::plan(
+            &home,
+            root,
+            Agent::Kimi,
+            &file,
+            display_row(Agent::Kimi, root, &home, &file, &mut 0).unwrap(),
+        )
+    };
+    assert!(matches!(plan(), Err("sessionHistory.nativeActive")));
+    age(root);
+    let lock = Path::new("locks/sessions/session_case.lock");
+    write(root, lock, b"fixture");
+    assert!(matches!(plan(), Err("sessionHistory.nativeActive")));
+    fs::remove_file(root.join(lock)).unwrap();
+    let manifest = plan().unwrap();
+    assert_eq!(manifest.paths, [session]);
+    let card = manifest.archive.as_ref().unwrap();
+    card.set_archived(&home, session, true).unwrap();
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(&state)).unwrap()).unwrap()
+    };
+    assert_eq!(read()["archived"], true);
+    card.set_archived(&home, session, false).unwrap();
+    assert_eq!(read(), original);
+    assert_eq!(fs::read(root.join(&journal)).unwrap(), b"fixture context");
+    assert!(card.verify_purge(&home, &bin, &manifest.paths).is_err());
+    write(
+        root,
+        &state,
+        br#"{"id":"session_other","createdAt":1001,"archived":true}"#,
+    );
+    assert!(card.verify_purge(&home, &bin, &manifest.paths).is_err());
+    assert!(card.set_archived(&home, session, false).is_err());
+    write(root, &state, original.to_string().as_bytes());
+    card.set_archived(&home, session, true).unwrap();
+    write(root, lock, b"fixture");
+    assert_eq!(
+        card.verify_purge(&home, &bin, &manifest.paths),
+        Err("sessionHistory.nativeActive")
+    );
+    fs::remove_file(root.join(lock)).unwrap();
+    card.verify_purge(&home, &bin, &manifest.paths).unwrap();
+    files::transfer(&home, &bin, &manifest, false).unwrap();
+    card.verify_purge(&home, &bin, &manifest.paths).unwrap();
+    assert!(bin_dir
+        .path()
+        .join("item-0/agents/main/wire.jsonl")
+        .is_file());
+    assert!(!root.join(session).exists());
+    assert!(root.join(sibling).is_file());
+}

@@ -1,5 +1,6 @@
 mod compression;
 mod desktop;
+pub(crate) mod doubao_account;
 pub(crate) mod export;
 #[cfg(test)]
 mod export_tests;
@@ -100,6 +101,8 @@ pub struct Row {
     cost_credits: Option<String>,
     #[serde(skip)]
     native_usage: usage::NativeUsage,
+    #[serde(skip)]
+    hermes_audit_scope: Option<String>,
     pub native_id: String,
     pub match_key: Option<String>,
 }
@@ -413,7 +416,7 @@ fn list_page(
                 .zip(&candidates)
                 .filter_map(|(row, (i, _))| (*i == index).then_some(row));
             if agent == Agent::Hermes {
-                sources::readonly::hermes_costs(root, home, scoped);
+                sources::readonly::hermes_metadata(root, home, scoped);
             } else {
                 sources::readonly::workbuddy_credits(agent, root, home, scoped);
             }
@@ -553,6 +556,7 @@ fn display_row(
         metrics: Default::default(),
         cost_credits,
         native_usage,
+        hermes_audit_scope: None,
         reference: Reference {
             agent,
             key: f.key.clone(),
@@ -643,43 +647,35 @@ fn load_snapshot(
     if !matches!(agent, Agent::Codex | Agent::Claude) {
         return sources::load(agent, root, home, file, export);
     }
+    load_journal(agent, home, file, export, &publish::Verification::new(root))
+}
+
+fn load_journal(
+    agent: Agent,
+    home: &Dir,
+    file: &FileEntry,
+    export: Option<bool>,
+    verifier: &publish::Verification,
+) -> Result<(native::Parsed, String)> {
     let handle = home.open(&file.path).map_err(|_| STALE)?;
     let (mut parsed, revision, size, current_size) =
         native::stream(handle, &file.path, agent, &file.id, export)?;
     if agent == Agent::Codex
         && parsed.complete
-        && !publish::Verification::new(root).verified(&file.id, &parsed, size, current_size)
+        && !verifier.verified(&file.id, &parsed, size, current_size)
     {
         parsed.complete = false;
     }
     Ok((parsed, revision))
 }
 
-fn decode_full(
-    agent: Agent,
-    verifier: &publish::Verification,
-    file: &FileEntry,
-    bytes: &[u8],
-    whole: bool,
-) -> Result<native::Parsed> {
-    let mut parsed = native::decode(agent, &file.id, bytes, whole)?;
-    if agent == Agent::Codex
-        && parsed.complete
-        && !verifier.verified(&file.id, &parsed, bytes.len(), bytes.len() as u64)
-    {
-        parsed.complete = false;
-    }
-    Ok(parsed)
-}
 pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let grant = Grant::acquire(r.agent)?;
     let s = snapshot(&store(&grant.root)?, &grant, &r)?;
     let end = offset.saturating_add(40);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
-    let turn_count = (matches!(r.agent, Agent::Gemini | Agent::DeepseekHarness)
-        && s.parsed.countable_history)
-        .then(|| s.parsed.turns.iter().filter(|t| t.role == "user").count());
+    let turn_count = s.parsed.turn_count();
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
     let continuation_revision =
         if offset == 0 && complete && has_user && handoff::Target::for_source(r.agent).is_some() {

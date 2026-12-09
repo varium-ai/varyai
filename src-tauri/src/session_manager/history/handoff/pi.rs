@@ -123,7 +123,7 @@ fn protect(file: &File) -> io::Result<()> {
     }
 }
 
-pub(super) fn new_file(dir: &Dir, name: &str) -> Result<File> {
+pub(in crate::session_manager::history) fn new_file(dir: &Dir, name: &str) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]

@@ -2294,6 +2294,11 @@ export function IntentRoutingPanel({
         description={t("routingPage.templateHint")}
         size="lg"
         className="vary-routing rt-template-dialog"
+        footer={
+          <Button variant="outline" onClick={() => setChoosingTemplate(false)}>
+            {t("common.close")}
+          </Button>
+        }
       >
         <section
           className="rt-template-cards"
