@@ -460,10 +460,7 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
         assert!(
             lines.iter().any(|l| l.contains("[AgentDiag] HTTP_ERROR")
                 && l.contains(&format!("agent={app} "))
-                && l.contains(&format!(
-                    "status={}",
-                    StatusCode::BAD_REQUEST.as_u16()
-                ))
+                && l.contains(&format!("status={}", StatusCode::BAD_REQUEST.as_u16()))
                 && l.contains("upstream_status=400")
                 && l.contains("provider=fixture-provider")
                 && l.contains("hints=[")
