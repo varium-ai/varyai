@@ -47,7 +47,7 @@ impl Metadata {
     }
 }
 
-pub(super) fn is_index(path: &Path) -> bool {
+pub(in crate::session_manager::history) fn is_index(path: &Path) -> bool {
     pattern_matches(CODE, path) || pattern_matches(COWORK, path)
 }
 
@@ -59,12 +59,16 @@ pub(super) fn append(
 ) -> Result<()> {
     scan.walk(home, Path::new(""), CODE)?;
     scan.walk(home, Path::new(""), COWORK)?;
-    let embedded: HashSet<_> = rows
+    let embedded: HashMap<_, _> = rows
         .iter()
-        .filter_map(|f| {
+        .enumerate()
+        .filter_map(|(i, f)| {
             Some((
-                f.path.ancestors().nth(4)?.with_extension("json"),
-                f.id.clone(),
+                (
+                    f.path.ancestors().nth(4)?.with_extension("json"),
+                    f.id.clone(),
+                ),
+                i,
             ))
         })
         .collect();
@@ -77,7 +81,8 @@ pub(super) fn append(
             continue;
         };
         let id = meta.id().to_owned();
-        if embedded.contains(&(compression::logical(&path).to_owned(), id.clone())) {
+        if let Some(&i) = embedded.get(&(compression::logical(&path).to_owned(), id.clone())) {
+            rows[i].archived = meta.is_archived;
             continue;
         }
         let updated = meta
@@ -192,6 +197,7 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         }
     }
     let mut parsed = native::Parsed::empty(false, None);
+    parsed.countable_history = false;
     parsed.cwd = meta.cwd;
     parsed.title = meta.title;
     if let Some(text) = meta.initial_message.filter(|s| !s.trim().is_empty()) {

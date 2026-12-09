@@ -206,6 +206,11 @@ function GrantedTranscript({
     retry: false,
     gcTime: 0,
   });
+  const account = useMutation({
+    mutationFn: () => nativeHistoryApi.readDoubaoAccount(row.reference),
+    onError: (e) => toast.error(t(historyError(e))),
+    gcTime: 0,
+  });
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
@@ -227,10 +232,11 @@ function GrantedTranscript({
       hit.scrollIntoView?.({ block: "center" });
       located.current = query;
     }
-  }, [query, detail.data]);
+  }, [query, detail.data, account.data]);
   const needsSearchPage =
     !!query &&
     !!first &&
+    !account.data &&
     !changed &&
     !isError &&
     hasNextPage &&
@@ -385,9 +391,11 @@ function GrantedTranscript({
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
   const turns = timeline(
-    detail.data?.pages
-      .filter((p) => p.revision === first.revision)
-      .flatMap((p) => p.messages) ?? [],
+    account.data ??
+      detail.data?.pages
+        .filter((p) => p.revision === first.revision)
+        .flatMap((p) => p.messages) ??
+      [],
   );
   const offset = expanded || query ? 0 : Math.max(0, turns.length - 1);
   const receipt = action.data;
@@ -503,10 +511,13 @@ function GrantedTranscript({
                 {" "}
                 ·{" "}
                 {t("sessionHistory.turnCount", {
-                  count: first.turnCount ?? turns.length,
-                  number:
-                    first.turnCount ??
-                    `${turns.length}${detail.hasNextPage || !first.complete ? "+" : ""}`,
+                  count: account.data
+                    ? turns.length
+                    : (first.turnCount ?? turns.length),
+                  number: account.data
+                    ? turns.length
+                    : (first.turnCount ??
+                      `${turns.length}${!account.data && (detail.hasNextPage || !first.complete) ? "+" : ""}`),
                 })}
               </>
             )}
@@ -581,8 +592,36 @@ function GrantedTranscript({
           </div>
         )}
       <HistorySource row={row} route={route} project={first.project} />
-      {((!first.complete && turns.length > 0) ||
-        agent === "doubaowork" ||
+      {agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId) && (
+        <div className="history-detail-actions">
+          <button
+            className="history-control"
+            disabled={account.isPending}
+            onClick={() => account.mutate()}
+          >
+            {t(
+              account.isPending
+                ? "common.loading"
+                : account.data
+                  ? "sessionHistory.doubaoRefreshAccount"
+                  : "sessionHistory.doubaoReadAccount",
+            )}
+          </button>
+          <button
+            className="history-control"
+            onClick={() => {
+              void copyText(`doubao --resume ${row.nativeId}`).then(
+                () => toast.success(t("sessionHistory.doubaoResumeCopied")),
+                () => toast.error(t("sessionHistory.copyCommandFailed")),
+              );
+            }}
+          >
+            {t("sessionHistory.doubaoCopyResume")}
+          </button>
+        </div>
+      )}
+      {((!account.data && !first.complete && turns.length > 0) ||
+        (!account.data && agent === "doubaowork") ||
         changed) && (
         <p className="history-notice" data-tone="warning">
           {t(
@@ -622,7 +661,7 @@ function GrantedTranscript({
           model={agentName(t, agent)}
         />
       ))}
-      {detail.hasNextPage && !changed && (
+      {!account.data && detail.hasNextPage && !changed && (
         <button
           className="history-more"
           disabled={detail.isFetching}

@@ -128,6 +128,32 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+it("reads a Doubao account transcript only after selecting the account action", async () => {
+  const account = vi
+    .spyOn(nativeHistoryApi, "readDoubaoAccount")
+    .mockResolvedValue([
+      { role: "user", text: "Suggested prompt", images: 0 },
+      { role: "assistant", text: "Account reply", images: 0 },
+    ]);
+  const selected = { ...row("doubaowork"), nativeId: "123" };
+  mount(
+    <HistoryTranscript
+      row={selected}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  await screen.findByText("Fixture question");
+  expect(account).not.toHaveBeenCalled();
+  fireEvent.click(btn("sessionHistory.doubaoReadAccount"));
+  await screen.findByText("Account reply");
+  expect(screen.getByText("Suggested prompt")).toBeInTheDocument();
+  expect(screen.queryByText("Fixture question")).not.toBeInTheDocument();
+  expect(account).toHaveBeenCalledWith(selected.reference);
+});
+
 it.each(["en", "zh", "ja", "zh-TW"])(
   "shows a plain dollar sign for session cost and cache savings in %s",
   async (language) => {

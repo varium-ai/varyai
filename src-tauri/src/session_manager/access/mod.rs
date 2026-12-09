@@ -254,6 +254,18 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
                     display = format!("{} + {}", root.display(), db.display());
                 }
             }
+            if agent == Agent::Zcode {
+                if let Some((base, relative)) =
+                    super::providers::zcode::transcript_store(Path::new(&home))
+                {
+                    let database = base.join(relative);
+                    let path = database.to_str()?;
+                    identity.update([0]);
+                    identity.update(path.as_bytes());
+                    display.push_str(" + ");
+                    display.push_str(path);
+                }
+            }
             Some((display, format!("{:x}", identity.finalize())))
         })
         .unzip();

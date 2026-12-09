@@ -9,6 +9,7 @@ use std::path::Component;
 
 mod deepseek_usage;
 mod desktop_index;
+pub(in crate::session_manager::history) use desktop_index::is_index as desktop_card_path;
 mod doubao;
 mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
@@ -227,6 +228,7 @@ fn pattern_matches(layout: &[&str], path: &Path) -> bool {
 // a file-backed session, so an Agent-level switch alone cannot decide this.
 pub(crate) fn recycle_eligible(agent: Agent, path: &Path) -> bool {
     match agent {
+        Agent::ClaudeDesktop => desktop_card_path(path) || matches_path(agent, path),
         Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Qoder | Agent::DeepseekHarness => {
             matches_path(agent, path)
         }

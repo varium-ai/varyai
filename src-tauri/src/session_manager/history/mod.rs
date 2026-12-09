@@ -1,5 +1,6 @@
 mod compression;
 mod desktop;
+pub(crate) mod doubao_account;
 pub(crate) mod export;
 #[cfg(test)]
 mod export_tests;

@@ -222,7 +222,7 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
             .text,
         "Cowork text"
     );
-    assert!(!recycle_eligible(Agent::ClaudeDesktop, &rows[0].path));
+    assert!(recycle_eligible(Agent::ClaudeDesktop, &rows[0].path));
     compression::pack_fixture(&root.join(embedded));
     compression::pack_fixture(&root.join("local-agent-mode-sessions/acct/org/local_fixture.json"));
     let (packed, partial) = entries(Agent::ClaudeDesktop, &root, &home).unwrap();
@@ -1851,6 +1851,117 @@ fn workbuddy_message_envelopes_project_only_the_authored_question() {
 }
 
 #[test]
+fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap().join(".zcode");
+    let root = base.join("v2");
+    fs::create_dir_all(&root).unwrap();
+    let index = rusqlite::Connection::open(root.join("tasks-index.sqlite")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES(1,'local');
+        CREATE TABLE tasks(task_id,title,host_id,deleted,cli_deleted);
+        INSERT INTO tasks VALUES('sess_one','Fixture',1,0,0);",
+        )
+        .unwrap();
+    let home = store(&root).unwrap();
+    let row = entries(Agent::Zcode, &root, &home)
+        .unwrap()
+        .0
+        .pop()
+        .unwrap();
+    let read = || load(Agent::Zcode, &root, &home, &row, None).unwrap();
+    assert!(read().0.turns.is_empty());
+    fs::create_dir_all(base.join("cli/db")).unwrap();
+    let db = rusqlite::Connection::open(base.join("cli/db/db.sqlite")).unwrap();
+    db.execute_batch(
+        r#"PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE session(id TEXT PRIMARY KEY,time_deleted INTEGER,revert TEXT);
+        CREATE TABLE message(id,session_id,sequence,time_created,data);
+        CREATE TABLE part(id,message_id,session_id,sequence,time_created,data);
+        INSERT INTO session VALUES('sess_one',NULL,NULL),('one',NULL,NULL);
+        INSERT INTO message VALUES
+          ('a','sess_one',3,100,'{"role":"assistant"}'),
+          ('q','sess_one',1,101,'{"role":"user"}'),
+          ('s','sess_one',2,101,'{"role":"user","semantics":{"transcriptVisibility":"hidden"}}'),
+          ('other','one',1,110,'{"role":"assistant"}');
+        INSERT INTO part VALUES
+          ('p2','a','sess_one',2,100,'{"type":"text","text":"second"}'),
+          ('p1','a','sess_one',1,100,'{"type":"text","text":"first"}'),
+          ('r','a','sess_one',0,100,'{"type":"reasoning","text":"internal"}'),
+          ('q','q','sess_one',1,101,'{"type":"text","text":"Question?"}'),
+          ('i','q','sess_one',2,101,'{"type":"text","text":"injected","synthetic":true}'),
+          ('s','s','sess_one',1,101,'{"type":"text","text":"reminder"}'),
+          ('m','other','one',1,110,'{"type":"text","text":"other session"}'),
+          ('x','a','one',3,110,'{"type":"text","text":"mismatched session"}');"#,
+    )
+    .unwrap();
+    let (parsed, rev) = read();
+    assert_eq!(
+        parsed
+            .turns
+            .iter()
+            .map(|t| (t.role.as_str(), t.text.as_str()))
+            .collect::<Vec<_>>(),
+        [("user", "Question?"), ("assistant", "first\nsecond")]
+    );
+    let listed = display_row(Agent::Zcode, &root, &home, &row, &mut 0).unwrap();
+    for (term, expected) in [("second", true), ("reminder", false)] {
+        let search = HistorySearch {
+            text: term.into(),
+            project: None,
+        };
+        assert_eq!(
+            search.matches(&listed, &root, &home, &row).unwrap(),
+            expected
+        );
+    }
+    db.execute(
+        "UPDATE part SET data=json_set(data,'$.text','edited') WHERE id='p2'",
+        [],
+    )
+    .unwrap();
+    assert_ne!(read().1, rev);
+    db.execute(
+        "UPDATE session SET revert=json_object('messageID','a','partID','p2') WHERE id='sess_one'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(read().0.turns[1].text, "first");
+    db.execute(
+        "UPDATE session SET time_deleted=111 WHERE id='sess_one'",
+        [],
+    )
+    .unwrap();
+    assert!(read().0.turns.is_empty());
+}
+
+#[test]
+#[ignore = "requires a disposable snapshot of one ZCode conversation and its expected reply"]
+fn replay_zcode_native_conversation() {
+    let base = PathBuf::from(std::env::var_os("VARY_HISTORY_CLIENT_CAPTURE").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(base.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let root = base.join(".zcode/v2");
+    let home = store(&root).unwrap();
+    let roots = [(root.as_path(), home)];
+    let expected = std::env::var("VARY_HISTORY_EXPECTED_REPLY").unwrap();
+    let search = HistorySearch {
+        text: expected.to_lowercase(),
+        project: None,
+    };
+    let page = list_page(Agent::Zcode, 0, &roots, &Default::default(), Some(&search)).unwrap();
+    assert_eq!(page.rows.len(), 1);
+    let file = locate(&roots[0].1, &root, &page.rows[0].reference).unwrap();
+    let (parsed, _) = load(Agent::Zcode, &root, &roots[0].1, &file, None).unwrap();
+    assert!(
+        matches!(parsed.turns.as_slice(), [q, a] if q.role == "user" && !q.text.trim().is_empty()
+        && a.role == "assistant" && a.text == expected)
+    );
+}
+
+#[test]
 fn zcode_keeps_untitled_tasks_and_orders_by_each_tasks_native_activity() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -1936,6 +2047,49 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
     )
     .unwrap();
     assert!(load(Agent::Openclaw, &root, &home, &rows[0], None).is_err());
+}
+
+#[test]
+fn hermes_prices_only_reconciled_main_conversation_model_usage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions(id,title,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,estimated_cost_usd,cost_status);
+        CREATE TABLE session_model_usage(session_id,model,task,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens);
+        INSERT INTO sessions VALUES('ok','A',20,6,8,2,0,'unknown'),('partial','B',30,4,0,0,0,'unknown');
+        INSERT INTO session_model_usage VALUES('ok','first','',12,4,3,1),('ok','second','',8,2,5,1),
+        ('ok','side','title_generation',99,10,0,0),('partial','first','',10,4,0,0);").unwrap();
+    let rows = list_page(
+        Agent::Hermes,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap()
+    .rows;
+    let usage = &rows
+        .iter()
+        .find(|r| r.native_id == "ok")
+        .unwrap()
+        .native_usage;
+    assert_eq!(usage.len(), 2);
+    assert_eq!(usage["first"].input_tokens, 12);
+    assert_eq!(usage["second"].cache_read_tokens, 5);
+    let pricing = crate::database::Database::memory().unwrap();
+    let conn = pricing.conn.lock().unwrap();
+    conn.execute("INSERT INTO model_pricing(model_id,display_name,input_cost_per_million,output_cost_per_million,cache_read_cost_per_million,cache_creation_cost_per_million)
+        VALUES('first','First','1','2','3','4'),('second','Second','2','3','4','5')", []).unwrap();
+    assert_eq!(
+        usage::estimate(&conn, usage, &HashMap::new()).as_deref(),
+        Some("0.00008")
+    );
+    assert!(rows
+        .iter()
+        .find(|r| r.native_id == "partial")
+        .unwrap()
+        .native_usage
+        .is_empty());
 }
 
 #[test]
@@ -2028,4 +2182,130 @@ fn workbuddy_prices_token_only_steps_without_counting_tool_mirrors_twice() {
             (15, 10, 5)
         );
     }
+}
+
+#[test]
+fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
+    fn varint(mut n: usize, buf: &mut Vec<u8>) {
+        while n >= 128 {
+            buf.push((n as u8) | 128);
+            n >>= 7;
+        }
+        buf.push(n as u8);
+    }
+    fn string(s: &str, b: &mut Vec<u8>) {
+        b.push(b'"');
+        varint(s.len(), b);
+        b.extend(s.as_bytes());
+    }
+    fn value(v: &Value, b: &mut Vec<u8>) {
+        match v {
+            Value::String(s) => string(s, b),
+            Value::Array(a) => {
+                b.push(b'A');
+                varint(a.len(), b);
+                for v in a {
+                    value(v, b)
+                }
+                b.extend([b'$', 0]);
+                varint(a.len(), b);
+            }
+            Value::Object(o) => {
+                b.push(b'o');
+                for (k, v) in o {
+                    string(k, b);
+                    value(v, b)
+                }
+                b.push(b'{');
+                varint(o.len(), b);
+            }
+            Value::Bool(v) => b.push(if *v { b'T' } else { b'F' }),
+            _ => panic!("unsupported fixture value"),
+        }
+    }
+    fn physical(data: &[u8]) -> Vec<u8> {
+        let crc = crc32c::crc32c_append(crc32c::crc32c(&[1]), data)
+            .rotate_right(15)
+            .wrapping_add(0xa282ead8);
+        [
+            crc.to_le_bytes().as_slice(),
+            &(data.len() as u16).to_le_bytes(),
+            &[1],
+            data,
+        ]
+        .concat()
+    }
+    fn batch(items: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+        let mut b = 1u64.to_le_bytes().to_vec();
+        b.extend((items.len() as u32).to_le_bytes());
+        for (k, v) in items {
+            b.push(1);
+            varint(k.len(), &mut b);
+            b.extend(k);
+            varint(v.len(), &mut b);
+            b.extend(v);
+        }
+        physical(&b)
+    }
+    let root = tempfile::tempdir().unwrap();
+    let db = "Default/IndexedDB/chrome_doubaowork-chat_0.indexeddb.leveldb";
+    fixture(root.path(), &format!("{db}/CURRENT"), "MANIFEST-000001\n");
+    fixture(
+        root.path(),
+        &format!("{db}/MANIFEST-000001"),
+        physical(&[2, 3]),
+    );
+    let overall = serde_json::json!({"schema":"conversation-list-data-overall-v2","uid":"fixture","data":{"conversations":[{"conversation_id":"100","name":"Account fixture","project_reference":{"project_id":"22"}},{"conversation_id":"200","conversation_status":"8"}],"hasMore":false}});
+    let projects = serde_json::json!({"schema":"conversation-list-data-project-v4","uid":"fixture","data":{"projects":[{"project":{"projectId":"22","name":"Test project"},"conversations":[]}]}});
+    let mut rows = vec![(
+        vec![0, 1, 0, 0, 50, 2, 0],
+        "conversationListDataSnapshots"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect(),
+    )];
+    let devices = serde_json::json!({"schema":"conversation-list-data-device-group-v1","uid":"fixture","data":{"devices":[{"conversations":[{"conversation_id":"400","name":"Device card"},{"conversation_id":"200","name":"Archived in overall"}]}],"hasMore":false}});
+    let stale = serde_json::json!({"schema":"conversation-list-data-non-device-v1","uid":"fixture","data":{"conversations":[{"conversation_id":"300","name":"Removed before overall refresh"}],"hasMore":false}});
+    for (i, doc) in [stale, overall, projects, devices].iter().enumerate() {
+        let mut body = vec![1, 255, 21, 254];
+        body.extend([0; 12]);
+        body.extend([255, 15]);
+        value(doc, &mut body);
+        rows.push((vec![0, 1, 2, 1, i as u8], body));
+    }
+    fixture(root.path(), &format!("{db}/000003.log"), batch(&rows));
+    fixture(root.path(), &format!("{db}/000002.log"), b"Obsolete log");
+    for id in ["200", "300"] {
+        fixture(root.path(),&format!("Default/.doubaowork/agent_mode/workspace/.sessions/{id}/agents/m_run/system/trajectory.jsonl"),r#"{"role":"user","content":"Old question"}"#);
+    }
+    let home = store(root.path()).unwrap();
+    let (rows, partial) = entries(Agent::DoubaoWork, root.path(), &home).unwrap();
+    assert!(!partial);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row.id == "400"));
+    let row = rows.iter().find(|row| row.id == "100").unwrap();
+    assert_eq!(
+        row.summary.as_ref().unwrap(),
+        &(Some("Account fixture".into()), Some("Test project".into()))
+    );
+    let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
+    assert!(detail.turns.is_empty() && !detail.complete);
+}
+
+#[test]
+#[ignore = "Read-only inspection of an installed Doubao Work desktop history profile"]
+fn installed_doubao_catalog_counts_without_printing_content() {
+    let root = std::path::PathBuf::from(std::env::var_os("VARY_DOU_CURRENT_PROFILE_ROOT").unwrap());
+    let home = store(&root).unwrap();
+    let (rows, partial) = entries(Agent::DoubaoWork, &root, &home).unwrap();
+    let cloud = rows
+        .iter()
+        .filter(|r| r.path.file_name().is_some_and(|v| v == "CURRENT"))
+        .count();
+    println!(
+        "Listed {} active sessions, including {} account-only cards; partial={partial}",
+        rows.len(),
+        cloud
+    );
+    assert!(!partial && cloud > 0);
 }

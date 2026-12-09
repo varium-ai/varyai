@@ -8,6 +8,8 @@ const DIRECTORY: &str = ".varyai-session-trash";
 pub(super) struct Manifest {
     #[serde(default)]
     pub task_scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) desktop_card: Option<claude_desktop::Card>,
     pub title: Option<String>,
     pub project: Option<String>,
     pub paths: Vec<PathBuf>,
@@ -103,7 +105,7 @@ fn parent_dir(home: &Dir, path: &Path, create: bool) -> Result<(Dir, String)> {
     Ok((dir, name.into()))
 }
 
-fn exists(dir: &Dir, path: &Path) -> Result<bool> {
+pub(super) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
     match dir.symlink_metadata(path) {
         Ok(m) if m.is_file() || m.is_dir() => Ok(true),
         Ok(_) => Err(STALE),
@@ -146,7 +148,10 @@ pub(super) fn plan(
 ) -> Result<Manifest> {
     let mut paths = Vec::new();
     let mut ids = Vec::new();
-    if agent != Agent::Zcode {
+    let mut desktop_card = None;
+    if agent == Agent::ClaudeDesktop {
+        (paths, desktop_card) = claude_desktop::artifacts(home, f)?;
+    } else if agent != Agent::Zcode {
         let logical = compression::logical(&f.path);
         let parent = logical.parent().ok_or(STALE)?;
         let id = &f.id;
@@ -272,6 +277,7 @@ pub(super) fn plan(
         check_idle(&dir, Path::new(&name), &mut budget)?;
     }
     Ok(Manifest {
+        desktop_card,
         task_scope: if agent == Agent::Zcode {
             zcode::scope(root, &f.id)?
         } else {

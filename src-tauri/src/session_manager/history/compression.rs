@@ -28,7 +28,7 @@ pub(super) fn prefer_plain<T>(entries: &mut Vec<T>, path: impl Fn(&T) -> &Path) 
     entries.retain(|entry| seen.insert(logical(path(entry)).to_owned()));
 }
 
-fn variants(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+pub(super) fn variants(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     std::iter::once(path.to_owned()).chain(SUFFIXES.iter().map(move |suffix| {
         let mut name = path.as_os_str().to_os_string();
         name.push(suffix);

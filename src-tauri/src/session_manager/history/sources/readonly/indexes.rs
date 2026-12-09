@@ -3,6 +3,8 @@ use crate::session_manager::providers::{workbuddy, zcode};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::io::{Seek, SeekFrom};
 
+mod zcode_transcript;
+
 const ROW_LIMIT: usize = 5000;
 const LOG_TAIL: usize = 2 * 1024 * 1024;
 
@@ -208,13 +210,26 @@ pub(in crate::session_manager::history) fn hermes_costs<'a>(
     let amount = match (actual, estimated) {
         (Some(a), Some(e)) => format!("COALESCE({a},{e})"),
         (Some(value), None) | (None, Some(value)) => value.to_owned(),
-        _ => return,
+        _ => "NULL".to_owned(),
     };
     let Ok(mut stmt) = db.conn.prepare(&format!(
         "SELECT CAST({amount} AS TEXT) FROM sessions WHERE id=?1"
     )) else {
         return;
     };
+    // Hermes records auxiliary calls separately and can receive unattributed cumulative updates.
+    // Only price the main model rows when all four billable counters match the session total.
+    let mut by_model = db.conn.prepare(
+        "WITH main AS (
+            SELECT model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens
+            FROM session_model_usage WHERE session_id=?1 AND task=''
+         ) SELECT * FROM main WHERE EXISTS (
+            SELECT 1 FROM sessions s WHERE s.id=?1 AND
+                (s.input_tokens,s.output_tokens,s.cache_read_tokens,s.cache_write_tokens) =
+                (SELECT SUM(input_tokens),SUM(output_tokens),SUM(cache_read_tokens),SUM(cache_write_tokens)
+                 FROM main HAVING COUNT(*)<=?2)
+         )"
+    ).ok();
     for row in rows {
         if let Ok(value) = stmt.query_row([&row.native_id], |r| r.get::<_, String>(0)) {
             if let Ok(n) = value.parse::<Decimal>() {
@@ -223,7 +238,31 @@ pub(in crate::session_manager::history) fn hermes_costs<'a>(
                 }
             }
         }
+        if row.cost_usd.is_none() {
+            if let Some(stmt) = by_model.as_mut() {
+                if let Some(usage) = hermes_model_usage(stmt, &row.native_id) {
+                    row.native_usage = usage;
+                }
+            }
+        }
     }
+}
+
+fn hermes_model_usage(stmt: &mut rusqlite::Statement<'_>, id: &str) -> Option<usage::NativeUsage> {
+    let mut rows = stmt.query(params![id, MAX_RECORDS]).ok()?;
+    let mut tally = super::standard_usage::Tally::default();
+    while let Some(row) = rows.next().ok()? {
+        let model: String = row.get(0).ok()?;
+        let tokens = crate::proxy::usage::TokenUsage {
+            input_tokens: row.get(1).ok()?,
+            output_tokens: row.get(2).ok()?,
+            cache_read_tokens: row.get(3).ok()?,
+            cache_creation_tokens: row.get(4).ok()?,
+            ..Default::default()
+        };
+        tally.add(&model, None, tokens)?;
+    }
+    Some(tally.totals)
 }
 
 fn seconds(value: &str) -> Option<u64> {
@@ -388,6 +427,9 @@ pub(super) fn load(
     let meta =
         serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, updated)).map_err(|_| FAILED)?;
     hash.update(meta);
+    if agent == Agent::Zcode {
+        zcode_transcript::load(root, &db.conn, &file.id, &mut parsed, &mut hash)?;
+    }
     if agent == Agent::Openclaw {
         openclaw_messages(&db.conn, file, &mut parsed, &mut hash)?;
     }

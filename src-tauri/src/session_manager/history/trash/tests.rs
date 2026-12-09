@@ -286,3 +286,65 @@ fn codex_catalog_round_trip_preserves_remote_hosts_and_versioned_columns() {
         7
     );
 }
+
+#[test]
+fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let local = "local_12345678-0000-4000-8000-000000000001";
+    let cli = "80000000-0000-4000-8000-000000000002";
+    for mode in ["claude-code-sessions", "local-agent-mode-sessions"] {
+        let base = Path::new(mode).join("acct/org");
+        let card = base.join(format!("{local}.json"));
+        let original = json!({"sessionId":local,"cliSessionId":cli,"isArchived":false,"createdAt":1000,"title":"fixture","retainedField":{"v":1}});
+        write(&root, &card, &serde_json::to_vec(&original).unwrap());
+        let folder = base.join("12345678");
+        if mode == "local-agent-mode-sessions" {
+            write(&root, &folder.join("uploads/fixture.txt"), b"original");
+        }
+        age(&root);
+        let (entries, _) = walk(&home, Agent::ClaudeDesktop, &root).unwrap();
+        let file = entries.iter().find(|f| f.path == card).unwrap();
+        assert!(eligible(Agent::ClaudeDesktop, file));
+        let plan = files::plan(
+            &home,
+            &root,
+            Agent::ClaudeDesktop,
+            file,
+            display_row(Agent::ClaudeDesktop, &root, &home, file, &mut 0).unwrap(),
+        )
+        .unwrap();
+        let patch = plan.desktop_card.as_ref().unwrap();
+        patch.set_archived(&home, &card, true).unwrap();
+        let archived: serde_json::Value =
+            serde_json::from_slice(&home.read(&card).unwrap()).unwrap();
+        assert_eq!(archived["isArchived"], true);
+        assert_eq!(archived["retainedField"], original["retainedField"]);
+        patch.set_archived(&home, &card, false).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&home.read(&card).unwrap()).unwrap(),
+            original
+        );
+        assert_eq!(
+            plan.paths.contains(&folder),
+            mode == "local-agent-mode-sessions"
+        );
+        patch.set_archived(&home, &card, true).unwrap();
+        let bin_dir = tempfile::tempdir_in(&root).unwrap();
+        let bin = store(bin_dir.path()).unwrap();
+        if mode == "local-agent-mode-sessions" {
+            let other = base.join("local_12345678-0000-4000-8000-000000000099.json");
+            write(&root, &other, b"{}");
+            assert!(patch.verify_purge(&home, &bin, &plan.paths).is_err());
+            assert!(root.join(&folder).exists());
+            home.remove_file(other).unwrap();
+        }
+        assert!(patch.verify_purge(&home, &bin, &plan.paths).is_ok());
+        files::transfer(&home, &bin, &plan, false).unwrap();
+        assert!(!root.join(&card).exists());
+        if mode == "local-agent-mode-sessions" {
+            assert!(!root.join(&folder).exists());
+        }
+    }
+}

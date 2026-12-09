@@ -1,5 +1,7 @@
-//! Doubao Work agent-mode task journals. Browser storage and SDK databases stay outside discovery.
+//! Doubao Work task journals and the active desktop sidebar catalog.
 use super::*;
+mod catalog;
+mod store;
 
 fn layout(filename: &str) -> [&str; 9] {
     [
@@ -146,6 +148,7 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
 }
 
 pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<FileEntry>> {
+    let mut catalogs = HashMap::new();
     for entry in home.entries().map_err(|_| FAILED)? {
         scan.visited += 1;
         if scan.visited > MAX_VISITS {
@@ -154,6 +157,13 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         let entry = entry.map_err(|_| FAILED)?;
         let name = entry.file_name();
         if name.to_str().is_some_and(profile) && entry.file_type().map_err(|_| FAILED)?.is_dir() {
+            match catalog::read(home, Path::new(&name), &mut scan.remaining) {
+                Ok(Some(catalog)) => {
+                    catalogs.insert(PathBuf::from(&name), catalog);
+                }
+                Ok(None) => (),
+                Err(_) => scan.partial = true,
+            }
             for filename in ["trajectory.jsonl", "assignment.md"] {
                 scan.walk(home, Path::new(&name), &layout(filename))?;
             }
@@ -172,6 +182,14 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
     let mut rows = Vec::new();
     for (dir, (time, mut path)) in latest {
         let id = dir.file_name().and_then(|n| n.to_str()).ok_or(STALE)?;
+        let profile = dir.components().next().ok_or(STALE)?.as_os_str();
+        let mut card = None;
+        if let Some(catalog) = catalogs.get_mut(Path::new(profile)) {
+            card = catalog.active.remove(id);
+            if catalog.archived.contains(id) || (catalog.complete && card.is_none()) {
+                continue;
+            }
+        }
         let assignment = compression::find(home, &path.with_file_name("assignment.md"))
             .ok()
             .flatten();
@@ -213,12 +231,34 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
                 row.summary = Some((None, None));
             }
         }
+        if let Some(card) = card {
+            let (title, _) = row.summary.take().unwrap_or_default();
+            row.summary = Some((title.or(card.name), card.project));
+            row.modified = row.modified.max(card.updated);
+        }
         rows.push(row);
+    }
+    for (profile, catalog) in catalogs {
+        let marker = profile.join(catalog::DATABASE).join(catalog::MARKER);
+        for (id, card) in catalog.active {
+            let mut row = entry(Agent::DoubaoWork, root, id, marker.clone(), card.updated);
+            row.summary = Some((card.name, card.project));
+            rows.push(row);
+        }
     }
     Ok(rows)
 }
 
 pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
+    if catalog_path(&file.path) {
+        let mut parsed = native::Parsed::empty(false, None);
+        (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
+        let revision = digest(
+            &serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, file.modified))
+                .map_err(|_| FAILED)?,
+        );
+        return Ok((parsed, revision));
+    }
     if task_dir(&file.path)
         .and_then(Path::file_name)
         .and_then(|n| n.to_str())
@@ -253,5 +293,12 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
     if assignment_only && parsed.turns.is_empty() {
         return Err(STALE);
     }
+    parsed.cwd = file.summary.as_ref().and_then(|s| s.1.clone());
     Ok((parsed, format!("{:x}", hash.finalize())))
+}
+
+fn catalog_path(path: &Path) -> bool {
+    let mut parts = path.components();
+    matches!(parts.next(), Some(Component::Normal(n)) if n.to_str().is_some_and(profile))
+        && parts.as_path() == Path::new(catalog::DATABASE).join(catalog::MARKER)
 }

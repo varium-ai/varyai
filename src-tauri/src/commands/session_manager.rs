@@ -156,6 +156,13 @@ pub(crate) async fn gateway_history_trash_purge(
     gateway_history(state, move |store| store.gateway_trash_purge(&reference)).await
 }
 #[tauri::command]
+pub async fn read_doubao_account_history(
+    reference: history::Reference,
+) -> history::Result<Vec<history::Message>> {
+    history::doubao_account::read(reference).await
+}
+
+#[tauri::command]
 pub async fn read_native_history(
     reference: history::Reference,
     offset: usize,

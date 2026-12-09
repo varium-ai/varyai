@@ -75,11 +75,9 @@ export function RoutingTemplateMemberPicker({
     return choices;
   }, [providers]);
   const memberKeys = new Set(members.map(routingMemberKey));
-  const selection = openIndex === null ? undefined : members[openIndex];
-  const selected = selection ? routingMemberKey(selection) : undefined;
   const models = Array.from(catalog.values(), (model) => ({
     ...model,
-    disabled: model.id !== selected && memberKeys.has(model.id),
+    disabled: memberKeys.has(model.id),
   }));
   const canAdd =
     members.length < ROUTING_MEMBER_LIMIT &&
@@ -100,8 +98,7 @@ export function RoutingTemplateMemberPicker({
     if (!choice || disabled || index > members.length) return;
     const existing = members[index];
     if (!existing && members.length >= ROUTING_MEMBER_LIMIT) return;
-    if (memberKeys.has(id) && (!existing || routingMemberKey(existing) !== id))
-      return;
+    if (memberKeys.has(id)) return;
     const next = members.slice();
     next[index] = {
       ...(existing ?? { id: crypto.randomUUID() }),
@@ -206,6 +203,7 @@ export function RoutingTemplateMemberPicker({
                   </PopoverTrigger>
                   <ModelPickerPopoverContent
                     data-variant="agent"
+                    data-routing-members
                     onDismiss={() => setOpenIndex(null)}
                     aria-label={t("agentConnections.modelListTitle", {
                       agent: label,
@@ -301,6 +299,7 @@ export function RoutingTemplateMemberPicker({
               </PopoverTrigger>
               <ModelPickerPopoverContent
                 data-variant="agent"
+                data-routing-members
                 onDismiss={() => setOpenIndex(null)}
                 aria-label={t("intentRouting.templateMemberAdd")}
               >

@@ -71,6 +71,18 @@ beforeEach(() => {
   vi.mocked(intentRoutingApi.autoGroupSkip).mockResolvedValue([]);
 });
 afterEach(() => vi.restoreAllMocks());
+it("closes the route template chooser without creating a group", async () => {
+  mount();
+  const create = screen.getByRole("button", { name: "intentRouting.create" });
+  await waitFor(() => expect(create).toBeEnabled());
+  fireEvent.click(create);
+  const chooser = screen.getByRole("dialog", { name: "routingPage.templates" });
+  fireEvent.click(
+    within(chooser).getByRole("button", { name: "common.close" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(intentRoutingApi.save).not.toHaveBeenCalled();
+});
 it("reopens a legacy capability group with its saved, editable priority order", async () => {
   const legacy: RoutingGroup = {
     ...group,

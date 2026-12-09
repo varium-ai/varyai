@@ -762,10 +762,21 @@ pub(super) fn claude_branch(
 ) -> Result<()> {
     let mut nodes = HashMap::new();
     let mut leaf = None;
+    let desktop = agent == Agent::ClaudeDesktop;
+    if desktop {
+        parsed.countable_history &= whole && buf.split(|b| *b == b'\n').count() <= MAX_RECORDS;
+    }
     for record in records(buf, whole) {
         let v = record?;
         if field(&v, "sessionId").is_some_and(|s| s != id) {
             return Err(STALE);
+        }
+        if desktop
+            && (v["isCompactSummary"] == true
+                || matches!(field(&v, "type"), Some("summary" | "compact_boundary"))
+                || v["subtype"] == "compact_boundary")
+        {
+            parsed.countable_history = false;
         }
         if v["isSidechain"] == true {
             continue;
@@ -787,9 +798,17 @@ pub(super) fn claude_branch(
             }
         }
     }
+    if desktop && leaf.is_none() {
+        parsed.countable_history = false;
+    }
     let mut branch = Vec::new();
     while let Some(key) = leaf {
-        let Some(v) = nodes.remove(&key) else { break };
+        let Some(v) = nodes.remove(&key) else {
+            if desktop {
+                parsed.countable_history = false;
+            }
+            break;
+        };
         leaf = field(&v, "parentUuid").map(str::to_owned);
         branch.push(v);
     }

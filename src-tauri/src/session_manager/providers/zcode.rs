@@ -1,6 +1,13 @@
 use rusqlite::{Connection, OpenFlags};
 use std::{path::Path, time::Duration};
 
+pub(crate) fn transcript_store(index_root: &Path) -> Option<(&Path, &'static Path)> {
+    let base = index_root.parent()?;
+    index_root
+        .ends_with("v2")
+        .then(|| (base, Path::new("cli/db/db.sqlite")))
+}
+
 pub(crate) fn local_tasks(connection: &Connection) -> rusqlite::Result<String> {
     let mut stmt = connection.prepare("SELECT name FROM pragma_table_info('tasks')")?;
     let columns = stmt
@@ -14,13 +21,13 @@ pub(crate) fn local_tasks(connection: &Connection) -> rusqlite::Result<String> {
         "WITH local_tasks AS (
             SELECT CASE WHEN SUBSTR(task_id, 1, 5) = 'sess_'
                         THEN SUBSTR(task_id, 6) ELSE task_id END AS session_id,
-                   COALESCE(NULLIF(TRIM(title),''),NULLIF(TRIM({cli_title}),'')) AS title,
+                   task_id, COALESCE(NULLIF(TRIM(title),''),NULLIF(TRIM({cli_title}),'')) AS title,
                    {model} AS model, {cwd} AS cwd,
                    NULLIF(MAX(COALESCE({updated},0),COALESCE({cli_updated},0),COALESCE({created},0)),0) AS updated
             FROM tasks JOIN hosts USING (host_id)
             WHERE hosts.kind = 'local' AND deleted = 0 AND COALESCE(cli_deleted, 0) = 0
         )
-        SELECT session_id, SUBSTR(TRIM(title), 1, 256) AS title, model, cwd, updated FROM local_tasks
+        SELECT session_id, SUBSTR(TRIM(title), 1, 256) AS title, model, cwd, updated, task_id FROM local_tasks
         GROUP BY session_id
         HAVING COUNT(*) = 1 AND session_id <> ''"
     ))

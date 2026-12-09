@@ -494,3 +494,122 @@ fn installed_client_recycle_step() {
         _ => panic!("unexpected step"),
     }
 }
+
+#[test]
+fn desktop_cleanup_across_granted_profiles() {
+    const FIXTURE: &str = "VARY_DESKTOP_RECYCLE_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash_tests::desktop_cleanup_across_granted_profiles",
+            ])
+            .env(FIXTURE, &root)
+            .env("HOME", &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("APPDATA", root.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("AppData/Local"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let temp = PathBuf::from(root);
+    assert!(temp.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(crate::config::get_device_config_dir().starts_with(&temp));
+    let agent = Agent::ClaudeDesktop;
+    let roots: Vec<_> = crate::claude_desktop_config::history_data_dirs()
+        .into_iter()
+        .filter(|p| p.starts_with(&temp))
+        .collect();
+    let first = roots.iter().find(|p| p.ends_with("Claude")).unwrap();
+    let second = roots.iter().find(|p| p.ends_with("Claude-3p")).unwrap();
+    let mut cards = Vec::new();
+    for (root, kind) in [
+        (first, "claude-code-sessions"),
+        (second, "local-agent-mode-sessions"),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let name = format!("local_{id}");
+        let dir = root.join(kind).join("account/org");
+        fs::create_dir_all(&dir).unwrap();
+        let card = dir.join(format!("{name}.json"));
+        fs::write(&card,serde_json::json!({"sessionId":name,"cliSessionId":id,"createdAt":1000,"isArchived":false,"title":"Test card","initialMessage":"Original message"}).to_string()).unwrap();
+        if kind == "local-agent-mode-sessions" {
+            let project = dir.join(&id[..8]).join(".claude/projects/fixture");
+            fs::create_dir_all(&project).unwrap();
+            let first = serde_json::json!({"type":"user","uuid":"a","parentUuid":null,"sessionId":id,"message":{"role":"user","content":"Original message"}});
+            let reply = serde_json::json!({"type":"assistant","uuid":"b","parentUuid":"a","sessionId":id,"message":{"role":"assistant","content":"Original reply"}});
+            let journal = project.join(format!("{id}.jsonl"));
+            fs::write(&journal, format!("{first}\n{reply}\n")).unwrap();
+            idle(&journal);
+            for folder in project.ancestors().take(4) {
+                idle(folder);
+            }
+        }
+        idle(&card);
+        cards.push((id, card));
+    }
+    let acc = serde_json::to_value(crate::session_manager::access::list().unwrap()).unwrap();
+    let scope = acc
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude-desktop")
+        .unwrap()["scope"]
+        .as_str()
+        .unwrap();
+    crate::session_manager::access::update(agent, Some(scope)).unwrap();
+    let refs: Vec<_> = list(agent, 0, None)
+        .unwrap()
+        .rows
+        .into_iter()
+        .map(|r| {
+            assert!(r.trashable);
+            r.reference
+        })
+        .collect();
+    assert_eq!(refs.len(), 2);
+    let short = trash::short_sessions(agent, refs.clone()).unwrap();
+    assert_eq!(short.len(), 1);
+    assert_eq!(
+        detail(short[0].clone(), 0).unwrap().messages[1].text,
+        "Original reply"
+    );
+    trash::move_sessions(agent, refs).unwrap();
+    assert!(list(agent, 0, None).unwrap().rows.is_empty());
+    for (_, path) in &cards {
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap()
+                ["isArchived"],
+            true
+        );
+    }
+    let recycled = || trash::list(agent, str::to_owned).unwrap().entries;
+    let entries = recycled();
+    assert_eq!(entries.len(), 2);
+    for e in entries {
+        trash::restore(e.reference).unwrap();
+    }
+    let restored = list(agent, 0, None).unwrap().rows;
+    assert_eq!(restored.len(), 2);
+    assert_eq!(
+        detail(short[0].clone(), 0).unwrap().messages[1].text,
+        "Original reply"
+    );
+    for (id, path) in cards {
+        let r = restored.iter().find(|r| r.native_id == id).unwrap();
+        let native: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(native["isArchived"], false);
+        assert_eq!(native["cliSessionId"], id);
+        assert_eq!(native["initialMessage"], "Original message");
+        idle(&path);
+        trash::move_sessions(agent, vec![r.reference.clone()]).unwrap();
+        trash::purge(recycled().pop().unwrap().reference).unwrap();
+        assert!(!path.exists());
+    }
+    assert!(recycled().is_empty() && list(agent, 0, None).unwrap().rows.is_empty());
+}

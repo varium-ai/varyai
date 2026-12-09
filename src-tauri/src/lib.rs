@@ -1927,6 +1927,7 @@ pub fn run() {
             commands::gateway_history_trash_restore,
             commands::gateway_history_trash_purge,
             commands::read_native_history,
+            commands::read_doubao_account_history,
             commands::continue_native_history,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,

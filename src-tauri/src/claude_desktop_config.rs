@@ -248,7 +248,11 @@ pub(crate) fn history_data_dirs() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         let local = windows_local_app_data_dir();
-        let roaming = dirs::config_dir().unwrap_or_else(|| local.with_file_name("Roaming"));
+        let roaming = if cfg!(test) && std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
+            local.with_file_name("Roaming")
+        } else {
+            dirs::config_dir().unwrap_or_else(|| local.with_file_name("Roaming"))
+        };
         let mut roots = Vec::new();
         for paths in windows_path_sets(&local, &roaming) {
             for config in [
