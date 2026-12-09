@@ -3865,7 +3865,7 @@
   },
   "homeAudit": {
     "doubaoAccount": "Doubao Work 公式アカウント",
-    "doubaoScope": "クライアントのログインとモデル選択を使用し、送信テキストを監査します。現在 macOS 版のみ対応。",
+    "doubaoScope": "クライアントのログインとモデル選択を使用し、送信テキストを監査します。macOS および Windows 版に対応しています。",
     "doubaoNoticeTitle": "Doubao Work の保護について",
     "doubaoConnection": "有効にすると接続を待機します。自動起動や再起動は行いません。アプリのメニューから終了した後、「監査モードで開く」を押してください。通常の起動では接続できない場合があります。",
     "doubaoRestore": "監査を無効にするか VaryAI を終了すると検査を解除します。アカウントやモデル、プロキシ、証明書は変更しません。デバッグポートを閉じるには Doubao Work を完全に終了し、通常の方法で開き直してください。",
@@ -3875,10 +3875,10 @@
     "doubaoLaunch": "監査モードで豆包工作を開く",
     "doubaoRestart": "監査モードで豆包工作を再起動",
     "doubaoDisconnect": "監査接続を解除",
-    "doubaoNotInstalled": "macOS 版 Doubao Work を先にインストールしてください。",
+    "doubaoNotInstalled": "Doubao Work デスクトップクライアントを先にインストールしてください。",
     "doubaoQuitFirst": "Doubao Work が動作中です。アプリのメニューから終了してから起動してください。",
     "doubaoLaunchFailed": "Doubao Work を起動できません。インストールを確認してください。",
-    "doubaoPlatform": "現在 macOS 版 Doubao Work のみ対応。",
+    "doubaoPlatform": "Doubao Work の監査は macOS と Windows にのみ対応しています。",
     "doubaoConsentRequired": "ローカル接続の説明に同意してください。",
     "doubaoConsent": "Doubao Work 自身のローカルデバッグ機能で送信前テキストを選択したルールに従って検査します。起動ボタンを押したときのみ、ローカルのランダムポートで起動します。他のローカルプログラムもこのポートでアプリを読み取り、操作できる可能性があります。監査を無効にするか VaryAI を終了すると検査を解除します。ポートを閉じるには Doubao Work を完全に終了してください。証明書やシステムプロキシは変更しません。許可しますか？",
     "traeNoticeTitle": "TRAE の保護について",
@@ -4980,7 +4980,8 @@
     "patienceWaitHelp": "返信が Agent に届く前に、提供元の待機時間を守りながら一時的な障害を最大 {{seconds}} 秒間再試行します。",
     "contextSmallestHelp": "既知の最小モデルのウィンドウを Agent に提示し、どのモデルも容量不足になる前に会話を圧縮させます。",
     "contextCustomHelp": "Agent に {{tokens}} トークンのウィンドウを提示します。より長い会話も、十分な容量のあるモデルを利用できます。",
-    "templateMemberAdd": "モデルを追加"
+    "templateMemberAdd": "モデルを追加",
+    "templateMemberSelected": "選択済み"
   },
   "sessionHistory": {
     "bodyMatch": "本文に一致",
@@ -5935,7 +5936,10 @@
     "copyName": "{{name}} のコピー",
     "testHint": "各 API に小さな推論リクエストを送り、選択モデルを最大 {{count}} 件、数件ずつテストします。",
     "importedConnectionHint": "ここでの変更は共有プロバイダーに適用されます。元の Agent 設定は保持されます。",
-    "importedAccountHint": "このインポート済みアカウントまたはカスタム接続は、既存の認証と接続設定を保持します。共有名と有効状態はここで変更できます。"
+    "importedAccountHint": "このインポート済みアカウントまたはカスタム接続は、既存の認証と接続設定を保持します。共有名と有効状態はここで変更できます。",
+    "notInProviderCatalog": "プロバイダーのモデル一覧にありません",
+    "unlistedModelsWarning": "選択中の {{count}} 件のモデルはプロバイダー一覧にありません: {{models}}（使用時に失敗する可能性があります）",
+    "removeUnlistedModels": "一覧外のモデルを除外"
   },
   "agentUpdates": {
     "recheck": "バージョンを再確認",
@@ -6156,6 +6160,9 @@
     "missing": "このコンピューターに見つかりません",
     "empty": "このアプリにプロバイダーはありません",
     "sourceFailed": "設定を読み取れませんでした。設定を確認してください。",
+    "success": "インポートが完了しました",
+    "noChanges": "インポートされた設定はありません",
+    "result": "{{added}} 件をインポートし、{{skipped}} 件をスキップしました。",
     "failed": "インポートに失敗しました。元の設定を確認してください。",
     "conflict": "元の設定が変更されました。この画面を開き直してください。",
     "invalid": "選択したインポート項目またはソースファイルが無効です。確認して再試行してください。",
@@ -6180,7 +6187,9 @@
       "unsupported": "安全にインポートできない設定が含まれています。",
       "reauth": "保存された認証が無効または不完全です。インポート元のアプリで再ログインしてからインポートしてください。"
     },
-    "subscriptionWarning": "保存されたサブスクリプション認証を Vary AI にコピーします。使用前にインポート元のアプリでこのアカウントの使用を停止してください。同時更新するとログアウトされる場合があります。"
+    "subscriptionWarning": "保存されたサブスクリプション認証を Vary AI にコピーします。使用前にインポート元のアプリでこのアカウントの使用を停止してください。同時更新するとログアウトされる場合があります。",
+    "successWithFiltered": "インポート完了（利用不可モデルを除外）",
+    "resultFiltered": "{{added}} 件をインポートし、{{skipped}} 件をスキップしました。プロバイダー一覧にない {{count}} 件のモデルを自動除外しました: {{models}}"
   },
   "storage": {
     "title": "VaryAI ストレージの復旧",

@@ -91,6 +91,11 @@ export function RoutingPage({
   }
   const running = trace.data?.running === true;
   const rows: Row[] = running ? (trace.data?.requests ?? []) : [];
+  const counters = (running ? trace.data?.counters : undefined) ?? {
+    requests: rows.length,
+    rerouted: rows.filter(rerouted).length,
+    errors: rows.filter((row) => row.state === "failed").length,
+  };
   const upstreams = useQuery({
     queryKey: ["routing-upstreams"],
     queryFn: routingUpstreamsApi.list,
@@ -230,15 +235,15 @@ export function RoutingPage({
           )}
           <div className="rt-stats">
             <span>
-              <b>{rows.length}</b>
+              <b>{counters.requests}</b>
               {t("routingPage.requests")}
             </span>
             <span>
-              <b>{rows.filter(rerouted).length}</b>
+              <b>{counters.rerouted}</b>
               {t("routingPage.rerouted")}
             </span>
             <span>
-              <b>{rows.filter((row) => row.state === "failed").length}</b>
+              <b>{counters.errors}</b>
               {t("routingPage.errors")}
             </span>
           </div>

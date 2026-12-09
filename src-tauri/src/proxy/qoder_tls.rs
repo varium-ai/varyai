@@ -50,6 +50,7 @@ impl Server {
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let router = Router::new()
             .fallback(any(super::qoder::handle_official))
+            .layer(axum::extract::DefaultBodyLimit::disable())
             .with_state(state);
         let (tx, mut rx) = oneshot::channel();
         let (closed, _) = watch::channel(false);

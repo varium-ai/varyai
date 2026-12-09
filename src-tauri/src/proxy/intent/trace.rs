@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex, RwLock, Weak,
     },
     time::{Duration, Instant},
@@ -142,6 +142,9 @@ pub(crate) struct Route {
 
 pub(crate) struct Store {
     pub(super) rows: RwLock<VecDeque<Route>>,
+    requests: AtomicU64,
+    rerouted: AtomicU64,
+    errors: AtomicU64,
     active_keys: RwLock<BTreeMap<String, ActiveKey>>,
     salt: String,
     history: Option<history::History>,
@@ -165,6 +168,9 @@ impl Default for Store {
     fn default() -> Self {
         Self {
             rows: RwLock::default(),
+            requests: AtomicU64::default(),
+            rerouted: AtomicU64::default(),
+            errors: AtomicU64::default(),
             active_keys: RwLock::default(),
             direct_history: RwLock::default(),
             salt: uuid::Uuid::new_v4().to_string(),
@@ -398,6 +404,7 @@ impl Store {
         started: Instant,
         kind: Option<&'static str>,
     ) -> Request {
+        self.requests.fetch_add(1, Ordering::Relaxed);
         let id = uuid::Uuid::new_v4().to_string();
         if let Ok(mut rows) = self.rows.try_write() {
             rows.push_front(Route {
@@ -439,6 +446,15 @@ impl Store {
             id,
             started,
             finished: Arc::new(AtomicBool::new(false)),
+            attempts: AtomicU8::default(),
+        }
+    }
+
+    pub(crate) fn counters(&self) -> Counters {
+        Counters {
+            requests: self.requests.load(Ordering::Relaxed),
+            rerouted: self.rerouted.load(Ordering::Relaxed),
+            errors: self.errors.load(Ordering::Relaxed),
         }
     }
 
@@ -629,6 +645,7 @@ pub(crate) struct Request {
     pub id: String,
     started: Instant,
     finished: Arc<AtomicBool>,
+    attempts: AtomicU8,
 }
 
 impl Request {
@@ -730,6 +747,18 @@ impl Request {
     }
 
     pub(crate) fn step(&self, kind: Kind, candidate: Option<usize>, status: Option<u16>) {
+        if kind == Kind::Attempt {
+            #[allow(deprecated)]
+            let was_one =
+                self.attempts
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |attempts| {
+                        (attempts < 2).then_some(attempts + 1)
+                    })
+                    == Ok(1);
+            if was_one {
+                self.store.rerouted.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let mut active_key = None;
         self.update(|row| {
             if kind == Kind::Attempt {
@@ -809,6 +838,9 @@ impl Request {
     pub(crate) fn finish(&self, status: u16, state: State) {
         if self.finished.swap(true, Ordering::Relaxed) {
             return;
+        }
+        if state == State::Failed {
+            self.store.errors.fetch_add(1, Ordering::Relaxed);
         }
         if let Ok(mut active) = self.store.active_keys.try_write() {
             active.remove(&self.id);
@@ -992,6 +1024,7 @@ pub(crate) struct LiveRoute {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
     pub requests: Vec<LiveRoute>,
+    pub counters: Counters,
     pub accounts: Vec<Account>,
     pub capacity: usize,
     pub running: bool,
@@ -999,4 +1032,12 @@ pub(crate) struct Snapshot {
     pub history_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_request_counts: Option<BTreeMap<String, u64>>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Counters {
+    pub requests: u64,
+    pub rerouted: u64,
+    pub errors: u64,
 }

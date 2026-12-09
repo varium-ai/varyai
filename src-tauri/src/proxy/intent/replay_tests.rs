@@ -1848,7 +1848,7 @@ async fn uncompleted_persisted_derived_binding_self_heals_without_breaking_state
         .await?;
     assert_eq!(
         stateful.status(),
-        StatusCode::BAD_GATEWAY,
+        StatusCode::BAD_REQUEST,
         "stateful continuation with opaque reasoning must remain pinned to Target 0"
     );
     assert!(runtime.traces.snapshot()[0]

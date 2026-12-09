@@ -163,10 +163,7 @@ async fn forward_to_provider(
     provider: Option<crate::provider::Provider>,
     request: Request,
 ) -> Result<Response, ProxyError> {
-    use axum::{
-        body::{to_bytes, Body},
-        http::header,
-    };
+    use axum::{body::Body, http::header};
     let diag = super::request_diagnostics::from_request(&request);
     if let Some(diag) = &diag {
         diag.set_agent("workbuddy");
@@ -188,7 +185,7 @@ async fn forward_to_provider(
         diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
-    let bytes = to_bytes(body, 100 * 1024 * 1024).await.map_err(|_| {
+    let bytes = super::read_request_body(body).await.map_err(|_| {
         if let Some(diag) = &diag {
             diag.record_error(
                 "body_read",

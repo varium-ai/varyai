@@ -9,7 +9,7 @@ use crate::{
     services::intent_routing::menu::direct_id,
 };
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::{Request, State},
     middleware::Next,
     response::Response,
@@ -489,9 +489,9 @@ pub async fn enforce_agent(
         return reject_policy(&app, "<unsupported>", GatewayError::UnsupportedOperation);
     }
     let (mut parts, body) = request.into_parts();
-    let bytes = match to_bytes(body, 200 * 1024 * 1024).await {
+    let bytes = match crate::proxy::read_request_body(body).await {
         Ok(v) => v,
-        Err(_) => return reject_policy(&app, "<body_too_large>", GatewayError::Forbidden),
+        Err(_) => return reject_policy(&app, "<body_read_failed>", GatewayError::Forbidden),
     };
     let mut headers = parts.headers.clone();
     let decoded =

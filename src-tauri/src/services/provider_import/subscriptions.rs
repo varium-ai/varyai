@@ -268,11 +268,12 @@ pub(crate) async fn import_with_managers(
         return Err(INVALID.into());
     }
     let store = paths.subscription_store.clone();
-    let (db, mut selected, auths) = tokio::task::spawn_blocking(move || {
+    let (db, mut selected, auths, cc_switch_indices) = tokio::task::spawn_blocking(move || {
         let sources = scan(&db, &paths, &db.private_routing_upstreams()?)?;
         let mut seen = HashSet::new();
         let mut selected = vec![];
         let mut auths = vec![];
+        let mut cc_switch_indices = vec![];
         for pick in picks {
             if !seen.insert((pick.source.clone(), pick.reference.clone())) {
                 return Err(INVALID.into());
@@ -296,6 +297,9 @@ pub(crate) async fn import_with_managers(
                 }
                 auths.push((selected.len(), auth.clone()));
             }
+            if pick.source == "cc-switch" {
+                cc_switch_indices.push(selected.len());
+            }
             if pick.source != "magpie" {
                 record.id.clear();
             }
@@ -303,12 +307,14 @@ pub(crate) async fn import_with_managers(
                 record,
                 join: matches!(pick.mode, ImportMode::Key),
                 overwrite: pick.source == "magpie",
+                filtered_models: vec![],
             });
         }
-        Ok::<_, String>((db, selected, auths))
+        Ok::<_, String>((db, selected, auths, cc_switch_indices))
     })
     .await
     .map_err(|_| FAILED)??;
+    super::validate_models::filter_cc_switch_selections(&mut selected, &cc_switch_indices).await;
     let mut native_values = vec![];
     let mut copilot_values = vec![];
     let mut codex_values = vec![];

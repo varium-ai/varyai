@@ -38,6 +38,7 @@ fn process_names(app: &str) -> &'static [&'static str] {
         "qoder" => &["Qoder CN.exe", "QoderCN.exe"],
         "trae" => &["Trae CN.exe"],
         "trae-intl" => &["Trae.exe"],
+        "doubaowork" => &["DoubaoWork.exe"],
         "kimi" => &["Kimi Code.exe", "KimiCode.exe"],
         "t3code" => &["T3 Code.exe", "T3 Code (Alpha).exe", "T3 Code (Beta).exe"],
         "zcode" => &["ZCode.exe", "Z-Code.exe"],
@@ -79,6 +80,10 @@ fn app_layouts(app: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "trae" => &[("Trae CN", "Trae CN.exe")],
         "trae-intl" => &[("Trae", "Trae.exe")],
+        "doubaowork" => &[
+            ("DoubaoWork\\Application", "DoubaoWork.exe"),
+            ("DoubaoWork", "DoubaoWork.exe"),
+        ],
         "kimi" => &[
             ("Kimi Code", "Kimi Code.exe"),
             ("KimiCode", "KimiCode.exe"),
@@ -135,7 +140,7 @@ fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
         }
         if matches!(
             app,
-            "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder"
+            "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder" | "doubaowork"
         ) {
             for (folder, executable) in layouts {
                 images.push(format!(r"{local}\{folder}\{executable}"));
@@ -444,18 +449,23 @@ fn restart_processes(
     restart_verified_processes(runtime, processes, applied_ms, valid, false)
 }
 
-fn verified_replacement(live: &[Process], previous: &[Process]) -> Result<bool, String> {
+fn verified_replacement(app: &str, live: &[Process], previous: &[Process]) -> Result<bool, String> {
     if live.is_empty() {
         return Ok(false);
     }
-    Ok(
-        normalize(&main_process(live)?.image) == normalize(&main_process(previous)?.image)
-            && !live.iter().any(|process| {
-                previous
-                    .iter()
-                    .any(|old| old.pid == process.pid && old.created == process.created)
-            }),
-    )
+    let main = main_process(live)?;
+    let required_args = super::launch_arguments(app);
+    let args_ok = required_args.is_empty()
+        || required_args
+            .iter()
+            .all(|required| main.args.iter().any(|arg| arg == required));
+    Ok(args_ok
+        && normalize(&main.image) == normalize(&main_process(previous)?.image)
+        && !live.iter().any(|process| {
+            previous
+                .iter()
+                .any(|old| old.pid == process.pid && old.created == process.created)
+        }))
 }
 
 fn is_descendant_of(candidate: &Process, root: &Process, processes: &[Process]) -> bool {
@@ -592,7 +602,7 @@ fn restart_verified_processes(
             })?;
             if live.is_empty() {
                 Closed::Exited
-            } else if verified_replacement(&live, &processes)? {
+            } else if verified_replacement(app, &live, &processes)? {
                 log::info!(
                     "[DesktopRestart] windows relaunched_during_close app={} live={}",
                     app,
@@ -626,7 +636,7 @@ fn restart_verified_processes(
         })?;
         if remaining.is_empty() {
             // The app finished exiting right after wait_closed reported remains.
-        } else if manual && verified_replacement(&remaining, &processes)? {
+        } else if manual && verified_replacement(app, &remaining, &processes)? {
             log::info!(
                 "[DesktopRestart] windows relaunched_after_close app={} live={}",
                 app,
@@ -670,7 +680,7 @@ fn restart_verified_processes(
         );
     })?;
     if !live.is_empty() {
-        if manual && verified_replacement(&live, &processes)? {
+        if manual && verified_replacement(app, &live, &processes)? {
             log::info!(
                 "[DesktopRestart] windows relaunched_before_launch app={} live={}",
                 app,
@@ -791,6 +801,11 @@ pub(super) fn restart(
         return native::open_model_control(app, valid);
     }
     let runtime = native::Native::for_restart(app);
+    if matches!(app, "trae" | "trae-intl" | "doubaowork")
+        && state(app, applied_ms) == State::Stopped
+    {
+        return runtime.open_installed(valid);
+    }
     if app == "codex" {
         let processes = runtime.processes().inspect_err(|error| {
             log::warn!(
@@ -983,6 +998,7 @@ mod tests {
             "qoder",
             "trae",
             "trae-intl",
+            "doubaowork",
             "claude-desktop",
             "kimi",
             "t3code",
@@ -1033,6 +1049,7 @@ mod tests {
             ("qoder", &["Qoder CN.exe", "QoderCN.exe"]),
             ("trae", &["Trae CN.exe"]),
             ("trae-intl", &["Trae.exe"]),
+            ("doubaowork", &["DoubaoWork.exe"]),
             ("kimi", &["Kimi Code.exe", "KimiCode.exe"]),
             ("zcode", &["ZCode.exe", "Z-Code.exe"]),
             ("deepseek-harness", &["DeepSeek Harness.exe"]),
@@ -1063,7 +1080,6 @@ mod tests {
             "openclaw",
             "hermes",
             "pi",
-            "doubaowork",
             "qwen",
             "glm",
             "unknown",
@@ -1224,6 +1240,7 @@ mod tests {
         }
     }
     struct Fake {
+        app: &'static str,
         snapshots: RefCell<VecDeque<Vec<Process>>>,
         events: RefCell<Vec<&'static str>>,
         closed: Closed,
@@ -1232,7 +1249,11 @@ mod tests {
     }
     impl Fake {
         fn new(snapshots: Vec<Vec<Process>>, closed: Closed) -> Self {
+            Self::for_app("workbuddy", snapshots, closed)
+        }
+        fn for_app(app: &'static str, snapshots: Vec<Vec<Process>>, closed: Closed) -> Self {
             Self {
+                app,
                 snapshots: RefCell::new(snapshots.into()),
                 events: RefCell::new(vec![]),
                 closed,
@@ -1251,7 +1272,7 @@ mod tests {
     }
     impl Runtime for Fake {
         fn app(&self) -> &str {
-            "workbuddy"
+            self.app
         }
         fn processes(&self) -> Result<Vec<Process>, String> {
             Ok(self
@@ -1843,6 +1864,10 @@ mod tests {
             ("trae", r"D:\Custom\Trae CN\Trae CN.exe"),
             ("trae-intl", r"D:\Custom\Trae\Trae.exe"),
             (
+                "doubaowork",
+                r"D:\Custom\DoubaoWork\Application\DoubaoWork.exe",
+            ),
+            (
                 "deepseek-harness",
                 r"D:\Custom\DeepSeek Harness\DeepSeek Harness.exe",
             ),
@@ -1947,5 +1972,171 @@ mod tests {
             main_process_failure_summary(&child_other_image),
             ("image_mismatch", 2, 1)
         );
+    }
+
+    #[test]
+    fn doubaowork_windows_identity_covers_application_flat_and_registered_installs_and_rejects_consumer_app(
+    ) {
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        let programs_x86 = r"C:\Program Files (x86)";
+        assert!(supported("doubaowork"));
+        assert_eq!(
+            super::super::launch_arguments("doubaowork"),
+            &[
+                "--remote-debugging-port=0",
+                "--remote-debugging-address=127.0.0.1",
+            ]
+        );
+        for image in [
+            format!(r"{local}\DoubaoWork\Application\DoubaoWork.exe"),
+            format!(r"{local}\DoubaoWork\DoubaoWork.exe"),
+            format!(r"{local}\Programs\DoubaoWork\Application\DoubaoWork.exe"),
+            format!(r"{local}\Programs\DoubaoWork\DoubaoWork.exe"),
+            format!(r"{programs}\DoubaoWork\Application\DoubaoWork.exe"),
+            format!(r"{programs}\DoubaoWork\DoubaoWork.exe"),
+            format!(r"{programs_x86}\DoubaoWork\Application\DoubaoWork.exe"),
+            format!(r"{programs_x86}\DoubaoWork\DoubaoWork.exe"),
+        ] {
+            assert!(
+                matches_image_with_registered(
+                    "doubaowork",
+                    &image,
+                    local,
+                    programs,
+                    programs_x86,
+                    &[],
+                ),
+                "doubaowork must accept {image}"
+            );
+        }
+        for rejected in [
+            format!(r"{local}\Doubao\Application\Doubao.exe"),
+            format!(r"{local}\DoubaoWork\Application\DoubaoWork Browser.exe"),
+            r"C:\Downloads\DoubaoWork.exe".to_owned(),
+            r"C:\Program Files\Other\DoubaoWork.exe".to_owned(),
+        ] {
+            assert!(
+                !matches_image_with_registered(
+                    "doubaowork",
+                    &rejected,
+                    local,
+                    programs,
+                    programs_x86,
+                    &[],
+                ),
+                "doubaowork must reject {rejected}"
+            );
+        }
+        let custom = r"D:\Install\DoubaoWork\Application\DoubaoWork.exe".to_owned();
+        assert!(matches_image_with_registered(
+            "doubaowork",
+            &custom,
+            local,
+            programs,
+            programs_x86,
+            std::slice::from_ref(&custom),
+        ));
+    }
+
+    #[test]
+    fn confirmed_doubaowork_windows_restart_cold_launches_and_restarts_running_or_tray_instance() {
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        let image = format!(r"{local}\DoubaoWork\Application\DoubaoWork.exe");
+        assert!(matches_process_name("doubaowork", "DOUBAOWORK.EXE"));
+        assert!(matches_image("doubaowork", &image, local, programs));
+
+        // 1. Cold launch when stopped
+        let cold = Fake::for_app("doubaowork", vec![vec![]], Closed::Exited);
+        assert_eq!(restart_manual_with(&cold), Ok(()));
+        assert_eq!(*cold.events.borrow(), ["open_installed"]);
+
+        let main = Process {
+            pid: 20,
+            parent: 4,
+            image: image.clone(),
+            args: vec![image.clone()],
+            created: 116_444_736_005_000_000,
+            aumid: None,
+        };
+        let renderer = Process {
+            pid: 21,
+            parent: 20,
+            image: image.clone(),
+            args: vec![image.clone(), "--type=renderer".into()],
+            created: main.created + 10,
+            aumid: None,
+        };
+        let running = vec![main.clone(), renderer];
+
+        // 2. Running instance exits cleanly on WM_CLOSE and relaunches
+        let graceful = Fake::for_app(
+            "doubaowork",
+            vec![running.clone(), running.clone(), vec![]],
+            Closed::Exited,
+        );
+        assert_eq!(restart_manual_with(&graceful), Ok(()));
+        assert_eq!(
+            *graceful.events.borrow(),
+            ["close", "wait_closed", "launch", "wait_back"]
+        );
+
+        // 3. Tray-resident instance stays running after WM_CLOSE -> end_tree + wait_gone + relaunch
+        let tray = Fake::for_app(
+            "doubaowork",
+            vec![running.clone(), running.clone(), running.clone(), vec![]],
+            Closed::Remains,
+        );
+        assert_eq!(restart_manual_with(&tray), Ok(()));
+        assert_eq!(
+            *tray.events.borrow(),
+            [
+                "close",
+                "wait_closed",
+                "end",
+                "wait_gone",
+                "launch",
+                "wait_back",
+            ]
+        );
+
+        // 4. Concurrent relaunch during close without audit arguments must not be treated as success
+        let non_audit_relaunch = vec![Process {
+            pid: 99,
+            parent: 4,
+            image: image.clone(),
+            args: vec![image.clone()],
+            created: main.created + 1000,
+            aumid: None,
+        }];
+        let rejected = Fake::for_app(
+            "doubaowork",
+            vec![running.clone(), running.clone(), non_audit_relaunch],
+            Closed::Exited,
+        );
+        assert_eq!(restart_manual_with(&rejected), Err(CHANGED.into()));
+        assert_eq!(*rejected.events.borrow(), ["close", "wait_closed"]);
+
+        // 5. Concurrent relaunch carrying the required audit flags is accepted
+        let audit_relaunch = vec![Process {
+            pid: 100,
+            parent: 4,
+            image: image.clone(),
+            args: vec![
+                image,
+                "--remote-debugging-port=0".into(),
+                "--remote-debugging-address=127.0.0.1".into(),
+            ],
+            created: main.created + 1000,
+            aumid: None,
+        }];
+        let accepted = Fake::for_app(
+            "doubaowork",
+            vec![running.clone(), running, audit_relaunch],
+            Closed::Exited,
+        );
+        assert_eq!(restart_manual_with(&accepted), Ok(()));
+        assert_eq!(*accepted.events.borrow(), ["close", "wait_closed"]);
     }
 }

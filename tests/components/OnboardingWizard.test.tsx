@@ -24,7 +24,9 @@ import { providerImportApi } from "@/lib/api/providerImport";
 import { copyText } from "@/lib/clipboard";
 import { getSettings, setSettings } from "../msw/state";
 
-vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() },
+}));
 vi.mock("@/lib/api/routingUpstreams", () => ({
   routingUpstreamsApi: {
     list: vi.fn(),
@@ -157,9 +159,7 @@ it("starts with three paths, copies setup help and hides skip when forced", asyn
   expect(
     screen.getByRole("button", { name: "onboarding.importAction" }),
   ).toBeVisible();
-  expect(
-    screen.queryByRole("button", { name: "onboarding.skip" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "onboarding.skip" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "common.copy" }));
   await waitFor(() =>
     expect(copyText).toHaveBeenCalledWith("onboarding.helpPrompt"),

@@ -2472,7 +2472,7 @@
 
 .rt-template-dialog > .vary-dialog-header {
   gap: 8px;
-  padding: 20px;
+  padding-block: 20px;
 }
 
 .rt-template-dialog .vary-dialog-title {

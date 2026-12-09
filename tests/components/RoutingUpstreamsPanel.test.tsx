@@ -12,13 +12,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RoutingUpstreamsPanel } from "@/components/providers/RoutingUpstreamsPanel";
 import { routingUpstreamsApi } from "@/lib/api/routingUpstreams";
 import { intentRoutingApi } from "@/lib/api/intentRouting";
+import { providerImportApi } from "@/lib/api/providerImport";
 import { fetchModelsForConfig } from "@/lib/api/model-fetch";
 import { detectProviderProtocols } from "@/lib/api/provider-protocol-detection";
 import i18n from "i18next";
 import { copyText } from "@/lib/clipboard";
 import { toast } from "sonner";
 
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), dismiss: vi.fn() } }));
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), dismiss: vi.fn(), success: vi.fn(), info: vi.fn() },
+}));
+vi.mock("@/lib/api/providerImport", () => ({
+  providerImportApi: { preview: vi.fn(), import: vi.fn() },
+}));
 
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn() }));
 import {
@@ -48,10 +54,11 @@ vi.mock("@/lib/api/routingUpstreams", () => ({
 }));
 function mount(
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  onEditingChange?: (state: { dirty: boolean; busy: boolean }) => void,
 ) {
   return render(
     <QueryClientProvider client={client}>
-      <RoutingUpstreamsPanel />
+      <RoutingUpstreamsPanel onEditingChange={onEditingChange} />
     </QueryClientProvider>,
   );
 }
@@ -69,6 +76,62 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+it.each(["magpie", "cc-switch", "claude-code", "codex", "opencode"])(
+  "reports a successful %s import and returns to the refreshed list",
+  async (id) => {
+    vi.mocked(providerImportApi.preview).mockResolvedValue([
+      {
+        id,
+        name: "Fixture source",
+        path: "",
+        found: true,
+        items: [
+          {
+            reference: "fixture",
+            fingerprint: "digest",
+            name: "Fixture relay",
+            host: "relay.example",
+            modelCount: 1,
+            status: "new",
+            enabled: true,
+          },
+        ],
+      },
+    ]);
+    vi.mocked(providerImportApi.import).mockResolvedValue({
+      added: 1,
+      skipped: 0,
+    });
+    mount();
+    const add = await screen.findByRole("button", {
+      name: "modelProviders.add",
+    });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    fireEvent.click(
+      screen.getByRole("button", { name: /routingUpstreams.import/ }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "providerImport.title",
+    });
+    await within(dialog).findByRole("checkbox", { name: "Fixture relay" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "providerFlow.import" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "modelProviders.title" }),
+    ).toBeVisible();
+    expect(dialog).not.toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith(
+      "providerImport.success",
+      expect.any(Object),
+    );
+    await waitFor(() =>
+      expect(routingUpstreamsApi.list).toHaveBeenCalledTimes(2),
+    );
+  },
+);
 describe("provider loading", () => {
   it("keeps a safe load failure in context and retries from the list", async () => {
     vi.mocked(routingUpstreamsApi.list)
@@ -2692,6 +2755,346 @@ describe("global upstream editor", () => {
     await act(async () => finishNew([]));
     expect(detect).toHaveAttribute("aria-busy", "false");
   });
+
+  it.each(["close", "cancel", "escape"] as const)(
+    "closes cleanly via %s without discard confirmation after only running protocol detection",
+    async (action) => {
+      const user = userEvent.setup();
+      const onEditingChange = vi.fn();
+      vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
+      vi.mocked(routingUpstreamsApi.probe).mockResolvedValue([
+        {
+          format: "openai_responses",
+          text: { status: "verified" },
+          stream: { status: "verified" },
+        },
+        {
+          format: "anthropic",
+          text: { status: "verified" },
+          stream: { status: "verified" },
+        },
+        {
+          format: "gemini_native",
+          text: { status: "verified" },
+          stream: { status: "verified" },
+        },
+      ]);
+      mount(undefined, onEditingChange);
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "common.edit Synthetic primary",
+        }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "providerEditor.detect" }),
+      );
+      await waitFor(() =>
+        expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(3),
+      );
+      expect(onEditingChange).not.toHaveBeenCalledWith(
+        expect.objectContaining({ dirty: true }),
+      );
+      if (action === "close") {
+        fireEvent.click(
+          within(screen.getByRole("dialog").querySelector("header")!).getByRole(
+            "button",
+            {
+              name: "common.close",
+            },
+          ),
+        );
+      } else if (action === "cancel") {
+        fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+      } else {
+        await user.keyboard("{Escape}");
+      }
+      expect(
+        screen.queryByRole("dialog", { name: "providerFlow.discardTitle" }),
+      ).toBeNull();
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+      expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it("closes cleanly without discard confirmation when probing a provider with existing transport endpoints or a duplicate", async () => {
+    const withTransport = {
+      ...primary,
+      transport: {
+        endpoints: { openai_responses: primary.source.baseUrl },
+        fullUrl: false,
+        keys: [],
+      },
+    };
+    const onEditingChange = vi.fn();
+    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([withTransport]);
+    vi.mocked(routingUpstreamsApi.probe).mockResolvedValue([
+      {
+        format: "openai_responses",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+      {
+        format: "anthropic",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+    ]);
+    mount(undefined, onEditingChange);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "common.edit Synthetic primary",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerEditor.detect" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(2),
+    );
+    expect(onEditingChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ dirty: true }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "providerFlow.discardTitle" }),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "providerEditor.duplicate Synthetic primary",
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "providerEditor.detect" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(2),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "providerFlow.discardTitle" }),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
+  });
+
+  it("persists verified protocol endpoints when saving after detection and discards them when closing without saving", async () => {
+    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
+    vi.mocked(routingUpstreamsApi.probe).mockResolvedValue([
+      {
+        format: "openai_responses",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+      {
+        format: "anthropic",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+      {
+        format: "gemini_native",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+    ]);
+    mount();
+    // Session 1: probe then close without saving; probed endpoints must not leak to the next session.
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "common.edit Synthetic primary",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerEditor.detect" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(3),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    // Session 2: edit name without probing; save must not include endpoints from Session 1.
+    const renamed = { ...primary, name: "Renamed without probe", revision: 5 };
+    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([renamed]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.edit Synthetic primary" }),
+    );
+    fireEvent.change(screen.getByLabelText("modelProviders.name"), {
+      target: { value: "Renamed without probe" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(routingUpstreamsApi.save).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      vi.mocked(routingUpstreamsApi.save).mock.calls[0][0].transport,
+    ).toBeUndefined();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    // Session 3: probe and explicitly save; verified endpoints are persisted.
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "common.edit Renamed without probe",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerEditor.detect" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(3),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(routingUpstreamsApi.save).toHaveBeenCalledTimes(2),
+    );
+    expect(vi.mocked(routingUpstreamsApi.save).mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        transport: expect.objectContaining({
+          endpoints: {
+            openai_responses: "https://primary.example/v1",
+            anthropic: "https://primary.example",
+            gemini_native: "https://primary.example/v1beta",
+          },
+        }),
+      }),
+    );
+  });
+
+  it("uses detected endpoints when switching protocols and confirms real edits", async () => {
+    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
+    vi.mocked(routingUpstreamsApi.probe).mockResolvedValue([
+      {
+        format: "openai_responses",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+      {
+        format: "anthropic",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+    ]);
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "common.edit Synthetic primary",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerEditor.detect" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(2),
+    );
+
+    // Real edit after detection still asks before discarding, and reverting restores clean close.
+    const name = screen.getByLabelText("modelProviders.name");
+    fireEvent.change(name, { target: { value: "Temporary edit" } });
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    const confirm = screen.getByRole("dialog", {
+      name: "providerFlow.discardTitle",
+    });
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "common.cancel" }),
+    );
+    fireEvent.change(name, { target: { value: primary.name } });
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(
+      screen.queryByRole("dialog", { name: "providerFlow.discardTitle" }),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+
+    // Switching protocol after detection applies the derived endpoint and requires discard confirmation.
+    fireEvent.click(
+      screen.getByRole("button", { name: "common.edit Synthetic primary" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerEditor.detect" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(2),
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "Anthropic" }));
+    expect(screen.getByLabelText("modelProviders.baseUrl")).toHaveValue(
+      "https://primary.example",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    const protocolConfirm = screen.getByRole("dialog", {
+      name: "providerFlow.discardTitle",
+    });
+    fireEvent.click(
+      within(protocolConfirm).getByRole("button", { name: "common.cancel" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(routingUpstreamsApi.save).toHaveBeenCalledTimes(1),
+    );
+    expect(vi.mocked(routingUpstreamsApi.save).mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        source: expect.objectContaining({
+          apiFormat: "anthropic",
+          baseUrl: "https://primary.example",
+        }),
+        transport: expect.objectContaining({
+          endpoints: {
+            openai_responses: "https://primary.example/v1",
+            anthropic: "https://primary.example",
+          },
+        }),
+      }),
+    );
+  });
+
+  it("drops stale probed endpoints when the Base URL is edited after detection", async () => {
+    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
+    vi.mocked(routingUpstreamsApi.probe).mockResolvedValue([
+      {
+        format: "openai_responses",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+      {
+        format: "anthropic",
+        text: { status: "verified" },
+        stream: { status: "verified" },
+      },
+    ]);
+    mount();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "common.edit Synthetic primary",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerEditor.detect" }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(2),
+    );
+    fireEvent.change(screen.getByLabelText("modelProviders.baseUrl"), {
+      target: { value: "https://other.example/v1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    await waitFor(() =>
+      expect(routingUpstreamsApi.save).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      vi.mocked(routingUpstreamsApi.save).mock.calls[0][0].transport,
+    ).toBeUndefined();
+  });
   it("recovers a saved preset's regional controls when editing it again", async () => {
     vi.mocked(routingUpstreamsApi.list).mockResolvedValue([
       {
@@ -3076,3 +3479,121 @@ it.each([
     expect(row.querySelector(".pv-key")).toHaveClass("missing");
   },
 );
+
+it("flags selected models missing from the fetched provider catalog and offers one-click removal", async () => {
+  vi.mocked(routingUpstreamsApi.list).mockResolvedValue([
+    {
+      schemaVersion: 1,
+      id: "cc-imported",
+      revision: 1,
+      name: "Imported provider",
+      hasApiKey: true,
+      enabled: true,
+      source: {
+        kind: "api",
+        baseUrl: "https://relay.example/v1",
+        apiFormat: "openai_responses",
+        mode: "picked",
+        models: [{ model: "gpt-5.6-luna" }, { model: "gpt-5.6-sol" }],
+        catalog: [{ model: "gpt-5.6-luna" }, { model: "gpt-5.6-sol" }],
+        groupsOnly: false,
+      },
+    },
+  ]);
+  vi.mocked(routingUpstreamsApi.discover).mockResolvedValue([
+    { id: "gpt-5.6-luna", ownedBy: "openai" },
+    { id: "gpt-6-sol", ownedBy: "openai" },
+  ]);
+
+  mount();
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "common.edit Imported provider",
+    }),
+  );
+
+  expect(
+    screen.queryByRole("button", {
+      name: "providerEditor.removeUnlistedModels",
+    }),
+  ).toBeNull();
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "providerForm.fetchModels" }),
+  );
+
+  const removeUnlisted = await screen.findByRole("button", {
+    name: "providerEditor.removeUnlistedModels",
+  });
+  const staleChip = screen.getByRole("button", { name: "gpt-5.6-sol" });
+  expect(staleChip).toHaveAttribute("data-unlisted", "true");
+  expect(staleChip).toHaveAttribute("aria-pressed", "true");
+  expect(
+    screen.getByRole("button", { name: "gpt-5.6-luna" }),
+  ).not.toHaveAttribute("data-unlisted");
+
+  fireEvent.click(removeUnlisted);
+
+  expect(
+    screen.queryByRole("button", { name: "gpt-5.6-sol" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", {
+      name: "providerEditor.removeUnlistedModels",
+    }),
+  ).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+  await waitFor(() =>
+    expect(routingUpstreamsApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "cc-imported",
+        source: expect.objectContaining({
+          mode: "picked",
+          models: [expect.objectContaining({ model: "gpt-5.6-luna" })],
+          catalog: [
+            expect.objectContaining({ model: "gpt-5.6-luna" }),
+            expect.objectContaining({ model: "gpt-6-sol" }),
+          ],
+        }),
+      }),
+    ),
+  );
+});
+
+it("warns immediately on open when a saved provider has selected models outside its vendor catalog", async () => {
+  vi.mocked(routingUpstreamsApi.list).mockResolvedValue([
+    {
+      schemaVersion: 1,
+      id: "stale-saved",
+      revision: 2,
+      name: "Saved relay",
+      hasApiKey: true,
+      enabled: true,
+      source: {
+        kind: "api",
+        baseUrl: "https://relay.example/v1",
+        apiFormat: "openai_responses",
+        mode: "picked",
+        models: [{ model: "gpt-5.6-luna" }, { model: "gpt-5.6-sol" }],
+        catalog: [{ model: "gpt-5.6-luna" }, { model: "gpt-6-sol" }],
+        groupsOnly: false,
+      },
+    },
+  ]);
+
+  mount();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "common.edit Saved relay" }),
+  );
+
+  expect(
+    await screen.findByRole("button", {
+      name: "providerEditor.removeUnlistedModels",
+    }),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "gpt-5.6-sol" })).toHaveAttribute(
+    "data-unlisted",
+    "true",
+  );
+});

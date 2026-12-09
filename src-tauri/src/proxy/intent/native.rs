@@ -13,8 +13,6 @@ use std::{
 };
 
 const FAILED: &str = "routing_native_unavailable";
-// Match the general proxy ingress budget for image-heavy conversations.
-const BODY_LIMIT: usize = 200 * 1024 * 1024;
 
 #[cfg(test)]
 #[path = "native_parity_tests.rs"]
@@ -716,19 +714,14 @@ fn body_error(
                 .join(", ")
         })
         .unwrap_or_else(|| "identity".into());
-    let advice = if status == StatusCode::PAYLOAD_TOO_LARGE {
-        "Reduce screenshots, attachments, or conversation history; compact or start a new conversation, then retry."
-    } else {
-        "Retry the request; if it persists, check the client version and request compression (supported: gzip, deflate, br, zstd)."
-    };
+    let advice = "Retry the request; if it persists, check the client version and request compression (supported: gzip, deflate, br, zstd).";
     let received = received_bytes.map_or_else(|| "unknown".into(), |bytes| bytes.to_string());
-    let limit_mib = BODY_LIMIT / (1024 * 1024);
     let message = format!(
-        "[VaryAI] Request rejected before forwarding: {explanation} Endpoint={endpoint}; stage={stage}; reason={reason}; encoding={encoding}; received_bytes={received}; limit={BODY_LIMIT} bytes ({limit_mib} MiB). {advice} Request ID: {request_id}"
+        "[VaryAI] Request rejected before forwarding: {explanation} Endpoint={endpoint}; stage={stage}; reason={reason}; encoding={encoding}; received_bytes={received}. {advice} Request ID: {request_id}"
     );
     let details = serde_json::json!({
         "source":"varyai", "endpoint":endpoint, "stage":stage, "reason":reason,
-        "encoding":encoding, "received_bytes":received_bytes, "body_limit_bytes":BODY_LIMIT
+        "encoding":encoding, "received_bytes":received_bytes
     });
     log::warn!(
         "NativeRequestBodyRejected request_id={request_id} status={} code={code} details={details}",
@@ -755,33 +748,17 @@ async fn read_body(
     parts: &http::request::Parts,
     body: axum::body::Body,
 ) -> Result<bytes::Bytes, Box<axum::response::Response>> {
-    use super::super::content_encoding::{self, DecompressError};
-    let bytes = axum::body::to_bytes(body, BODY_LIMIT)
-        .await
-        .map_err(|error| {
-            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-            while let Some(error) = source {
-                if error.is::<http_body_util::LengthLimitError>() {
-                    return body_error(
-                        parts,
-                        None,
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "routing_body_limit",
-                        "encoded_body_too_large",
-                        "The received request body exceeds the local body limit.",
-                    );
-                }
-                source = error.source();
-            }
-            body_error(
-                parts,
-                None,
-                StatusCode::BAD_REQUEST,
-                "routing_invalid_encoding",
-                "body_read_failed",
-                "The request body could not be fully read.",
-            )
-        })?;
+    use super::super::content_encoding;
+    let bytes = super::super::read_request_body(body).await.map_err(|_| {
+        body_error(
+            parts,
+            None,
+            StatusCode::BAD_REQUEST,
+            "routing_invalid_encoding",
+            "body_read_failed",
+            "The request body could not be fully read.",
+        )
+    })?;
     let Some(encoding) = content_encoding::get_content_encoding(&parts.headers) else {
         return Ok(bytes);
     };
@@ -796,9 +773,8 @@ async fn read_body(
             "The request uses an unsupported Content-Encoding.",
         ));
     }
-    match content_encoding::decompress_body_with_limit(&encoding, &bytes, BODY_LIMIT) {
+    match content_encoding::decompress_body(&encoding, &bytes) {
         Ok(Some(bytes)) => Ok(bytes::Bytes::from(bytes)),
-        Err(DecompressError::TooLarge { .. }) => Err(body_error(parts, Some(bytes.len()), StatusCode::PAYLOAD_TOO_LARGE, "routing_body_limit", "decompressed_body_too_large", "The decompressed request body exceeds the local body limit.")),
         _ => Err(body_error(parts, Some(bytes.len()), StatusCode::BAD_REQUEST, "routing_invalid_encoding", "decode_failed", "The compressed request could not be decoded: data may be damaged, truncated, or inconsistent with Content-Encoding.")),
     }
 }
@@ -1488,7 +1464,9 @@ mod tests {
                 .map_err(|_| "valid body rejected")?;
             assert_eq!(decoded.as_ref(), payload);
         }
-        let body = zstd::stream::encode_all(std::io::repeat(b'x').take(BODY_LIMIT as u64), 0)?;
+        const PREVIOUS_BODY_LIMIT: usize = 200 * 1024 * 1024;
+        let body =
+            zstd::stream::encode_all(std::io::repeat(b'x').take(PREVIOUS_BODY_LIMIT as u64), 0)?;
         let (parts, body) = axum::extract::Request::builder()
             .uri("/backend-api/codex/responses")
             .header(header::CONTENT_ENCODING, "zstd")
@@ -1496,33 +1474,38 @@ mod tests {
             .into_parts();
         let decoded = read_body(&parts, body)
             .await
-            .map_err(|_| "exact limit rejected")?;
-        assert_eq!(decoded.len(), BODY_LIMIT);
+            .map_err(|_| "large compressed body rejected")?;
+        assert_eq!(decoded.len(), PREVIOUS_BODY_LIMIT);
         assert!(decoded.iter().all(|byte| *byte == b'x'));
         Ok(())
     }
 
     #[tokio::test]
-    async fn native_body_rejects_received_and_decompressed_data_above_limit(
+    #[serial_test::serial]
+    async fn native_body_accepts_received_and_decompressed_data_above_previous_limit(
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Generate large fixtures incrementally instead of allocating their input.
+        const PREVIOUS_BODY_LIMIT: usize = 200 * 1024 * 1024;
         const CHUNK: &[u8] = &[b'x'; 64 * 1024];
-        let compressed =
-            zstd::stream::encode_all(std::io::repeat(b'x').take(BODY_LIMIT as u64 + 1), 0)?;
+        let expected_uncompressed = (PREVIOUS_BODY_LIMIT / CHUNK.len() + 1) * CHUNK.len();
+        let compressed = zstd::stream::encode_all(
+            std::io::repeat(b'x').take(PREVIOUS_BODY_LIMIT as u64 + 1),
+            0,
+        )?;
         let stream = futures::stream::iter(
-            (0..=BODY_LIMIT / CHUNK.len())
+            (0..=PREVIOUS_BODY_LIMIT / CHUNK.len())
                 .map(|_| Ok::<_, std::io::Error>(bytes::Bytes::from_static(CHUNK))),
         );
-        for (encoding, body, reason) in [
+        for (encoding, body, expected_len) in [
             (
                 "identity",
                 axum::body::Body::from_stream(stream),
-                "encoded_body_too_large",
+                expected_uncompressed,
             ),
             (
                 "zstd",
                 axum::body::Body::from(compressed),
-                "decompressed_body_too_large",
+                PREVIOUS_BODY_LIMIT + 1,
             ),
         ] {
             let (parts, body) = axum::extract::Request::builder()
@@ -1530,18 +1513,10 @@ mod tests {
                 .header(header::CONTENT_ENCODING, encoding)
                 .body(body)?
                 .into_parts();
-            let response = read_body(&parts, body)
+            let decoded = read_body(&parts, body)
                 .await
-                .err()
-                .ok_or("oversized body accepted")?;
-            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-            let bytes = axum::body::to_bytes(response.into_body(), 8192).await?;
-            let body: Value = serde_json::from_slice(&bytes)?;
-            assert_eq!(body["error"]["code"], "routing_body_limit");
-            assert_eq!(body["error"]["details"]["reason"], reason);
-            assert_eq!(body["error"]["details"]["body_limit_bytes"], 209715200);
-            let message = body["error"]["message"].as_str().ok_or("missing message")?;
-            assert!(message.contains("209715200 bytes (200 MiB)"));
+                .map_err(|_| "large body above previous 200 MiB limit rejected")?;
+            assert_eq!(decoded.len(), expected_len);
         }
         Ok(())
     }
@@ -1561,7 +1536,7 @@ mod tests {
             .err()
             .ok_or("expected read failure")?;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT).await?;
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
         let text = std::str::from_utf8(&bytes)?;
         assert!(!text.contains("synthetic-private"));
         let body: Value = serde_json::from_slice(&bytes)?;
@@ -1641,15 +1616,14 @@ mod tests {
                     error["details"]["endpoint"],
                     format!("/backend-api/codex/{path}")
                 );
-                assert_eq!(error["details"]["body_limit_bytes"], BODY_LIMIT);
+                assert!(error["details"].get("body_limit_bytes").is_none());
                 if stage == "native_request_decompress" {
                     assert_eq!(error["details"]["received_bytes"], body.len());
                 }
                 let message = error["message"].as_str().ok_or("missing message")?;
                 assert!(message.contains("VaryAI"));
                 assert!(message.contains(&request_id));
-                assert!(message.contains("209715200"));
-                assert!(message.contains("200 MiB"));
+                assert!(!message.contains("200 MiB"));
                 assert!(message.contains("before forwarding"));
                 assert!(message.contains("retry") || message.contains("Retry"));
             }
@@ -2031,7 +2005,7 @@ mod tests {
             super::super::compaction::Operation::Trigger,
         )
         .await?;
-        let _ = axum::body::to_bytes(validated.into_body(), BODY_LIMIT).await?;
+        let _ = axum::body::to_bytes(validated.into_body(), usize::MAX).await?;
         assert_eq!(seen.lock().expect("fixture").len(), 5);
         for model in [
             &alias,
@@ -2271,7 +2245,7 @@ mod tests {
                 let path = request.uri().path().to_owned();
                 let query = request.uri().query().unwrap_or_default().to_owned();
                 let (parts, body) = request.into_parts();
-                let body = axum::body::to_bytes(body, BODY_LIMIT)
+                let body = axum::body::to_bytes(body, usize::MAX)
                     .await
                     .unwrap_or_default();
                 let request_headers = parts.headers.clone();
@@ -2352,7 +2326,7 @@ mod tests {
         )
         .await;
         let merged: Value =
-            serde_json::from_slice(&axum::body::to_bytes(merged.into_body(), BODY_LIMIT).await?)?;
+            serde_json::from_slice(&axum::body::to_bytes(merged.into_body(), usize::MAX).await?)?;
         assert_eq!(merged["account"], "fixture");
         assert_eq!(merged["models"].as_array().map(Vec::len), Some(2));
         assert_eq!(merged["models"][1]["slug"], "vary-auto/development");
@@ -2364,7 +2338,7 @@ mod tests {
         )
         .await;
         let fallback: Value =
-            serde_json::from_slice(&axum::body::to_bytes(fallback.into_body(), BODY_LIMIT).await?)?;
+            serde_json::from_slice(&axum::body::to_bytes(fallback.into_body(), usize::MAX).await?)?;
         assert_eq!(fallback, vary);
 
         let raw =
@@ -2380,7 +2354,7 @@ mod tests {
         assert_eq!(response.headers()["x-native-fixture"], "preserved");
         assert!(!response.headers().contains_key("x-remove"));
         assert_eq!(
-            axum::body::to_bytes(response.into_body(), BODY_LIMIT).await?,
+            axum::body::to_bytes(response.into_body(), usize::MAX).await?,
             raw
         );
 
@@ -2393,7 +2367,7 @@ mod tests {
         .await;
         assert_eq!(compact.status(), StatusCode::CREATED);
         assert_eq!(
-            axum::body::to_bytes(compact.into_body(), BODY_LIMIT).await?,
+            axum::body::to_bytes(compact.into_body(), usize::MAX).await?,
             Bytes::from_static(b"compact-body")
         );
         {
@@ -2483,7 +2457,7 @@ mod tests {
             let observed = observed.clone();
             async move {
                 let (parts, body) = request.into_parts();
-                let body = axum::body::to_bytes(body, BODY_LIMIT)
+                let body = axum::body::to_bytes(body, usize::MAX)
                     .await
                     .unwrap_or_default();
                 observed

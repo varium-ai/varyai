@@ -1852,6 +1852,15 @@ describe("IntentRoutingPanel", () => {
     const help = screen.getByRole("button", {
       name: "intentRouting.classifierHelp",
     });
+    await user.hover(help);
+    expect(screen.getByText("intentRouting.classifierNotice")).toBeVisible();
+    await user.hover(
+      screen.getByRole("textbox", { name: "intentRouting.name" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("intentRouting.classifierNotice")).toBeNull(),
+    );
+
     await user.click(help);
     expect(help).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("intentRouting.classifierNotice")).toBeVisible();
@@ -2151,20 +2160,43 @@ describe("IntentRoutingPanel", () => {
       expect(rows()).toHaveLength(3);
       expect(within(dialog).getAllByRole("list")).toHaveLength(1);
       await user.click(
-        rows()[0].querySelector<HTMLButtonElement>(".rt-template-member")!,
-      );
-      expect(screen.getByRole("radio", { checked: true })).toBeDisabled();
-      expect(screen.getByRole("radio", { name: /Extra model/ })).toBeEnabled();
-      await user.keyboard("{Escape}");
-      await user.click(
         within(dialog).getByRole("button", {
           name: "intentRouting.templateMemberAdd",
         }),
       );
-      expect(screen.getByRole("radio", { name: /a main/ })).toBeDisabled();
+      const alreadyInAddMenu = screen.getByRole("radio", { name: /a main/ });
+      expect(alreadyInAddMenu).toBeDisabled();
+      expect(
+        alreadyInAddMenu.querySelector(".mp-am-disabled-reason"),
+      ).toHaveTextContent("intentRouting.templateMemberSelected");
+      expect(alreadyInAddMenu).toHaveAttribute(
+        "title",
+        expect.stringContaining("intentRouting.templateMemberSelected"),
+      );
       await user.click(screen.getByRole("radio", { name: /Extra model/ }));
       expect(rows()).toHaveLength(4);
       expect(rows()[3]).toHaveTextContent("Extra model");
+
+      // Opening an existing member slot's dropdown marks other slots' models as disabled and selected,
+      // while keeping the slot's own model enabled with its checkmark.
+      await user.click(
+        within(rows()[2]).getByRole("button", { name: "c main · Provider c" }),
+      );
+      const ownModel = screen.getByRole("radio", { name: /c main/ });
+      expect(ownModel).toBeEnabled();
+      expect(ownModel).toHaveAttribute("aria-checked", "true");
+      expect(ownModel.querySelector(".mp-am-disabled-reason")).toBeNull();
+      const otherSlotModel = screen.getByRole("radio", { name: /b main/ });
+      expect(otherSlotModel).toBeDisabled();
+      expect(otherSlotModel).toHaveAttribute("aria-checked", "false");
+      expect(
+        otherSlotModel.querySelector(".mp-am-disabled-reason"),
+      ).toHaveTextContent("intentRouting.templateMemberSelected");
+      expect(otherSlotModel).toHaveAttribute(
+        "title",
+        expect.stringContaining("intentRouting.templateMemberSelected"),
+      );
+      await user.keyboard("{Escape}");
       rows().forEach((row, index) =>
         vi
           .spyOn(row, "getBoundingClientRect")
@@ -3799,24 +3831,45 @@ describe("IntentRoutingPanel", () => {
     },
   );
 
-  it("opens a dialog from the page action without a duplicate create button", async () => {
+  it("closes the template chooser with the keyboard without saving", async () => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByText(group.name);
+    const trigger = screen.getByRole("button", {
+      name: "intentRouting.create",
+    });
+    await user.click(trigger);
+    const chooser = screen.getByRole("dialog", {
+      name: "routingPage.templates",
+    });
+    const close = within(chooser).getByRole("button", { name: "common.close" });
+    await user.tab();
+    expect(close).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(chooser).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+    expect(intentRoutingApi.save).not.toHaveBeenCalled();
+  });
+
+  it("opens and closes the chooser from the page action without a duplicate create button", async () => {
+    const user = userEvent.setup();
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const view = render(
+    const panel = (request: number) => (
       <QueryClientProvider client={client}>
-        <IntentRoutingPanel createRequest={0} showCreateButton={false} />
-      </QueryClientProvider>,
+        <button type="button">Page create action</button>
+        <IntentRoutingPanel createRequest={request} showCreateButton={false} />
+      </QueryClientProvider>
     );
+    const view = render(panel(0));
     await screen.findByText("Fixture group");
     expect(
       screen.queryByRole("button", { name: "intentRouting.create" }),
     ).not.toBeInTheDocument();
-    view.rerender(
-      <QueryClientProvider client={client}>
-        <IntentRoutingPanel createRequest={1} showCreateButton={false} />
-      </QueryClientProvider>,
-    );
+    const trigger = screen.getByRole("button", { name: "Page create action" });
+    await user.click(trigger);
+    view.rerender(panel(1));
     const chooser = await screen.findByRole("dialog", {
       name: "routingPage.templates",
     });
@@ -3825,6 +3878,11 @@ describe("IntentRoutingPanel", () => {
         name: "routingPage.templateCustom",
       }),
     ).toBeEnabled();
+    await user.click(
+      within(chooser).getByRole("button", { name: "common.close" }),
+    );
+    await waitFor(() => expect(chooser).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
     expect(intentRoutingApi.save).not.toHaveBeenCalled();
     expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });

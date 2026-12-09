@@ -45,7 +45,8 @@ async fn production_import_uses_magpie_id_and_allows_reimport_to_overwrite(
         repeated,
         ImportResult {
             added: 1,
-            skipped: 0
+            skipped: 0,
+            filtered_models: vec![],
         }
     );
     let records = db.list_routing_upstreams()?;

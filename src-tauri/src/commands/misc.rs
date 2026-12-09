@@ -4227,6 +4227,11 @@ pub(crate) fn windows_zcode_version() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn is_windows_desktop_installed(app: &str) -> bool {
+    desktop_apps::windows::detect(app, &desktop_apps::windows::snapshot()).is_some()
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn registered_windows_desktop_executables(app: &str) -> Vec<String> {
     desktop_apps::windows::registered_executables(app, &desktop_apps::windows::snapshot())
         .into_iter()

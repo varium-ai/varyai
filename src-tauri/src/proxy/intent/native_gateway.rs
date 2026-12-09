@@ -22,7 +22,7 @@ const CATALOG_LIMIT: usize = 16 * 1024 * 1024;
 #[cfg(not(test))]
 const CATALOG_WAIT: Duration = Duration::from_secs(3);
 #[cfg(test)]
-const CATALOG_WAIT: Duration = Duration::from_millis(150);
+const CATALOG_WAIT: Duration = Duration::from_millis(500);
 const CATALOG_FRESH: Duration = Duration::from_secs(60);
 const CATALOG_FETCH: Duration = Duration::from_secs(30);
 
@@ -888,7 +888,7 @@ mod tests {
                 axum::Router::new().fallback(move || {
                     observed.fetch_add(1, Ordering::Relaxed);
                     async {
-                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        tokio::time::sleep(Duration::from_millis(700)).await;
                         axum::Json(json!({"models":[{"slug":"synthetic-native"}]}))
                     }
                 }),
@@ -906,7 +906,7 @@ mod tests {
         let body: Value =
             serde_json::from_slice(&axum::body::to_bytes(first.into_body(), CATALOG_LIMIT).await?)?;
         assert_eq!(body, vary);
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
         let cached = merged_catalog(&headers, None, vary.clone(), CatalogPolicy::default()).await;
         let body: Value = serde_json::from_slice(
             &axum::body::to_bytes(cached.into_body(), CATALOG_LIMIT).await?,

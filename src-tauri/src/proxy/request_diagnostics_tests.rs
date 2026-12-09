@@ -414,14 +414,9 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
             .json(&body)
             .send()
             .await?;
-        let expected_upstream_client_status = if matches!(*app, "grokbuild" | "t3code") {
-            StatusCode::BAD_GATEWAY
-        } else {
-            StatusCode::BAD_REQUEST
-        };
         assert_eq!(
             res.status(),
-            expected_upstream_client_status,
+            StatusCode::BAD_REQUEST,
             "{app} upstream 400: {:?}",
             capture.take()
         );
@@ -465,10 +460,7 @@ async fn every_agent_4xx_and_5xx_produces_pinpointed_diagnostics_without_leaking
         assert!(
             lines.iter().any(|l| l.contains("[AgentDiag] HTTP_ERROR")
                 && l.contains(&format!("agent={app} "))
-                && l.contains(&format!(
-                    "status={}",
-                    expected_upstream_client_status.as_u16()
-                ))
+                && l.contains(&format!("status={}", StatusCode::BAD_REQUEST.as_u16()))
                 && l.contains("upstream_status=400")
                 && l.contains("provider=fixture-provider")
                 && l.contains("hints=[")

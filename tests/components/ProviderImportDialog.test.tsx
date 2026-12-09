@@ -11,7 +11,9 @@ import { toast } from "sonner";
 import { ProviderImportDialog } from "@/components/providers/ProviderImportDialog";
 import { providerImportApi } from "@/lib/api/providerImport";
 
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}));
 vi.mock("@/lib/api/providerImport", () => ({
   providerImportApi: { preview: vi.fn(), import: vi.fn() },
 }));
@@ -283,6 +285,32 @@ it("keeps the modal open and reports only a safe toast message on source changes
   );
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(done).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(screen.getByRole("checkbox", { name: "New relay" })).toBeChecked();
+  expect(
+    screen.getByRole("button", { name: "providerFlow.import" }),
+  ).toBeEnabled();
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+it("reports an all-skipped import and keeps the chooser open", async () => {
+  vi.mocked(providerImportApi.import).mockResolvedValue({
+    added: 0,
+    skipped: 2,
+  });
+  const done = vi.fn();
+  mount(done);
+  fireEvent.click(await screen.findByRole("tab", { name: /CC Switch/ }));
+  fireEvent.click(screen.getByRole("button", { name: "providerFlow.import" }));
+  await waitFor(() =>
+    expect(toast.info).toHaveBeenCalledWith(
+      "providerImport.noChanges",
+      expect.objectContaining({ description: "providerImport.result" }),
+    ),
+  );
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(done).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
 });
 
 it("shows specific toast descriptions for recognized import error codes", async () => {
@@ -481,4 +509,40 @@ it("renders unified empty state for missing and unreadable sources", async () =>
     name: "providerImport.sourceFailed",
   });
   expect(failedHeading.closest(".search-empty-state")).not.toBeNull();
+});
+
+it("warns when CC Switch import auto-filters models absent from the vendor catalog", async () => {
+  i18n.addResource(
+    "zh",
+    "translation",
+    "providerImport.resultFiltered",
+    "Imported {{added}}, skipped {{skipped}}, filtered {{count}}: {{models}}",
+  );
+  vi.mocked(providerImportApi.import).mockResolvedValue({
+    added: 1,
+    skipped: 0,
+    filteredModels: [
+      { provider: "Imported provider", models: ["gpt-5.6-sol"] },
+    ],
+  });
+  const done = vi.fn();
+  const close = vi.fn();
+  render(<ProviderImportDialog open onClose={close} onImported={done} />);
+  const tabs = await screen.findByRole("tablist");
+  fireEvent.click(within(tabs).getByRole("tab", { name: /CC Switch/ }));
+  fireEvent.click(screen.getByRole("button", { name: "providerFlow.import" }));
+
+  await waitFor(() =>
+    expect(toast.warning).toHaveBeenCalledWith(
+      "providerImport.successWithFiltered",
+      expect.objectContaining({
+        id: "provider-error-importProviders",
+        description: "Imported 1, skipped 0, filtered 1: gpt-5.6-sol",
+        closeButton: true,
+      }),
+    ),
+  );
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(done).toHaveBeenCalled();
+  expect(close).toHaveBeenCalled();
 });

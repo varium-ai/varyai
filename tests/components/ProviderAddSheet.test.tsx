@@ -267,6 +267,9 @@ it("returns to the provider list and focuses Add after a successful import", asy
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
   expect(
+    screen.getByRole("heading", { name: "modelProviders.title" }),
+  ).toBeVisible();
+  expect(
     screen.queryByRole("region", { name: "providerFlow.sheet" }),
   ).not.toBeInTheDocument();
   await waitFor(() =>

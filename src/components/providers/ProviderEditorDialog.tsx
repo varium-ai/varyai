@@ -7,7 +7,7 @@ import {
   modelContextBadge,
 } from "@/lib/providerModelContext";
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, Check, Loader2, X } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, Loader2, X } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -69,7 +69,13 @@ const formats: Array<[Format, string, string]> = [
   ["gemini_native", "gemini", "Gemini"],
 ];
 const MODEL_PAGE_SIZE = 120;
+const MAX_UNLISTED_PREVIEW = 5;
 export const MAX_PROVIDER_MODEL_SELECTION = 256;
+function formatModelPreview(models: string[]) {
+  return models.length > MAX_UNLISTED_PREVIEW
+    ? `${models.slice(0, MAX_UNLISTED_PREVIEW).join(", ")}…`
+    : models.join(", ");
+}
 
 function InlineProviderError({
   title,
@@ -127,6 +133,7 @@ export function ProviderEditorDialog({
   onDiscover,
   onFetchProbeModels,
   onProbe,
+  onProbedEndpoints,
   onSave,
   onClose,
   onReturnFocus,
@@ -157,18 +164,13 @@ export function ProviderEditorDialog({
   onEnabledChange: (enabled: boolean) => void;
   onModelsChange: (value: string) => void;
   onKeyChange: (value: string) => void;
-  onProtocolChange: (
-    value: Format,
-    detected?: GlobalProviderPreset["endpoints"],
-  ) => void;
+  onProtocolChange: (value: Format) => void;
   onRegionChange: (value: string) => void;
   onDiscover: () => Promise<FetchedModel[]>;
   onFetchProbeModels: (format: Format) => Promise<FetchedModel[]>;
   onProbe: (model: string) => Promise<ProtocolDetection[]>;
-  onSave: (
-    event: React.FormEvent,
-    detected?: GlobalProviderPreset["endpoints"],
-  ) => Promise<void>;
+  onProbedEndpoints?: (endpoints: Partial<Record<Format, string>>) => void;
+  onSave: (event: React.FormEvent) => Promise<void>;
   onClose: () => void;
   onReturnFocus: () => void;
   onError: ProviderErrorHandler;
@@ -220,8 +222,6 @@ export function ProviderEditorDialog({
   const closeProbeError = useCallback(() => setProbeFailed(false), []);
   const closeDiscoveryError = useCallback(() => setDiscoveryError(null), []);
   const probeRequest = useRef<object | null>(null);
-  const detectedEndpoints =
-    useRef<GlobalProviderPreset["endpoints"]>(undefined);
   const [accountBusy, setAccountBusy] = useState(false);
   const [iconBusy, setIconBusy] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
@@ -233,7 +233,6 @@ export function ProviderEditorDialog({
   >([]);
   useEffect(() => {
     probeRequest.current = null;
-    detectedEndpoints.current = undefined;
     setProbing(false);
     setProbeFailed(false);
     setDiscoveryError(null);
@@ -416,7 +415,9 @@ export function ProviderEditorDialog({
               nextEndpoints[fmt] = latestSource.baseUrl;
             }
           }
-          detectedEndpoints.current = nextEndpoints;
+          onProbedEndpoints?.(nextEndpoints);
+        } else {
+          onProbedEndpoints?.({});
         }
       }
     } catch {
@@ -469,10 +470,54 @@ export function ProviderEditorDialog({
       ? [...selected.filter(isImageGenerationModel), ...chatModels.slice(0, 24)]
       : selected;
   const selectedIds = new Set(effectiveSelection.map(providerModelId));
+  const vendorCatalogIds = new Set(
+    (discovered.length > 0
+      ? discovered.map((item) => item.id)
+      : draft.source.kind === "api"
+        ? draft.source.catalog.map(providerModelId)
+        : []
+    ).filter(Boolean),
+  );
+  const unlistedChatIds =
+    vendorCatalogIds.size > 0
+      ? new Set(
+          chatModels
+            .map(providerModelId)
+            .filter((model) => model && !vendorCatalogIds.has(model)),
+        )
+      : new Set<string>();
+  const unlistedSelectedModels = effectiveSelection
+    .filter(
+      (value) =>
+        !isImageGenerationModel(value) &&
+        unlistedChatIds.has(providerModelId(value)),
+    )
+    .map(providerModelId);
+  function removeUnlistedModels() {
+    if (!unlistedSelectedModels.length) return;
+    const removeSet = new Set(unlistedSelectedModels);
+    const nextSelection = effectiveSelection.filter(
+      (value) => !removeSet.has(providerModelId(value)),
+    );
+    setRetained(
+      [...available.values()].filter(
+        (value) =>
+          isImageGenerationModel(value) ||
+          !unlistedChatIds.has(providerModelId(value)),
+      ),
+    );
+    if (draft.source.kind === "api" && draft.revision)
+      onDraftChange({ ...draft, source: { ...draft.source, mode: "picked" } });
+    onModelsChange(JSON.stringify(nextSelection, null, 2));
+  }
+  const selectableRows = rows.filter(
+    (row) => !unlistedChatIds.has(providerModelId(row)),
+  );
+  const selectAllTargets = selectableRows.length > 0 ? selectableRows : rows;
   const visibleIds = new Set(rows.map(providerModelId));
   const allVisibleSelected =
-    rows.length > 0 &&
-    rows.every((row) => selectedIds.has(providerModelId(row)));
+    selectAllTargets.length > 0 &&
+    selectAllTargets.every((row) => selectedIds.has(providerModelId(row)));
   const someVisibleSelected = rows.some((row) =>
     selectedIds.has(providerModelId(row)),
   );
@@ -649,7 +694,7 @@ export function ProviderEditorDialog({
             }}
             onSubmit={(event) => {
               if (disabled || nameError) event.preventDefault();
-              else void onSave(event, detectedEndpoints.current);
+              else void onSave(event);
             }}
             className="pv-editor-form"
           >
@@ -779,10 +824,7 @@ export function ProviderEditorDialog({
                                 disabled={disabled}
                                 onClick={() => {
                                   setResults([]);
-                                  onProtocolChange(
-                                    format,
-                                    detectedEndpoints.current,
-                                  );
+                                  onProtocolChange(format);
                                 }}
                               >
                                 {t(`providerEditor.${label}`)}
@@ -993,7 +1035,7 @@ export function ProviderEditorDialog({
                                           ...new Map(
                                             [
                                               ...effectiveSelection,
-                                              ...rows,
+                                              ...selectAllTargets,
                                             ].map((row) => [
                                               providerModelId(row),
                                               row,
@@ -1074,6 +1116,31 @@ export function ProviderEditorDialog({
                               </Button>
                             </div>
                           )}
+                          {unlistedSelectedModels.length > 0 && (
+                            <div className="pv-model-unlisted" role="status">
+                              <div className="pv-model-unlisted-copy">
+                                <AlertTriangle size={14} aria-hidden="true" />
+                                <span>
+                                  {t("providerEditor.unlistedModelsWarning", {
+                                    count: unlistedSelectedModels.length,
+                                    models: formatModelPreview(
+                                      unlistedSelectedModels,
+                                    ),
+                                  })}
+                                </span>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="pv-model-unlisted-action"
+                                disabled={disabled}
+                                onClick={removeUnlistedModels}
+                              >
+                                {t("providerEditor.removeUnlistedModels")}
+                              </Button>
+                            </div>
+                          )}
                           <div
                             ref={modelList}
                             className="pv-model-chips"
@@ -1083,14 +1150,20 @@ export function ProviderEditorDialog({
                             {pageRows.map((value) => {
                               const model = providerModelId(value);
                               const checked = selectedIds.has(model);
+                              const unlisted = unlistedChatIds.has(model);
                               return (
                                 <button
                                   key={model}
                                   type="button"
-                                  className={`pv-model-chip ${checked ? "selected" : ""}`}
+                                  className={`pv-model-chip ${checked ? "selected" : ""} ${unlisted ? "unlisted" : ""}`}
+                                  data-unlisted={unlisted ? "true" : undefined}
                                   aria-pressed={checked}
                                   aria-label={model}
-                                  title={model}
+                                  title={
+                                    unlisted
+                                      ? `${model} · ${t("providerEditor.notInProviderCatalog")}`
+                                      : model
+                                  }
                                   disabled={
                                     disabled ||
                                     (!checked &&
@@ -1099,11 +1172,19 @@ export function ProviderEditorDialog({
                                   }
                                   onClick={() => toggle(model)}
                                 >
-                                  <Check
-                                    size={11}
-                                    aria-hidden
-                                    className="pv-model-check"
-                                  />
+                                  {unlisted ? (
+                                    <AlertTriangle
+                                      size={11}
+                                      aria-hidden
+                                      className="pv-model-unlisted-icon"
+                                    />
+                                  ) : (
+                                    <Check
+                                      size={11}
+                                      aria-hidden
+                                      className="pv-model-check"
+                                    />
+                                  )}
                                   <span>{modelLabel(value)}</span>
                                   {contextLabel(value) && (
                                     <small

@@ -42,6 +42,7 @@
   "pi_local_token_required": "Pi 本地网关令牌无效或缺失。",
   "pi_unsupported_query": "Pi 路由不支持该查询参数。",
   "pi_body_too_large": "请求体超过 Pi 代理 32MB 大小限制。",
+  "pi_invalid_encoding": "Pi 请求体无法读取或解码。",
   "pi_invalid_json": "请求体不是有效的 JSON 格式。",
   "pi_model_unavailable": "请求的模型在 Pi 路由中不可用，请在 VaryAI 中检查 Pi 供应商配置。",
   "pi_protocol_mismatch": "请求协议与该 Pi 模型配置的 API 格式不匹配。",

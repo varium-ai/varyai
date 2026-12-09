@@ -3,6 +3,7 @@ mod gateways;
 mod readers;
 mod reasoning;
 mod subscriptions;
+mod validate_models;
 #[cfg(test)]
 pub(crate) use subscriptions::{import_with_accounts, preview_with_accounts};
 pub(crate) use subscriptions::{import_with_managers, preview_with_managers};
@@ -133,11 +134,19 @@ pub(crate) struct Pick {
     pub mode: ImportMode,
     pub name: Option<String>,
 }
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FilteredModels {
+    pub provider: String,
+    pub models: Vec<String>,
+}
+#[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportResult {
     pub added: usize,
     pub skipped: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filtered_models: Vec<FilteredModels>,
 }
 
 pub(crate) struct Candidate {
@@ -550,6 +559,7 @@ pub(crate) struct Selected {
     pub record: RoutingUpstream,
     pub join: bool,
     pub overwrite: bool,
+    pub filtered_models: Vec<String>,
 }
 #[cfg(test)]
 pub(crate) fn import(
@@ -588,6 +598,7 @@ pub(crate) fn import(
             record,
             join: matches!(pick.mode, ImportMode::Key),
             overwrite: pick.source == "magpie",
+            filtered_models: vec![],
         });
     }
     db.import_native_providers(selected)

@@ -1,7 +1,7 @@
 use super::*;
 use crate::proxy::{handler_context::RequestIngress, server::ProxyState};
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::{Request, State},
     http::{StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -202,13 +202,28 @@ pub async fn handle(State(state): State<ProxyState>, request: Request) -> Respon
     if let Some(diag) = &diag {
         diag.set_stage("body_read");
     }
-    let bytes = match to_bytes(body, 200 * 1024 * 1024).await {
+    let bytes = match crate::proxy::read_request_body(body).await {
         Ok(b) => b,
         Err(_) => {
             if let Some(diag) = &diag {
-                diag.record_error("body_read", "payload_too_large", None, None, Vec::new());
+                diag.record_error("body_read", "body_read_failed", None, None, Vec::new());
             }
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+    };
+    let bytes = match crate::proxy::handlers::decode_codex_request_body(&mut parts.headers, bytes) {
+        Ok(b) => b,
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "routing_invalid_encoding",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            return StatusCode::BAD_REQUEST.into_response();
         }
     };
     let model = super::bindings::path_model(&path).or_else(|| {
@@ -554,7 +569,7 @@ mod tests {
             .header("content-type", "text/event-stream")
             .body(Body::from_stream(futures::stream::iter(chunks)))?;
         let response = meter(response, db.clone(), grant, false);
-        let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await?;
         assert_eq!(bytes.as_ref(), text.as_bytes());
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {

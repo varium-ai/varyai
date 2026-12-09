@@ -3939,7 +3939,7 @@
   },
   "homeAudit": {
     "doubaoAccount": "豆包工作官方账号",
-    "doubaoScope": "沿用客户端登录和模型选择，审计发送的文本消息。当前仅支持 macOS 豆包工作。",
+    "doubaoScope": "沿用客户端登录和模型选择，审计发送的文本消息。支持 macOS 和 Windows 豆包工作。",
     "doubaoNoticeTitle": "豆包工作防护说明",
     "doubaoConnection": "启用后等待本机连接，不会自动打开或重启客户端。请先从豆包工作菜单正常退出，再点击“以审计模式打开豆包工作”。普通方式启动时可能无法连接。",
     "doubaoRestore": "关闭审计或退出 VaryAI 会断开消息检测，不修改账号、模型、代理或证书。调试端口会随豆包工作完全退出而关闭；之后可按普通方式重新打开。",
@@ -3949,10 +3949,10 @@
     "doubaoLaunch": "以审计模式打开豆包工作",
     "doubaoRestart": "以审计模式重启豆包工作",
     "doubaoDisconnect": "断开豆包工作审计",
-    "doubaoNotInstalled": "未找到豆包工作，请先安装 macOS 客户端。",
+    "doubaoNotInstalled": "未找到豆包工作，请先安装豆包工作客户端。",
     "doubaoQuitFirst": "豆包工作正在运行，请先从它的菜单选择“退出豆包工作”，再点击打开。",
     "doubaoLaunchFailed": "无法打开豆包工作，请检查安装状态后重试。",
-    "doubaoPlatform": "当前仅支持 macOS 豆包工作。",
+    "doubaoPlatform": "豆包工作审计当前仅支持 macOS 和 Windows。",
     "doubaoConsentRequired": "请先同意豆包工作的本机连接说明。",
     "doubaoConsent": "豆包工作审计通过客户端自己的本机调试接口检查发送前的文本，并按你选择的规则处理。只有你点击打开按钮时才以随机调试端口启动客户端；端口仅监听本机，其他本机程序也可能通过它读取或控制豆包工作。关闭审计或退出 VaryAI 会断开检测；完全退出豆包工作才能关闭调试端口。不安装证书、不更改系统代理。是否允许？",
     "traeNoticeTitle": "TRAE 防护说明",
@@ -5054,7 +5054,8 @@
     "patienceWaitHelp": "在任何回复到达 Agent 前，对临时故障继续重试最多 {{seconds}} 秒，并遵守供应商要求的等待时间。",
     "contextSmallestHelp": "向 Agent 提供已知成员中最小的上下文窗口，让它在任何成员空间不足前压缩对话。",
     "contextCustomHelp": "向 Agent 提供 {{tokens}} Token 的窗口；更长的对话仍可交给空间足够的成员。",
-    "templateMemberAdd": "添加模型"
+    "templateMemberAdd": "添加模型",
+    "templateMemberSelected": "已选"
   },
   "sessionHistory": {
     "bodyMatch": "正文命中",
@@ -6009,7 +6010,10 @@
     "copyName": "{{name}} 副本",
     "testHint": "向各协议发送小型推理请求，最多检测 {{count}} 个已选模型，每次检测几个。",
     "importedConnectionHint": "这里的修改应用于共享供应商，原 Agent 配置会保留。",
-    "importedAccountHint": "此导入账号或自定义连接保留原有认证及连接设置。你可以在这里修改共享名称和启用状态。"
+    "importedAccountHint": "此导入账号或自定义连接保留原有认证及连接设置。你可以在这里修改共享名称和启用状态。",
+    "notInProviderCatalog": "不在供应商列表中",
+    "unlistedModelsWarning": "{{count}} 个已选模型不在供应商列表中：{{models}}（使用时可能报错）",
+    "removeUnlistedModels": "移除不在列表中的模型"
   },
   "agentUpdates": {
     "recheck": "重新检测版本",
@@ -6230,6 +6234,9 @@
     "missing": "未在本机找到",
     "empty": "此应用中没有供应商",
     "sourceFailed": "无法读取此来源，请检查配置后重试。",
+    "success": "导入成功",
+    "noChanges": "未导入任何配置",
+    "result": "已导入 {{added}} 项，跳过 {{skipped}} 项。",
     "failed": "导入失败，请检查来源配置后重试。",
     "conflict": "来源配置已发生变化，请关闭并重新打开导入窗口。",
     "invalid": "所选导入项或来源文件无效，请检查后重试。",
@@ -6254,7 +6261,9 @@
       "unsupported": "此供应商含有无法安全导入的设置。",
       "reauth": "保存的登录已失效或不完整，请在来源应用中重新登录后再导入。"
     },
-    "subscriptionWarning": "将保存的订阅授权复制到 Vary AI。使用前请先停止在来源应用中使用此账号，同时刷新登录凭据可能导致任一应用掉线。"
+    "subscriptionWarning": "将保存的订阅授权复制到 Vary AI。使用前请先停止在来源应用中使用此账号，同时刷新登录凭据可能导致任一应用掉线。",
+    "successWithFiltered": "导入成功，已过滤不可用模型",
+    "resultFiltered": "已导入 {{added}} 项，跳过 {{skipped}} 项。已自动过滤 {{count}} 个不在供应商列表中的模型：{{models}}"
   },
   "storage": {
     "title": "恢复 VaryAI 存储",

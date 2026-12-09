@@ -42,6 +42,7 @@
   "pi_local_token_required": "Invalid or missing Pi local gateway token.",
   "pi_unsupported_query": "Unsupported query parameters for Pi routing.",
   "pi_body_too_large": "Request body exceeds the 32MB Pi proxy limit.",
+  "pi_invalid_encoding": "The Pi request body could not be read or decoded.",
   "pi_invalid_json": "The request body is not valid JSON.",
   "pi_model_unavailable": "The requested model is unavailable in Pi routing. Check your configured Pi providers in VaryAI.",
   "pi_protocol_mismatch": "The request protocol does not match the selected Pi model's configured API format.",

@@ -1,47 +1,67 @@
+# Elevated MSIX verifier and installer.
+# Variables $p (package path), $h (expected SHA-256 hex), and $s (invoking user SID)
+# are prepended by deployment.rs. Keep this file free of double quotes so it can be
+# passed directly inside PowerShell -Command "..." without exceeding ShellExecuteExW limits.
 $ErrorActionPreference = 'Stop'
 $PSModuleAutoLoadingPreference = 'None'
 
-if ($sid -and [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $sid) {
+if ($s -and [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $s) {
     exit 2
 }
 
-$packageStream = $null
+$f = $null
 try {
-    if ($sha256) {
-        # Keep the verified file open without write or delete sharing through deployment.
+    # Keep the verified file open without write or delete sharing through deployment.
+    try {
+        $f = [IO.File]::Open($p, 'Open', 'Read', 'Read')
+        $x = [Security.Cryptography.SHA256]::Create()
         try {
-            $packageStream = [IO.File]::Open($package, 'Open', 'Read', 'Read')
-            $hasher = [Security.Cryptography.SHA256]::Create()
-            try {
-                $actual = [BitConverter]::ToString($hasher.ComputeHash($packageStream)).Replace('-', '')
-                if ($actual -ne $sha256) { exit 3 }
-            } finally {
-                $hasher.Dispose()
-            }
-        } catch {
-            exit 3
+            if ([BitConverter]::ToString($x.ComputeHash($f)).Replace('-', '') -ne $h) { exit 3 }
+        } finally {
+            $x.Dispose()
         }
+    } catch {
+        exit 3
     }
 
-    # Load the system module explicitly before invoking the deployment cmdlet.
-    Microsoft.PowerShell.Core\Import-Module "$PSHOME\Modules\Appx\Appx.psd1"
+    # Load the system Appx module explicitly before invoking Add-AppxPackage.
     try {
-        Appx\Add-AppxPackage -Path $package -ErrorAction Stop
+        Microsoft.PowerShell.Core\Import-Module ($PSHOME + '\Modules\Appx\Appx.psd1')
+    } catch {
+        exit 4
+    }
+
+    try {
+        Appx\Add-AppxPackage -Path $p -ErrorAction Stop
     } catch {
         # Return a bounded HRESULT from the deployment error. Raw stderr can include local paths.
-        $match = [regex]::Match($_.Exception.Message, '(?i)\bHRESULT\s*:\s*0x(8007[0-9a-f]{4})\b')
-        if ($match.Success) {
-            $deploymentCode = [Convert]::ToUInt32($match.Groups[1].Value, 16)
-            exit ([BitConverter]::ToInt32([BitConverter]::GetBytes($deploymentCode), 0))
+        $t = ''
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $t = $_.ErrorDetails.Message }
+        $hr = 0
+        $fb = 0
+        $e = $_.Exception
+        while ($null -ne $e) {
+            if ($e.Message) { $t += ' ' + $e.Message }
+            $c = $e.HResult
+            if ($c -lt 0) {
+                if (($c -band 0xffff0000) -ne 0x80130000) {
+                    if ($hr -eq 0) { $hr = $c }
+                } elseif ($fb -eq 0) {
+                    $fb = $c
+                }
+            }
+            $e = $e.InnerException
         }
-
-        $code = $_.Exception.HResult
-        if (($code -band 0xffff0000) -eq 0x80070000) { exit $code }
-        exit 1
+        $m = [regex]::Match($t, '(?i)HRESULT\s*[:\uFF1A]\s*0x(8[0-9a-f]{7})(?![0-9a-f])')
+        if (-not $m.Success) { $m = [regex]::Match($t, '(?i)(?<![0-9a-f])0x(8[0-9a-f]{7})(?![0-9a-f])') }
+        if ($m.Success) { exit ([Convert]::ToInt32($m.Groups[1].Value, 16)) }
+        if ($hr -ne 0) { exit $hr }
+        if ($fb -ne 0) { exit $fb }
+        exit 5
     }
     exit 0
 } catch {
-    exit 1
+    exit 6
 } finally {
-    if ($null -ne $packageStream) { $packageStream.Dispose() }
+    if ($null -ne $f) { $f.Dispose() }
 }

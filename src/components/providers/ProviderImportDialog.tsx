@@ -5,6 +5,7 @@ import { Box, FolderOpen, Loader2 } from "lucide-react";
 import { open as chooseFile } from "@tauri-apps/plugin-dialog";
 import {
   providerImportApi,
+  type FilteredImportModels,
   type ProviderImportItem,
   type ProviderImportPick,
   type ProviderImportSource,
@@ -27,6 +28,19 @@ const pickable = (item: ProviderImportItem) =>
   !item.skip && item.status !== "same";
 const keyOf = (source: string, reference: string) =>
   JSON.stringify([source, reference]);
+const MAX_FILTERED_MODEL_PREVIEW = 5;
+function formatFilteredSummary(entries: FilteredImportModels[]): string {
+  const formatList = (models: string[]) =>
+    models.length > MAX_FILTERED_MODEL_PREVIEW
+      ? `${models.slice(0, MAX_FILTERED_MODEL_PREVIEW).join(", ")}…`
+      : models.join(", ");
+  if (entries.length === 1) {
+    return formatList(entries[0].models);
+  }
+  return entries
+    .map((entry) => `${entry.provider} (${formatList(entry.models)})`)
+    .join("; ");
+}
 
 export function ProviderImportDialog({
   open,
@@ -135,13 +149,45 @@ export function ProviderImportDialog({
       };
     });
     try {
-      if (sourcePath) await providerImportApi.import(picks, sourcePath);
-      else await providerImportApi.import(picks);
-      await onImported();
-      if (!embedded) {
-        onClose();
-        toast.success(t("providerImport.success"));
+      const { added, skipped, filteredModels } = sourcePath
+        ? await providerImportApi.import(picks, sourcePath)
+        : await providerImportApi.import(picks);
+      const filtered =
+        filteredModels?.filter((entry) => entry.models.length > 0) ?? [];
+      const filteredCount = filtered.reduce(
+        (sum, entry) => sum + entry.models.length,
+        0,
+      );
+      const options = {
+        id: "provider-error-importProviders",
+        description:
+          filteredCount > 0
+            ? t("providerImport.resultFiltered", {
+                added,
+                skipped,
+                count: filteredCount,
+                models: formatFilteredSummary(filtered),
+              })
+            : t("providerImport.result", { added, skipped }),
+        closeButton: true,
+        ...(filteredCount > 0 ? { duration: 8000 } : {}),
+      };
+      if (added === 0) {
+        toast.info(t("providerImport.noChanges"), options);
+        return;
       }
+      if (filteredCount > 0) {
+        const notify = toast.warning ?? toast.success;
+        notify(t("providerImport.successWithFiltered"), options);
+      } else {
+        toast.success(t("providerImport.success"), options);
+      }
+      try {
+        await onImported();
+      } catch (cause) {
+        showProviderError(t, "loadProviders", cause);
+      }
+      if (!embedded) onClose();
     } catch (cause) {
       showProviderError(t, "importProviders", cause);
     } finally {

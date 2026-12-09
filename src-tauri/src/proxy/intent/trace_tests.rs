@@ -737,6 +737,33 @@ fn trace_records_real_attempts_and_keeps_only_bounded_safe_metadata() {
 }
 
 #[test]
+fn cumulative_counters_survive_eviction_and_count_each_outcome_once() {
+    let store = Arc::new(Store::default());
+    let trace = store.begin("codex", "fixture", "Fixture", "ordered", Instant::now());
+    let agent_ids = crate::session_manager::access::Agent::ALL
+        .map(crate::session_manager::access::Agent::gateway_id);
+    let agent_ids = agent_ids.into_iter().chain(["glm", "external"]);
+    let agent_ids: Vec<_> = agent_ids.collect();
+    for agent in agent_ids.iter().cycle().take(CAPACITY) {
+        let request = store.begin(agent, "fixture", "Fixture", "ordered", Instant::now());
+        request.step(Kind::Attempt, None, None);
+    }
+    assert_eq!(store.snapshot().len(), CAPACITY);
+    assert!(store.snapshot().iter().all(|row| row.id != trace.id));
+    trace.step(Kind::Attempt, None, None);
+    trace.step(Kind::Attempt, None, None);
+    trace.step(Kind::Attempt, None, None);
+    trace.finish(503, State::Failed);
+    trace.finish(503, State::Failed);
+    drop(trace);
+    let counters = store.counters();
+    assert_eq!(counters.requests, CAPACITY as u64 + 1);
+    assert_eq!(counters.rerouted, 1);
+    assert_eq!(counters.errors, 1);
+    assert_eq!(Store::default().counters().requests, 0);
+}
+
+#[test]
 fn dropped_trace_is_cancelled_including_an_unpolled_stream() {
     let store = Arc::new(Store::default());
     let trace = store.begin(

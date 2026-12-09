@@ -42,6 +42,7 @@
   "pi_local_token_required": "Pi 本機閘道權杖無效或缺失。",
   "pi_unsupported_query": "Pi 路由不支援此查詢參數。",
   "pi_body_too_large": "請求內容超過 Pi 代理 32MB 大小限制。",
+  "pi_invalid_encoding": "Pi 請求內容無法讀取或解碼。",
   "pi_invalid_json": "請求內容不是有效的 JSON 格式。",
   "pi_model_unavailable": "請求的模型在 Pi 路由中不可用，請在 VaryAI 中檢查 Pi 供應商設定。",
   "pi_protocol_mismatch": "請求協定與該 Pi 模型設定的 API 格式不符。",

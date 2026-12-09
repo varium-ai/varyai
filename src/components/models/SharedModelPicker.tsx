@@ -29,6 +29,7 @@ export interface ModelChoice {
   reasoningLevels?: string[];
   images?: boolean | null;
   disabled?: boolean;
+  disabledReason?: string;
   source?: "native";
 }
 
@@ -567,6 +568,10 @@ export function SharedModelPicker({
                       <div>
                         {rows.map((model) => {
                           const visible = selected.includes(model.id);
+                          const disabledReason =
+                            !readOnly && model.disabled && !visible
+                              ? model.disabledReason
+                              : undefined;
                           const Choice = readOnly ? "div" : "button";
                           return (
                             <Choice
@@ -583,7 +588,11 @@ export function SharedModelPicker({
                               aria-checked={readOnly ? undefined : visible}
                               aria-label={choiceLabel(model)}
                               key={model.id}
-                              title={choiceLabel(model)}
+                              title={
+                                disabledReason
+                                  ? `${choiceLabel(model)} · ${disabledReason}`
+                                  : choiceLabel(model)
+                              }
                               data-model-choice={readOnly ? undefined : true}
                               className={`mp-am-row${visibility && !visible ? " off" : ""}`}
                               disabled={
@@ -644,12 +653,18 @@ export function SharedModelPicker({
                                   {context(model.contextWindow)}
                                 </span>
                               )}
-                              {!readOnly && (
-                                <span className="mp-am-check" aria-hidden>
-                                  {visible && (
-                                    <Check size={12} strokeWidth={1.9} />
-                                  )}
+                              {disabledReason ? (
+                                <span className="mp-am-disabled-reason">
+                                  {disabledReason}
                                 </span>
+                              ) : (
+                                !readOnly && (
+                                  <span className="mp-am-check" aria-hidden>
+                                    {visible && (
+                                      <Check size={12} strokeWidth={1.9} />
+                                    )}
+                                  </span>
+                                )
                               )}
                             </Choice>
                           );

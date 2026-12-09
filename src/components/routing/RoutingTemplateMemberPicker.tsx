@@ -75,10 +75,17 @@ export function RoutingTemplateMemberPicker({
     return choices;
   }, [providers]);
   const memberKeys = new Set(members.map(routingMemberKey));
-  const models = Array.from(catalog.values(), (model) => ({
-    ...model,
-    disabled: memberKeys.has(model.id),
-  }));
+  const selection = openIndex === null ? undefined : members[openIndex];
+  const selected = selection ? routingMemberKey(selection) : undefined;
+  const alreadySelectedLabel = t("intentRouting.templateMemberSelected");
+  const models = Array.from(catalog.values(), (model) => {
+    const alreadySelected = model.id !== selected && memberKeys.has(model.id);
+    return {
+      ...model,
+      disabled: alreadySelected,
+      ...(alreadySelected ? { disabledReason: alreadySelectedLabel } : {}),
+    };
+  });
   const canAdd =
     members.length < ROUTING_MEMBER_LIMIT &&
     models.some((model) => !memberKeys.has(model.id));
@@ -98,7 +105,8 @@ export function RoutingTemplateMemberPicker({
     if (!choice || disabled || index > members.length) return;
     const existing = members[index];
     if (!existing && members.length >= ROUTING_MEMBER_LIMIT) return;
-    if (memberKeys.has(id)) return;
+    if (memberKeys.has(id) && (!existing || routingMemberKey(existing) !== id))
+      return;
     const next = members.slice();
     next[index] = {
       ...(existing ?? { id: crypto.randomUUID() }),

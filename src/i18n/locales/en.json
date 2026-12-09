@@ -3940,7 +3940,7 @@
   },
   "homeAudit": {
     "doubaoAccount": "Doubao Work official account",
-    "doubaoScope": "Use the account and models selected in the client. Audit outgoing text messages. Currently supports macOS Doubao Work only.",
+    "doubaoScope": "Use the account and models selected in the client. Audit outgoing text messages on macOS and Windows.",
     "doubaoNoticeTitle": "Doubao Work protection details",
     "doubaoConnection": "Enabling audit waits for a local connection without opening or restarting the client. Quit Doubao Work from its menu, then click “Open Doubao Work for auditing”. Ordinary launches may not connect.",
     "doubaoRestore": "Disabling audit or quitting VaryAI detaches message inspection without changing accounts, models, proxies or certificates. Fully quit Doubao Work to close the debugging port; then open it normally.",
@@ -3950,10 +3950,10 @@
     "doubaoLaunch": "Open Doubao Work for auditing",
     "doubaoRestart": "Restart Doubao Work in audit mode",
     "doubaoDisconnect": "Disconnect Doubao Work audit",
-    "doubaoNotInstalled": "Install the macOS Doubao Work client first.",
+    "doubaoNotInstalled": "Install the Doubao Work desktop client first.",
     "doubaoQuitFirst": "Doubao Work is running. Choose Quit from its menu before opening it for auditing.",
     "doubaoLaunchFailed": "Could not open Doubao Work. Check the installation and try again.",
-    "doubaoPlatform": "Currently supports macOS Doubao Work only.",
+    "doubaoPlatform": "Doubao Work auditing is supported on macOS and Windows only.",
     "doubaoConsentRequired": "Accept the Doubao Work local connection notice first.",
     "doubaoConsent": "Auditing uses Doubao Work’s own local debugging interface to inspect outgoing text according to your rules. Only clicking the open button launches the client with a random debugging port on this machine. Other local programs may also read or control Doubao Work through that port. Disabling audit or quitting VaryAI detaches inspection; fully quitting Doubao Work closes the port. No certificates or system proxy changes are required. Allow?",
     "traeNoticeTitle": "TRAE protection notes",
@@ -5055,7 +5055,8 @@
     "patienceWaitHelp": "Before any reply reaches the Agent, retry temporary failures within a further {{seconds}} seconds, respecting the provider’s retry delay.",
     "contextSmallestHelp": "Offer the smallest known model window so the Agent compacts before any member runs out of room.",
     "contextCustomHelp": "Offer {{tokens}} tokens to the Agent. Longer conversations can still use a member with enough room.",
-    "templateMemberAdd": "Add model"
+    "templateMemberAdd": "Add model",
+    "templateMemberSelected": "Selected"
   },
   "sessionHistory": {
     "bodyMatch": "In conversation",
@@ -6015,7 +6016,10 @@
     "copyName": "{{name}} copy",
     "testHint": "Send small inference requests on each API for up to {{count}} selected models, a few at a time.",
     "importedConnectionHint": "Edits here update the shared provider. The original Agent configuration is kept.",
-    "importedAccountHint": "This imported account or custom connection keeps its existing authentication and transport settings. Its shared name and enabled state can be changed here."
+    "importedAccountHint": "This imported account or custom connection keeps its existing authentication and transport settings. Its shared name and enabled state can be changed here.",
+    "notInProviderCatalog": "Not in provider model list",
+    "unlistedModelsWarning": "{{count}} selected model(s) are not in the provider model list: {{models}} (requests may fail)",
+    "removeUnlistedModels": "Remove unlisted models"
   },
   "agentUpdates": {
     "recheck": "Recheck version",
@@ -6236,6 +6240,9 @@
     "missing": "Not found on this computer",
     "empty": "No providers in this app",
     "sourceFailed": "This source could not be read. Check its configuration and try again.",
+    "success": "Import successful",
+    "noChanges": "No configurations were imported",
+    "result": "Imported {{added}}. Skipped {{skipped}}.",
     "failed": "Import failed. Check the source configuration and try again.",
     "conflict": "The source changed. Close this dialog and reopen it before importing.",
     "invalid": "The selected import items or source file is invalid. Check them and try again.",
@@ -6260,7 +6267,9 @@
       "unsupported": "This provider uses settings that cannot be imported safely.",
       "reauth": "This saved sign-in is expired or incomplete. Sign in again in the source app before importing."
     },
-    "subscriptionWarning": "Copies the saved subscription authorization into Vary AI. Stop using this account in the source app before using it here: concurrent token refreshes may sign either app out."
+    "subscriptionWarning": "Copies the saved subscription authorization into Vary AI. Stop using this account in the source app before using it here: concurrent token refreshes may sign either app out.",
+    "successWithFiltered": "Imported with unavailable models filtered",
+    "resultFiltered": "Imported {{added}}. Skipped {{skipped}}. Filtered {{count}} model(s) not in the provider catalog: {{models}}"
   },
   "storage": {
     "title": "Recover VaryAI storage",

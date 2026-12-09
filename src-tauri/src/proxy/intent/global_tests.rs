@@ -5499,3 +5499,155 @@ async fn direct_multi_protocol_does_not_fallback_on_context_length_overflow_400(
     upstream.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn unreachable_converted_and_native_candidates_fail_over_in_order_without_pinning(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::{
+        agent_connections::Receipt,
+        intent_routing::menu::prepare,
+        routing_upstreams::{resolve_provider, RoutingUpstream},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dead_port = listener.local_addr()?.port();
+    drop(listener);
+    let dead_base = format!("http://127.0.0.1:{dead_port}/v1");
+
+    let record: RoutingUpstream = serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "id": "dead-provider",
+        "name": "Dead provider",
+        "revision": 1,
+        "hasApiKey": false,
+        "source": {
+            "kind": "api",
+            "baseUrl": dead_base,
+            "apiFormat": "openai_responses",
+            "apiKey": "synthetic-dead-key",
+            "mode": "picked",
+            "models": [
+                {"model": "routing-fail-a"},
+                {"model": "routing-fail-b"}
+            ],
+            "catalog": [
+                {"model": "routing-fail-a"},
+                {"model": "routing-fail-b"}
+            ]
+        },
+        "transport": {
+            "endpoints": {
+                "openai_responses": dead_base,
+                "openai_chat": dead_base
+            },
+            "fullUrl": false
+        }
+    }))?;
+    let resolved = resolve_provider(&record)?;
+    let mut group = group();
+    group.id = "unreachable-failover-group".into();
+    group.name = "Unreachable failover".into();
+    group.enabled = true;
+    group.default_member_id = "fail-a".into();
+    group.members = vec![
+        crate::services::intent_routing::Member {
+            id: "fail-a".into(),
+            provider_id: "dead-provider".into(),
+            model_id: "routing-fail-a".into(),
+            effort: None,
+            retired_weight: None,
+            free: None,
+        },
+        crate::services::intent_routing::Member {
+            id: "fail-b".into(),
+            provider_id: "dead-provider".into(),
+            model_id: "routing-fail-b".into(),
+            effort: None,
+            retired_weight: None,
+            free: None,
+        },
+    ];
+    let alias = group.alias();
+
+    let dir = tempfile::tempdir()?;
+    let manager = Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(dir.path().to_owned()),
+    );
+    let menu = prepare(manager, vec![resolved], vec![group], None).await?;
+    let db = Arc::new(Database::memory()?);
+    let runtime = Arc::new(Runtime::default());
+    runtime.connections.install(&Receipt {
+        app: "opencode".into(),
+        token: "synthetic-opencode-token".into(),
+        model: alias.clone(),
+        model_map: std::collections::BTreeMap::from([(alias.clone(), alias.clone())]),
+        visible_models: None,
+        files: vec![],
+        suspended: false,
+        applied_at_ms: None,
+    })?;
+    runtime.set_global(menu, 0)?;
+
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    )
+    .with_intent_runtime(runtime.clone());
+    let info = server.start().await?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+
+    for turn in 0..2 {
+        let resp = client
+            .post(format!(
+                "http://127.0.0.1:{}/connections/opencode/v1/responses",
+                info.port
+            ))
+            .bearer_auth("synthetic-opencode-token")
+            .json(&json!({
+                "model": alias,
+                "stream": false,
+                "prompt_cache_key": "synthetic-opencode-conv",
+                "input": format!("turn-{turn}"),
+            }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "body={text}");
+    }
+
+    let rows = runtime.traces.snapshot();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert!(
+            row.candidates.len() >= 2,
+            "expected candidates for both members: {}",
+            row.candidates.len()
+        );
+        assert!(
+            !row.steps.iter().any(|s| s.kind == trace::Kind::Pinned),
+            "unreachable candidates must not pin the session"
+        );
+        let attempted: Vec<usize> = row
+            .steps
+            .iter()
+            .filter(|s| s.kind == trace::Kind::Attempt)
+            .filter_map(|s| s.candidate)
+            .collect();
+        let rejected: Vec<usize> = row
+            .steps
+            .iter()
+            .filter(|s| s.kind == trace::Kind::Rejected)
+            .filter_map(|s| s.candidate)
+            .collect();
+        let expected: Vec<usize> = (0..row.candidates.len()).collect();
+        assert_eq!(attempted, expected);
+        assert_eq!(rejected, expected);
+    }
+
+    server.stop().await?;
+    Ok(())
+}
