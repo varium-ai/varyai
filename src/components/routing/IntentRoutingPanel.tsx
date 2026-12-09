@@ -999,25 +999,10 @@ export function IntentRoutingPanel({
             )}
           </ModelPickerPopoverContent>
         </Popover>
-        <Popover>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              className="rt-info"
-              aria-label={t("intentRouting.classifierHelp")}
-            >
-              <Info size={14} aria-hidden />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            side="top"
-            align="start"
-            className="w-80 max-w-[calc(100vw-2rem)] px-3 py-2 text-xs leading-relaxed"
-            aria-label={t("intentRouting.classifierHelp")}
-          >
-            {t("intentRouting.classifierNotice")}
-          </PopoverContent>
-        </Popover>
+        <ClassifierHelpPopover
+          label={t("intentRouting.classifierHelp")}
+          notice={t("intentRouting.classifierNotice")}
+        />
       </div>
     );
   const classificationBudget = draft && (
@@ -2292,6 +2277,7 @@ export function IntentRoutingPanel({
         }}
         title={t("routingPage.templates")}
         description={t("routingPage.templateHint")}
+        closeLabel={t("common.close")}
         size="lg"
         className="vary-routing rt-template-dialog"
       >
@@ -2436,5 +2422,92 @@ export function IntentRoutingPanel({
         onCancel={() => setNextDraft(null)}
       />
     </AccountMask>
+  );
+}
+
+/** Shows classifier help on hover while preserving click and keyboard popover semantics. */
+function ClassifierHelpPopover({
+  label,
+  notice,
+}: {
+  label: string;
+  notice: string;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const leaveTimerRef = useRef<number | null>(null);
+  const pinOnClickRef = useRef(false);
+
+  const clearLeaveTimer = () => {
+    if (leaveTimerRef.current !== null) {
+      window.clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearLeaveTimer, []);
+
+  const handleEnter = () => {
+    clearLeaveTimer();
+    setHovered(true);
+  };
+
+  const handleLeave = () => {
+    clearLeaveTimer();
+    leaveTimerRef.current = window.setTimeout(() => {
+      leaveTimerRef.current = null;
+      setHovered(false);
+    }, 80);
+  };
+
+  return (
+    <Popover
+      open={pinned || hovered}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && pinOnClickRef.current) {
+          pinOnClickRef.current = false;
+          setPinned(true);
+          return;
+        }
+        pinOnClickRef.current = false;
+        setPinned(nextOpen);
+        if (!nextOpen) {
+          clearLeaveTimer();
+          setHovered(false);
+        }
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="rt-info"
+          aria-label={label}
+          onMouseEnter={handleEnter}
+          onMouseLeave={handleLeave}
+          onClick={() => {
+            if (!pinned && hovered) {
+              pinOnClickRef.current = true;
+            }
+          }}
+        >
+          <Info size={14} aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="start"
+        className="w-80 max-w-[calc(100vw-2rem)] px-3 py-2 text-xs leading-relaxed"
+        aria-label={label}
+        onMouseEnter={handleEnter}
+        onMouseLeave={handleLeave}
+        onOpenAutoFocus={(event) => {
+          if (!pinned) {
+            event.preventDefault();
+          }
+        }}
+      >
+        {notice}
+      </PopoverContent>
+    </Popover>
   );
 }

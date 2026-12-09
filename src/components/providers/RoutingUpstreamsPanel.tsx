@@ -181,6 +181,10 @@ export function RoutingUpstreamsPanel({
   const protocolUrls = useRef<
     Partial<Record<GlobalProviderPreset["apiFormat"], string>>
   >({});
+  // Probed protocol endpoints stay outside the draft so read-only detection never marks the editor dirty.
+  const probedEndpoints = useRef<
+    Partial<Record<GlobalProviderPreset["apiFormat"], string>>
+  >({});
   const [discard, setDiscard] = useState(false);
   const initial = useRef("");
   const page = useRef<HTMLElement>(null);
@@ -253,6 +257,7 @@ export function RoutingUpstreamsPanel({
     )
       return;
     focusPending.current = true;
+    probedEndpoints.current = {};
     setStartReauth(false);
     setDraft(null);
     setApiKey("");
@@ -295,6 +300,7 @@ export function RoutingUpstreamsPanel({
       setDiscard(true);
       return;
     }
+    probedEndpoints.current = {};
     setStartReauth(false);
     setEditorOpen(false);
   }
@@ -305,6 +311,7 @@ export function RoutingUpstreamsPanel({
   ) {
     setRejectedName(undefined);
     discoveryRequest.current = null;
+    probedEndpoints.current = {};
     setDiscovering(false);
     setStartReauth(reauth);
     setEditorOpen(true);
@@ -380,12 +387,44 @@ export function RoutingUpstreamsPanel({
       apiKey: "",
     });
   }
+  function recordProbedEndpoints(
+    endpoints: Partial<Record<GlobalProviderPreset["apiFormat"], string>>,
+  ) {
+    const previous = probedEndpoints.current;
+    const next: Partial<Record<GlobalProviderPreset["apiFormat"], string>> = {};
+    for (const [format, url] of Object.entries(endpoints) as Array<
+      [GlobalProviderPreset["apiFormat"], string | undefined]
+    >) {
+      if (!url?.trim()) continue;
+      next[format] = previous[format]?.trim() ? previous[format] : url;
+    }
+    probedEndpoints.current = next;
+  }
+  function updateDraft(next: RoutingUpstream) {
+    const current = latestEditorInput.current.draft;
+    if (
+      current?.source.kind === "api" &&
+      next.source.kind === "api" &&
+      (next.source.baseUrl !== current.source.baseUrl ||
+        next.source.authType !== current.source.authType)
+    ) {
+      probedEndpoints.current = {};
+    }
+    setDraft(next);
+  }
+  function changeApiKey(value: string) {
+    if (value !== latestEditorInput.current.apiKey) {
+      probedEndpoints.current = {};
+    }
+    setApiKey(value);
+  }
   function changeProtocol(format: GlobalProviderPreset["apiFormat"]) {
     if (draft?.source.kind !== "api") return;
     const source = draft.source;
     protocolUrls.current[source.apiFormat] = source.baseUrl;
     const baseUrl =
       draft.transport?.endpoints?.[format] ??
+      probedEndpoints.current[format] ??
       protocolUrls.current[format] ??
       source.baseUrl;
     protocolUrls.current[format] = baseUrl;
@@ -418,6 +457,7 @@ export function RoutingUpstreamsPanel({
       ? draft.source.apiFormat
       : (Object.keys(endpoints)[0] as GlobalProviderPreset["apiFormat"]);
     protocolUrls.current = { ...endpoints };
+    probedEndpoints.current = {};
     setRegion(nextRegion);
     const wasDefaultName = [
       editorPreset.name,
@@ -590,7 +630,14 @@ export function RoutingUpstreamsPanel({
         }
       }
       const trimmedBaseUrl = source.baseUrl.trim();
-      const rawEndpoints = draft.transport?.endpoints ?? {};
+      const rawEndpoints = {
+        ...probedEndpoints.current,
+        ...Object.fromEntries(
+          Object.entries(draft.transport?.endpoints ?? {}).filter(
+            ([, v]) => typeof v === "string" && v.trim().length > 0,
+          ),
+        ),
+      };
       const nextEndpoints = Object.fromEntries(
         Object.entries({
           ...rawEndpoints,
@@ -650,6 +697,7 @@ export function RoutingUpstreamsPanel({
           /* Sorting remains available for this session. */
         }
       } else await saveRecord(value);
+      probedEndpoints.current = {};
       setEditorOpen(false);
       refresh();
       if (adding) closeAddPage();
@@ -1499,7 +1547,10 @@ export function RoutingUpstreamsPanel({
         open={importing}
         onBusyChange={setImportBusy}
         onClose={() => setImporting(false)}
-        onImported={refresh}
+        onImported={() => {
+          refresh();
+          closeAddPage();
+        }}
       />
       {draft && (
         <ProviderEditorDialog
@@ -1527,15 +1578,16 @@ export function RoutingUpstreamsPanel({
           allowedFormats={activeEndpoints}
           startReauth={startReauth}
           onReauthStarted={() => setStartReauth(false)}
-          onDraftChange={setDraft}
+          onDraftChange={updateDraft}
           onEnabledChange={(enabled) => void toggleEditor(enabled)}
           onModelsChange={setModels}
-          onKeyChange={setApiKey}
+          onKeyChange={changeApiKey}
           onProtocolChange={changeProtocol}
           onRegionChange={changeRegion}
           onDiscover={discover}
           onFetchProbeModels={fetchDraftModels}
           onProbe={probe}
+          onProbedEndpoints={recordProbedEndpoints}
           onSave={save}
           onClose={closeEditor}
           onReturnFocus={() => returnFocus(editorKey)}
@@ -1555,6 +1607,7 @@ export function RoutingUpstreamsPanel({
         confirmText={t("providerFlow.discard")}
         onCancel={() => setDiscard(false)}
         onConfirm={() => {
+          probedEndpoints.current = {};
           setDiscard(false);
           setEditorOpen(false);
         }}

@@ -87,18 +87,52 @@ impl Manager {
     }
 }
 
-fn port_file() -> Option<std::path::PathBuf> {
+#[cfg(any(target_os = "windows", test))]
+fn windows_port_files(
+    local: Option<&std::path::Path>,
+    roaming: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(local) = local {
+        paths.push(
+            local
+                .join("DoubaoWork")
+                .join("User Data")
+                .join("DevToolsActivePort"),
+        );
+        paths.push(local.join("DoubaoWork").join("DevToolsActivePort"));
+    }
+    if let Some(roaming) = roaming {
+        paths.push(roaming.join("DoubaoWork").join("DevToolsActivePort"));
+        paths.push(
+            roaming
+                .join("DoubaoWork")
+                .join("User Data")
+                .join("DevToolsActivePort"),
+        );
+    }
+    paths
+}
+
+fn port_files() -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        Some(dirs::home_dir()?.join("Library/Application Support/DoubaoWork/DevToolsActivePort"))
+        dirs::home_dir()
+            .map(
+                |home| vec![home.join("Library/Application Support/DoubaoWork/DevToolsActivePort")],
+            )
+            .unwrap_or_default()
     }
     #[cfg(target_os = "windows")]
     {
-        Some(dirs::data_dir()?.join("DoubaoWork/DevToolsActivePort"))
+        windows_port_files(
+            dirs::data_local_dir().as_deref(),
+            dirs::data_dir().as_deref(),
+        )
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        None
+        Vec::new()
     }
 }
 fn browser_endpoint(source: &str) -> Option<String> {
@@ -116,10 +150,29 @@ fn browser_endpoint(source: &str) -> Option<String> {
     }
     Some(format!("ws://127.0.0.1:{port}{path}"))
 }
-pub(crate) async fn discover() -> Option<String> {
-    let source = tokio::fs::read_to_string(port_file()?).await.ok()?;
-    let endpoint = browser_endpoint(&source)?;
-    let port = url::Url::parse(&endpoint).ok()?.port()?;
+async fn discover_in(paths: &[std::path::PathBuf]) -> Option<String> {
+    let mut candidates = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let Ok(metadata) = tokio::fs::symlink_metadata(path).await else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(source) = tokio::fs::read_to_string(path).await else {
+            continue;
+        };
+        let Some(endpoint) = browser_endpoint(&source) else {
+            continue;
+        };
+        let modified = metadata.modified().ok();
+        candidates.push((modified, index, endpoint));
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    // Prefer the newest DevToolsActivePort while preserving deterministic priority on ties.
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     // Never follow redirects, environment proxies, or a debugger URL supplied by another host.
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -127,33 +180,65 @@ pub(crate) async fn discover() -> Option<String> {
         .timeout(Duration::from_secs(1))
         .build()
         .ok()?;
-    let version: Value = client
-        .get(format!("http://127.0.0.1:{port}/json/version"))
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    if version["webSocketDebuggerUrl"].as_str()? != endpoint {
-        return None;
+    let mut seen = HashSet::new();
+    for (_, _, endpoint) in candidates {
+        if !seen.insert(endpoint.clone()) {
+            continue;
+        }
+        let Some(port) = url::Url::parse(&endpoint).ok().and_then(|u| u.port()) else {
+            continue;
+        };
+        let Ok(response) = client
+            .get(format!("http://127.0.0.1:{port}/json/version"))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(response) = response.error_for_status() else {
+            continue;
+        };
+        let Ok(version) = response.json::<Value>().await else {
+            continue;
+        };
+        if version["webSocketDebuggerUrl"].as_str() == Some(endpoint.as_str()) {
+            return Some(endpoint);
+        }
     }
-    Some(endpoint)
+    None
+}
+pub(crate) async fn discover() -> Option<String> {
+    discover_in(&port_files()).await
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn launch_with(
+    installed: impl FnOnce() -> bool,
+    restart: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if !installed() {
+        return Err("homeAudit.doubaoNotInstalled".into());
+    }
+    restart().map_err(|_| "homeAudit.doubaoLaunchFailed".into())
 }
 
 /// Explicit user action: open or restart the verified client in audit mode.
 pub(crate) fn launch() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        if crate::commands::find_agent_desktop_bundle("doubaowork").is_none() {
-            return Err("homeAudit.doubaoNotInstalled".into());
-        }
-        crate::services::agent_connections::desktop::restart_manual("doubaowork")
-            .map_err(|_| "homeAudit.doubaoLaunchFailed".into())
+        launch_with(
+            || crate::commands::find_agent_desktop_bundle("doubaowork").is_some(),
+            || crate::services::agent_connections::desktop::restart_manual("doubaowork"),
+        )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        launch_with(
+            || crate::commands::is_windows_desktop_installed("doubaowork"),
+            || crate::services::agent_connections::desktop::restart_manual("doubaowork"),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Err("homeAudit.doubaoPlatform".into())
     }
@@ -474,7 +559,14 @@ mod tests {
 
     #[test]
     fn loopback_discovery_rejects_remote_or_unrelated_websockets() {
-        assert!(browser_endpoint("12345\n/devtools/browser/id\n").is_some());
+        assert_eq!(
+            browser_endpoint("12345\n/devtools/browser/id\n").as_deref(),
+            Some("ws://127.0.0.1:12345/devtools/browser/id")
+        );
+        assert_eq!(
+            browser_endpoint("12345\r\n/devtools/browser/win-id\r\n").as_deref(),
+            Some("ws://127.0.0.1:12345/devtools/browser/win-id")
+        );
         for invalid in [
             "0\n/devtools/browser/id",
             "12345\nws://evil/",
@@ -482,6 +574,140 @@ mod tests {
             "abc\n/devtools/browser/id",
         ] {
             assert!(browser_endpoint(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn windows_port_files_cover_chromium_local_and_roaming_layouts() {
+        let local = std::path::Path::new(r"C:\Users\synthetic\AppData\Local");
+        let roaming = std::path::Path::new(r"C:\Users\synthetic\AppData\Roaming");
+        let paths = windows_port_files(Some(local), Some(roaming));
+        assert_eq!(
+            paths,
+            vec![
+                local
+                    .join("DoubaoWork")
+                    .join("User Data")
+                    .join("DevToolsActivePort"),
+                local.join("DoubaoWork").join("DevToolsActivePort"),
+                roaming.join("DoubaoWork").join("DevToolsActivePort"),
+                roaming
+                    .join("DoubaoWork")
+                    .join("User Data")
+                    .join("DevToolsActivePort"),
+            ]
+        );
+        assert!(windows_port_files(None, None).is_empty());
+    }
+
+    #[test]
+    fn launch_with_requires_installation_and_maps_restart_failures() {
+        let mut called = false;
+        assert_eq!(
+            launch_with(
+                || false,
+                || {
+                    called = true;
+                    Ok(())
+                }
+            ),
+            Err("homeAudit.doubaoNotInstalled".into())
+        );
+        assert!(!called);
+
+        assert_eq!(
+            launch_with(|| true, || Err("agentConnections.restartFailed".into())),
+            Err("homeAudit.doubaoLaunchFailed".into())
+        );
+        assert_eq!(launch_with(|| true, || Ok(())), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn discover_in_falls_back_past_stale_port_file_to_verified_loopback_endpoint() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expected = format!("ws://127.0.0.1:{port}/devtools/browser/win-live");
+        let body = json!({ "webSocketDebuggerUrl": expected }).to_string();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("local");
+        let roaming = dir.path().join("roaming");
+        let stale_path = roaming.join("DoubaoWork").join("DevToolsActivePort");
+        let live_path = local
+            .join("DoubaoWork")
+            .join("User Data")
+            .join("DevToolsActivePort");
+        std::fs::create_dir_all(stale_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(live_path.parent().unwrap()).unwrap();
+        // Bind and immediately drop a listener to pick a guaranteed closed loopback port.
+        let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        std::fs::write(
+            &stale_path,
+            format!("{closed_port}\r\n/devtools/browser/stale\r\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            &live_path,
+            format!("{port}\r\n/devtools/browser/win-live\r\n"),
+        )
+        .unwrap();
+
+        let paths = windows_port_files(Some(&local), Some(&roaming));
+        let found = discover_in(&paths).await;
+        server.await.unwrap();
+        assert_eq!(found, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn discover_in_rejects_mismatched_debugger_url_and_symlinks() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = json!({
+            "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/browser/other")
+        })
+        .to_string();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("DevToolsActivePort");
+        std::fs::write(&file, format!("{port}\n/devtools/browser/expected\n")).unwrap();
+        assert_eq!(discover_in(std::slice::from_ref(&file)).await, None);
+        server.await.unwrap();
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("DevToolsActivePort.link");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(discover_in(&[link]).await, None);
         }
     }
 }

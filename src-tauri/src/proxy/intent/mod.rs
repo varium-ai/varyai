@@ -2051,10 +2051,14 @@ pub(crate) async fn handle(
     if let Some(diag) = &diag {
         diag.set_stage("body_read");
     }
-    let (parts, body) = request.into_parts();
-    let bytes = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
+    let (mut parts, body) = request.into_parts();
+    let bytes = match super::read_request_body(body).await {
         Ok(b) => b,
-        Err(_) => return fail(StatusCode::PAYLOAD_TOO_LARGE, "routing_body_limit"),
+        Err(_) => return fail(StatusCode::BAD_REQUEST, "routing_invalid_encoding"),
+    };
+    let bytes = match super::handlers::decode_codex_request_body(&mut parts.headers, bytes) {
+        Ok(b) => b,
+        Err(_) => return fail(StatusCode::BAD_REQUEST, "routing_invalid_encoding"),
     };
     let mut original = match super::pi::json::parse(&bytes) {
         Ok(v) if v.is_object() => v,
@@ -2288,7 +2292,7 @@ pub(crate) async fn handle_global(
         }
         return reject_unrouted(&state, agent, alias);
     };
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let endpoint = parts
         .uri
         .path_and_query()
@@ -2322,13 +2326,34 @@ pub(crate) async fn handle_global(
     if let Some(diag) = &diag {
         diag.set_stage("body_read");
     }
-    let bytes = match axum::body::to_bytes(body, 8 * 1024 * 1024).await {
+    let bytes = match super::read_request_body(body).await {
         Ok(bytes) => bytes,
         Err(_) => {
             if let Some(diag) = &diag {
-                diag.record_error("body_read", "routing_body_limit", None, None, Vec::new());
+                diag.record_error(
+                    "body_read",
+                    "routing_invalid_encoding",
+                    None,
+                    None,
+                    Vec::new(),
+                );
             }
-            return error(StatusCode::PAYLOAD_TOO_LARGE, "routing_body_limit");
+            return error(StatusCode::BAD_REQUEST, "routing_invalid_encoding");
+        }
+    };
+    let bytes = match super::handlers::decode_codex_request_body(&mut parts.headers, bytes) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            if let Some(diag) = &diag {
+                diag.record_error(
+                    "body_read",
+                    "routing_invalid_encoding",
+                    None,
+                    None,
+                    Vec::new(),
+                );
+            }
+            return error(StatusCode::BAD_REQUEST, "routing_invalid_encoding");
         }
     };
     let original = match super::pi::json::parse(&bytes) {
@@ -4900,9 +4925,21 @@ async fn execute(
                     trace.finish(status, trace::State::Failed);
                     return error.to_response();
                 }
+                Err(ref err) if is_connect_failed(err) && pinned.is_none() => {
+                    connect_failed = true;
+                    last_failed = Some(FailedAttempt {
+                        provider_id: target.provider_id.clone(),
+                        model: target.model.clone(),
+                        upstream_status: None,
+                    });
+                    if let Some(diag) = &diag {
+                        diag.record_retry("connect_failed", Some(502), &[]);
+                    }
+                    trace.step(trace::Kind::Rejected, Some(candidate), Some(502));
+                    continue 'attempts;
+                }
                 Err(ref err) => {
-                    if matches!(err, super::ProxyError::ForwardFailed(msg) if msg == "connect_failed")
-                    {
+                    if is_connect_failed(err) {
                         rollback_speculative_session(
                             &scoped,
                             conversation.as_deref(),
@@ -5142,8 +5179,7 @@ async fn execute(
                     }
                     // Ambiguous network failures are never replayed at another account.
                     Err(ref err) => {
-                        if matches!(err, super::ProxyError::ForwardFailed(msg) if msg == "connect_failed")
-                        {
+                        if is_connect_failed(err) {
                             rollback_speculative_session(
                                 &scoped,
                                 conversation.as_deref(),
@@ -5993,6 +6029,14 @@ fn sibling_native_target(
         .api_format = Some(protocol.format().into());
     next_upstream.settings_config["apiFormat"] = json!(protocol.format());
     Some((url, next_upstream))
+}
+
+fn is_connect_failed(err: &super::ProxyError) -> bool {
+    matches!(
+        err,
+        super::ProxyError::ForwardFailed(msg)
+            if msg == "connect_failed" || msg.starts_with("上游连接失败:")
+    )
 }
 
 fn failover_status(status: u16) -> bool {

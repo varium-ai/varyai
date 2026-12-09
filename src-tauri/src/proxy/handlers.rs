@@ -3150,9 +3150,9 @@ fn codex_proxy_error_json(
     };
 
     let message = if upstream_status == Some(413) {
-        // 413 来自上游渠道商的网关（典型是 nginx 的 client_max_body_size），不是 CC
-        // Switch 本地代理的限制（本地 DefaultBodyLimit 已放到 200MB）。上游响应体往往是
-        // 一整段 nginx HTML，对用户毫无价值，这里替换成明确指向上游 + 可操作的指引，
+        // HTTP 413 comes from the upstream gateway (for example nginx client_max_body_size),
+        // not from the local proxy (which disables Axum's request body limit). Replace any raw
+        // gateway HTML body with a clear message pointing to the upstream limit.
 
         format!(
             concat!(

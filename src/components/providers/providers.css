@@ -1996,6 +1996,47 @@
 .pv-provider-dialog .pv-model-chip.selected > svg {
   color: var(--mp-link);
 }
+.pv-provider-dialog .pv-editor button.pv-model-chip.unlisted {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--mp-amber) 55%, var(--mp-line));
+  background: var(--warning-surface);
+  color: var(--mp-amber);
+}
+.pv-provider-dialog .pv-model-chip.unlisted > svg {
+  color: var(--mp-amber);
+}
+.pv-editor .pv-model-unlisted {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--mp-amber) 45%, var(--mp-line));
+  border-radius: var(--radius);
+  background: var(--warning-surface);
+  color: var(--mp-amber);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.pv-editor .pv-model-unlisted-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.pv-editor .pv-model-unlisted-copy > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.pv-editor button.pv-model-unlisted-action {
+  height: 24px;
+  padding: 0 8px;
+  color: var(--mp-amber);
+  font-size: 12px;
+}
 .pv-provider-dialog .pv-model-chip small {
   flex: none;
   padding: 0 4px;

@@ -76,6 +76,7 @@ export interface RoutingAccount {
 }
 export interface RoutingTraceSnapshot {
   requests: RoutingTrace[];
+  counters?: { requests: number; rerouted: number; errors: number };
   accounts: RoutingAccount[];
   capacity: number;
   running: boolean;

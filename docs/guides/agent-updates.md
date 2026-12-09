@@ -115,12 +115,16 @@ unavailable, installation falls back to opening the official vendor download
 website.
 
 On Windows, clicking install requests UAC elevation before the first
-`Add-AppxPackage` call and waits for the elevated process to finish. The
-elevated process checks the package hash again and only installs for the same
-Windows account. Cancelling UAC, supplying credentials for a different account,
-or a failure returns the existing installation error. `varyai.log` records
-deployment HRESULTs and fixed failure reasons. Raw PowerShell errors can contain
-local paths and are discarded.
+`Add-AppxPackage` call via a dedicated STA-initialized `ShellExecuteExW`
+thread and waits for the elevated process to finish. The elevated command is
+compacted into a short `-Command` invocation (well under `ShellExecuteExW`'s
+~2,048-character parameter limit), re-verifies the package SHA-256 while
+keeping a read-shared handle open, and only installs for the same Windows
+account. Cancelling UAC, supplying credentials for a different account, or a
+failure returns the existing installation error. `varyai.log` records the target
+app ID, failing stage, Win32/COM error codes, and `0x8xxxxxxx` deployment
+HRESULTs (including inner exceptions). Raw PowerShell errors can contain local
+paths and are discarded.
 
 In **Tools/Agent → Not installed**, Claude Desktop and Codex can download at
 the same time. Use **Stop download** on the corresponding row, including while

@@ -210,6 +210,13 @@ Legacy forwarding outside this execution path has usage summaries only and
 does not appear on the routing page. Stopping the gateway clears the live view;
 persisted dates remain available and replay their recorded decisions.
 
+The live summary counts requests over the lifetime of the application process.
+Each request contributes one reroute when its second attempt starts and one
+error if it ends in failure. The 60-entry trace ring bounds graph detail, while
+the counters continue to accumulate as older traces are evicted. The summary
+shows zero while the gateway is stopped and resumes its totals when the gateway
+starts again in the same process.
+
 The recorder uses nonblocking `try_read`/`try_write` operations. Contended or
 poisoned observation locks discard observations and do not change forwarding.
 Each request retains at most 256 candidates and 1024 steps, reserving the final

@@ -5,51 +5,121 @@ use std::io::Read;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod deployment;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 enum AppxFailure {
     Deployment(u32),
     ConsentDenied,
     DifferentAccount,
     PackageChanged,
-    Other,
+    ImportModuleFailed,
+    DeploymentUnknown,
+    ScriptError,
+    PowerShellLookup,
+    InvalidInput,
+    SidLookup(Option<i32>),
+    ComInit(i32),
+    ShellExecute { win32_error: u32, hinst: usize },
+    MissingProcessHandle,
+    ProcessWait { wait_result: u32, win32_error: u32 },
+    UnexpectedExit(Option<i32>),
 }
 
 impl AppxFailure {
     fn from_exit_code(code: Option<i32>) -> Self {
         match code.map(|value| value as u32) {
-            Some(code) if code & 0xffff0000 == 0x80070000 => Self::Deployment(code),
+            Some(code) if code & 0xf000_0000 == 0x8000_0000 => Self::Deployment(code),
             Some(1223) => Self::ConsentDenied,
             Some(2) => Self::DifferentAccount,
             Some(3) => Self::PackageChanged,
-            _ => Self::Other,
+            Some(4) => Self::ImportModuleFailed,
+            Some(5) => Self::DeploymentUnknown,
+            Some(6) => Self::ScriptError,
+            _ => Self::UnexpectedExit(code),
         }
     }
 
-    fn log(self) {
-        // Only structured codes and fixed labels reach varyai.log.
+    fn log(self, app: &str) {
+        // Only app ID, structured numeric codes, and fixed labels reach varyai.log.
         match self {
             Self::Deployment(code) => {
-                log::warn!("MSIX deployment failed (HRESULT=0x{code:08X})");
+                log::warn!("MSIX deployment failed (app={app}, HRESULT=0x{code:08X})");
             }
-            Self::ConsentDenied => log::warn!("MSIX UAC request declined or cancelled"),
-            Self::DifferentAccount => log::warn!("MSIX elevation used a different Windows account"),
-            Self::PackageChanged => log::warn!("MSIX elevated package verification failed"),
-            Self::Other => log::warn!("MSIX elevated installation failed"),
+            Self::ConsentDenied => {
+                log::warn!("MSIX UAC request declined or cancelled (app={app})");
+            }
+            Self::DifferentAccount => {
+                log::warn!("MSIX elevation used a different Windows account (app={app})");
+            }
+            Self::PackageChanged => {
+                log::warn!("MSIX elevated package verification failed (app={app})");
+            }
+            Self::ImportModuleFailed => {
+                log::warn!("MSIX elevated Appx module import failed (app={app})");
+            }
+            Self::DeploymentUnknown => {
+                log::warn!("MSIX deployment failed without HRESULT (app={app})");
+            }
+            Self::ScriptError => {
+                log::warn!("MSIX elevated script failed unexpectedly (app={app})");
+            }
+            Self::PowerShellLookup => {
+                log::warn!("MSIX system PowerShell lookup failed (app={app})");
+            }
+            Self::InvalidInput => {
+                log::warn!(
+                    "MSIX elevated installer rejected invalid verification input (app={app})"
+                );
+            }
+            Self::SidLookup(code) => {
+                log::warn!("MSIX invoking user SID lookup failed (app={app}, exit_code={code:?})");
+            }
+            Self::ComInit(hr) => {
+                log::warn!(
+                    "MSIX elevation COM initialization failed (app={app}, HRESULT=0x{:08X})",
+                    hr as u32
+                );
+            }
+            Self::ShellExecute { win32_error, hinst } => {
+                log::warn!(
+                    "MSIX UAC launch failed (app={app}, win32_error={win32_error}, hinst={hinst})"
+                );
+            }
+            Self::MissingProcessHandle => {
+                log::warn!("MSIX UAC launch returned no process handle (app={app})");
+            }
+            Self::ProcessWait {
+                wait_result,
+                win32_error,
+            } => {
+                log::warn!(
+                    "MSIX elevated process wait failed (app={app}, wait_result={wait_result}, win32_error={win32_error})"
+                );
+            }
+            Self::UnexpectedExit(Some(code)) => {
+                log::warn!(
+                    "MSIX elevated installation failed (app={app}, exit_code={code} (0x{:08X}))",
+                    code as u32
+                );
+            }
+            Self::UnexpectedExit(None) => {
+                log::warn!("MSIX elevated installation failed (app={app}, exit_code=none)");
+            }
         }
     }
 }
 
-fn appx_result(code: Option<i32>) -> Result<(), String> {
+fn appx_result(app: &str, code: Option<i32>) -> Result<(), String> {
     match code {
         Some(0) => Ok(()),
         _ => {
-            AppxFailure::from_exit_code(code).log();
+            AppxFailure::from_exit_code(code).log(app);
             Err("install".to_owned())
         }
     }
@@ -299,7 +369,7 @@ where
         downloaded_bytes: resolved.main.size_bytes,
         total_bytes: Some(resolved.main.size_bytes),
     });
-    deployment::install_msix(&package, &resolved.main.sha256)
+    deployment::install_msix(app, &package, &resolved.main.sha256)
 }
 
 #[cfg(target_os = "windows")]
@@ -357,26 +427,68 @@ mod tests {
 
     #[test]
     fn elevated_msix_exit_codes_map_to_the_existing_install_error() {
-        assert_eq!(appx_result(Some(0)), Ok(()));
+        assert_eq!(appx_result("codex", Some(0)), Ok(()));
         assert_eq!(
-            appx_result(Some(0x80073D28u32 as i32)),
+            appx_result("codex", Some(0x80073D28u32 as i32)),
             Err("install".into())
         );
-        assert_eq!(appx_result(Some(1223)), Err("install".into()));
-        assert_eq!(appx_result(None), Err("install".into()));
+        assert_eq!(
+            appx_result("claude-desktop", Some(0x80080204u32 as i32)),
+            Err("install".into())
+        );
+        assert_eq!(appx_result("codex", Some(1223)), Err("install".into()));
+        assert_eq!(appx_result("codex", None), Err("install".into()));
     }
 
     #[test]
     fn appx_failure_diagnostics_only_expose_deployment_codes_and_fixed_reasons() {
+        for hr in [
+            0x80073D28u32,
+            0x80080204,
+            0x800B0109,
+            0x80004005,
+            0x80131501,
+        ] {
+            assert_eq!(
+                AppxFailure::from_exit_code(Some(hr as i32)),
+                AppxFailure::Deployment(hr)
+            );
+        }
         assert_eq!(
-            AppxFailure::from_exit_code(Some(0x80073d28u32 as i32)),
-            AppxFailure::Deployment(0x80073D28)
+            AppxFailure::from_exit_code(Some(0xC0000005u32 as i32)),
+            AppxFailure::UnexpectedExit(Some(0xC0000005u32 as i32))
         );
-        assert_eq!(AppxFailure::from_exit_code(Some(1)), AppxFailure::Other);
-        assert_eq!(AppxFailure::from_exit_code(None), AppxFailure::Other);
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(1)),
+            AppxFailure::UnexpectedExit(Some(1))
+        );
+        assert_eq!(
+            AppxFailure::from_exit_code(None),
+            AppxFailure::UnexpectedExit(None)
+        );
         assert_eq!(
             AppxFailure::from_exit_code(Some(1223)),
             AppxFailure::ConsentDenied
+        );
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(2)),
+            AppxFailure::DifferentAccount
+        );
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(3)),
+            AppxFailure::PackageChanged
+        );
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(4)),
+            AppxFailure::ImportModuleFailed
+        );
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(5)),
+            AppxFailure::DeploymentUnknown
+        );
+        assert_eq!(
+            AppxFailure::from_exit_code(Some(6)),
+            AppxFailure::ScriptError
         );
     }
 

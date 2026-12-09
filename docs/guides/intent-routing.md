@@ -10,6 +10,7 @@ Open **Plans / Routing** from the sidebar. Manage independent global connections
 
 - Create, edit and delete up to 32 groups, each with up to 256 members and 16 intent rules. Removing a member promotes each rule's next surviving target and drops only rules with no targets.
 - Add global providers explicitly in **Models / Providers**, or manually import a supported existing Agent configuration from the add sheet. Startup, catalog reads and proxy refreshes never import saved Agent configurations automatically. Imported references read the source provider's stored configuration; they do not copy managed OAuth tokens or change its live client files. Existing identities, including legacy Codex IDs, remain stable so saved groups and direct-model aliases remain usable. Names or URLs never merge accounts automatically.
+  An import that saves at least one configuration returns to the refreshed provider list and shows the imported and skipped counts. If every selection is skipped or the import fails, the chooser stays open with feedback so you can review your selections or retry.
 - Group members reference global upstream IDs. The persisted JSON key remains `providerId` for compatibility. Older `client:"codex"` documents remain readable; saving normalizes them to `client:"global"`. The field no longer determines ownership.
 - The group editor uses the saved-group validator to list selectable provider models. Imported VaryAI route aliases do not appear as model members, which prevents automatic selection from adding an invalid group reference.
 - Choose the default and explicitly approved fallbacks. The planner deduplicates candidates and retains each exact upstream model ID. Classifiers support API-key upstreams using Chat Completions, OpenAI Responses, Anthropic Messages or Gemini Native. They also support selected models from a bound WorkBuddy China or WorkBuddy AI subscription.
@@ -125,8 +126,10 @@ requested route during concurrent activity.
 
 Use **Manage** beside **Refresh** only for list selection and bulk removal. It does not reveal templates or settings. Select individual rows or use **Select all** for the current filter, then choose **Remove selected** and confirm. **Cancel** exits management without removing anything. The management button remains visible but disabled when the list is empty and becomes available after a group is added.
 
-Choose one of four templates or **Custom** in **Create group**. Template-created
-groups hide **Advanced settings** during both creation and editing, display the
+Choose one of four templates or **Custom** in **Create group**. To dismiss the
+chooser without creating a group, select **Close** in the upper-right corner or
+press **Esc**. Template-created groups hide **Advanced settings** during both
+creation and editing, display the
 template's **Running rules** directly on the dialog, and keep the template's
 preset settings. The
 task-classification draft has no separate member or model-order controls. Choose

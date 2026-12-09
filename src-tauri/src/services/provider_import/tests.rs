@@ -401,13 +401,15 @@ fn native_import_is_atomic_deduplicates_a_batch_and_retains_redacted_secrets(
             Selected {
                 record: first.clone(),
                 join: false,
-                overwrite: false
+                overwrite: false,
+                filtered_models: vec![],
             },
             Selected {
                 record: invalid,
                 join: false,
-                overwrite: false
-            }
+                overwrite: false,
+                filtered_models: vec![],
+            },
         ])
         .is_err());
     assert!(db.list_routing_upstreams()?.is_empty());
@@ -416,18 +418,21 @@ fn native_import_is_atomic_deduplicates_a_batch_and_retains_redacted_secrets(
             record: first.clone(),
             join: false,
             overwrite: false,
+            filtered_models: vec![],
         },
         Selected {
             record: first,
             join: false,
             overwrite: false,
+            filtered_models: vec![],
         },
     ])?;
     assert_eq!(
         result,
         ImportResult {
             added: 1,
-            skipped: 1
+            skipped: 1,
+            filtered_models: vec![],
         }
     );
     let mut redacted = db.list_routing_upstreams()?.remove(0);
@@ -780,6 +785,7 @@ async fn mixed_subscription_batch_rejects_changed_visibility_and_rolls_back_all_
                 .record,
                 join: false,
                 overwrite: false,
+                filtered_models: vec![],
             })
             .collect(),
     )?;
@@ -1639,6 +1645,276 @@ fn joining_imported_keys_fills_missing_capabilities_and_preserves_local_preferen
     assert_eq!(models[0]["reasoningLevels"], json!(["low", "high"]));
     assert_eq!(models[0]["defaultReasoningLevel"], "low");
     assert_eq!(models[0]["modelPreferences"]["reasoningLevels"], json!([]));
+    Ok(())
+}
+
+async fn spawn_mock_models_server(
+    status: axum::http::StatusCode,
+    body: Value,
+) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+    use axum::{routing::get, Json, Router};
+    let app = Router::new().route(
+        "/v1/models",
+        get(move || {
+            let body = body.clone();
+            async move { (status, Json(body)) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{addr}/v1"), handle))
+}
+
+#[tokio::test]
+async fn cc_switch_import_filters_models_absent_from_vendor_list_and_preserves_valid_preferences(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use std::sync::Arc;
+
+    let (base_url, server) = spawn_mock_models_server(
+        axum::http::StatusCode::OK,
+        json!({
+            "data": [
+                {"id": "gpt-5.6-luna", "context_length": 272000},
+                {"id": "gpt-6-sol", "context_length": 272000}
+            ]
+        }),
+    )
+    .await?;
+
+    let (dir, paths) = fixture()?;
+    std::fs::create_dir_all(paths.cc_switch.parent().ok_or("parent")?)?;
+    let conn = rusqlite::Connection::open(&paths.cc_switch)?;
+    conn.execute_batch(
+        "CREATE TABLE providers(id TEXT,app_type TEXT,name TEXT,settings_config TEXT);",
+    )?;
+    conn.execute(
+        "INSERT INTO providers VALUES ('relay','codex','Imported relay',?1)",
+        [json!({
+            "config": format!(
+                "model_provider='relay'\nmodel='gpt-5.6-sol'\n[model_providers.relay]\nbase_url='{base_url}'\nwire_api='responses'"
+            ),
+            "auth": {"OPENAI_API_KEY": "synthetic-cc-switch-key"},
+            "modelCatalog": {
+                "models": [
+                    {
+                        "model": "gpt-5.6-luna",
+                        "defaultReasoningLevel": "max",
+                        "modelPreferences": {"reasoningLevels": ["high", "max"]}
+                    },
+                    {"model": "gpt-5.6-sol"}
+                ]
+            }
+        })
+        .to_string()],
+    )?;
+    drop(conn);
+
+    let db = Arc::new(Database::memory()?);
+    let manager = Arc::new(CodexOAuthManager::new(dir.path().join("managed")));
+    let item = preview_with_accounts(db.clone(), manager.clone(), paths.clone())
+        .await?
+        .remove(0)
+        .items
+        .remove(0);
+    let result = import_with_accounts(
+        db.clone(),
+        manager,
+        paths,
+        vec![Pick {
+            source: "cc-switch".into(),
+            reference: item.reference,
+            fingerprint: item.fingerprint,
+            mode: ImportMode::Add,
+            name: None,
+        }],
+    )
+    .await?;
+    server.abort();
+
+    assert_eq!(result.added, 1);
+    assert_eq!(result.skipped, 0);
+    assert_eq!(
+        result.filtered_models,
+        vec![FilteredModels {
+            provider: "Imported relay".into(),
+            models: vec!["gpt-5.6-sol".into()],
+        }]
+    );
+    assert!(!serde_json::to_string(&result)?.contains("synthetic-cc-switch-key"));
+
+    let saved = db.list_routing_upstreams()?.remove(0);
+    let UpstreamSource::Api {
+        models, catalog, ..
+    } = saved.source
+    else {
+        return Err("API fixture".into());
+    };
+    let selected_ids: Vec<&str> = models
+        .iter()
+        .filter_map(crate::services::routing_upstreams::model_id)
+        .collect();
+    assert_eq!(selected_ids, vec!["gpt-5.6-luna"]);
+    assert_eq!(models[0]["defaultReasoningLevel"], "max");
+    assert_eq!(
+        models[0]["modelPreferences"]["reasoningLevels"],
+        json!(["high", "max"])
+    );
+    assert_eq!(models[0]["contextWindow"], 272000);
+    let catalog_ids: Vec<&str> = catalog
+        .iter()
+        .filter_map(crate::services::routing_upstreams::model_id)
+        .collect();
+    assert_eq!(catalog_ids, vec!["gpt-5.6-luna", "gpt-6-sol"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cc_switch_import_clears_selected_models_when_none_exist_in_vendor_list(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use std::sync::Arc;
+
+    let (base_url, server) = spawn_mock_models_server(
+        axum::http::StatusCode::OK,
+        json!({"data": [{"id": "gpt-6-sol"}]}),
+    )
+    .await?;
+
+    let (dir, paths) = fixture()?;
+    std::fs::create_dir_all(paths.cc_switch.parent().ok_or("parent")?)?;
+    let conn = rusqlite::Connection::open(&paths.cc_switch)?;
+    conn.execute_batch(
+        "CREATE TABLE providers(id TEXT,app_type TEXT,name TEXT,settings_config TEXT);",
+    )?;
+    conn.execute(
+        "INSERT INTO providers VALUES ('relay','codex','Stale relay',?1)",
+        [json!({
+            "config": format!(
+                "model_provider='relay'\nmodel='gpt-5.6-sol'\n[model_providers.relay]\nbase_url='{base_url}'"
+            ),
+            "auth": {"OPENAI_API_KEY": "synthetic-key"}
+        })
+        .to_string()],
+    )?;
+    drop(conn);
+
+    let db = Arc::new(Database::memory()?);
+    let manager = Arc::new(CodexOAuthManager::new(dir.path().join("managed")));
+    let item = preview_with_accounts(db.clone(), manager.clone(), paths.clone())
+        .await?
+        .remove(0)
+        .items
+        .remove(0);
+    let result = import_with_accounts(
+        db.clone(),
+        manager,
+        paths,
+        vec![Pick {
+            source: "cc-switch".into(),
+            reference: item.reference,
+            fingerprint: item.fingerprint,
+            mode: ImportMode::Add,
+            name: None,
+        }],
+    )
+    .await?;
+    server.abort();
+
+    assert_eq!(result.added, 1);
+    assert_eq!(
+        result.filtered_models,
+        vec![FilteredModels {
+            provider: "Stale relay".into(),
+            models: vec!["gpt-5.6-sol".into()],
+        }]
+    );
+    let saved = db.list_routing_upstreams()?.remove(0);
+    let UpstreamSource::Api {
+        models, catalog, ..
+    } = saved.source
+    else {
+        return Err("API fixture".into());
+    };
+    assert!(models.is_empty());
+    assert_eq!(
+        catalog
+            .iter()
+            .filter_map(crate::services::routing_upstreams::model_id)
+            .collect::<Vec<_>>(),
+        vec!["gpt-6-sol"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cc_switch_import_keeps_models_when_vendor_catalog_is_unavailable_or_empty(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use std::sync::Arc;
+
+    for (status, body) in [
+        (axum::http::StatusCode::NOT_FOUND, json!({"error": "none"})),
+        (axum::http::StatusCode::OK, json!({"data": []})),
+    ] {
+        let (base_url, server) = spawn_mock_models_server(status, body).await?;
+        let (dir, paths) = fixture()?;
+        std::fs::create_dir_all(paths.cc_switch.parent().ok_or("parent")?)?;
+        let conn = rusqlite::Connection::open(&paths.cc_switch)?;
+        conn.execute_batch(
+            "CREATE TABLE providers(id TEXT,app_type TEXT,name TEXT,settings_config TEXT);",
+        )?;
+        conn.execute(
+            "INSERT INTO providers VALUES ('relay','codex','Offline relay',?1)",
+            [json!({
+                "config": format!(
+                    "model_provider='relay'\nmodel='gpt-5.6-sol'\n[model_providers.relay]\nbase_url='{base_url}'"
+                ),
+                "auth": {"OPENAI_API_KEY": "synthetic-key"}
+            })
+            .to_string()],
+        )?;
+        drop(conn);
+
+        let db = Arc::new(Database::memory()?);
+        let manager = Arc::new(CodexOAuthManager::new(dir.path().join("managed")));
+        let item = preview_with_accounts(db.clone(), manager.clone(), paths.clone())
+            .await?
+            .remove(0)
+            .items
+            .remove(0);
+        let result = import_with_accounts(
+            db.clone(),
+            manager,
+            paths,
+            vec![Pick {
+                source: "cc-switch".into(),
+                reference: item.reference,
+                fingerprint: item.fingerprint,
+                mode: ImportMode::Add,
+                name: None,
+            }],
+        )
+        .await?;
+        server.abort();
+
+        assert_eq!(result.added, 1);
+        assert!(result.filtered_models.is_empty());
+        let saved = db.list_routing_upstreams()?.remove(0);
+        let UpstreamSource::Api { models, .. } = saved.source else {
+            return Err("API fixture".into());
+        };
+        assert_eq!(
+            models
+                .iter()
+                .filter_map(crate::services::routing_upstreams::model_id)
+                .collect::<Vec<_>>(),
+            vec!["gpt-5.6-sol"]
+        );
+    }
     Ok(())
 }
 

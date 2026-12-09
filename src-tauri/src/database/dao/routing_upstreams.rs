@@ -289,7 +289,7 @@ impl Database {
         selected: Vec<crate::services::provider_import::Selected>,
     ) -> Result<crate::services::provider_import::ImportResult, String> {
         use crate::services::provider_import::{
-            already_added, join_keys, same_vendor, ImportResult,
+            already_added, join_keys, same_vendor, FilteredModels, ImportResult,
         };
         let mut conn = self.extension_connection().lock().map_err(|_| FAILED)?;
         let tx = conn.transaction().map_err(|_| FAILED)?;
@@ -297,6 +297,7 @@ impl Database {
         let mut result = ImportResult {
             added: 0,
             skipped: 0,
+            filtered_models: vec![],
         };
         for selection in selected {
             let mut incoming = selection.record;
@@ -354,6 +355,12 @@ impl Database {
                 target.revision = target.revision.checked_add(1).ok_or(CONFLICT)?;
                 target.validate()?;
                 write_record(&tx, target)?;
+                if !selection.filtered_models.is_empty() {
+                    result.filtered_models.push(FilteredModels {
+                        provider: target.name.clone(),
+                        models: selection.filtered_models,
+                    });
+                }
             } else {
                 if records.len() >= MAX_UPSTREAMS {
                     return Err(LIMIT.into());
@@ -374,6 +381,12 @@ impl Database {
                 incoming.validate()?;
                 identity::update(&tx, None, &incoming)?;
                 write_record(&tx, &incoming)?;
+                if !selection.filtered_models.is_empty() {
+                    result.filtered_models.push(FilteredModels {
+                        provider: incoming.name.clone(),
+                        models: selection.filtered_models,
+                    });
+                }
                 records.push(incoming);
             }
             result.added += 1;

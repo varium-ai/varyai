@@ -85,5 +85,13 @@ pub(crate) mod pi;
 
 #[cfg(test)]
 mod protocol_matrix_tests;
+#[cfg(test)]
+mod request_body_limit_tests;
 
 pub(crate) mod connections;
+
+/// Collects a local client request body without imposing a proxy-side byte limit.
+pub(crate) async fn read_request_body(body: axum::body::Body) -> Result<bytes::Bytes, axum::Error> {
+    use http_body_util::BodyExt;
+    body.collect().await.map(|collected| collected.to_bytes())
+}

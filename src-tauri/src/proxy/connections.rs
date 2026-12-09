@@ -1,7 +1,7 @@
 //! Authenticated local consumers execute the same immutable global model catalog.
 use super::{intent, server::ProxyState};
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::{Request, State},
     http::{StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -433,13 +433,23 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
         diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
-    let bytes = match to_bytes(body, 8 * 1024 * 1024).await {
+    let bytes = match super::read_request_body(body).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return fail_diag(
                 "body_read",
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "routing_body_limit",
+                StatusCode::BAD_REQUEST,
+                "routing_invalid_encoding",
+            )
+        }
+    };
+    let bytes = match super::handlers::decode_codex_request_body(&mut parts.headers, bytes) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return fail_diag(
+                "body_read",
+                StatusCode::BAD_REQUEST,
+                "routing_invalid_encoding",
             )
         }
     };

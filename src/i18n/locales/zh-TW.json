@@ -3866,7 +3866,7 @@
   },
   "homeAudit": {
     "doubaoAccount": "豆包工作官方帳號",
-    "doubaoScope": "沿用客戶端登入和模型選擇，審計傳送的文字訊息。目前僅支援 macOS 豆包工作。",
+    "doubaoScope": "沿用客戶端登入和模型選擇，審計傳送的文字訊息。支援 macOS 與 Windows 豆包工作。",
     "doubaoNoticeTitle": "豆包工作防護說明",
     "doubaoConnection": "啟用後等待本機連線，不會自動開啟或重啟客戶端。請先從豆包工作選單正常結束，再點擊「以審計模式開啟豆包工作」。一般啟動方式可能無法連線。",
     "doubaoRestore": "關閉審計或結束 VaryAI 會中斷訊息檢測，不修改帳號、模型、代理或憑證。完全結束豆包工作才會關閉除錯連接埠；之後可用一般方式重新開啟。",
@@ -3876,10 +3876,10 @@
     "doubaoLaunch": "以審計模式開啟豆包工作",
     "doubaoRestart": "以審計模式重新啟動豆包工作",
     "doubaoDisconnect": "中斷豆包工作審計",
-    "doubaoNotInstalled": "未找到豆包工作，請先安裝 macOS 客戶端。",
+    "doubaoNotInstalled": "未找到豆包工作，請先安裝豆包工作客戶端。",
     "doubaoQuitFirst": "豆包工作正在執行，請先從選單選擇「結束豆包工作」，再點擊開啟。",
     "doubaoLaunchFailed": "無法開啟豆包工作，請檢查安裝狀態後重試。",
-    "doubaoPlatform": "目前僅支援 macOS 豆包工作。",
+    "doubaoPlatform": "豆包工作審計目前僅支援 macOS 與 Windows。",
     "doubaoConsentRequired": "請先同意豆包工作的本機連線說明。",
     "doubaoConsent": "豆包工作審計透過客戶端自己的本機除錯介面檢查傳送前的文字，並按照所選規則處理。僅在點擊開啟按鈕時，以本機隨機除錯連接埠啟動客戶端。其他本機程式也可能透過它讀取或控制豆包工作。關閉審計或結束 VaryAI 會中斷檢測；完全結束豆包工作才能關閉連接埠。不安裝憑證、不更改系統代理。是否允許？",
     "traeNoticeTitle": "TRAE 防護說明",
@@ -4981,7 +4981,8 @@
     "patienceWaitHelp": "在任何回覆到達 Agent 前，對暫時性故障繼續重試最多 {{seconds}} 秒，並遵守供應商要求的等待時間。",
     "contextSmallestHelp": "向 Agent 提供已知成員中最小的上下文視窗，讓它在任何成員空間不足前壓縮對話。",
     "contextCustomHelp": "向 Agent 提供 {{tokens}} Token 的視窗；更長的對話仍可交給空間足夠的成員。",
-    "templateMemberAdd": "新增模型"
+    "templateMemberAdd": "新增模型",
+    "templateMemberSelected": "已選"
   },
   "sessionHistory": {
     "cleanup": {
@@ -5928,7 +5929,10 @@
     "copyName": "{{name}} 副本",
     "testHint": "向各協定傳送小型推論請求，最多偵測 {{count}} 個已選模型，每次偵測幾個。",
     "importedConnectionHint": "這裡的修改套用至共用供應商，原 Agent 設定會保留。",
-    "importedAccountHint": "此匯入帳號或自訂連線保留原有驗證及連線設定。你可以在這裡修改共用名稱和啟用狀態。"
+    "importedAccountHint": "此匯入帳號或自訂連線保留原有驗證及連線設定。你可以在這裡修改共用名稱和啟用狀態。",
+    "notInProviderCatalog": "不在供應商清單中",
+    "unlistedModelsWarning": "{{count}} 個已選模型不在供應商清單中：{{models}}（使用時可能發生錯誤）",
+    "removeUnlistedModels": "移除不在清單中的模型"
   },
   "agentUpdates": {
     "recheck": "重新偵測版本",
@@ -6146,6 +6150,9 @@
     "missing": "未在本機找到",
     "empty": "此應用中沒有供應商",
     "sourceFailed": "無法讀取此來源，請檢查設定後重試。",
+    "success": "匯入成功",
+    "noChanges": "未匯入任何設定",
+    "result": "已匯入 {{added}} 項，略過 {{skipped}} 項。",
     "failed": "匯入失敗，請檢查來源設定後重試。",
     "conflict": "來源設定已變更，請關閉並重新開啟匯入視窗。",
     "invalid": "所選匯入項目或來源檔案無效，請檢查後重試。",
@@ -6170,7 +6177,9 @@
       "unsupported": "此供應商含有無法安全匯入的設定。",
       "reauth": "儲存的登入已失效或不完整，請在來源應用中重新登入後再匯入。"
     },
-    "subscriptionWarning": "將儲存的訂閱授權複製到 Vary AI。使用前請先停止在來源應用中使用此帳號，同時更新登入憑證可能導致任一應用登出。"
+    "subscriptionWarning": "將儲存的訂閱授權複製到 Vary AI。使用前請先停止在來源應用中使用此帳號，同時更新登入憑證可能導致任一應用登出。",
+    "successWithFiltered": "匯入成功，已過濾不可用模型",
+    "resultFiltered": "已匯入 {{added}} 項，略過 {{skipped}} 項。已自動過濾 {{count}} 個不在供應商清單中的模型：{{models}}"
   },
   "storage": {
     "title": "復原 VaryAI 儲存空間",

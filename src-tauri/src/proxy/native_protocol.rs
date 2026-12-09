@@ -100,7 +100,7 @@ pub(super) async fn handle(
         diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
-    let bytes = axum::body::to_bytes(body, 100 * 1024 * 1024)
+    let bytes = super::read_request_body(body)
         .await
         .map_err(|_| fail_detail("body_read", "body_read"))?;
     let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes).inspect_err(

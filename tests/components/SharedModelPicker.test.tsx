@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { SharedModelPicker } from "@/components/models/SharedModelPicker";
@@ -673,4 +674,58 @@ it("does not apply an already selected starting model again", () => {
   );
   fireEvent.click(screen.getByRole("radio", { name: "Alpha · Vendor" }));
   expect(pick).not.toHaveBeenCalled();
+});
+
+it("displays a disabled reason label and dimmed styling rules for unselected disabled choices while keeping checked native rows crisp", () => {
+  const pick = vi.fn();
+  render(
+    <SharedModelPicker
+      variant="agent"
+      models={[
+        {
+          id: "native",
+          name: "Native default",
+          source: "native",
+          disabled: true,
+          disabledReason: "Selected",
+        },
+        {
+          id: "used",
+          name: "Alpha",
+          group: "Vendor",
+          disabled: true,
+          disabledReason: "Selected",
+        },
+        { id: "free", name: "Beta", group: "Vendor" },
+      ]}
+      selected={["native"]}
+      onPick={pick}
+    />,
+  );
+  const used = screen.getByRole("radio", { name: "Alpha · Vendor" });
+  expect(used).toBeDisabled();
+  expect(used).toHaveAttribute("aria-checked", "false");
+  expect(used).toHaveAttribute("title", "Alpha · Vendor · Selected");
+  expect(used.querySelector(".mp-am-disabled-reason")).toHaveTextContent(
+    "Selected",
+  );
+  fireEvent.click(used);
+  expect(pick).not.toHaveBeenCalled();
+
+  const native = screen.getByRole("radio", { name: "Native default" });
+  expect(native).toBeDisabled();
+  expect(native).toHaveAttribute("aria-checked", "true");
+  expect(native.querySelector(".mp-am-disabled-reason")).toBeNull();
+  expect(native.querySelector(".mp-am-check svg")).not.toBeNull();
+
+  const css = readFileSync("src/components/models/model-picker.css", "utf8");
+  expect(css).toMatch(
+    /\.mp-agent-model-picker\s+\.mp-am-row:not\(:disabled\):is\(:hover,\s*:focus-visible\)/,
+  );
+  expect(css).toMatch(
+    /\.mp-agent-model-picker\s+\.mp-am-row:disabled\s*\{[^}]*opacity:\s*0\.45/,
+  );
+  expect(css).toMatch(
+    /\.mp-agent-model-picker\s+\.mp-am-row\[aria-checked="true"\]:disabled\s*\{[^}]*opacity:\s*1/,
+  );
 });

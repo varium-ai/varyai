@@ -7,7 +7,7 @@ use crate::{
     services::pi_routing::catalog::{Protocol, Target},
 };
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::{Request, State},
     response::Response,
 };
@@ -214,10 +214,14 @@ pub(crate) async fn handle(State(state): State<ProxyState>, req: Request) -> Res
     if let Some(diag) = &diag {
         diag.set_stage("body_read");
     }
-    let (parts, body) = req.into_parts();
-    let bytes = match to_bytes(body, 32 * 1024 * 1024).await {
+    let (mut parts, body) = req.into_parts();
+    let bytes = match super::read_request_body(body).await {
         Ok(b) => b,
-        Err(_) => return fail(StatusCode::PAYLOAD_TOO_LARGE, "pi_body_too_large"),
+        Err(_) => return fail(StatusCode::BAD_REQUEST, "pi_invalid_encoding"),
+    };
+    let bytes = match super::handlers::decode_codex_request_body(&mut parts.headers, bytes) {
+        Ok(b) => b,
+        Err(_) => return fail(StatusCode::BAD_REQUEST, "pi_invalid_encoding"),
     };
     let original = match json::parse(&bytes) {
         Ok(v) if v.is_object() => v,

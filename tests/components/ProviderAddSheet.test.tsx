@@ -222,7 +222,7 @@ it.each(["empty", "failed"])(
     );
   },
 );
-it("imports from the add page and restores focus to its import card", async () => {
+it("returns to the provider list and focuses Add after a successful import", async () => {
   vi.mocked(providerImportApi.preview).mockResolvedValue([
     {
       id: "magpie",
@@ -267,9 +267,13 @@ it("imports from the add page and restores focus to its import card", async () =
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
   );
   expect(
-    screen.getByRole("region", { name: "providerFlow.sheet" }),
+    screen.getByRole("heading", { name: "modelProviders.title" }),
   ).toBeVisible();
-  expect(importButton).toHaveFocus();
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "modelProviders.add" }),
+    ).toHaveFocus(),
+  );
 });
 it("requires confirmation before discarding edits and returns to the add page", async () => {
   mount();

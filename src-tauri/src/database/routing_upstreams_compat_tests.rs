@@ -179,11 +179,13 @@ fn provider_names_cover_imports_and_roll_back_conflicting_batches(
             record: distinct,
             join: false,
             overwrite: true,
+            filtered_models: vec![],
         },
         Selected {
             record: imported.clone(),
             join: false,
             overwrite: true,
+            filtered_models: vec![],
         },
     ]);
     assert_eq!(result.err().as_deref(), Some("routingUpstreams.nameExists"));
@@ -192,6 +194,7 @@ fn provider_names_cover_imports_and_roll_back_conflicting_batches(
         record: imported,
         join: false,
         overwrite: false,
+        filtered_models: vec![],
     }])?;
     assert!(db
         .list_routing_upstreams()?

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{app_config::AppType, database::Database};
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::{Path, Request, State},
     http::{header, HeaderMap},
     response::Response,
@@ -171,7 +171,7 @@ pub(crate) async fn handle_custom(
         diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
-    let bytes = to_bytes(body, 100 * 1024 * 1024).await.map_err(|_| {
+    let bytes = super::read_request_body(body).await.map_err(|_| {
         if let Some(diag) = &diag {
             diag.record_error(
                 "body_read",
@@ -370,7 +370,7 @@ pub(crate) async fn handle_official(
             .unwrap_or("/")
     );
     let (mut parts, body) = request.into_parts();
-    let bytes = to_bytes(body, 100 * 1024 * 1024)
+    let bytes = super::read_request_body(body)
         .await
         .map_err(|_| invalid())?;
     if !is_model {

@@ -77,10 +77,15 @@ export function RoutingTemplateMemberPicker({
   const memberKeys = new Set(members.map(routingMemberKey));
   const selection = openIndex === null ? undefined : members[openIndex];
   const selected = selection ? routingMemberKey(selection) : undefined;
-  const models = Array.from(catalog.values(), (model) => ({
-    ...model,
-    disabled: model.id !== selected && memberKeys.has(model.id),
-  }));
+  const alreadySelectedLabel = t("intentRouting.templateMemberSelected");
+  const models = Array.from(catalog.values(), (model) => {
+    const alreadySelected = model.id !== selected && memberKeys.has(model.id);
+    return {
+      ...model,
+      disabled: alreadySelected,
+      ...(alreadySelected ? { disabledReason: alreadySelectedLabel } : {}),
+    };
+  });
   const canAdd =
     members.length < ROUTING_MEMBER_LIMIT &&
     models.some((model) => !memberKeys.has(model.id));

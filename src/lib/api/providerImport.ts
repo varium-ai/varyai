@@ -28,13 +28,22 @@ export interface ProviderImportPick {
   mode: "add" | "key";
   name?: string;
 }
+export interface FilteredImportModels {
+  provider: string;
+  models: string[];
+}
+export interface ProviderImportResult {
+  added: number;
+  skipped: number;
+  filteredModels?: FilteredImportModels[];
+}
 export const providerImportApi = {
   preview: (sourcePath?: string) =>
     invoke<ProviderImportSource[]>("preview_provider_import", {
       magpiePath: sourcePath,
     }),
   import: (picks: ProviderImportPick[], sourcePath?: string) =>
-    invoke<{ added: number; skipped: number }>("import_provider_sources", {
+    invoke<ProviderImportResult>("import_provider_sources", {
       picks,
       magpiePath: sourcePath,
     }),

@@ -4,9 +4,12 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { X } from "lucide-react";
+import { Button } from "./button";
 import {
   Dialog,
   DialogBody,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -23,6 +26,7 @@ export interface AppDialogProps
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
   description?: ReactNode;
+  closeLabel?: string;
   children?: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
@@ -35,6 +39,7 @@ export function AppDialog({
   onOpenChange,
   title,
   description,
+  closeLabel,
   children,
   footer,
   size = "sm",
@@ -103,8 +108,23 @@ export function AppDialog({
           if (pending) event.preventDefault();
         }}
       >
-        <DialogHeader>
+        <DialogHeader className={closeLabel ? "relative pr-14" : undefined}>
           <DialogTitle>{displayed.title}</DialogTitle>
+          {closeLabel && (
+            <DialogClose asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="absolute right-4 top-4 h-8 w-8 text-muted-foreground"
+                aria-label={closeLabel}
+                title={closeLabel}
+                disabled={pending}
+              >
+                <X size={16} aria-hidden="true" />
+              </Button>
+            </DialogClose>
+          )}
           {displayed.description && (
             <DialogDescription>{displayed.description}</DialogDescription>
           )}

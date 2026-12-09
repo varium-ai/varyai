@@ -261,6 +261,42 @@ it("follows refreshed live requests and keeps summary counts without legacy list
   expect(routingTraceApi.history).not.toHaveBeenCalled();
 });
 
+it("updates cumulative counters after the live trace reaches capacity", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const makeSnapshot = (total: number, running = true) => ({
+    requests: Array.from({ length: 60 }, (_, index) => ({
+      ...route,
+      id: `request-${total - index}`,
+      candidates: [],
+      steps: [],
+    })),
+    accounts: [],
+    capacity: 60,
+    running,
+    days: [],
+    counters: { requests: total, rerouted: total - 50, errors: total - 59 },
+  });
+  vi.mocked(routingTraceApi.snapshot).mockResolvedValue(makeSnapshot(60));
+  show(client);
+  const stats = document.querySelector(".rt-stats") as HTMLElement;
+  const expectStats = (requests: number, rerouted: number, errors: number) => {
+    expect(stats).toHaveTextContent(`${requests}routingPage.requests`);
+    expect(stats).toHaveTextContent(`${rerouted}routingPage.rerouted`);
+    expect(stats).toHaveTextContent(`${errors}routingPage.errors`);
+  };
+  await waitFor(() => expectStats(60, 10, 1));
+  vi.mocked(routingTraceApi.snapshot).mockResolvedValue(makeSnapshot(61));
+  await client.invalidateQueries({ queryKey: ["routing-trace"] });
+  await waitFor(() => expectStats(61, 11, 2));
+  vi.mocked(routingTraceApi.snapshot).mockResolvedValue(
+    makeSnapshot(61, false),
+  );
+  await client.invalidateQueries({ queryKey: ["routing-trace"] });
+  await waitFor(() => expectStats(0, 0, 0));
+});
+
 function configuredCatalog() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },

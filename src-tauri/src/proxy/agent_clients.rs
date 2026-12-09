@@ -5,7 +5,6 @@ use crate::{
     services::agent_clients::{self as native, Backup},
 };
 use axum::{
-    body::to_bytes,
     extract::{Path, Request, State},
     http::{header, HeaderMap},
     response::Response,
@@ -99,7 +98,7 @@ pub(crate) async fn handle(
         diag.set_stage("body_read");
     }
     let (mut parts, body) = request.into_parts();
-    let bytes = to_bytes(body, 100 * 1024 * 1024)
+    let bytes = super::read_request_body(body)
         .await
         .map_err(|_| fail_detail("body_read", "body_read"))?;
     let bytes = super::handlers::decode_codex_request_body(&mut parts.headers, bytes).inspect_err(
@@ -291,7 +290,7 @@ pub(crate) async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::post, Router};
+    use axum::{body::to_bytes, routing::post, Router};
     use serde_json::json;
     use std::{
         sync::{

@@ -42,6 +42,7 @@
   "pi_local_token_required": "Pi ローカルゲートウェイトークンが無効または不足しています。",
   "pi_unsupported_query": "Pi ルーティングではサポートされていないクエリパラメータです。",
   "pi_body_too_large": "リクエストボディが Pi プロキシの 32MB 上限を超えています。",
+  "pi_invalid_encoding": "Pi リクエストボディを読み取りまたはデコードできませんでした。",
   "pi_invalid_json": "リクエストボディが有効な JSON ではありません。",
   "pi_model_unavailable": "要求されたモデルは Pi ルーティングで利用できません。VaryAI の Pi 設定を確認してください。",
   "pi_protocol_mismatch": "リクエストプロトコルが Pi モデルの設定された API 形式と一致しません。",

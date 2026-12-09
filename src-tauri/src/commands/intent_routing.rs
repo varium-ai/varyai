@@ -13,6 +13,11 @@ pub(crate) async fn routing_trace_snapshot(
 ) -> Result<crate::proxy::intent::trace::Snapshot, String> {
     let running = state.proxy_service.is_running().await;
     let store = state.proxy_service.intent_runtime.traces.clone();
+    let counters = if running {
+        store.counters()
+    } else {
+        Default::default()
+    };
     let mut requests = if running {
         store.snapshot()
     } else {
@@ -42,6 +47,7 @@ pub(crate) async fn routing_trace_snapshot(
     let days = inventory.unwrap_or_default();
     Ok(crate::proxy::intent::trace::Snapshot {
         requests,
+        counters,
         accounts,
         capacity: crate::proxy::intent::trace::CAPACITY,
         running,

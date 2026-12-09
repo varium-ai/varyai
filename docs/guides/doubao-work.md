@@ -1,12 +1,14 @@
-# Doubao Work on macOS
+# Doubao Work on macOS and Windows
 
-This integration targets the standalone Doubao Work client, not the general Doubao application. Install the client separately from the [Doubao Work website](https://www.doubao.com/work) and sign in with your own account. The **More tools** website and installation shortcuts open this product page.
+This integration targets the standalone Doubao Work client (`DoubaoWork.app` on macOS and `DoubaoWork.exe` on Windows), not the general Doubao application. Install the client separately from the [Doubao Work website](https://www.doubao.com/work) and sign in with your own account. The **More tools** website and installation shortcuts open this product page.
 
 ## Connect
 
 1. Add Doubao Work through Vary AI's agent-management controls; it is not added automatically.
-2. Quit Doubao Work using its own menu. In Vary AI, open **Tools → Doubao Work → Details**, then choose **Open Doubao Work with inspection** in the connection instructions. The action is shown while the client is disconnected, including when its audit switch is already on and waiting. Review and approve the local debugging connection when prompted.
+2. Quit Doubao Work using its own menu (or let Vary AI close and relaunch the verified desktop instance when restarting in audit mode). In Vary AI, open **Tools → Doubao Work → Details**, then choose **Open Doubao Work for auditing** / **Restart Doubao Work in audit mode** in the connection instructions. The action is shown while the client is disconnected, including when its audit switch is already on and waiting. Review and approve the local debugging connection when prompted.
 3. Wait for the connected state and check that security inspection is enabled. Start a new conversation before sending a synthetic test message.
+
+On Windows, Vary AI locates verified `DoubaoWork.exe` installations (via `App Paths`, Uninstall registrations, `%LOCALAPPDATA%\DoubaoWork\Application\DoubaoWork.exe`, `%LOCALAPPDATA%\DoubaoWork\DoubaoWork.exe`, and `Program Files`), passes `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` on launch/restart, and checks `DevToolsActivePort` under the Doubao Work local and roaming user-data directories before validating the loopback `/json/version` endpoint.
 
 After enabling or re-enabling inspection, use a new conversation. Earlier messages sent without inspection remain in the conversation and may still be available to the model. Reconnecting does not retrospectively redact them.
 
