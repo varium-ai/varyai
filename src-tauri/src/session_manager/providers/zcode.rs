@@ -17,13 +17,14 @@ pub(crate) fn local_tasks(connection: &Connection) -> rusqlite::Result<String> {
     let (model, cli_title, cwd) = (col("model"), col("cli_title"), col("workspace_path"));
     let (updated, cli_updated, created) =
         (col("updated_at"), col("cli_updated_at"), col("created_at"));
+    let cli_created = col("cli_created_at");
     Ok(format!(
         "WITH local_tasks AS (
             SELECT CASE WHEN SUBSTR(task_id, 1, 5) = 'sess_'
                         THEN SUBSTR(task_id, 6) ELSE task_id END AS session_id,
                    task_id, COALESCE(NULLIF(TRIM(title),''),NULLIF(TRIM({cli_title}),'')) AS title,
                    {model} AS model, {cwd} AS cwd,
-                   NULLIF(MAX(COALESCE({updated},0),COALESCE({cli_updated},0),COALESCE({created},0)),0) AS updated
+                   NULLIF(MAX(COALESCE({updated},0),COALESCE({cli_updated},0),COALESCE({created},0),COALESCE({cli_created},0)),0) AS updated
             FROM tasks JOIN hosts USING (host_id)
             WHERE hosts.kind = 'local' AND deleted = 0 AND COALESCE(cli_deleted, 0) = 0
         )

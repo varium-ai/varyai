@@ -5518,6 +5518,8 @@ On macOS, 11 local Doubao Work task runs had a user-owned main-agent assignment.
 
 ### Desktop history cleanup and Doubao account history
 
+ZCode Desktop on macOS and Windows orders local tasks by their own desktop or CLI update and creation times. Rows without any of these timestamps remain undated and sort last. A list fixture covers opening a recently written shared index containing both dated and undated tasks. On the reported Mac, 24 of 54 local rows lacked all four timestamps. Native Windows UI acceptance is pending.
+
 | Agent and entry point | Storage and UI behavior | Verification |
 | --- | --- | --- |
 | Claude Desktop Code, standard and third-party profiles | Cleanup archives the native card. Restore preserves its session identity and previous archive state. Purge removes the Desktop card and any matching compressed copies. Independent Claude Code project journals remain with their owner. | An isolated profile test exercises list, select, recycle, list trash, restore and purge through the public history operations. The installed macOS third-party profile contained 13 Code cards during read-only inspection. |

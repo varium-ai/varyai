@@ -377,6 +377,8 @@ pub(super) fn rows(
         .query_map(params![Option::<String>::None, ROW_LIMIT + 1], fields)
         .map_err(|_| UNSUPPORTED)?;
     let official = std::cell::OnceCell::new();
+    // Opening ZCode can touch the shared index even when no conversation changed.
+    let fallback_time = if agent == Agent::Zcode { 0 } else { modified };
     let mut rows = Vec::new();
     for row in mapped {
         let (id, title, cwd, updated, model) = row.map_err(|_| UNSUPPORTED)?;
@@ -384,7 +386,10 @@ pub(super) fn rows(
             return Ok((rows, true));
         }
         if valid_id(&id) {
-            let time = updated.as_deref().and_then(seconds).unwrap_or(modified);
+            let time = updated
+                .as_deref()
+                .and_then(seconds)
+                .unwrap_or(fallback_time);
             let mut file = entry(agent, root, id, path.to_owned(), time);
             file.model = model.map(|model| {
                 if agent == Agent::Zcode && model.starts_with("account:") {

@@ -1967,17 +1967,29 @@ fn zcode_keeps_untitled_tasks_and_orders_by_each_tasks_native_activity() {
     let root = tmp.path().canonicalize().unwrap();
     let db = rusqlite::Connection::open(root.join("tasks-index.sqlite")).unwrap();
     db.execute_batch("CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES(1,'local');
-        CREATE TABLE tasks(task_id,title,cli_title,workspace_path,updated_at,cli_updated_at,host_id,deleted,cli_deleted);
-        INSERT INTO tasks VALUES('sess_new','', 'CLI title','/fixture',0,1700000200000,1,0,0),('sess_empty',NULL,NULL,'/fixture',1700000100000,0,1,0,0);").unwrap();
-    let (rows, partial) = entries(Agent::Zcode, &root, &store(&root).unwrap()).unwrap();
-    assert!(!partial);
-    assert_eq!(rows.len(), 2);
-    let new = rows.iter().find(|r| r.id == "new").unwrap();
-    assert_eq!(new.modified, 1700000200);
+        CREATE TABLE tasks(task_id,title,cli_title,workspace_path,updated_at,cli_updated_at,cli_created_at,host_id,deleted,cli_deleted);
+        INSERT INTO tasks VALUES
+            ('sess_new','', 'CLI title','/fixture',0,1700000200000,1700000000000,1,0,0),
+            ('sess_empty',NULL,NULL,'/fixture',1700000100000,0,NULL,1,0,0),
+            ('sess_created',NULL,NULL,'/fixture',NULL,NULL,1700000000000,1,0,0),
+            ('sess_undated',NULL,NULL,'/fixture',0,NULL,NULL,1,0,0);").unwrap();
+    let roots = [(root.as_path(), store(&root).unwrap())];
+    let page = list_page(Agent::Zcode, 0, &roots, &Default::default(), None).unwrap();
+    assert!(!page.partial);
     assert_eq!(
-        new.summary.as_ref().unwrap(),
-        &(Some("CLI title".into()), Some("/fixture".into()))
+        page.rows
+            .iter()
+            .map(|r| (r.native_id.as_str(), r.updated))
+            .collect::<Vec<_>>(),
+        [
+            ("new", 1700000200),
+            ("empty", 1700000100),
+            ("created", 1700000000),
+            ("undated", 0)
+        ]
     );
+    assert_eq!(page.rows[0].title.as_deref(), Some("CLI title"));
+    assert_eq!(page.rows[0].project.as_deref(), Some("/fixture"));
 }
 
 #[test]
