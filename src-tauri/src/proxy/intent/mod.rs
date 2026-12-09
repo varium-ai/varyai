@@ -5561,9 +5561,14 @@ async fn execute(
                 &mut speculative_bind,
                 prior_session_binding,
             );
+            let client_status = if status == StatusCode::BAD_REQUEST {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
             return fail(
                 last_failed.as_ref(),
-                StatusCode::BAD_GATEWAY,
+                client_status,
                 "routing_upstream_rejected",
             );
         }
