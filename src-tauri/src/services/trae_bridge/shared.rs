@@ -128,11 +128,18 @@ impl Client {
     /// without the bridge helper this is always false, which only makes cleanup
     /// skip a client that can never reconnect.
     pub(crate) fn installed(self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(test)]
+        {
+            // Tests model installation inside the disposable bridge directory.
+            // Never let the host's installed applications decide cleanup assertions.
+            self.directory()
+                .is_ok_and(|directory| directory.join("installed-fixture").is_file())
+        }
+        #[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
         {
             self.installed_executable().is_ok()
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(all(not(test), not(any(target_os = "macos", target_os = "windows"))))]
         {
             false
         }

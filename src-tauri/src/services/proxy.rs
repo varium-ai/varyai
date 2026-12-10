@@ -7289,6 +7289,9 @@ mod tests {
             (Edition::China, Edition::International),
             (Edition::International, Edition::China),
         ] {
+            let directory = super::super::trae_bridge::shared::Client(disconnected).directory()?;
+            std::fs::create_dir_all(&directory)?;
+            std::fs::write(directory.join("installed-fixture"), b"synthetic")?;
             service
                 .agent_connections
                 .bridge_for(busy)
@@ -7323,6 +7326,25 @@ mod tests {
                 .connections
                 .active(disconnected.app()));
             assert!(bridge.bridge_owned(), "offline cleanup must remain queued");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn uninstalled_trae_editions_finish_disconnected_cleanup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::trae_bridge::shared::{Client, Edition};
+        let _home = TempHome::new();
+        let service = ProxyService::new(Arc::new(Database::memory()?));
+        for edition in Edition::ALL {
+            assert!(!Client(edition).installed());
+            let bridge = service.agent_connections.bridge_for(edition);
+            bridge.bridge_select(true)?;
+            bridge.bridge_select(false)?;
+            service.refresh_shared_trae(edition).await;
+            assert!(!service.intent_runtime.connections.active(edition.app()));
+            assert!(!bridge.bridge_owned());
         }
         Ok(())
     }
