@@ -52,9 +52,9 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
             }
         }
         Agent::Trae | Agent::TraeIntl => {
-            let base = dirs::data_dir()?;
-            let cn = base.join("Trae CN/logs");
-            let intl = base.join("Trae/logs");
+            use crate::services::trae_bridge::shared::Edition;
+            let cn = trae::logs_dir(Edition::China)?;
+            let intl = trae::logs_dir(Edition::International)?;
             if agent == Agent::Trae {
                 (cn, intl)
             } else {
