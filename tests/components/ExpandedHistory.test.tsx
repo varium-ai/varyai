@@ -31,8 +31,8 @@ import {
 
 const launchers = ["codex", "claude", "opencode", "grok", "pi", "omp"] as const;
 const inventory = [
-  ...MANAGED_APP_IDS.filter((id) => id !== "glm" && id !== "bosagent").map(
-    (id) => (id === "grokbuild" ? ("grok" as const) : id),
+  ...MANAGED_APP_IDS.filter((id) => id !== "glm").map((id) =>
+    id === "grokbuild" ? ("grok" as const) : id,
   ),
   "omp" as const,
 ];

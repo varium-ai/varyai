@@ -99,7 +99,7 @@ fn history_inventory_covers_native_readers_and_the_external_omp_client_once() {
     use std::collections::HashSet;
     let ids: HashSet<_> = Agent::ALL.into_iter().map(Agent::gateway_id).collect();
     let expected: HashSet<String> = crate::app_config::AppType::all()
-        .filter(|app| !matches!(app.as_str(), "glm" | "bosagent"))
+        .filter(|app| app.as_str() != "glm")
         .map(|app| app.as_str().to_owned())
         .chain(["omp".into()])
         .collect();
@@ -110,6 +110,29 @@ fn history_inventory_covers_native_readers_and_the_external_omp_client_once() {
             serde_json::from_value::<Agent>(serde_json::to_value(agent).unwrap()).unwrap(),
             agent
         );
+    }
+}
+
+#[test]
+fn every_history_agent_respects_disabled_global_and_changed_home_grants() {
+    for agent in Agent::ALL {
+        let dir = tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let prefs = dir.path().join("history.json");
+        let mut settings = Settings::default();
+        let scope = probe(agent, &first, &settings).scope.unwrap();
+        set_grant(&prefs, &mut settings, agent, &first, Some(&scope)).unwrap();
+        assert!(probe(agent, &first, &settings).granted);
+        assert!(!probe(agent, &second, &settings).granted);
+        set_global(&prefs, &mut settings, GlobalMode::Off).unwrap();
+        assert!(!probe(agent, &first, &settings).granted);
+        set_global(&prefs, &mut settings, GlobalMode::On).unwrap();
+        assert!(probe(agent, &first, &settings).granted);
+        set_grant(&prefs, &mut settings, agent, &first, None).unwrap();
+        assert!(!probe(agent, &first, &settings).granted);
     }
 }
 

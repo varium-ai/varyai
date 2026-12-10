@@ -2,6 +2,89 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn bosagent_history_reads_omp_titles_active_branches_and_usage_without_writes() {
+    let agent: Agent = serde_json::from_str("\"bosagent\"").unwrap();
+    for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(edition).join("runtime/sessions");
+        let project = root.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&project).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let path = project.join(format!("2026-12-10_{id}.jsonl"));
+        let records = [
+            json!({"type":"title","v":1,"title":"BosAgent fixture"}),
+            json!({"type":"session","version":3,"id":id,"cwd":"/fixture"}),
+            json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"Synthetic question"}]}}),
+            json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":"Discarded branch"}}),
+            json!({"type":"message","id":"c","parentId":"a","message":{"role":"assistant","content":"Synthetic reply","model":"fixture-model","usage":{"cost":{"total":0.001}}}}),
+        ];
+        let original = records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>();
+        std::fs::write(&path, &original).unwrap();
+        let home = store(&root).unwrap();
+        let page = list_page(
+            agent,
+            0,
+            &[(&root, home.try_clone().unwrap())],
+            &trash::Index::new(),
+            None,
+        )
+        .unwrap();
+        assert!(!page.partial);
+        assert_eq!(page.rows.len(), 1);
+        let row = &page.rows[0];
+        assert_eq!(row.title.as_deref(), Some("BosAgent fixture"));
+        assert_eq!(row.project.as_deref(), Some("/fixture"));
+        assert_eq!(row.model.as_deref(), Some("fixture-model"));
+        assert_eq!(row.cost_usd.as_deref(), Some("0.001"));
+        assert!(!row.trashable);
+        let file = locate(&home, &root, &row.reference).unwrap();
+        let (parsed, _) = load_snapshot(agent, &root, &home, &file, None).unwrap();
+        assert!(parsed.complete);
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .map(|turn| turn.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Synthetic question", "Synthetic reply"]
+        );
+        assert!(handoff::Target::for_source(agent).is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        std::fs::write(project.join("malformed.jsonl"), "not json\n").unwrap();
+        assert!(walk(&home, agent, &root).unwrap().1);
+        std::fs::write(&path, original.replace("\"version\":3", "\"version\":99")).unwrap();
+        assert!(load_snapshot(agent, &root, &home, &file, None).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires a read-only installed BosAgent session root in VARY_TEST_BOSAGENT_HISTORY"]
+fn installed_bosagent_history_read_only() {
+    let root = PathBuf::from(std::env::var_os("VARY_TEST_BOSAGENT_HISTORY").unwrap());
+    assert!(root.is_absolute());
+    let home = store(&root).unwrap();
+    let (files, partial) = walk(&home, Agent::Bosagent, &root).unwrap();
+    assert!(!partial);
+    assert!(!files.is_empty());
+    let mut messages = 0;
+    for file in &files {
+        let original = std::fs::read(root.join(&file.path)).unwrap();
+        let (parsed, _) = load_snapshot(Agent::Bosagent, &root, &home, file, None).unwrap();
+        assert!(parsed.complete);
+        messages += parsed.turns.len();
+        assert!(std::fs::read(root.join(&file.path)).unwrap() == original);
+    }
+    assert!(messages > 0);
+    println!(
+        "Read {} BosAgent sessions and {messages} visible messages without writes",
+        files.len()
+    );
+}
+
+#[test]
 fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

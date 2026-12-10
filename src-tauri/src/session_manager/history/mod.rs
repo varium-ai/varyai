@@ -509,7 +509,7 @@ fn display_row(
     {
         title = sources::readonly::prompt_title(agent, home, f, metadata_budget);
     }
-    if matches!(agent, Agent::Pi | Agent::Omp) {
+    if matches!(agent, Agent::Pi | Agent::Omp | Agent::Bosagent) {
         (model, cost_usd) =
             sources::pi::card_usage(agent, home, f, metadata_budget).unwrap_or_default();
     }

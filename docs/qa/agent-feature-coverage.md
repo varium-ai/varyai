@@ -1,5 +1,74 @@
 # Agent feature coverage
 
+## Immediate provider duplication (2026-12-10)
+
+Matrix recorded before implementation: the Models / Providers directory is global and duplicates saved API providers through `save_routing_upstream` with a revision-bound `copyFrom`. The backend restores primary and additional credentials privately. The UI now saves immediately, caches the returned record and keeps the list open; subsequent explicit editing uses the saved key table. Subscription and Codex account providers retain their existing disabled copy action. The same renderer and storage path serve macOS and Windows; no native adapter changes are required.
+
+| Agent ID | Entry points and native/protocol adapter | Runtime and UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Claude Code CLI / Messages | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `claude-desktop` | Claude Desktop / Messages | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `codex` | Codex desktop and CLI / Responses or Chat | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `gemini` | Gemini CLI / GenerateContent | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `grokbuild` | Grok Build CLI / Responses or Chat | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `opencode` | OpenCode desktop and CLI / managed or direct routes | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `openclaw` | OpenClaw CLI and gateway / Chat | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `hermes` | Hermes desktop and CLI / Chat or Messages | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `pi` | Pi CLI / native provider protocols | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `workbuddy` | WorkBuddy domestic desktop / Chat | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `workbuddy-ai` | WorkBuddy international desktop / Chat | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `qoder` | Qoder desktop and CLI / native catalog | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `doubaowork` | Doubao Work desktop / official route | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `trae` | Trae domestic desktop / Chat or Responses | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `trae-intl` | Trae international desktop / Chat or Responses | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `kimi` | Kimi desktop and CLI / native catalog | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `qwen` | Qwen Code CLI / native catalog | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `zcode` | ZCode desktop / native catalog | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `deepseek-harness` | DeepSeek Harness desktop and CLI / managed routes | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `glm` | Historical provider ID | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `t3code` | T3 Code desktop / Responses | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+| `bosagent` | BosAgent domestic, international and legacy desktop / Chat | Shared global API provider copy; existing Agent connection and model selection retained. | Shared renderer and private-storage synthetic regressions passed on macOS. Native macOS/Windows acceptance pending. |
+
+Synthetic verification covers all four API protocols, enabled and disabled providers, repeated-copy naming, Unicode name limits, pending and failed saves, explicit editor reopening, masked key summaries, model configuration, and private primary/backup credentials and headers across copy and edit/save. Source records remain unchanged. This global directory action requires no Agent-specific native launch; native application and Windows runtime acceptance remain unverified. See [the verification record](2026-12-10-provider-duplication.md).
+
+## BosAgent conversation history (2026-12-10)
+
+Implementation matrix recorded before the change. All rows use device-local history grants, global pause, the installed-Agent picker and the existing transcript/search/export UI on macOS and Windows. Native acceptance is separate from synthetic tests.
+
+| Agent | Native entry and runtime adapter | UI and verification scope |
+| --- | --- | --- |
+| `claude` | Claude Code CLI journal | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `claude-desktop` | Desktop Code/Cowork index and journals | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `codex` | CLI/Desktop rollout and thread index | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `gemini` | CLI chat files | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `grokbuild` (`grok` history ID) | CLI journal | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `opencode` | CLI/Desktop SQLite and legacy files | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `openclaw` | Native journal and SQLite | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `hermes` | CLI journal, export and SQLite | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `pi` | CLI JSONL tree | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `omp` | External oh-my-pi CLI JSONL tree | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `workbuddy` | China desktop journal/index | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `workbuddy-ai` | International desktop journal/index | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `qoder` | China CLI/Desktop transcript | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `doubaowork` | Desktop profile/sidebar and task journal | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `trae` | China desktop log/native bridge | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `trae-intl` | International desktop log/native bridge | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `kimi` | CLI/Desktop native sessions | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `qwen` | CLI parent-chain journal | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `zcode` | Desktop index and companion CLI messages | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `deepseek-harness` | CLI journal | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `t3code` | Desktop/server SQLite | Existing reader; inventory, grants and renderer regression. Native acceptance pending. |
+| `bosagent` | Legacy, China and International desktop `runtime/sessions`; OMP JSONL | Backend registration, edition-aware home resolver and renderer picker implemented. Read-only cards, title, project, active transcript and recorded model/cost use the OMP adapter, including UUID project directories. Synthetic edition layouts, invalid formats, grants, links, exports and shared UI passed. Legacy macOS file replay passed; China/International native transcripts, installed-client UI and Windows acceptance pending. |
+| `glm` | Historical accounting identity | No standalone history source; remains outside the browser inventory. |
+
+The single BosAgent row resolves the same installed edition as the connection adapter (China, then International, then legacy). Changing edition changes the history grant root; histories are not merged across editions. The native browser does not launch BosAgent or write to its sessions. Native continuation and cleanup remain unavailable for this read-only source. The forthcoming BosAgent CLI/mobile products have no verified configurable native entry and remain unimplemented.
+
+Verification used the BosAgent history working-tree changes over `65e4ea79` on macOS 15.3.1 arm64, Rust 1.98.1, Node 24.11.0 and pnpm 10.12.3. Concurrent provider-copy changes were present in the shared checkout and were preserved. Test-first runs reproduced three renderer inventory failures and the missing backend `bosagent` enum variant before implementation. The final history suite passed 255 tests with 18 ignored; the focused renderer/inventory suite passed 132 tests. A separate read-only native test replayed two legacy BosAgent sessions with five visible messages and confirmed unchanged file bytes. The installed China and International profiles had no session files to replay. No application was installed, replaced or launched for verification.
+
+`pnpm typecheck`, `pnpm build:renderer`, `pnpm format:check`, `pnpm audit --prod`, Cargo check, Cargo formatting and strict Clippy passed. After concurrent provider-copy edits settled, `pnpm test:unit` passed all 5,274 tests. The combined CI helper command passed 180 of 181 tests; its installed Qoder codec case failed with `qoder_codec_unavailable`. Shared-storage recovery passed all five tests. An initial check attempt ran out of disk space; frontend and backend verification was rerun after space became available.
+
+The Rust library binary passed 8,376 tests, with one installed Qoder codec failure and 39 ignored tests. The subsequent required `cargo test --manifest-path src-tauri/Cargo.toml` attempt reported 8,374 library passes, three failures and 39 ignored tests, stopping before integration tests. Besides Qoder, the protocol matrix timed out connecting through the host proxy and the diagnostic child fixture reported a missing file. The protocol matrix passed when rerun without proxy environment variables, and the diagnostic child passed a separate rerun. These reruns do not make the full command green. Final integration, remote Linux/macOS/Windows CI, and native Windows acceptance remain incomplete; no commit or push was made for this history change.
+
 ## GitHub Star invitation
 
 The main workspace uses the same invitation and local cooldown for the Agent paths below on macOS and Windows. A successful model response through the local proxy can contribute one local date. The local proxy uses its HTTP completion observer. The consented Doubao Work desktop connection uses its native Network lifecycle observer. Both feed the same device-local calendar and workspace card. Native GitHub CLI discovery is implemented for macOS and Windows separately. Direct Agent traffic that bypasses the Vary AI proxy and OMP native history records provide no HTTP completion evidence.
@@ -58,7 +127,7 @@ The Agent directory uses the shared connection switch, model picker, recovery an
 | `t3code`           | Desktop, native connection entry                        | Existing native row and actions. Shared directory regression.             |
 | `bosagent` | macOS and Windows desktop, dedicated OpenAI Chat Completions route | Synthetic coverage passed on macOS for installation discovery, connection and refresh, encrypted credential compatibility, default model adoption, local endpoint recovery, gateway authorization and Chat forwarding, and disconnect restoration. Native acceptance is pending on both platforms. |
 
-The desktop adapter targets the native store schema observed in macOS BosAgent 0.3.3. Its connection is assessed separately from desktop or CLI history, session correlation, structured tool identity and schemas, notifications, updates, profile capture, MCP, and Skills. These additional BosAgent integrations are unverified or unimplemented. The product sites describe a forthcoming CLI and a companion mobile app. No separately configurable mobile or CLI provider adapter has been verified.
+The desktop adapter targets the native store schema observed in macOS BosAgent 0.3.3. Its connection is assessed separately from history, session correlation, structured tool identity and schemas, notifications, updates, profile capture, MCP, and Skills. Desktop history now has its own December 10 coverage matrix above. The remaining additional BosAgent integrations are unverified or unimplemented. The product sites describe a forthcoming CLI and a companion mobile app. No separately configurable mobile or CLI provider adapter has been verified.
 
 The BosAgent row uses the 64 × 64 orange icon present in both the domestic and international macOS 0.3.6 bundles. The installed and not-installed views load this bundled image on macOS and Windows. The directory regression exercises both platform variants and all managed icon mappings.
 
@@ -6207,7 +6276,7 @@ The cleanup entry point is Conversation History → Clean up → Select <2 turns
 | `deepseek-harness` | CLI/Desktop native journal | Existing count and native recycle | Shared history regression suite passed on macOS. Native acceptance pending. |
 | `t3code` | Desktop native database | Local history cleanup remains read-only | Shared history regression suite passed on macOS. Native acceptance pending. |
 | `glm` | Historical gateway identity | Gateway-only cleanup when observed | Inventory reviewed. Native history adapter unavailable. |
-| `bosagent` | Domestic/International desktop gateway identity | Gateway-only cleanup when observed | Inventory reviewed. Native history adapter unavailable. |
+| `bosagent` | Legacy/Domestic/International desktop gateway and OMP history | Native history is read-only; gateway-only cleanup when observed | Native reader added in the December 10 history matrix; native cleanup remains unavailable. |
 
 The backend-only oh-my-pi (`omp`) journal uses its existing count and native recycle. Its shared history regression suite passed on macOS. Native acceptance remains pending.
 

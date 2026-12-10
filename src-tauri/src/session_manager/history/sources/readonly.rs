@@ -83,6 +83,11 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
             crate::config::get_home_dir().join(".qoder"),
         ),
         Agent::T3code => return t3code::settings_path().parent().map(Path::to_owned),
+        Agent::Bosagent => {
+            return crate::services::agent_connections::bosagent::root()
+                .ok()
+                .map(|root| root.join("runtime/sessions"))
+        }
         _ => return None,
     };
     if !is_local_absolute(&path) || !is_local_absolute(&other) {

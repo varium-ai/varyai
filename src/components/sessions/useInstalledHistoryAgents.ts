@@ -11,10 +11,7 @@ export function useInstalledHistoryAgents() {
     queryFn: proxyApi.getHistoryAgentInstallations,
     retry: false,
     select: (installed) =>
-      [
-        ...MANAGED_APP_IDS.filter((id) => id !== "glm" && id !== "bosagent"),
-        "omp" as const,
-      ]
+      [...MANAGED_APP_IDS.filter((id) => id !== "glm"), "omp" as const]
         .filter((id) => installed[id] === true)
         .map((id) => (id === "grokbuild" ? ("grok" as const) : id))
         .sort((a, b) => compareAgentNames(t, i18n.language, a, b)),

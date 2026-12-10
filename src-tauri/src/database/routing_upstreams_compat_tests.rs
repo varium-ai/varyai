@@ -245,6 +245,113 @@ fn provider_copy_ids_follow_magpie_name_slug_and_collision_rules(
 }
 
 #[test]
+fn immediate_provider_copy_preserves_configuration_and_private_credentials(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::routing_upstreams::{ImportedKey, ImportedTransport};
+    for format in [
+        "anthropic",
+        "openai_chat",
+        "openai_responses",
+        "gemini_native",
+    ] {
+        for enabled in [true, false] {
+            let db = Database::memory()?;
+            let mut original = custom();
+            original.enabled = enabled;
+            original.notes = Some("Synthetic provider notes".into());
+            original.icon = Some("openai".into());
+            if let UpstreamSource::Api {
+                api_format,
+                auth_type,
+                catalog,
+                ..
+            } = &mut original.source
+            {
+                *api_format = format.into();
+                *auth_type = Some("bearer".into());
+                *catalog = vec![json!({"model": "catalog-model", "contextWindow": 128000})];
+            }
+            original.transport = Some(ImportedTransport {
+                primary_name: Some("Primary fixture".into()),
+                preferred_key: Some("backup".into()),
+                full_url: true,
+                endpoints: [(format.into(), "https://synthetic.example/v1".into())].into(),
+                headers: Some(
+                    [(
+                        "X-Synthetic-Header".into(),
+                        "synthetic-private-header".into(),
+                    )]
+                    .into(),
+                ),
+                keys: vec![ImportedKey {
+                    id: "backup".into(),
+                    name: "Backup fixture".into(),
+                    key: Some("synthetic-backup-key".into()),
+                    enabled: false,
+                    api_format: Some(format.into()),
+                    models: Some(vec!["exact-model".into()]),
+                }],
+                ..Default::default()
+            });
+            let saved = db.save_routing_upstream(original)?;
+            let before = db.private_routing_upstreams()?.remove(0);
+            let mut draft = saved.clone();
+            draft.id.clear();
+            draft.revision = 0;
+            draft.name = "Immediate copy".into();
+            let copy = db.save_routing_upstream_copy(draft, &saved.id, saved.revision)?;
+            assert_ne!(copy.id, saved.id);
+            assert!(copy.has_api_key);
+            assert_eq!(copy.revision, 1);
+            let private_rows = db.private_routing_upstreams()?;
+            let source = private_rows
+                .iter()
+                .find(|row| row.id == saved.id)
+                .ok_or("source missing")?;
+            let private_copy = private_rows
+                .iter()
+                .find(|row| row.id == copy.id)
+                .ok_or("copy missing")?;
+            assert!(serde_json::to_value(source)? == serde_json::to_value(&before)?);
+            let mut expected = serde_json::to_value(&before)?;
+            expected["id"] = json!(copy.id);
+            expected["name"] = json!(copy.name);
+            assert!(serde_json::to_value(private_copy)? == expected);
+            let summaries = db.routing_upstream_keys(&copy.id, copy.revision)?;
+            assert_eq!(summaries.len(), 2);
+            assert!(summaries.iter().all(|key| key.label.contains('…')));
+            assert!(
+                db.reveal_routing_upstream_key(&copy.id, copy.revision, "")?
+                    == "synthetic-portable-key"
+            );
+            assert!(
+                db.reveal_routing_upstream_key(&copy.id, copy.revision, "backup")?
+                    == "synthetic-backup-key"
+            );
+            let editor = db.routing_upstream_editor(&copy.id, copy.revision)?;
+            assert!(editor.has_api_key);
+            let serialized = serde_json::to_string(&editor)?;
+            for secret in [
+                "synthetic-portable-key",
+                "synthetic-backup-key",
+                "synthetic-private-header",
+            ] {
+                assert!(!serialized.contains(secret));
+            }
+            db.save_routing_upstream(editor)?;
+            let unchanged = db
+                .private_routing_upstreams()?
+                .into_iter()
+                .find(|row| row.id == copy.id)
+                .ok_or("copy missing after edit")?;
+            expected["revision"] = json!(2);
+            assert!(serde_json::to_value(unchanged)? == expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn provider_copy_ids_without_ascii_names_follow_magpie_host_fallback(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for (endpoint, expected) in [

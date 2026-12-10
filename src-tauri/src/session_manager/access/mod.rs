@@ -39,10 +39,11 @@ pub enum Agent {
     Qwen,
     Zcode,
     T3code,
+    Bosagent,
 }
 
 impl Agent {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Codex,
         Self::Claude,
         Self::Opencode,
@@ -64,6 +65,7 @@ impl Agent {
         Self::Qwen,
         Self::Zcode,
         Self::T3code,
+        Self::Bosagent,
     ];
     pub fn gateway_id(self) -> &'static str {
         match self {
@@ -88,6 +90,7 @@ impl Agent {
             Self::Qwen => "qwen",
             Self::Zcode => "zcode",
             Self::T3code => "t3code",
+            Self::Bosagent => "bosagent",
         }
     }
     pub(super) fn home(self) -> Option<PathBuf> {

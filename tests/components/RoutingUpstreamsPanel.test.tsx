@@ -10,7 +10,10 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RoutingUpstreamsPanel } from "@/components/providers/RoutingUpstreamsPanel";
-import { routingUpstreamsApi } from "@/lib/api/routingUpstreams";
+import {
+  routingUpstreamsApi,
+  type RoutingUpstream,
+} from "@/lib/api/routingUpstreams";
 import { intentRoutingApi } from "@/lib/api/intentRouting";
 import { providerImportApi } from "@/lib/api/providerImport";
 import { fetchModelsForConfig } from "@/lib/api/model-fetch";
@@ -50,6 +53,7 @@ vi.mock("@/lib/api/routingUpstreams", () => ({
     editor: vi.fn(),
     codexQuota: vi.fn(),
     quota: vi.fn(),
+    keys: vi.fn(async () => []),
   },
 }));
 function mount(
@@ -2112,102 +2116,216 @@ describe("global upstream editor", () => {
       "Unsaved name",
     );
   });
-  it("duplicates into a new draft and copies the saved credential privately only on save", async () => {
-    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
-    mount();
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "providerEditor.duplicate Synthetic primary",
-      }),
-    );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(
-      screen.getByRole("heading", { name: "providerEditor.copyTitle" }),
-    ).toBeVisible();
-    expect(screen.getByRole("button", { name: "common.add" })).toBeVisible();
-    expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
-    expect(screen.getByLabelText("modelProviders.apiKey")).toHaveValue("");
-    fireEvent.change(screen.getByLabelText("modelProviders.name"), {
-      target: { value: primary.name },
-    });
-    expect(screen.getByRole("button", { name: "common.add" })).toBeDisabled();
-    fireEvent.submit(
-      screen.getByLabelText("modelProviders.name").closest("form")!,
-    );
-    expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("modelProviders.name"), {
-      target: { value: "Synthetic copy" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "common.add" }));
-    await waitFor(() =>
-      expect(routingUpstreamsApi.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: "Synthetic copy",
-          revision: 0,
-          source: primary.source,
+  it.each([
+    "anthropic",
+    "openai_chat",
+    "openai_responses",
+    "gemini_native",
+  ] as const)(
+    "immediately saves a %s copy and displays its saved configuration when explicitly edited",
+    async (apiFormat) => {
+      const original: RoutingUpstream = {
+        ...primary,
+        notes: "Synthetic notes",
+        icon: "openai",
+        source: { ...primary.source, apiFormat, authType: "bearer" },
+        transport: {
+          endpoints: { [apiFormat]: primary.source.baseUrl },
+          fullUrl: true,
+          primaryName: "Synthetic primary key",
+          preferredKey: "backup",
+          keys: [
+            {
+              id: "backup",
+              name: "Synthetic backup",
+              enabled: false,
+              models: ["small-model"],
+            },
+          ],
+        },
+      };
+      vi.mocked(routingUpstreamsApi.keys).mockResolvedValueOnce([
+        { id: "", label: "synt…mary", running: null },
+        { id: "backup", label: "synt…ckup", running: null },
+      ]);
+      let rows: RoutingUpstream[] = [original];
+      vi.mocked(routingUpstreamsApi.list).mockImplementation(async () => rows);
+      vi.mocked(routingUpstreamsApi.save).mockImplementation(async (value) => {
+        const saved = { ...value, id: "saved-copy", revision: 1 };
+        rows = [...rows, saved];
+        return saved;
+      });
+      mount();
+      const copy = await screen.findByRole("button", {
+        name: `providerEditor.duplicate ${primary.name}`,
+      });
+      expect(copy).not.toHaveAttribute("aria-haspopup", "dialog");
+      fireEvent.click(copy);
+      await waitFor(() =>
+        expect(routingUpstreamsApi.save).toHaveBeenCalledWith(
+          {
+            ...original,
+            id: "",
+            revision: 0,
+            name: i18n.t("providerEditor.copyName", { name: primary.name }),
+          },
+          { id: original.id, revision: original.revision },
+        ),
+      );
+      const savedRow = await screen.findByRole("article", {
+        name: rows[1].name,
+      });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        within(savedRow).getByText("modelProviders.keySaved"),
+      ).toBeVisible();
+      expect(routingUpstreamsApi.editor).not.toHaveBeenCalled();
+      fireEvent.click(
+        within(savedRow).getByRole("button", {
+          name: `common.edit ${rows[1].name}`,
         }),
-        { id: primary.id, revision: primary.revision },
-      ),
-    );
-    expect(vi.mocked(routingUpstreamsApi.save).mock.calls[0][0].id).not.toBe(
-      primary.id,
-    );
+      );
+      expect(await screen.findByLabelText("modelProviders.name")).toHaveValue(
+        rows[1].name,
+      );
+      expect(screen.getByLabelText("modelProviders.baseUrl")).toHaveValue(
+        original.source.kind === "api" ? original.source.baseUrl : "",
+      );
+      expect(
+        screen.getByRole("table", { name: "providerEditor.savedKeys" }),
+      ).toBeVisible();
+      expect(await screen.findByText("synt…mary")).toBeVisible();
+      expect(screen.getByText("synt…ckup")).toBeVisible();
+      expect(routingUpstreamsApi.keys).toHaveBeenCalledWith("saved-copy", 1);
+      expect(
+        screen.queryByLabelText("modelProviders.apiKey"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "large-model" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+      await waitFor(() =>
+        expect(routingUpstreamsApi.save).toHaveBeenLastCalledWith(rows[1]),
+      );
+    },
+  );
+
+  it("uses a distinct name for repeated copies, including case-insensitive conflicts", async () => {
+    const copyName = i18n.t("providerEditor.copyName", { name: primary.name });
+    let rows: RoutingUpstream[] = [
+      primary,
+      { ...primary, id: "existing-copy", name: copyName.toUpperCase() },
+    ];
+    vi.mocked(routingUpstreamsApi.list).mockImplementation(async () => rows);
+    vi.mocked(routingUpstreamsApi.save).mockImplementation(async (value) => {
+      const saved = { ...value, id: `copy-${rows.length}`, revision: 1 };
+      rows = [...rows, saved];
+      return saved;
+    });
+    mount();
+    const button = await screen.findByRole("button", {
+      name: `providerEditor.duplicate ${primary.name}`,
+    });
+    fireEvent.click(button);
+    await screen.findByRole("article", { name: `${copyName} (2)` });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await screen.findByRole("article", { name: `${copyName} (3)` });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
-  it("duplicates the saved configuration directly like Magpie and allows cancelling the copy", async () => {
-    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
+
+  it("keeps generated copy names within the Unicode character limit", async () => {
+    const previous = structuredClone(
+      i18n.getResourceBundle("zh", "translation"),
+    );
+    i18n.addResource(
+      "zh",
+      "translation",
+      "providerEditor.copyName",
+      "{{name}} copy",
+    );
+    try {
+      const original = { ...primary, name: "😀".repeat(120) };
+      let rows: RoutingUpstream[] = [original];
+      vi.mocked(routingUpstreamsApi.list).mockImplementation(async () => rows);
+      vi.mocked(routingUpstreamsApi.save).mockImplementation(async (value) => {
+        const saved = { ...value, id: "bounded-copy", revision: 1 };
+        rows = [...rows, saved];
+        return saved;
+      });
+      mount();
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: `providerEditor.duplicate ${original.name}`,
+        }),
+      );
+      await waitFor(() =>
+        expect(routingUpstreamsApi.save).toHaveBeenCalledTimes(1),
+      );
+      const value = vi.mocked(routingUpstreamsApi.save).mock.calls[0][0];
+      expect(Array.from(value.name)).toHaveLength(120);
+      expect(value.name).toBe(`${"😀".repeat(116)} (2)`);
+      await screen.findByRole("article", { name: value.name });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      i18n.removeResourceBundle("zh", "translation");
+      i18n.addResourceBundle("zh", "translation", previous);
+    }
+  });
+
+  it("preserves disabled status and reveals the copied provider in the disabled list", async () => {
+    let rows: RoutingUpstream[] = [{ ...primary, enabled: false }];
+    vi.mocked(routingUpstreamsApi.list).mockImplementation(async () => rows);
+    vi.mocked(routingUpstreamsApi.save).mockImplementation(async (value) => {
+      const saved = {
+        ...value,
+        id: "disabled-copy",
+        revision: 1,
+        enabled: false,
+      };
+      rows = [...rows, saved];
+      return saved;
+    });
     mount();
     fireEvent.click(
-      await screen.findByRole("button", {
-        name: "providerEditor.duplicate Synthetic primary",
+      await screen.findByRole("button", { name: "modelProviders.turnedOff" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: `providerEditor.duplicate ${primary.name}`,
       }),
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    const row = await screen.findByRole("article", {
+      name: i18n.t("providerEditor.copyName", { name: primary.name }),
     });
-    expect(
-      screen.queryByRole("dialog", { name: "providerFlow.discardTitle" }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("heading", { name: "providerEditor.copyTitle" }),
-    ).toBeVisible();
-    expect(screen.getByLabelText("modelProviders.name")).toHaveValue(
-      i18n.t("providerEditor.copyName", { name: primary.name }),
-    );
-    expect(screen.getByLabelText("modelProviders.baseUrl")).toHaveValue(
-      primary.source.baseUrl,
-    );
-    expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
+    expect(within(row).getByRole("switch")).not.toBeChecked();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
-  it("retains edits to the copy when its cancellation is declined", async () => {
+
+  it("blocks repeated clicks during a copy and safely reports failure without opening an editor", async () => {
     vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
-    mount();
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "providerEditor.duplicate Synthetic primary",
+    let reject!: (cause: Error) => void;
+    vi.mocked(routingUpstreamsApi.save).mockReturnValue(
+      new Promise((_, fail) => {
+        reject = fail;
       }),
     );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    mount();
+    const button = await screen.findByRole("button", {
+      name: `providerEditor.duplicate ${primary.name}`,
     });
-    fireEvent.change(screen.getByLabelText("modelProviders.name"), {
-      target: { value: "Unsaved copy" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
-    const confirmation = screen.getByRole("dialog", {
-      name: "providerFlow.discardTitle",
-    });
-    fireEvent.click(
-      within(confirmation).getByRole("button", { name: "common.cancel" }),
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(routingUpstreamsApi.save).toHaveBeenCalledTimes(1);
+    await act(async () => reject(new Error("synthetic-private-error")));
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(toast.error).toHaveBeenCalledWith(
+      "modelProviders.errors.save",
+      expect.objectContaining({ description: undefined }),
     );
-    expect(screen.getByLabelText("modelProviders.name")).toHaveValue(
-      "Unsaved copy",
-    );
-    expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
   it("reports a failed save in a toast and preserves the editable draft", async () => {
     vi.mocked(routingUpstreamsApi.list).mockResolvedValue([primary]);
@@ -2818,7 +2936,7 @@ describe("global upstream editor", () => {
     },
   );
 
-  it("closes cleanly without discard confirmation when probing a provider with existing transport endpoints or a duplicate", async () => {
+  it("closes cleanly without discard confirmation when probing a provider with existing transport endpoints", async () => {
     const withTransport = {
       ...primary,
       transport: {
@@ -2864,24 +2982,6 @@ describe("global upstream editor", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "providerEditor.duplicate Synthetic primary",
-      }),
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "providerEditor.detect" }),
-    );
-    await waitFor(() =>
-      expect(screen.getAllByText(/providerEditor\.verified/)).toHaveLength(2),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
-    expect(
-      screen.queryByRole("dialog", { name: "providerFlow.discardTitle" }),
-    ).toBeNull();
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
     expect(routingUpstreamsApi.save).not.toHaveBeenCalled();
   });
 
