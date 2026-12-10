@@ -5072,6 +5072,8 @@
     "nativeActive": "This session is active or was recently updated. Wait at least one minute after its last activity, then retry.",
     "nativeUnavailable": "The original Agent could not complete this operation.",
     "cleanup": {
+      "shortResult": "Selected {{count}} conversations with fewer than two turns.",
+      "skippedUnverified": "Skipped {{count}} conversations because their total turn count could not be verified.",
       "noShortMatches": "No eligible conversations could be confirmed to have fewer than two turns.",
       "clearSelection": "Clear selection",
       "binButton": "Trash ({{countLabel}})",
@@ -5096,7 +5098,7 @@
       "moveCount": "Move to trash ({{number}})",
       "short": "Select <2 turns",
       "more": "More conversation actions",
-      "moveConfirm": "Move the selected conversations ({{count}}) to trash? You can restore them from trash. Hermes and OpenClaw conversations are hidden only in Vary; their original histories are unchanged. Other supported local conversations may also be removed from the original Agent’s list.",
+      "moveConfirm": "Move the selected conversations ({{count}}) to trash? You can restore them from trash. OpenCode, Hermes, OpenClaw and TRAE conversations are hidden only in Vary; their original histories are unchanged. Other supported local conversations may also be removed from the original Agent’s list.",
       "moveOne": "Move to trash"
     },
     "methods": {

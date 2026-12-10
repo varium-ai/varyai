@@ -17,6 +17,7 @@ import tailwindcss from "tailwindcss";
 import { toast } from "sonner";
 import { resolveUsageRange } from "@/lib/usageRange";
 import { SecurityCenterPage } from "@/components/security/SecurityCenterPage";
+import { APP_IDS } from "@/config/appConfig";
 import type { SecurityEvent } from "@/types/securityEvents";
 import type { ToolRiskRuleSeed } from "@/types/toolRisk";
 import type { RuleMatchResult, SecurityRuleItem } from "@/types/security";
@@ -629,6 +630,62 @@ describe("SecurityCenterPage", () => {
       "security.dialogActionAudit",
       "security.dialogActionAllow",
     ]);
+  });
+
+  it.each([...APP_IDS, "omp"])(
+    "defaults a new custom rule to no action and saves it for %s",
+    async (activeApp) => {
+      saveRule.mockClear();
+      render(<SecurityCenterPage activeApp={activeApp} />);
+      fireEvent.click(screen.getByRole("tab", { name: "security.tabRules" }));
+      fireEvent.click(screen.getByRole("button", { name: "security.addRule" }));
+      const dialog = screen.getByRole("dialog");
+      const actionField = within(dialog).getByText(
+        "security.dialogAction",
+      ).parentElement!;
+      expect(within(actionField).getByRole("combobox")).toHaveTextContent(
+        "security.dialogActionAllow",
+      );
+      fireEvent.change(
+        within(dialog).getByPlaceholderText(
+          "security.dialogRuleNamePlaceholder",
+        ),
+        { target: { value: "Synthetic custom rule" } },
+      );
+      fireEvent.change(
+        within(dialog).getByPlaceholderText(
+          "security.dialogKeywordPlaceholder",
+        ),
+        { target: { value: "SYNTHETIC_RULE_VALUE" } },
+      );
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "security.saveRule" }),
+      );
+      expect(saveRule).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "", action: "allow", enabled: true }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
+
+  it("resets a cancelled action choice to no action when adding another rule", () => {
+    render(<SecurityCenterPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "security.tabRules" }));
+    fireEvent.click(screen.getByRole("button", { name: "security.addRule" }));
+    const actionField = screen.getByText(
+      "security.dialogAction",
+    ).parentElement!;
+    fireEvent.click(within(actionField).getByRole("combobox"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "security.dialogActionRedact" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "security.addRule" }));
+    expect(
+      within(
+        screen.getByText("security.dialogAction").parentElement!,
+      ).getByRole("combobox"),
+    ).toHaveTextContent("security.dialogActionAllow");
   });
 
   it("requires confirmation before deleting a custom rule", () => {

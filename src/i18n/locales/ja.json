@@ -4997,6 +4997,8 @@
     "nativeActive": "このセッションは実行中か、最近更新されました。最後の操作が終わってから1分以上待って再試行してください。",
     "nativeUnavailable": "元のエージェントで操作を完了できませんでした。",
     "cleanup": {
+      "shortResult": "2 ターン未満の会話を {{count}} 件選択しました。",
+      "skippedUnverified": "総ターン数を確認できない会話 {{count}} 件をスキップしました。",
       "noShortMatches": "整理できる会話のうち、2 ターン未満と確認できたものはありません。",
       "clearSelection": "選択をすべて解除",
       "binButton": "ゴミ箱 ({{countLabel}})",
@@ -5021,7 +5023,7 @@
       "moveCount": "ゴミ箱に移動 ({{number}})",
       "short": "2 ターン未満を選択",
       "more": "その他の会話操作",
-      "moveConfirm": "選択した {{count}} 件の会話をゴミ箱に移動しますか？ゴミ箱から復元できます。Hermes と OpenClaw の会話は Vary でのみ非表示になり、元の履歴は変更されません。他の対応するローカル会話は、元の Agent の一覧からも取り除かれる場合があります。",
+      "moveConfirm": "選択した会話 {{count}} 件をゴミ箱に移動しますか？ 後でゴミ箱から復元できます。OpenCode、Hermes、OpenClaw、TRAE の会話は Vary 内でのみ非表示になり、元の履歴は変更されません。その他の対応するローカル会話は、元の Agent の一覧からも削除される場合があります。",
       "moveOne": "ゴミ箱に移動"
     },
     "methods": {

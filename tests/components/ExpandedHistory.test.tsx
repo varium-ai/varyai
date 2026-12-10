@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createInstance } from "i18next";
 import { toast } from "sonner";
+import { emitTauriEvent } from "../msw/tauriMocks";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { I18nextProvider } from "react-i18next";
 import en from "@/i18n/locales/en.json";
@@ -1264,38 +1265,60 @@ it.each(launchers)(
   },
 );
 
-it("shows session-specific cache savings and redactions in the detail summary", async () => {
-  const i18n = createInstance();
-  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
-  mount(
-    <I18nextProvider i18n={i18n}>
-      <HistoryTranscript
-        row={{
-          ...row("codex"),
-          model: "fixture-model",
-          provider: "Example Provider",
-          metrics: {
-            cacheHitRate: 0.625,
-            cacheSavedUsd: "0.12",
-            redactions: 2,
-          },
-        }}
-        stores={[access("codex")]}
-        route={{ model: "short-name" }}
-        trashBusy={false}
-        onTrash={vi.fn()}
-        onRefresh={vi.fn()}
-      />
-    </I18nextProvider>,
-  );
-  const summary = (await screen.findByText(/fixture-model/)).closest(
-    ".history-source",
+it.each(inventory)(
+  "shows session-specific cache savings and redactions for %s",
+  async (agent) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+    mount(
+      <I18nextProvider i18n={i18n}>
+        <HistoryTranscript
+          row={{
+            ...row(agent),
+            model: "fixture-model",
+            provider: "Example Provider",
+            metrics: {
+              cacheHitRate: 0.625,
+              cacheSavedUsd: "0.12",
+              redactions: 2,
+            },
+          }}
+          stores={[access(agent)]}
+          route={{ model: "short-name" }}
+          trashBusy={false}
+          onTrash={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const summary = (await screen.findByText(/fixture-model/)).closest(
+      ".history-source",
+    )!;
+    expect(summary).toHaveTextContent("fixture-model · Example Provider");
+    expect(summary.textContent?.match(/Example Provider/g)).toHaveLength(1);
+    expect(summary).toHaveTextContent("63% cache hit");
+    expect(summary).toHaveTextContent("≈$0.12 saved");
+    expect(summary).toHaveTextContent("2 redactions");
+  },
+);
+
+it("shows BosAgent's native redaction count on its conversation card", async () => {
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [
+      {
+        ...row("bosagent", "BosAgent redacted fixture"),
+        metrics: { redactions: 1 },
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  browse([access("bosagent")]);
+  const card = (await screen.findByText("BosAgent redacted fixture")).closest(
+    "button",
   )!;
-  expect(summary).toHaveTextContent("fixture-model · Example Provider");
-  expect(summary.textContent?.match(/Example Provider/g)).toHaveLength(1);
-  expect(summary).toHaveTextContent("63% cache hit");
-  expect(summary).toHaveTextContent("≈$0.12 saved");
-  expect(summary).toHaveTextContent("2 redactions");
+  expect(within(card).getByText(/sessionHistory.redactionCount/)).toBeVisible();
+  expect(card.querySelector(".history-redactions")).toBeInTheDocument();
 });
 
 it("identifies the gateway in the detail when the upstream supplier was not recorded", async () => {
@@ -1482,3 +1505,96 @@ it("opens the matching turn even when the search hit is on another transcript pa
   expect(match).toBeVisible();
   await waitFor(() => expect(scroll.mock.contexts).toContain(match));
 });
+
+it.each(["opencode", "grok"] as const)(
+  "selects verified short %s sessions and reports incomplete records in mixed results",
+  async (agent) => {
+    const shortRow = {
+      ...row(agent),
+      title: "Verified short",
+      trashable: true,
+    };
+    const unknown = {
+      ...row(agent),
+      title: "Unknown length",
+      nativeId: "other",
+      reference: { agent, key: "synthetic-other" },
+      trashable: true,
+    };
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [shortRow, unknown],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(historyTrashApi, "short").mockResolvedValue({
+      matches: [shortRow.reference],
+      skippedUnverified: 1,
+    });
+    browse([access(agent)]);
+    await screen.findByRole("heading", { name: "Verified short" });
+    fireEvent.click(btn("sessionHistory.cleanup.start"));
+    fireEvent.click(btn("sessionHistory.cleanup.short"));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", { name: "Verified short" }),
+      ).toBeChecked(),
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Unknown length" }),
+    ).not.toBeChecked();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.cleanup.shortResult",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.cleanup.skippedUnverified",
+    );
+  },
+);
+
+it.each(inventory)(
+  "reports skipped short-scan records for %s without selecting them",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [{ ...row(agent), trashable: true }],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(historyTrashApi, "short").mockResolvedValue({
+      matches: [],
+      skippedUnverified: 1,
+    });
+    browse([access(agent)]);
+    await screen.findByRole("heading", { name: agent });
+    fireEvent.click(btn("sessionHistory.cleanup.start"));
+    fireEvent.click(btn("sessionHistory.cleanup.short"));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "sessionHistory.cleanup.skippedUnverified",
+      ),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.cleanup.noShortMatches",
+    );
+    expect(screen.getByRole("checkbox", { name: agent })).not.toBeChecked();
+  },
+);
+
+it.each(inventory)(
+  "refreshes the native redaction badge after delayed attribution for %s",
+  async (agent) => {
+    let redactions = 0;
+    vi.mocked(nativeHistoryApi.list).mockImplementation(async () => ({
+      rows: [{ ...row(agent), metrics: { redactions } }],
+      next: null,
+      partial: false,
+    }));
+    browse([access(agent)]);
+    await screen.findByRole("heading", { name: agent });
+    expect(screen.queryByText("sessionHistory.redactionCount")).toBeNull();
+    redactions = 2;
+    await act(async () => emitTauriEvent("security-audit-recorded", undefined));
+    expect(
+      await screen.findByText("sessionHistory.redactionCount"),
+    ).toBeVisible();
+  },
+);

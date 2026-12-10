@@ -54,7 +54,9 @@ fn unwrap_user_input(text: &str) -> &str {
 
 fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
     if let Some(text) = value.as_str() {
-        return message_key(unwrap_user_input(text));
+        return message_key(super::sources::bosagent::current_input(unwrap_user_input(
+            without_native_reminder(text),
+        )));
     }
     let mut parts = value
         .as_array()?
@@ -65,7 +67,9 @@ fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
         })
         .filter_map(|part| part["text"].as_str())
         .filter(|text| !is_system_reminder(text) && (!gemini || !is_gemini_context(text)))
-        .map(unwrap_user_input);
+        .map(without_native_reminder)
+        .map(unwrap_user_input)
+        .map(super::sources::bosagent::current_input);
     let first = parts.next()?;
     let Some(second) = parts.next() else {
         return message_key(first);
@@ -84,6 +88,24 @@ fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
         joined.push_str(part);
     }
     message_key(&joined)
+}
+
+fn without_native_reminder(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("<system-reminder>\nToday: ") else {
+        return text;
+    };
+    let Some((reminder, prompt)) = rest.split_once("</system-reminder>\n\n") else {
+        return text;
+    };
+    if reminder.contains("; current working directory: '")
+        && reminder.ends_with("'. Do not repeat this information in your reply.\n")
+        && !prompt.trim().is_empty()
+    {
+        prompt
+    } else {
+        text
+    }
 }
 
 // Gemini CLI combines its separately journaled setup turn with the prompt on the wire.
@@ -219,9 +241,13 @@ fn scan(
         / 1000;
     let since = earliest.max(0) as u64;
     let (entries, partial) = match agent {
-        Agent::Claude | Agent::Codex | Agent::Pi | Agent::Omp | Agent::Grok | Agent::Opencode => {
-            walk(dir, agent, root)?
-        }
+        Agent::Claude
+        | Agent::Codex
+        | Agent::Pi
+        | Agent::Omp
+        | Agent::Bosagent
+        | Agent::Grok
+        | Agent::Opencode => walk(dir, agent, root)?,
         _ => super::sources::readonly::recent_entries(agent, root, dir, since)?,
     };
     if partial && entries.is_empty() {
@@ -319,7 +345,7 @@ fn record(db: &Database, finding: &Finding, owner: Agent, raw: &str) -> rusqlite
         .extension_connection()
         .lock()
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT OR IGNORE INTO security_history_redactions(audit_id,app_type,session_id)
         SELECT id,?1,?2 FROM security_audit_logs
         WHERE id=?3 AND app_type=?4 AND action_taken IN ('redact','redact_restore')
@@ -331,7 +357,12 @@ fn record(db: &Database, finding: &Finding, owner: Agent, raw: &str) -> rusqlite
             finding.agent.gateway_id(),
             finding.at
         ],
-    )
+    )?;
+    drop(conn);
+    if inserted > 0 {
+        crate::security_events::notify_audit_recorded();
+    }
+    Ok(inserted)
 }
 
 pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {

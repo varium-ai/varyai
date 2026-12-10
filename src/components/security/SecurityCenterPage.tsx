@@ -52,7 +52,7 @@ function createEmptyRule(): CustomSecurityRule {
     ruleType: "keyword",
     pattern: "",
     riskLevel: "HIGH",
-    action: "redact",
+    action: "allow",
     enabled: true,
     description: "",
     updatedAt: Date.now(),

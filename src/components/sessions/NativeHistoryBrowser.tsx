@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { HistoryHighlight } from "./HistoryHighlight";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -179,6 +180,10 @@ function HistoryBrowserContent({
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [scanning, setScanning] = useState(false);
   const [noShortMatches, setNoShortMatches] = useState(false);
+  const [scanResult, setScanResult] = useState<{
+    selected: number;
+    skipped: number;
+  } | null>(null);
   const [scanError, setScanError] = useState<unknown>();
   const selectionVersion = useRef(0);
   const resetSelection = useCallback(() => {
@@ -186,6 +191,7 @@ function HistoryBrowserContent({
     setScanning(false);
     setScanError(null);
     setNoShortMatches(false);
+    setScanResult(null);
     setChecked(new Set());
   }, []);
   const endCleanup = useCallback(() => {
@@ -194,6 +200,35 @@ function HistoryBrowserContent({
     setCleaning(false);
   }, [resetSelection]);
   useEffect(endCleanup, [agent, endCleanup]);
+  useEffect(() => {
+    if (bin) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    const refresh = () => {
+      if (disposed || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (disposed) return;
+        for (const key of ["native-history", "history-route-observations"]) {
+          void client
+            .invalidateQueries({ queryKey: [key] }, { cancelRefetch: false })
+            .catch(() => undefined);
+        }
+      }, 200);
+    };
+    void listen("security-audit-recorded", refresh)
+      .then((off) => {
+        if (disposed) off();
+        else unsubscribe = off;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      if (timer !== undefined) clearTimeout(timer);
+      unsubscribe?.();
+    };
+  }, [bin, client]);
   const input = useRef<HTMLInputElement>(null);
   const sources = useHistoryRows(stores);
   const term = search.trim().toLowerCase();
@@ -446,6 +481,7 @@ function HistoryBrowserContent({
     setScanning(true);
     setScanError(null);
     setNoShortMatches(false);
+    setScanResult(null);
     try {
       const sets = await Promise.allSettled(
         byAgent(trashable.map((r) => r.reference)).map((g) =>
@@ -455,13 +491,28 @@ function HistoryBrowserContent({
       if (selectionVersion.current === version) {
         const matches = new Set(
           sets.flatMap((s) =>
-            s.status === "fulfilled" ? s.value.map(historyKey) : [],
+            s.status === "fulfilled"
+              ? (Array.isArray(s.value) ? s.value : s.value.matches).map(
+                  historyKey,
+                )
+              : [],
           ),
         );
         for (const row of via) matches.add(gatewaySelectionKey(row));
         const failed = sets.find((s) => s.status === "rejected");
         if (failed) setScanError(failed.reason ?? "sessionHistory.readFailed");
         setChecked(matches);
+        setScanResult({
+          selected: matches.size,
+          skipped: sets.reduce(
+            (count, result) =>
+              count +
+              (result.status === "fulfilled" && !Array.isArray(result.value)
+                ? result.value.skippedUnverified
+                : 0),
+            0,
+          ),
+        });
         setNoShortMatches(!failed && matches.size === 0);
       }
     } catch (e) {
@@ -802,9 +853,32 @@ function HistoryBrowserContent({
           {visible.length > 0 && trashable.length === 0 && (
             <p className="history-notice">{t("sessionHistory.readOnly")}</p>
           )}
+          {cleaning && scanResult && !noShortMatches && (
+            <p className="history-notice" role="status">
+              {t("sessionHistory.cleanup.shortResult", {
+                count: scanResult.selected,
+              })}
+              {scanResult.skipped > 0 && (
+                <>
+                  {" "}
+                  {t("sessionHistory.cleanup.skippedUnverified", {
+                    count: scanResult.skipped,
+                  })}
+                </>
+              )}
+            </p>
+          )}
           {cleaning && noShortMatches && checked.size === 0 && (
             <p className="history-notice" role="status">
               {t("sessionHistory.cleanup.noShortMatches")}
+              {scanResult && scanResult.skipped > 0 && (
+                <>
+                  {" "}
+                  {t("sessionHistory.cleanup.skippedUnverified", {
+                    count: scanResult.skipped,
+                  })}
+                </>
+              )}
             </p>
           )}
           {scanError || (!moveSelection && trash.change.error) ? (

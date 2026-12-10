@@ -224,8 +224,11 @@ export const historyTrashApi = {
   purge: (reference: HistoryRef) =>
     invoke<void>("native_history_trash_purge", { reference }),
   short: (agent: HistoryAgent, references: HistoryRef[]) =>
-    invoke<HistoryRef[]>("native_history_short_sessions", {
-      agent,
-      references,
-    }),
+    invoke<HistoryRef[] | { matches: HistoryRef[]; skippedUnverified: number }>(
+      "native_history_short_sessions",
+      {
+        agent,
+        references,
+      },
+    ),
 };

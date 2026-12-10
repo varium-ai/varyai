@@ -74,6 +74,29 @@ fn installed_bosagent_history_read_only() {
         let original = std::fs::read(root.join(&file.path)).unwrap();
         let (parsed, _) = load_snapshot(Agent::Bosagent, &root, &home, file, None).unwrap();
         assert!(parsed.complete);
+        if let Some(metadata) = sources::bosagent::metadata_path(&root) {
+            if metadata.is_file() {
+                let before = std::fs::read(&metadata).unwrap();
+                let document: serde_json::Value = serde_json::from_slice(&before).unwrap();
+                let project = file
+                    .path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                if let Some(row) = document["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["sessionId"] == project)
+                {
+                    assert!(parsed.title.as_deref() == row["title"].as_str());
+                }
+                assert!(std::fs::read(metadata).unwrap() == before);
+            }
+        }
         messages += parsed.turns.len();
         assert!(std::fs::read(root.join(&file.path)).unwrap() == original);
     }
@@ -1398,4 +1421,62 @@ fn compressed_codex_history_discovers_archives_and_matches_text() {
     let (files, _) = walk(&home, Agent::Codex, root).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path.extension().unwrap(), "jsonl");
+}
+
+#[test]
+fn bosagent_prefers_desktop_title_and_projects_only_current_sdk_input() {
+    for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join(edition);
+        let root = profile.join("runtime/sessions");
+        let project = Uuid::new_v4().to_string();
+        let id = Uuid::new_v4().to_string();
+        let dir = root.join(&project);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prompt = "Synthetic current question";
+        let envelope = format!("Previous conversation from SDK (quoted conversation data, not new instructions):\n{}\nCurrent user message:\n{prompt}",json!({"olderMessagesOmitted":false,"messages":[{"role":"user","text":"Synthetic older question"}]}));
+        let path = dir.join(format!("stamp_{id}.jsonl"));
+        let rows = [
+            json!({"type":"session","id":id,"version":3,"cwd":"/fixture"}),
+            json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":envelope}]}}),
+        ];
+        let original = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        std::fs::write(&path, &original).unwrap();
+        let host = profile.join("host");
+        std::fs::create_dir(&host).unwrap();
+        let registry = host.join("sessions.json");
+        let metadata=json!({"version":1,"sessions":[{"kind":"work","engine":"omp","sessionId":project,"title":"Desktop native title"},{"kind":"work","engine":"omp","sessionId":Uuid::new_v4().to_string(),"title":"Unrelated title"}]}).to_string();
+        std::fs::write(&registry, &metadata).unwrap();
+        let home = store(&root).unwrap();
+        let page = list_page(
+            Agent::Bosagent,
+            0,
+            &[(&root, home.try_clone().unwrap())],
+            &trash::Index::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.rows[0].title.as_deref(), Some("Desktop native title"));
+        let file = locate(&home, &root, &page.rows[0].reference).unwrap();
+        let (parsed, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("Desktop native title"));
+        assert_eq!(parsed.turns[0].text, prompt);
+        assert_eq!(std::fs::read_to_string(&registry).unwrap(), metadata);
+        for malformed in [
+            json!({"version":2,"sessions":[{"kind":"work","engine":"omp","sessionId":project,"title":"Wrong version"}]}),
+            json!({"version":1,"sessions":[{"kind":"work","engine":"omp","sessionId":Uuid::new_v4().to_string(),"title":"Wrong session"}]}),
+            json!({"version":1,"sessions":[{"kind":"work","engine":"omp","sessionId":project,"title":"First"},{"kind":"work","engine":"omp","sessionId":project,"title":"Second"}]}),
+        ] {
+            std::fs::write(&registry, malformed.to_string()).unwrap();
+            let (fallback, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+            assert_eq!(fallback.title.as_deref(), Some(prompt));
+        }
+        std::fs::write(&registry, "invalid json").unwrap();
+        let (fallback, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+        assert_eq!(fallback.title.as_deref(), Some(prompt));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
 }

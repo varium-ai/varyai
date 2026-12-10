@@ -89,8 +89,8 @@ pub(crate) async fn native_history_trash_purge(
 pub(crate) async fn native_history_short_sessions(
     agent: access::Agent,
     references: Vec<history::Reference>,
-) -> history::Result<Vec<history::Reference>> {
-    tauri::async_runtime::spawn_blocking(move || history::trash::short_sessions(agent, references))
+) -> history::Result<history::trash::ShortSelection> {
+    tauri::async_runtime::spawn_blocking(move || history::trash::short_selection(agent, references))
         .await
         .map_err(|_| "sessionHistory.readFailed")?
 }

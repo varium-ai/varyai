@@ -418,8 +418,7 @@ fn native_recycle_actions_follow_the_source_record() {
                 | Agent::WorkbuddyAi
         );
         let forget = match agent {
-            Agent::Hermes | Agent::Openclaw => true,
-            Agent::Opencode => !handoff::cli_present("opencode"),
+            Agent::Hermes | Agent::Openclaw | Agent::Opencode => true,
             Agent::Trae | Agent::TraeIntl => true,
             _ => false,
         };
@@ -957,5 +956,191 @@ fn hermes_and_openclaw_short_sessions_recycle_without_native_writes() {
         for (file, data) in originals {
             assert_eq!(fs::read_to_string(file).unwrap(), data);
         }
+    }
+}
+
+#[test]
+fn opencode_cleanup_does_not_depend_on_an_installed_cli() {
+    let file = FileEntry {
+        id: "ses_0123456789abcdefABCDEFGHIJ".into(),
+        key: "synthetic-key".into(),
+        path: PathBuf::from("opencode.db/session/ses_0123456789abcdefABCDEFGHIJ"),
+        modified: 0,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    assert!(trash::eligible(Agent::Opencode, &file));
+}
+
+#[test]
+fn opencode_short_selection_and_recycle_preserve_every_native_store() {
+    const FIXTURE: &str = "VARY_OPENCODE_RECYCLE_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session_manager::history::trash_tests::opencode_short_selection_and_recycle_preserve_every_native_store"])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env_remove("OPENCODE_DB")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let home = root.join("data/opencode");
+    assert_eq!(Agent::Opencode.home().unwrap(), home);
+    fs::create_dir_all(&home).unwrap();
+    let write_json = |path: PathBuf, value: serde_json::Value| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+    };
+    let snapshot = || {
+        fn collect(root: &Path, base: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for file in fs::read_dir(root).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_dir() {
+                    collect(&path, base, out);
+                } else {
+                    out.push((
+                        path.strip_prefix(base).unwrap().into(),
+                        fs::read(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut out = vec![];
+        collect(&home, &home, &mut out);
+        out.sort();
+        out
+    };
+    for layout in ["legacy", "v1", "v2"] {
+        if layout != "legacy" {
+            fs::remove_dir_all(&home).unwrap();
+            fs::create_dir_all(&home).unwrap();
+        }
+        let db_path = home.join("opencode.db");
+        let db = (layout != "legacy").then(|| rusqlite::Connection::open(&db_path).unwrap());
+        if let Some(db) = &db {
+            if layout == "v1" {
+                db.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER,revert TEXT); CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT); CREATE TABLE part(id TEXT PRIMARY KEY,message_id TEXT,session_id TEXT,data TEXT);").unwrap();
+            } else {
+                db.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER); CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT);").unwrap();
+            }
+        }
+        for (sid, turns) in [("ses_short", 1), ("ses_long", 2), ("ses_partial", 1)] {
+            let title = format!("{layout} fixture");
+            if let Some(db) = &db {
+                let table = if layout == "v1" {
+                    "session"
+                } else {
+                    "session_v2"
+                };
+                let extra = if layout == "v1" { ",NULL" } else { "" };
+                db.execute(
+                    &format!("INSERT INTO {table} VALUES(?1,?2,'/fixture',1,2{extra})"),
+                    rusqlite::params![sid, title],
+                )
+                .unwrap();
+            } else {
+                write_json(
+                    home.join(format!("storage/session/project/{sid}.json")),
+                    serde_json::json!({"id":sid,"title":title,"directory":"/fixture","time":{"created":1,"updated":2}}),
+                );
+            }
+            for index in 0..turns {
+                let mid = format!("msg_{sid}_{index}");
+                let pid = format!("prt_{sid}_{index}");
+                let message = serde_json::json!({"id":mid,"sessionID":sid,"role":"user","time":{"created":index+1}});
+                let part = serde_json::json!({"id":pid,"sessionID":sid,"messageID":mid,"type": if sid == "ses_partial" {"unsupported"} else {"text"},"text":"Synthetic prompt"});
+                if let Some(db) = &db {
+                    if layout == "v1" {
+                        db.execute(
+                            "INSERT INTO message VALUES(?1,?2,?3,?4)",
+                            rusqlite::params![mid, sid, index, message.to_string()],
+                        )
+                        .unwrap();
+                        db.execute(
+                            "INSERT INTO part VALUES(?1,?2,?3,?4)",
+                            rusqlite::params![pid, mid, sid, part.to_string()],
+                        )
+                        .unwrap();
+                    } else {
+                        let content = if sid == "ses_partial" {
+                            serde_json::json!({"files":[{"mime":"application/pdf"}]})
+                        } else {
+                            serde_json::json!({"text":"Synthetic prompt"})
+                        };
+                        db.execute(
+                            "INSERT INTO session_message VALUES(?1,?2,'user',?3,?3,?4)",
+                            rusqlite::params![mid, sid, index, content.to_string()],
+                        )
+                        .unwrap();
+                    }
+                } else {
+                    write_json(
+                        home.join(format!("storage/message/{sid}/{mid}.json")),
+                        message,
+                    );
+                    write_json(home.join(format!("storage/part/{mid}/{pid}.json")), part);
+                }
+            }
+        }
+        drop(db);
+        let before = snapshot();
+        super::super::access::list().unwrap();
+        let rows = || list(Agent::Opencode, 0, None).unwrap().rows;
+        let scope = Grant::acquire(Agent::Opencode).unwrap().scope;
+        let listed = rows();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().all(|row| row.trashable));
+        let refs = listed
+            .iter()
+            .map(|row| row.reference.clone())
+            .collect::<Vec<_>>();
+        let stats =
+            serde_json::to_value(trash::short_selection(Agent::Opencode, refs.clone()).unwrap())
+                .unwrap();
+        assert_eq!(stats["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["skippedUnverified"], 1);
+        let matches = trash::short_sessions(Agent::Opencode, refs).unwrap();
+        assert_eq!(matches.len(), 1);
+        let expected = listed
+            .iter()
+            .find(|row| row.native_id == "ses_short")
+            .unwrap();
+        assert_eq!(matches[0].key, expected.reference.key);
+        super::super::access::update_global(super::super::access::GlobalMode::Off).unwrap();
+        assert!(matches!(
+            trash::move_sessions(Agent::Opencode, matches.clone()),
+            Err("sessionHistory.denied")
+        ));
+        super::super::access::update_global(super::super::access::GlobalMode::On).unwrap();
+        trash::move_sessions(Agent::Opencode, matches).unwrap();
+        assert_eq!(rows().len(), 2);
+        let entry = trash::list(Agent::Opencode, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        trash::restore(entry.reference).unwrap();
+        assert_eq!(rows().len(), 3);
+        trash::move_sessions(Agent::Opencode, vec![expected.reference.clone()]).unwrap();
+        let entry = trash::list(Agent::Opencode, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        trash::purge(entry.reference).unwrap();
+        assert_eq!(rows().len(), 2);
+        assert!(trash::list(Agent::Opencode, str::to_owned)
+            .unwrap()
+            .entries
+            .is_empty());
+        assert!(snapshot() == before);
+        fs::remove_file(trash::index_path(Agent::Opencode, &scope)).unwrap();
     }
 }

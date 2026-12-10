@@ -1,5 +1,6 @@
 use super::*;
 
+pub(in crate::session_manager::history) mod bosagent;
 mod grok;
 pub(super) mod opencode;
 pub(super) mod pi;

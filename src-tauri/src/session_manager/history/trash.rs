@@ -58,7 +58,7 @@ pub(crate) struct TrashList {
 fn vary_only(agent: Agent) -> bool {
     matches!(
         agent,
-        Agent::Hermes | Agent::Openclaw | Agent::Trae | Agent::TraeIntl
+        Agent::Hermes | Agent::Openclaw | Agent::Trae | Agent::TraeIntl | Agent::Opencode
     )
 }
 
@@ -73,7 +73,6 @@ pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
         | Agent::Gemini
         | Agent::Qwen
         | Agent::Zcode => true,
-        Agent::Opencode => !handoff::cli_present("opencode"),
         _ => sources::readonly::recycle_eligible(agent, &file.path),
     }
 }
@@ -264,7 +263,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             let row = display_row(agent, root, &home, file, &mut 0)?;
             let key = digest(Uuid::new_v4().as_bytes());
-            let plan = if vary_only(agent) || agent == Agent::Opencode {
+            let plan = if vary_only(agent) {
                 None
             } else {
                 Some(files::plan(&home, root, agent, file, row)?)
@@ -457,16 +456,30 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
     })
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShortSelection {
+    matches: Vec<Reference>,
+    skipped_unverified: usize,
+}
+
+#[cfg(test)]
 pub(crate) fn short_sessions(agent: Agent, references: Vec<Reference>) -> Result<Vec<Reference>> {
+    short_selection(agent, references).map(|selection| selection.matches)
+}
+
+pub(crate) fn short_selection(agent: Agent, references: Vec<Reference>) -> Result<ShortSelection> {
     let grant = Grant::acquire(agent)?;
     let files = Selection::read(&grant, &references)?;
     let hidden = load(&grant)?;
     let verifier = publish::Verification::new(&grant.root);
     let mut selected = Vec::new();
+    let mut skipped_unverified = 0;
     let mut seen = HashSet::new();
     let mut homes = HashMap::new();
     for r in references {
         let Ok((root_index, file)) = files.get(&r) else {
+            skipped_unverified += 1;
             continue;
         };
         let root = owner_root(&grant, *root_index)?;
@@ -485,9 +498,19 @@ pub(crate) fn short_sessions(agent: Agent, references: Vec<Reference>) -> Result
         } else {
             sources::load(agent, root, home, file, None)
         };
-        if result.is_ok_and(|(p, _)| p.is_short()) {
-            selected.push(r);
+        match result {
+            Ok((parsed, _)) => match parsed.turn_count() {
+                Some(_) if parsed.is_short() => selected.push(r),
+                Some(_) => (),
+                None => skipped_unverified += 1,
+            },
+            Err(_) => skipped_unverified += 1,
         }
     }
-    grant.finish(|| Ok(selected))
+    grant.finish(|| {
+        Ok(ShortSelection {
+            matches: selected,
+            skipped_unverified,
+        })
+    })
 }
