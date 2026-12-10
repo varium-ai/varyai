@@ -521,6 +521,11 @@ impl Runtime for Native<'_> {
         if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
             return Err(FAILED.into());
         }
+        let bosagent = if self.app == "bosagent" {
+            Some(crate::commands::installed_bosagent_executable().ok_or(FAILED)?)
+        } else {
+            None
+        };
         let verbose_app = self.verbose_app();
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let programs = std::env::var("ProgramFiles").unwrap_or_default();
@@ -529,6 +534,14 @@ impl Runtime for Native<'_> {
         let mut processes = Vec::new();
         for (pid, parent, name) in snapshot(verbose_app)? {
             if !matches_process_name(self.app, &name) {
+                continue;
+            }
+            if bosagent.as_ref().is_some_and(|path| {
+                !path
+                    .file_name()
+                    .and_then(|file| file.to_str())
+                    .is_some_and(|file| file.eq_ignore_ascii_case(&name))
+            }) {
                 continue;
             }
             let mut caller_session = 0;
@@ -563,7 +576,9 @@ impl Runtime for Native<'_> {
                 Err(_) if process_exited(handle.0) => continue,
                 Err(error) => return Err(error),
             };
-            let matches = if self.codex_store_only {
+            let matches = if let Some(path) = &bosagent {
+                normalize(&process.image) == normalize(&path.to_string_lossy())
+            } else if self.codex_store_only {
                 codex_store_image(&process.image, &programs)
                     || codex_store_image(&process.image, &programs_x86)
             } else {
@@ -943,6 +958,9 @@ pub(super) fn open_model_control(app: &str, valid: impl Fn() -> bool) -> Result<
 fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {
     if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
         return Err(FAILED.into());
+    }
+    if app == "bosagent" {
+        return crate::commands::installed_bosagent_executable().ok_or_else(|| FAILED.into());
     }
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let programs = std::env::var("ProgramFiles").unwrap_or_default();

@@ -223,6 +223,7 @@ impl ProviderType {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => return None,
         };
@@ -291,6 +292,7 @@ pub fn get_adapter(app_type: &AppType) -> Option<Box<dyn ProviderAdapter>> {
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => return None,
     })

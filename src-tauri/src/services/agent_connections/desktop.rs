@@ -113,6 +113,7 @@ pub(crate) fn supports_restart(app: &str) -> bool {
             | "zcode"
             | "deepseek-harness"
             | "t3code"
+            | "bosagent"
     )
 }
 
@@ -142,6 +143,7 @@ fn bundle_ids(app: &str) -> &'static [&'static str] {
         "kimi" => &["com.kimi.code.desktop"],
         "zcode" => &["dev.zcode.app"],
         "deepseek-harness" => &["com.deepseek.dsh"],
+        "bosagent" => super::bosagent::MACOS_BUNDLE_IDS,
         "t3code" => &["com.t3tools.t3code"],
         _ => &[],
     }
@@ -149,6 +151,12 @@ fn bundle_ids(app: &str) -> &'static [&'static str] {
 
 #[cfg(target_os = "macos")]
 fn selected_bundle_ids(app: &str) -> Result<&'static [&'static str], String> {
+    if app == "bosagent" && std::env::var_os("CC_SWITCH_TEST_HOME").is_none() {
+        let identity = crate::commands::installed_bosagent_identity().ok_or(FAILED)?;
+        let ids = bundle_ids(app);
+        let index = ids.iter().position(|id| *id == identity).ok_or(FAILED)?;
+        return Ok(&ids[index..index + 1]);
+    }
     Ok(bundle_ids(app))
 }
 
@@ -530,6 +538,12 @@ fn installed_bundle(app: &str) -> Result<PathBuf, String> {
         PathBuf::from("/Applications"),
         crate::config::get_home_dir().join("Applications"),
     ];
+    if app == "bosagent" {
+        let path = crate::commands::find_agent_desktop_bundle(app).ok_or(FAILED)?;
+        return macos::bundle_matches(&path, ids, &roots)
+            .then_some(path)
+            .ok_or_else(|| FAILED.into());
+    }
     installed_bundle_in(ids, &roots).inspect_err(|_| {
         log::warn!("[DesktopRestart] no verified macOS bundle found for app={app}");
     })
@@ -1242,6 +1256,7 @@ mod tests {
         assert!(supports_restart("zcode"));
         assert!(supports_restart("deepseek-harness"));
         assert!(supports_restart("t3code"));
+        assert!(supports_restart("bosagent"));
         assert_eq!(bundle_ids("workbuddy"), &["com.tencent.workbuddy.mac"]);
         assert_eq!(bundle_ids("workbuddy-ai"), &["com.workbuddy.workbuddy-ai"]);
         assert_eq!(
@@ -1256,6 +1271,14 @@ mod tests {
         assert_eq!(bundle_ids("zcode"), &["dev.zcode.app"]);
         assert_eq!(bundle_ids("deepseek-harness"), &["com.deepseek.dsh"]);
         assert_eq!(bundle_ids("t3code"), &["com.t3tools.t3code"]);
+        assert_eq!(
+            bundle_ids("bosagent"),
+            &[
+                "dev.bosagent.app.cn",
+                "dev.bosagent.app.global",
+                "dev.bosagent.app"
+            ]
+        );
         for app in ["claude", "gemini", "opencode", "pi", "unknown"] {
             assert!(!supports_restart(app), "{app}");
             assert!(bundle_ids(app).is_empty(), "{app}");
@@ -1312,6 +1335,7 @@ mod tests {
             "zcode",
             "deepseek-harness",
             "t3code",
+            "bosagent",
         ] {
             let dir = tempfile::tempdir().unwrap();
             let roots = [dir.path().canonicalize().unwrap()];

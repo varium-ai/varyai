@@ -149,6 +149,7 @@ impl ConfigService {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => {
                 // Pi owns its shared models/settings documents; this legacy

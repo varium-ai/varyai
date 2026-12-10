@@ -23,6 +23,7 @@ pub fn prompt_file_path(app: &AppType) -> Result<PathBuf, AppError> {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork
     ) {
@@ -53,6 +54,7 @@ pub fn prompt_file_path(app: &AppType) -> Result<PathBuf, AppError> {
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => {
             unreachable!("handled above")
@@ -77,6 +79,7 @@ pub fn prompt_file_path(app: &AppType) -> Result<PathBuf, AppError> {
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => {
             unreachable!("handled above")

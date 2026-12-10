@@ -55,8 +55,16 @@ pub(crate) struct TrashList {
     hidden_through: BTreeMap<String, u64>,
 }
 
+fn vary_only(agent: Agent) -> bool {
+    matches!(
+        agent,
+        Agent::Hermes | Agent::Openclaw | Agent::Trae | Agent::TraeIntl
+    )
+}
+
 pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
     match agent {
+        agent if vary_only(agent) => true,
         Agent::Claude
         | Agent::Codex
         | Agent::Grok
@@ -66,7 +74,6 @@ pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
         | Agent::Qwen
         | Agent::Zcode => true,
         Agent::Opencode => !handoff::cli_present("opencode"),
-        Agent::Hermes => !handoff::cli_present("hermes"),
         _ => sources::readonly::recycle_eligible(agent, &file.path),
     }
 }
@@ -257,8 +264,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             let row = display_row(agent, root, &home, file, &mut 0)?;
             let key = digest(Uuid::new_v4().as_bytes());
-            let forget = matches!(agent, Agent::Opencode | Agent::Hermes);
-            let plan = if forget {
+            let plan = if vary_only(agent) || agent == Agent::Opencode {
                 None
             } else {
                 Some(files::plan(&home, root, agent, file, row)?)

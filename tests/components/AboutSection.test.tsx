@@ -4,7 +4,11 @@ import i18n from "i18next";
 import { toast } from "sonner";
 import { getVersion } from "@tauri-apps/api/app";
 import { AboutSection } from "@/components/settings/AboutSection";
-import { APP_DISPLAY_NAME, OFFICIAL_WEBSITE_URL } from "@/config/brand";
+import {
+  APP_DISPLAY_NAME,
+  GITHUB_REPOSITORY_URL,
+  OFFICIAL_WEBSITE_URL,
+} from "@/config/brand";
 import { settingsApi } from "@/lib/api";
 import zh from "@/i18n/locales/zh.json";
 import en from "@/i18n/locales/en.json";
@@ -23,7 +27,7 @@ vi.mock("@/lib/api", () => ({
     getAgentVersions: vi.fn(async () => ({})),
     runToolLifecycleAction: vi.fn(),
     probeToolInstallations: vi.fn(),
-    openExternal: vi.fn(),
+    openExternal: vi.fn(async () => {}),
     updateDesktopAgent: vi.fn(),
     getDesktopAgentInstallers: vi.fn(async () => ({})),
     installDesktopAgent: vi.fn(),
@@ -81,7 +85,10 @@ describe("AboutSection", () => {
         screen.queryByText(resources.settings.manualInstallCommands),
       ).toBeNull();
       expect(container.querySelector("article")).toBeNull();
-      expect(screen.getAllByRole("button")).toHaveLength(2);
+      expect(screen.getAllByRole("button")).toHaveLength(3);
+      expect(
+        screen.getByRole("button", { name: "GitHub" }),
+      ).toBeInTheDocument();
       expect(settingsApi.getToolVersions).not.toHaveBeenCalled();
       expect(settingsApi.getAgentVersions).not.toHaveBeenCalled();
       expect(settingsApi.probeToolInstallations).not.toHaveBeenCalled();
@@ -105,6 +112,16 @@ describe("AboutSection", () => {
     );
     expect(settingsApi.openExternal).toHaveBeenCalledExactlyOnceWith(
       OFFICIAL_WEBSITE_URL,
+    );
+  });
+
+  it("opens the GitHub repository from About", async () => {
+    render(<AboutSection isPortable={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    await waitFor(() =>
+      expect(settingsApi.openExternal).toHaveBeenCalledExactlyOnceWith(
+        GITHUB_REPOSITORY_URL,
+      ),
     );
   });
 

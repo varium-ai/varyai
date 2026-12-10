@@ -48,6 +48,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
     glm: "",
 
     t3code: "",
+    bosagent: "",
   };
   const filename = filenameMap[appId];
   const [name, setName] = useState("");

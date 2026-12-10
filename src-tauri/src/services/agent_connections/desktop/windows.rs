@@ -1,5 +1,6 @@
 //! Windows lifecycle selection and orchestration are tested without native processes.
 use super::{phase_error, State, CHANGED, OPEN_FAILED, QUIT_FAILED, RUNNING};
+use crate::commands::T3CODE_WINDOWS_LAYOUTS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Process {
@@ -40,14 +41,19 @@ fn process_names(app: &str) -> &'static [&'static str] {
         "trae-intl" => &["Trae.exe"],
         "doubaowork" => &["DoubaoWork.exe"],
         "kimi" => &["Kimi Code.exe", "KimiCode.exe"],
-        "t3code" => &["T3 Code.exe", "T3 Code (Alpha).exe", "T3 Code (Beta).exe"],
         "zcode" => &["ZCode.exe", "Z-Code.exe"],
         "deepseek-harness" => &["DeepSeek Harness.exe"],
+        "bosagent" => &["BosAgentCN.exe", "BosAgentGlobal.exe", "BosAgent.exe"],
         _ => &[],
     }
 }
 
 fn matches_process_name(app: &str, name: &str) -> bool {
+    if app == "t3code" {
+        return T3CODE_WINDOWS_LAYOUTS
+            .iter()
+            .any(|(_, executable)| name.eq_ignore_ascii_case(executable));
+    }
     process_names(app)
         .iter()
         .any(|exe| name.eq_ignore_ascii_case(exe))
@@ -99,12 +105,8 @@ fn app_layouts(app: &str) -> &'static [(&'static str, &'static str)] {
             ("ZCode", "Z-Code.exe"),
         ],
         "deepseek-harness" => &[("DeepSeek Harness", "DeepSeek Harness.exe")],
-        "t3code" => &[
-            ("T3 Code", "T3 Code.exe"),
-            ("T3 Code (Alpha)", "T3 Code (Alpha).exe"),
-            ("T3 Code (Beta)", "T3 Code (Beta).exe"),
-            ("t3code", "T3 Code.exe"),
-        ],
+        "bosagent" => super::super::bosagent::WINDOWS_LAYOUTS,
+        "t3code" => T3CODE_WINDOWS_LAYOUTS,
         _ => &[],
     }
 }
@@ -140,7 +142,7 @@ fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
         }
         if matches!(
             app,
-            "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder" | "doubaowork"
+            "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder" | "doubaowork" | "bosagent"
         ) {
             for (folder, executable) in layouts {
                 images.push(format!(r"{local}\{folder}\{executable}"));
@@ -732,7 +734,7 @@ pub(super) fn recover_codex(valid: impl Fn() -> bool) -> Result<(), String> {
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn supported(app: &str) -> bool {
     // Only apps with verified Windows process identity can restart here.
-    !process_names(app).is_empty()
+    app == "t3code" || !process_names(app).is_empty()
 }
 #[cfg(target_os = "windows")]
 pub(super) fn running_executable(app: &str) -> Result<Option<std::path::PathBuf>, String> {
@@ -1168,6 +1170,51 @@ mod tests {
         ] {
             assert!(!matches_image("t3code", image, local, programs));
         }
+    }
+
+    #[test]
+    fn t3_windows_nightly_resolves_a_verified_stale_process_and_cold_launch_target() {
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        let name = "T3 Code (Nightly).exe";
+        assert!(matches_process_name("t3code", name));
+        assert!(!matches_process_name("t3code", "t3.exe"));
+        for image in [
+            r"C:\Users\synthetic\AppData\Local\Programs\t3code\T3 Code (Nightly).exe",
+            r"C:\Program Files\T3 Code (Nightly)\T3 Code (Nightly).exe",
+        ] {
+            assert!(matches_image("t3code", image, local, programs));
+            assert_eq!(
+                select_installed_image("t3code", local, programs, "", &[], &[], |candidate| {
+                    candidate == image
+                })
+                .as_deref(),
+                Some(image)
+            );
+            let stale = Process {
+                image: image.into(),
+                args: vec![image.into()],
+                ..process()
+            };
+            let processes = vec![stale];
+            assert_eq!(freshness(&processes, Some(2000)), State::RestartRequired);
+            let runtime = Fake::for_app(
+                "t3code",
+                vec![processes.clone(), processes, vec![]],
+                Closed::Exited,
+            );
+            assert_eq!(restart_manual_with(&runtime), Ok(()));
+            assert_eq!(
+                *runtime.events.borrow(),
+                ["close", "wait_closed", "launch", "wait_back"]
+            );
+        }
+        assert!(!matches_image(
+            "t3code",
+            r"C:\Downloads\T3 Code (Nightly).exe",
+            local,
+            programs
+        ));
     }
 
     #[test]

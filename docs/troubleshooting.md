@@ -2,6 +2,13 @@
 
 Use synthetic examples when reporting a problem. Logs, provider configuration, client authentication files and database backups may contain credentials or private prompts. Review and redact them before sharing.
 
+
+## The GitHub Star invitation does not appear or cannot add a star
+
+The card becomes eligible after three distinct local dates with a completed Agent model response through a Vary AI connection. Eligibility uses activity observed after installing a build with the invitation. Connection tests, recognized background requests, failed responses, and imported usage records do not contribute. Return to the foreground Agent workspace after closing onboarding, updates, or any open dialog. **Later** and **Close** each start a 72-hour cooldown. The card can appear automatically twice on the same installation.
+
+**Star on GitHub** uses the locally installed GitHub CLI and its signed-in `github.com` account. If the CLI action is unavailable or fails, select **Open on GitHub** and star the repository in your browser. Opening the repository starts a cooldown. The GitHub repository is also available in **Settings → About**.
+
 ## The gateway is stopped but its Windows port is still listening
 
 Several Agent connections can fail at once if an earlier gateway listener still
@@ -43,6 +50,20 @@ with unreadable version metadata remains installed; an unknown version does not
 enable automatic desktop updates on Windows. Portable copies outside known or
 registered locations remain unverified. Detection does not establish that native
 connection, restart or update operations support that installation layout.
+
+## OpenClaw conversation shows an unknown cost
+
+With usage logging enabled, a shared Chat Completions route requests streaming
+usage from a Chat Completions upstream when the client leaves `include_usage`
+unset. Vary AI records the returned token counts using the configured model
+price and keeps the extra usage-only event out of the client stream. If an
+upstream explicitly rejects the added option, the proxy retries once with the
+original stream options.
+
+Open **Usage → Request logs** to check the next reply. Conversation History
+can show the recorded cost when it can match the request to a session. Replies
+without recorded token counts or a configured model price may still show an
+unknown cost. The change applies to new requests.
 
 ## Usage model filters show routing identifiers
 
@@ -1240,6 +1261,19 @@ models, and unavailable sources still require explicit selection. No saved
 conversation model or history is rewritten. Load the updated backend and
 refresh or reconnect the Codex model menu to publish these compatibility
 entries. See the [Magpie selector verification report](qa/2026-11-14-magpie-codex-model-aliases.md).
+
+### A scheduled Codex run reports routing_model_unavailable
+
+A scheduled run using the legacy Vary AI connection can send an unqualified
+model ID for an existing conversation. The local proxy can recover the published
+route from that conversation's retained binding, or from the provider-qualified
+model saved on the corresponding Codex thread. Gateway permissions are checked
+against the recovered route.
+
+If the original route is unavailable or the conversation does not establish a
+unique route, open the conversation and select the model with the intended
+supplier from the current list. Verify the selection with a short message, then
+check the next scheduled run.
 
 ### Codex reports routing_unknown_continuation, including in a new conversation
 

@@ -43,6 +43,7 @@ impl McpApps {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => false, // MCP is not managed for these apps.
             AppType::ClaudeDesktop => false,
@@ -70,6 +71,7 @@ impl McpApps {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => {} // MCP is not managed for these apps.
             AppType::ClaudeDesktop => {} // Claude Desktop 3P provider config doesn't support MCP here
@@ -151,6 +153,7 @@ impl SkillApps {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => false,
             AppType::OpenClaw => false, // OpenClaw doesn't support Skills
@@ -178,6 +181,7 @@ impl SkillApps {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => {}
             AppType::OpenClaw => {} // OpenClaw doesn't support Skills, ignore
@@ -455,6 +459,8 @@ pub enum AppType {
     TraeIntl,
     #[serde(rename = "t3code")]
     T3Code,
+    #[serde(rename = "bosagent")]
+    BosAgent,
     DoubaoWork,
 }
 
@@ -481,6 +487,7 @@ impl AppType {
             AppType::Trae => "trae",
             AppType::TraeIntl => "trae-intl",
             AppType::T3Code => "t3code",
+            AppType::BosAgent => "bosagent",
             AppType::DoubaoWork => "doubaowork",
         }
     }
@@ -540,6 +547,7 @@ impl AppType {
             AppType::Trae,
             AppType::TraeIntl,
             AppType::T3Code,
+            AppType::BosAgent,
             AppType::DoubaoWork,
         ]
         .into_iter()
@@ -572,6 +580,7 @@ impl FromStr for AppType {
             "trae" => Ok(AppType::Trae),
             "trae-intl" => Ok(AppType::TraeIntl),
             "t3code" | "t3-code" => Ok(AppType::T3Code),
+            "bosagent" => Ok(AppType::BosAgent),
             "doubaowork" => Ok(AppType::DoubaoWork),
             other => Err(AppError::localized(
                 "unsupported_app",
@@ -627,6 +636,7 @@ impl CommonConfigSnippets {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => None,
         }
@@ -654,6 +664,7 @@ impl CommonConfigSnippets {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => {}
         }
@@ -992,6 +1003,7 @@ impl MultiAppConfig {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => return Ok(false),
         };
@@ -1048,6 +1060,7 @@ impl MultiAppConfig {
                 | AppType::Glm
                 | AppType::Trae
                 | AppType::TraeIntl
+                | AppType::BosAgent
                 | AppType::T3Code
                 | AppType::DoubaoWork => continue, // Pi didn't exist in v3.6.x, skip
             };

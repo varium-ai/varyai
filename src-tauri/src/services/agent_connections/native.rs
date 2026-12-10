@@ -15,6 +15,7 @@ const STARTING_MODEL_APPS: &[&str] = &[
     "zcode",
     "deepseek-harness",
     "t3code",
+    "bosagent",
 ];
 
 #[derive(Serialize)]
@@ -63,6 +64,7 @@ fn selection(app: &str) -> Result<Option<String>, String> {
         );
     }
     let path = match app {
+        "bosagent" => super::bosagent::desktop_path(&super::bosagent::root()?),
         "t3code" => super::t3code::settings_path(),
         "claude" => crate::config::get_claude_settings_path(),
         "codex" => crate::codex_config::get_codex_config_path(),
@@ -150,6 +152,7 @@ fn read_selection(app: &str, path: &Path) -> Result<Option<String>, String> {
         "codex" | "grokbuild" | "kimi" => Format::Toml,
         "hermes" => Format::Yaml,
         "deepseek-harness" => Format::Cordis,
+        "bosagent" => Format::BosAgentDesktop,
         "opencode" | "qwen" => Format::Jsonc,
         "openclaw" | "pi" => Format::Json5,
         _ => Format::Json,
@@ -160,6 +163,7 @@ fn read_selection(app: &str, path: &Path) -> Result<Option<String>, String> {
     }
     match app {
         "t3code" => model_string(value.pointer("/defaultModelSelection/model")),
+        "bosagent" => model_string(super::bosagent::starting_model(&value)),
         "claude-desktop" => model_string(value.pointer("/inferenceModels/0/name")),
         "deepseek-harness" => {
             model_string(crate::services::deepseek_harness::selection(&value).get("model"))

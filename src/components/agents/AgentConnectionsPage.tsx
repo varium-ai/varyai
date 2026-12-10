@@ -102,6 +102,7 @@ const installToastKind = {
   repairFailed: "error",
   checkFailed: "error",
   failed: "error",
+  timedOut: "error",
 } as const satisfies Record<
   InstallResult["outcome"],
   "success" | "info" | "warning" | "error"
@@ -173,6 +174,7 @@ const hybridDesktopApps = new Set<AppId>(["codex", "kimi"]);
 const isTrae = (app: AppId | null) => app === "trae" || app === "trae-intl";
 const websites: Record<AppId, string | null> = {
   t3code: "https://t3.codes/",
+  bosagent: "https://bosagent.cn/download",
   "claude-desktop": "https://claude.ai/download",
   claude: "https://code.claude.com/docs/en/overview",
   pi: "https://pi.dev/",

@@ -17,6 +17,7 @@ mod parity_tests;
 mod picker;
 mod projections;
 pub(crate) use projections::wire_id;
+pub(crate) mod bosagent;
 #[cfg(test)]
 mod readable_tests;
 mod reasoning;
@@ -64,6 +65,7 @@ pub(crate) const APPS: &[&str] = &[
     "zcode",
     "deepseek-harness",
     "t3code",
+    "bosagent",
 ];
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -682,7 +684,14 @@ impl FileEdit {
                     .previous
                     .as_ref()
                     .is_some_and(|previous| at(&live, field) == at(previous, field))
+                || self.owns_changed_bosagent_endpoint(field, &live)
         }))
+    }
+    fn owns_changed_bosagent_endpoint(&self, field: &[String], live: &Value) -> bool {
+        matches!(
+            self.format,
+            Format::BosAgentRegistry | Format::BosAgentRuntime
+        ) && bosagent::owns_changed_endpoint(field, live, &self.installed)
     }
     fn needs_jsonc_repair(&self) -> bool {
         matches!(self.format, Format::Jsonc)
@@ -743,6 +752,7 @@ impl FileEdit {
                     .previous
                     .as_ref()
                     .is_some_and(|previous| at(&live, field) == at(previous, field))
+                || self.owns_changed_bosagent_endpoint(field, &live)
         };
         if !keep_changed && !self.fields.iter().all(ours) {
             return Err(CONFLICT.into());
@@ -945,6 +955,12 @@ impl Manager {
             }
         }
         desktop_config::adopt(&mut receipt);
+        if app == "bosagent" {
+            let mut adopted = receipt.clone();
+            if bosagent::adopt(&mut adopted).is_ok() {
+                receipt = adopted;
+            }
+        }
         let mut adopted = receipt.clone();
         if workbuddy_catalog::adopt(&mut adopted).is_ok() {
             receipt = adopted;
@@ -1054,6 +1070,8 @@ impl Manager {
                     .files
                     .iter()
                     .all(|file| file.intact().unwrap_or(false))
+                && (app != "bosagent"
+                    || bosagent::root().is_ok_and(|root| bosagent::uses_root(receipt, &root)))
         });
         let desktop_state = if configured {
             state(app, receipt.as_ref().and_then(|r| r.applied_at_ms))
@@ -1217,6 +1235,15 @@ impl Manager {
             .or_else(|| menu.models.values().map(|model| model.alias.as_str()).min())
             .unwrap_or(&old.model);
         let visibility = self.visibility_for(app)?;
+        if app == "bosagent" && !bosagent::uses_root(&old, &bosagent::root()?) {
+            if selected.is_none() || !reclaim_changed_fields {
+                return Ok(None);
+            }
+            let next = build_with_token(app, menu, origin, model, new_token(), &visibility, None)?;
+            self.release_for_reapply(app)?;
+            self.install(next.clone())?;
+            return Ok(Some(next));
+        }
         if old.suspended {
             // Suspension already restored the projection, so fields edited after
             // that point are no longer ours. Keep them as the baseline instead of
@@ -1358,6 +1385,9 @@ impl Manager {
         }
         if selected.is_none() {
             selection::preserve(&old, &mut next)?;
+            if app == "bosagent" {
+                bosagent::preserve_provider(&old, &mut next)?;
+            }
         }
         let writes = next.files.clone();
         let unchanged = writes.iter().all(|file| {
@@ -1739,6 +1769,9 @@ fn build_with_token(
         applied_at_ms: Some(chrono::Utc::now().timestamp_millis()),
     };
     match app {
+        "bosagent" => {
+            bosagent::project(&bosagent::root()?, &catalog, &base, &mut receipt, previous)?
+        }
         "t3code" => t3code::project(
             &t3code::settings_path(),
             &crate::services::intent_routing::client::menu_catalog(menu, "")?,
@@ -2794,9 +2827,19 @@ mod tests {
             );
             manager.disconnect(app)?;
             assert!(manager.load(app)?.is_none(), "{app} restored connection");
-            // A stale catalog without a receipt is replaced by explicit enable, too.
+            // A stale catalog without a receipt is replaced when ownership is recoverable.
             manager.install(manager.build(app, &menu, "http://127.0.0.1:3", selected)?)?;
             fs::remove_file(manager.path(app)?)?;
+            if app == "bosagent" {
+                assert_eq!(
+                    manager
+                        .build(app, &menu, "http://127.0.0.1:4", selected)
+                        .err(),
+                    Some(CONFLICT.into()),
+                    "do not reclaim a native credential without a receipt"
+                );
+                continue;
+            }
             manager.install(
                 manager
                     .build(app, &menu, "http://127.0.0.1:4", selected)

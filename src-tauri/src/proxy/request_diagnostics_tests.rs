@@ -882,3 +882,58 @@ fn recent_agent_diag_ring_buffer_and_active_collection_work() {
         .iter()
         .any(|s| s.model.as_deref() == Some("synthetic-collect-model")));
 }
+
+#[test]
+fn star_invitation_qualifies_known_agent_model_completions_only(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let registry = RequestDiagnosticsRegistry::new();
+    for app in AppType::all() {
+        let id = canonical_agent_id(app.as_str()).ok_or("missing diagnostic agent")?;
+        let handle = registry.test_handle(id);
+        let mut state = handle
+            .state
+            .lock()
+            .map_err(|_| "diagnostics lock poisoned")?;
+        assert!(
+            !qualifies_for_invitation(&state, 200),
+            "{id} lacks a model attempt"
+        );
+        state.attempts = 1;
+        assert!(
+            !qualifies_for_invitation(&state, 200),
+            "{id} lacks response content"
+        );
+        state.chunks = 1;
+        assert_eq!(qualifies_for_invitation(&state, 200), id != "glm", "{id}");
+        assert!(!qualifies_for_invitation(&state, 429), "{id}");
+        state.invitation_excluded = true;
+        assert!(!qualifies_for_invitation(&state, 200), "{id} is auxiliary");
+        state.invitation_excluded = false;
+        state.error_code = Some("synthetic_error");
+        assert!(
+            !qualifies_for_invitation(&state, 200),
+            "{id} reported an error"
+        );
+    }
+    for path in [
+        "/v1/messages",
+        "/intent/v1/responses",
+        "/v1beta/models/model:generateContent",
+        "/connections/gemini/v1beta/models/model:streamGenerateContent",
+        "/agents/qwen/providers/fixture/chat/completions",
+        QODER_OFFICIAL_MODEL_PATH,
+    ] {
+        assert!(is_invitation_model_path(path), "{path}");
+    }
+    for path in [
+        "/health",
+        "/v1/models",
+        "/intent/v1/responses/compact",
+        "/v1/messages/count_tokens",
+        "/v1beta/models/model:countTokens",
+        "/private/trae/audit",
+    ] {
+        assert!(!is_invitation_model_path(path), "{path}");
+    }
+    Ok(())
+}

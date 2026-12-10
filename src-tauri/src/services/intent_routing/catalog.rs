@@ -526,39 +526,52 @@ pub(crate) async fn prepare_provider(
     } else {
         "unavailable"
     };
+    let mut failure = None;
     if refresh {
         let fetch = async {
             let token = if let Some(id) = &identity.managed_id {
                 let manager = manager.clone();
                 let id = id.clone();
                 refresh::complete_authentication(async move {
-                    manager.get_valid_token_for_account(&id).await.ok()
+                    manager.get_valid_token_for_account(&id).await
                 })
                 .await
-                .flatten()?
+                .ok_or("requestFailed")?
+                .map_err(|error| {
+                    use crate::proxy::providers::codex_oauth_auth::CodexOAuthError;
+                    match error {
+                        CodexOAuthError::RefreshTokenInvalid
+                        | CodexOAuthError::ExpiredToken
+                        | CodexOAuthError::AccountNotFound(_) => "authentication",
+                        CodexOAuthError::NetworkError(_) => "network",
+                        _ => "requestFailed",
+                    }
+                })?
             } else {
-                identity.native_token.clone()?
+                identity.native_token.clone().ok_or("notSignedIn")?
             };
             let client = if let Some(id) = &identity.managed_id {
-                manager.account_client(id).await.ok()?
+                manager.account_client(id).await
             } else {
-                crate::proxy::http_client::get_without_redirects().ok()?
-            };
+                crate::proxy::http_client::get_without_redirects()
+            }
+            .map_err(|_| "network")?;
             crate::services::codex_oauth_models::fetch_catalog_with_client(
                 &client,
                 &token,
                 &identity.workspace,
             )
             .await
-            .ok()
+            .map_err(|error| crate::services::codex_oauth_models::discovery_failure_reason(&error))
         };
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), fetch)
-            .await
-            .ok()
-            .flatten();
-        if let Some(next) =
-            result.and_then(|value| ModelCache::from_catalog(value, chrono::Utc::now().timestamp()))
-        {
+        let result = match tokio::time::timeout(std::time::Duration::from_secs(30), fetch).await {
+            Ok(result) => result.and_then(|value| {
+                ModelCache::from_catalog(value, chrono::Utc::now().timestamp())
+                    .ok_or("invalidResponse")
+            }),
+            Err(_) => Err("timeout"),
+        };
+        if let Ok(next) = result {
             // Persist only to the resolved identity, never to the mutable provider configuration.
             let write_db = db.clone();
             let key = identity.key.clone();
@@ -571,6 +584,9 @@ pub(crate) async fn prepare_provider(
                 .map_err(|_| FAILED)??,
             );
             status = "updated";
+        } else if let Err(reason) = result {
+            failure = Some(reason);
+            log::warn!("Codex model discovery failed: category={reason}");
         }
     }
     // Check on both success and failure, including a native login rotated during the request.
@@ -580,6 +596,7 @@ pub(crate) async fn prepare_provider(
     {
         cache = None;
         status = "unavailable";
+        failure = Some("notSignedIn");
     }
     let model_count = cache.as_ref().map_or(0, |c| c.models.len());
     if let Some(cache) = cache {
@@ -589,7 +606,9 @@ pub(crate) async fn prepare_provider(
         provider_id: provider.id.clone(),
         status,
         model_count,
-        reason: if status == "unavailable" {
+        reason: if failure.is_some() {
+            failure
+        } else if status == "unavailable" {
             Some("requestFailed")
         } else if model_count == 0 {
             Some("empty")

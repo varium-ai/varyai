@@ -205,6 +205,7 @@ impl Conditions {
                     "zcode",
                     "deepseek-harness",
                     "t3code",
+                    "bosagent",
                 ]
                 .contains(&agent.as_str())
             })

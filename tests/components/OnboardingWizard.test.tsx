@@ -622,7 +622,9 @@ it.each(["failed", "empty"] as const)(
       screen.getByRole("button", { name: "Finish fixture login" }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "onboarding.accountModelsFailed",
+      state === "empty"
+        ? "modelDiscovery.empty"
+        : "onboarding.accountModelsFailed",
     );
     expect(routing.saveCodex).not.toHaveBeenCalled();
     expect(finish).not.toHaveBeenCalled();
@@ -630,6 +632,54 @@ it.each(["failed", "empty"] as const)(
     fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
     await waitFor(() => expect(finish).toHaveBeenCalledExactlyOnceWith(true));
     expect(routing.saveCodex).toHaveBeenCalledTimes(1);
+  },
+);
+it.each([
+  ["routingUpstreams.modelDiscoveryNetwork", "network"],
+  ["routingUpstreams.modelDiscoveryTimeout", "timeout"],
+  ["routingUpstreams.modelDiscoveryAuthentication", "authentication"],
+  ["routingUpstreams.modelDiscoveryForbidden", "forbidden"],
+  ["routingUpstreams.modelDiscoveryRateLimited", "rateLimited"],
+  ["routingUpstreams.modelDiscoveryUnavailable", "unavailable"],
+  ["routingUpstreams.modelDiscoveryInvalidResponse", "invalidResponse"],
+  ["routingUpstreams.emptyCatalog", "empty"],
+])(
+  "shows safe Codex model discovery feedback for %s and retries the same account",
+  async (code, reason) => {
+    vi.mocked(routing.createCodex).mockResolvedValue({
+      id: "fixture-codex",
+      revision: 0,
+      source: { kind: "codex" },
+      codex: {
+        settings: {
+          accounts: [],
+          models: [],
+          mode: "vendor",
+          groupsOnly: false,
+        },
+      },
+    } as never);
+    vi.mocked(routing.codexModels).mockRejectedValueOnce(code);
+    const finish = mount();
+    fireEvent.click(
+      screen.getByRole("button", { name: "onboarding.subscriptionAction" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "ChatGPT / Codex" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Finish fixture login" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `modelDiscovery.${reason}`,
+    );
+    expect(routing.saveCodex).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "common.retry" }));
+    await waitFor(() => expect(finish).toHaveBeenCalledExactlyOnceWith(true));
+    expect(routing.codexModels).toHaveBeenLastCalledWith(
+      "fixture-codex",
+      0,
+      "fixture-account",
+    );
   },
 );
 it("waits for account model discovery before saving or entering the application", async () => {

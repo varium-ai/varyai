@@ -47,6 +47,7 @@ fn all_executable_agent_protocols() -> Vec<(&'static str, Protocol)> {
         ("claude-desktop", Protocol::Anthropic),
         ("codex", Protocol::Responses),
         ("t3code", Protocol::Responses),
+        ("bosagent", Protocol::Chat),
         ("grokbuild", Protocol::Responses),
         ("grokbuild", Protocol::Chat),
         ("gemini", Protocol::Gemini),
@@ -73,7 +74,7 @@ fn all_executable_agent_protocols() -> Vec<(&'static str, Protocol)> {
     ]
 }
 
-fn static_provider(id: &str, base: &str, format: &str) -> Provider {
+pub(super) fn static_provider(id: &str, base: &str, format: &str) -> Provider {
     let wire_api = if format == "openai_chat" {
         "chat"
     } else {
@@ -299,6 +300,233 @@ fn two_member_menu(base: &str, template: RoutingTemplate) -> Result<(Menu, Strin
     Ok((menu, alias))
 }
 
+#[tokio::test]
+#[serial_test::serial]
+async fn expiry_weekly_reset_is_a_fallback_across_agent_protocols() -> TestResult {
+    use crate::{
+        proxy::providers::codex_oauth_auth::CodexOAuthManager,
+        services::{codex_provider, intent_routing::catalog::freeze_execution, quota_panel},
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let _security = disable_security();
+    let dir = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let cards = Arc::new(AtomicBool::new(true));
+    let (events, captured) = (Arc::new(Mutex::new(Vec::new())), cards.clone());
+    let upstream_events = events.clone();
+    let upstream = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/usage",
+                axum::routing::get(|| async {
+                    Json(json!({"rate_limit":{"primary_window":{
+                        "used_percent":100,"limit_window_seconds":604800,
+                        "reset_at":chrono::Utc::now().timestamp()+3600
+                    }}}))
+                }),
+            )
+            .route(
+                "/resets",
+                axum::routing::get(move || {
+                    let available = captured.load(Ordering::Relaxed);
+                    async move {
+                        Json(if available {
+                            json!({"credits":[{"id":"fixture-card","status":"available"}]})
+                        } else {
+                            json!({"credits":[]})
+                        })
+                    }
+                }),
+            )
+            .fallback(post(
+                move |OriginalUri(uri): OriginalUri, Json(body): Json<Value>| {
+                    let seen = upstream_events.clone();
+                    async move {
+                        if uri.path() == "/resets/consume" {
+                            assert_eq!(body["credit_id"], "fixture-card");
+                            assert!(body["redeem_request_id"].as_str().is_some());
+                            seen.lock().unwrap().push("reset");
+                            return Json(json!({"code":"reset","windows_reset":1})).into_response();
+                        }
+                        let is_codex = uri.path().ends_with("/responses");
+                        seen.lock()
+                            .unwrap()
+                            .push(if is_codex { "codex" } else { "backup" });
+                        let model = if is_codex {
+                            "strong-model"
+                        } else {
+                            "backup-model"
+                        };
+                        assert_eq!(body["model"], model);
+                        assert!(body.to_string().contains("Synthetic quota question"));
+                        let protocol = if is_codex {
+                            Protocol::Responses
+                        } else {
+                            Protocol::Chat
+                        };
+                        if is_codex {
+                            assert_eq!(body["stream"], true);
+                            assert_eq!(body["store"], false);
+                        }
+                        Json(upstream_reply(
+                            protocol,
+                            model,
+                            None,
+                            "Synthetic quota answer",
+                        ))
+                        .into_response()
+                    }
+                },
+            ));
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let auth = Arc::new(CodexOAuthManager::new(dir.path().join("accounts")));
+    let manager = quota_panel::Manager::new(dir.path().join("quota-controls.json"), auth.clone())
+        .with_test_origin(base.clone())?;
+    let runtime = Arc::new(Runtime::default());
+    runtime
+        .native
+        .prepare_checkpoints(&dir.path().join("checkpoint.key"))?;
+    let (menu, alias) = two_member_menu(&base, RoutingTemplate::Expiry)?;
+    install_all_agents(&runtime, &alias)?;
+    let db = Arc::new(Database::memory()?);
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..Default::default()
+        },
+        db,
+        None,
+    )
+    .with_intent_runtime(runtime.clone());
+    let info = server.start().await?;
+    let origin = format!("http://127.0.0.1:{}", info.port);
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let cases = all_executable_agent_protocols()
+        .into_iter()
+        .chain([("codex-native", Protocol::Responses)]);
+
+    for (agent, protocol) in cases {
+        let account = uuid::Uuid::new_v4().to_string();
+        auth.add_test_account_with_user_identity(&account, "synthetic-access", &account)
+            .await?;
+        let mut provider = Provider::with_id(
+            "primary-provider".into(),
+            "Synthetic Codex".into(),
+            json!({}),
+            None,
+        );
+        codex_provider::bind(&mut provider, &account);
+        let credentials = Arc::new(
+            freeze_execution(&provider, auth.clone())
+                .await
+                .ok_or("missing credentials")?,
+        );
+        let (path, bearer) = match (agent, protocol) {
+            ("codex", _) => ("/intent/v1/responses".into(), MENU_TOKEN),
+            ("codex-native", _) => ("/backend-api/codex/responses".into(), AGENT_TOKEN),
+            (_, Protocol::Gemini) => (
+                format!("/connections/{agent}/v1beta/models/{alias}:generateContent"),
+                AGENT_TOKEN,
+            ),
+            (_, Protocol::Anthropic) => (format!("/connections/{agent}/v1/messages"), AGENT_TOKEN),
+            (_, Protocol::Responses) => (format!("/connections/{agent}/v1/responses"), AGENT_TOKEN),
+            (_, Protocol::Chat) => (
+                format!("/connections/{agent}/v1/chat/completions"),
+                AGENT_TOKEN,
+            ),
+        };
+        let body = match protocol {
+            Protocol::Chat => {
+                json!({"model":alias,"messages":[{"role":"user","content":"Synthetic quota question"}]})
+            }
+            Protocol::Anthropic => {
+                json!({"model":alias,"max_tokens":128,"messages":[{"role":"user","content":"Synthetic quota question"}]})
+            }
+            Protocol::Responses => {
+                json!({"model":alias,"stream":true,"store":false,"input":[{"role":"user","content":"Synthetic quota question"}]})
+            }
+            Protocol::Gemini => {
+                json!({"contents":[{"role":"user","parts":[{"text":"Synthetic quota question"}]}]})
+            }
+        };
+
+        for (week, backup, available_card, expected, expected_events) in [
+            (false, false, true, StatusCode::TOO_MANY_REQUESTS, &[][..]),
+            (true, true, true, StatusCode::OK, &["backup"][..]),
+            (true, false, false, StatusCode::TOO_MANY_REQUESTS, &[][..]),
+            (true, false, true, StatusCode::OK, &["reset", "codex"][..]),
+        ] {
+            cards.store(available_card, Ordering::Relaxed);
+            manager
+                .set_test_policy(
+                    &account,
+                    quota_panel::Policy {
+                        week,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            let mut menu = menu.clone();
+            let group = Arc::make_mut(menu.groups.get_mut(&alias).ok_or("missing group")?);
+            group.group.off = if backup {
+                vec![]
+            } else {
+                vec!["backup".into()]
+            };
+            let target = &mut group.targets[0];
+            target.official = true;
+            target.credentials = Some(credentials.clone());
+            target.upstream = None;
+            target.url = format!("{base}/v1/responses").parse()?;
+            target.scheduling = Arc::new(super::scheduling::Scheduling::new(true));
+            let now = chrono::Utc::now().timestamp();
+            target.scheduling.claim_budget_refresh(now);
+            target.scheduling.observe_event(
+                &json!({"type":"codex.rate_limits","rate_limits":{
+                    "primary":{"used_percent":100,"window_minutes":10080,"reset_at":now+3600}
+                }}),
+                now,
+            );
+            runtime.set_global(menu.clone(), 0)?;
+            runtime.set_menu(Arc::new(menu.clone()))?;
+            runtime
+                .native
+                .publish_menu(Arc::new(menu), json!({}), BTreeMap::new())?;
+            let response = client
+                .post(format!("{origin}{path}"))
+                .bearer_auth(bearer)
+                .json(&body)
+                .send()
+                .await?;
+            assert_eq!(
+                response.status(),
+                expected,
+                "{agent} {protocol:?} week={week} backup={backup} card={available_card}"
+            );
+            let reply = response.text().await?;
+            if expected.is_success() {
+                assert!(
+                    reply.contains("Synthetic quota answer"),
+                    "{agent} {protocol:?}"
+                );
+            } else {
+                assert!(reply.contains("routing_subscription_quota_exhausted"));
+            }
+            assert_eq!(
+                std::mem::take(&mut *events.lock().unwrap()),
+                expected_events,
+                "{agent} {protocol:?}"
+            );
+        }
+    }
+    server.stop().await?;
+    upstream.abort();
+    Ok(())
+}
 #[tokio::test]
 #[serial_test::serial]
 async fn non_classifier_templates_reselect_each_turn_after_closed_tool_calls_across_all_agents(

@@ -2119,14 +2119,35 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
             .collect::<Vec<_>>(),
         ["Question", "Answer", "After reset"]
     );
+    assert_eq!(parsed.turn_count(), Some(2));
+    assert!(!parsed.is_short());
     db.execute(
         "UPDATE transcript_events SET event_json='{\"type\":\"reset\"}' WHERE seq=4",
         [],
     )
     .unwrap();
     let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
+    assert!(parsed.is_short());
+    assert_eq!(parsed.turn_count(), Some(1));
     assert_eq!(parsed.turns.len(), 1);
     assert_eq!(parsed.turns[0].text, "After reset");
+    let attachment = json!({"type":"message","id":"e5","message":{"role":"user","content":[]}});
+    db.execute(
+        "UPDATE transcript_events SET event_json=?1 WHERE seq=5",
+        [attachment.to_string()],
+    )
+    .unwrap();
+    let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
+    assert_eq!(parsed.turn_count(), Some(1));
+    assert!(parsed.turns.is_empty());
+    db.execute(
+        "UPDATE transcript_events SET event_json=?1 WHERE seq=4",
+        [json!({"type":"reset","firstKeptEntryId":"missing"}).to_string()],
+    )
+    .unwrap();
+    let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
+    assert_eq!(parsed.turn_count(), None);
+    assert!(!parsed.is_short());
     db.execute(
         "UPDATE session_transcript_index_state SET needs_rebuild=1",
         [],
@@ -2400,7 +2421,9 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
     fixture(
         root.path(),
         &format!("{db}/MANIFEST-000001"),
-        physical(&[2, 3]),
+        physical(&[
+            1, 8, b'i', b'd', b'b', b'_', b'c', b'm', b'p', b'1', 2, 0, 3, 2, 4, 0,
+        ]),
     );
     let overall = serde_json::json!({"schema":"conversation-list-data-overall-v2","uid":"fixture","data":{"conversations":[{"conversation_id":"100","name":"Account fixture","project_reference":{"project_id":"22"}},{"conversation_id":"200","conversation_status":"8"}],"hasMore":false}});
     let projects = serde_json::json!({"schema":"conversation-list-data-project-v4","uid":"fixture","data":{"projects":[{"project":{"projectId":"22","name":"Test project"},"conversations":[]}]}});
@@ -2409,19 +2432,29 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
         "conversationListDataSnapshots"
             .encode_utf16()
             .flat_map(u16::to_be_bytes)
-            .collect(),
+            .collect::<Vec<_>>(),
     )];
     let devices = serde_json::json!({"schema":"conversation-list-data-device-group-v1","uid":"fixture","data":{"devices":[{"conversations":[{"conversation_id":"400","name":"Device card"},{"conversation_id":"200","name":"Archived in overall"}]}],"hasMore":false}});
     let stale = serde_json::json!({"schema":"conversation-list-data-non-device-v1","uid":"fixture","data":{"conversations":[{"conversation_id":"300","name":"Removed before overall refresh"}],"hasMore":false}});
-    for (i, doc) in [stale, overall, projects, devices].iter().enumerate() {
+    let previous_account = serde_json::json!({"schema":"conversation-list-data-overall-v2","uid":"previous","data":{"conversations":[{"conversation_id":"500","name":"Previous account only"}],"hasMore":false}});
+    rows.push((vec![0, 2, 0, 0, 50, 2, 0], rows[0].1.clone()));
+    for (i, (db_id, doc)) in [
+        (2, previous_account),
+        (1, stale),
+        (1, overall),
+        (1, projects),
+        (1, devices),
+    ]
+    .iter()
+    .enumerate()
+    {
         let mut body = vec![1, 255, 21, 254];
         body.extend([0; 12]);
         body.extend([255, 15]);
         value(doc, &mut body);
-        rows.push((vec![0, 1, 2, 1, i as u8], body));
+        rows.push((vec![0, *db_id, 2, 1, i as u8], body));
     }
     fixture(root.path(), &format!("{db}/000003.log"), batch(&rows));
-    fixture(root.path(), &format!("{db}/000002.log"), b"Obsolete log");
     for id in ["200", "300"] {
         fixture(root.path(),&format!("Default/.doubaowork/agent_mode/workspace/.sessions/{id}/agents/m_run/system/trajectory.jsonl"),r#"{"role":"user","content":"Old question"}"#);
     }
@@ -2437,6 +2470,16 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
     );
     let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
     assert!(detail.turns.is_empty() && !detail.complete);
+
+    fixture(root.path(), "Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_run/system/trajectory.jsonl",
+        "{\"role\":\"user\",\"content\":\"Continued from a local folder\"}\n{\"role\":\"assistant\",\"content\":\"New reply\"}\n");
+    let (rows, partial) = entries(Agent::DoubaoWork, root.path(), &home).unwrap();
+    assert!(!partial);
+    assert_eq!(rows.len(), 2);
+    let row = rows.iter().find(|row| row.id == "100").unwrap();
+    let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
+    assert_eq!(detail.turns[0].text, "Continued from a local folder");
+    assert_eq!(detail.turns[1].text, "New reply");
 }
 
 #[test]

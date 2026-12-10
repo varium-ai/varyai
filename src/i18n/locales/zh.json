@@ -120,7 +120,7 @@
     "ruleActionBlock": "拦截",
     "ruleActionAlert": "提醒",
     "ruleActionRedactRestore": "隐藏并本地还原",
-    "dialogActionRedactRestore": "隐藏并本地还原（仅 Codex HTTP）",
+    "dialogActionRedactRestore": "隐藏并本地还原（支持的 HTTP 通道）",
     "resultRedactRestore": "已替换为本地还原引用",
     "redactRestoreScope": "可逐条规则开启回复还原，适用于 Codex HTTP Responses 等支持的通道。路由到托管的 ChatGPT 账号，或 WorkBuddy 等无法还原回复的订阅通道时，匹配的内容会单向脱敏后发送，回复中可能显示 [REDACTED]。支持还原的通道在本机保存映射，重启后失效。",
     "redactRestoreRisk": "模型只能看到引用，无法计算、截取原文或满足固定格式约束。还原后的 Shell、SQL、补丁或内嵌 JSON 仍可能无效或不安全；请勿自动执行输出，保留工具审批和沙箱。此功能不会向上游工具提供原文，也不保证任务正确或零泄漏。",
@@ -337,6 +337,8 @@
     "deletingRule": "删除中...",
     "toggleSuccess": "规则状态已更新",
     "logsCleared": "安全事件已清空",
+    "sandboxRunAgain": "输入已更改，请点击“运行检测”重新检测。",
+    "sandboxRunFailed": "沙箱检测失败，请重试。",
     "sandboxFailed": "沙箱测试失败: ",
     "riskCritical": "CRITICAL 严重",
     "riskHigh": "HIGH 高危",
@@ -1421,6 +1423,7 @@
     "zcode": "ZCode",
     "deepseek-harness": "DeepSeek Harness",
     "glm": "GLM",
+    "bosagent": "BosAgent",
     "t3code": "T3 Code"
   },
   "pi": {
@@ -2294,7 +2297,13 @@
       "gemini": "Gemini",
       "opencode": "OpenCode",
       "grokbuild": "Grok Build",
-      "pi": "Pi"
+      "pi": "Pi",
+      "claude-desktop": "Claude Desktop",
+      "openclaw": "OpenClaw",
+      "hermes": "Hermes",
+      "trae-intl": "TRAE（国际版）",
+      "bosagent": "BosAgent",
+      "t3code": "T3 Code"
     },
     "rawInputLabel": "原始",
     "sessionSync": {
@@ -5059,7 +5068,7 @@
   },
   "sessionHistory": {
     "bodyMatch": "正文命中",
-    "nativeActive": "此会话刚有活动，请稍后重试。",
+    "nativeActive": "此会话仍在活动或刚刚更新。请在最后一次活动结束至少 1 分钟后重试。",
     "nativeUnavailable": "原 Agent 当前无法完成此操作。",
     "cleanup": {
       "noShortMatches": "当前可清理的会话中，没有能确认少于两轮的记录。",
@@ -5086,7 +5095,7 @@
       "moveCount": "移入回收站 ({{number}})",
       "short": "选 <2 轮",
       "more": "更多对话操作",
-      "moveConfirm": "将选中的 {{count}} 条对话移入回收站？支持此操作的本地会话也会从原 Agent 的会话列表移出，可在回收站还原。",
+      "moveConfirm": "将选中的 {{count}} 条对话移入回收站？可在回收站还原。Hermes 和 OpenClaw 对话只在 Vary 中隐藏，原始记录不变。其他支持此操作的本地对话也可能从原 Agent 的列表移出。",
       "moveOne": "移入回收站"
     },
     "methods": {
@@ -5126,6 +5135,7 @@
     "doubaoCopyResume": "复制豆包续聊命令",
     "doubaoResumeCopied": "已复制豆包续聊命令",
     "doubaoAccountUnavailable": "请安装官方豆包 CLI，并登录这条会话所属的账号后重试。",
+    "doubaoNoLocalTranscript": "此会话暂无可读取的本地正文。选择本地目录不代表聊天会保存在本机。要查看账号中的消息，请在官方豆包 CLI 登录同一账号后，点击「从豆包 CLI 账号读取正文」。",
     "doubaoTaskHistory": "本地智能体任务记录。这里只显示最近一次任务运行中保存的提问和回复，可能缺少其他聊天消息。",
     "accessNeeded": "尚未授权读取本地对话",
     "continue": "继续对话",
@@ -6072,6 +6082,7 @@
     "websiteHint": "此工具暂不支持在这里自动安装。请打开官网，下载安装后重新检测。Vary 不会替你启动或安装桌面 App。",
     "openWebsite": "打开安装官网",
     "cliHint": "使用官方安装程序或支持的包管理器安装 CLI。",
+    "timedOut": "{{app}} 安装超时，请检查网络并重新检测后再重试。",
     "installed": "{{app}} 已安装，并已验证 CLI 版本。需要使用时请单独接入。",
     "failed": "{{app}} 安装失败。请检查网络、所需运行环境和安装权限，或前往官网安装。",
     "missingNode": "{{app}} 安装失败：未检测到 Node.js / npm 环境。请先安装 Node.js（安装后重启应用），或前往官网安装。",
@@ -6541,6 +6552,16 @@
       "failed": "官方服务尚未确认结果，请刷新后重试"
     }
   },
+  "modelDiscovery": {
+    "network": "登录已完成，但无法连接模型服务。请检查网络或所选代理后重试。",
+    "timeout": "登录已完成，但获取模型超时。请检查网络或所选代理后重试。",
+    "authentication": "模型服务登录凭据不可用或已被拒绝。请返回并重新登录后重试。",
+    "forbidden": "登录已完成，但模型服务拒绝访问（403）。请检查账号访问权限及所选网络或代理后重试。",
+    "rateLimited": "登录已完成，但获取模型受到限流（429）。请稍后重试。",
+    "unavailable": "登录已完成，但模型服务暂时不可用（5xx）。请稍后重试。",
+    "invalidResponse": "登录已完成，但模型服务返回了不支持的数据。请重试或更新 Vary AI。",
+    "empty": "登录已完成，但账号未返回可选择的模型。请检查此账号的 Codex 访问权限后重试。"
+  },
   "onboarding": {
     "progress": "接入进度",
     "chooseStep": "选连接方式",
@@ -6599,5 +6620,19 @@
     "todayChecked": "今日已签到",
     "claimedReward": "已领取 +{{credit}}",
     "claimed": "已领取"
+  },
+  "starInvitation": {
+    "title": "喜欢 Vary AI 吗？",
+    "description": "在 GitHub 上点个 Star，让更多开发者发现 Vary AI。",
+    "star": "一键 Star",
+    "starring": "正在加星…",
+    "openGitHub": "在 GitHub 打开",
+    "opening": "正在打开…",
+    "later": "稍后提醒",
+    "close": "关闭",
+    "directFailed": "本机 GitHub CLI 无法完成加星。你可以在浏览器打开仓库后点 Star。",
+    "browserFailed": "无法打开 GitHub，请重试。",
+    "starred": "已加星，谢谢支持！",
+    "opened": "已打开 GitHub。"
   }
 }

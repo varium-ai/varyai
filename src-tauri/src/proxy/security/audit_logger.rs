@@ -101,8 +101,17 @@ fn queue_history(items: &[PendingAuditEvent], receipts: &[AuditWriteReceipt]) {
             if !matches!(event.log.action_taken.as_str(), "redact" | "redact_restore") {
                 return None;
             }
+            let Some(turn) = event.history_turn else {
+                log::info!(
+                    "[SecurityAudit] stage=history_attribution outcome=skipped_no_turn app={} action={} has_session_id={}",
+                    event.log.app_type,
+                    event.log.action_taken,
+                    event.log.session_id.is_some(),
+                );
+                return None;
+            };
             Some(Finding {
-                turn: event.history_turn?,
+                turn,
                 agent: Agent::ALL
                     .into_iter()
                     .find(|a| a.gateway_id() == event.log.app_type)?,

@@ -8,6 +8,7 @@
 - [Default models for Agents](guides/agent-default-models.md)
 - [Agent configuration freshness](guides/agent-configuration-freshness.md)
 - [T3 Code integration](guides/t3code.md)
+- [BosAgent integration](guides/bosagent.md)
 - [Provider setup and local routing](guides/provider-routing.md)
 - [Subscription accounts and provider execution](guides/subscription-providers.md)
 - [Global upstreams and routing groups](guides/intent-routing.md)

@@ -12,6 +12,31 @@ const CODEX_OAUTH_MODELS_URL: &str = "https://chatgpt.com/backend-api/codex/mode
 const CODEX_OAUTH_FETCH_TIMEOUT_SECS: u64 = 15;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Only fixed categories may cross the discovery/UI boundary.
+pub(crate) fn discovery_failure_reason(error: &str) -> &'static str {
+    match error {
+        "Model discovery request timed out" => "timeout",
+        "Model discovery request failed" | "Model discovery read failed" => "network",
+        "Model discovery HTTP 401" => "authentication",
+        "Model discovery HTTP 403" => "forbidden",
+        "Model discovery HTTP 429" => "rateLimited",
+        "Invalid model discovery response" | "Model discovery response too large" => {
+            "invalidResponse"
+        }
+        error
+            if error
+                .strip_prefix("Model discovery HTTP ")
+                .is_some_and(|status| {
+                    status.len() == 3
+                        && status.parse::<u16>().is_ok_and(|s| (500..600).contains(&s))
+                }) =>
+        {
+            "unavailable"
+        }
+        _ => "requestFailed",
+    }
+}
+
 pub(crate) async fn fetch_models_with_client(
     client: &reqwest::Client,
     token: &str,
@@ -31,7 +56,14 @@ pub(crate) async fn fetch_catalog_with_client(
     let response = build_models_request(client, token, account_id)
         .send()
         .await
-        .map_err(|_| "Model discovery request failed".to_string())?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                "Model discovery request timed out"
+            } else {
+                "Model discovery request failed"
+            }
+            .to_string()
+        })?;
     read_catalog_response(response).await
 }
 
@@ -48,11 +80,13 @@ async fn read_catalog_response(mut response: reqwest::Response) -> Result<Value,
         ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "Model discovery read failed")?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        if error.is_timeout() {
+            "Model discovery request timed out"
+        } else {
+            "Model discovery read failed"
+        }
+    })? {
         if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
             return Err("Model discovery response too large".into());
         }
@@ -176,6 +210,27 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn discovery_failure_categories_never_include_private_details() {
+        for (error, expected) in [
+            ("Model discovery request timed out", "timeout"),
+            ("Model discovery request failed", "network"),
+            ("Model discovery HTTP 401", "authentication"),
+            ("Model discovery HTTP 403", "forbidden"),
+            ("Model discovery HTTP 429", "rateLimited"),
+            ("Model discovery HTTP 503", "unavailable"),
+            ("Invalid model discovery response", "invalidResponse"),
+            ("Model discovery response too large", "invalidResponse"),
+            ("synthetic-private-detail", "requestFailed"),
+            (
+                "Model discovery HTTP 401 synthetic-private-detail",
+                "requestFailed",
+            ),
+        ] {
+            assert_eq!(discovery_failure_reason(error), expected);
+        }
+    }
+
     async fn synthetic_response(status: &str, body: String) -> reqwest::Response {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -202,6 +257,18 @@ mod tests {
 
     #[tokio::test]
     async fn discovery_bounds_response_and_never_exposes_error_bodies() {
+        for (status, reason) in [
+            ("401 Unauthorized", "authentication"),
+            ("403 Forbidden", "forbidden"),
+            ("429 Too Many Requests", "rateLimited"),
+            ("503 Service Unavailable", "unavailable"),
+            ("302 Found", "requestFailed"),
+        ] {
+            let response = synthetic_response(status, "synthetic-private-body".into()).await;
+            let error = read_models_response(response).await.unwrap_err();
+            assert_eq!(discovery_failure_reason(&error), reason);
+            assert!(!error.contains("synthetic-private-body"));
+        }
         let response =
             synthetic_response("401 Unauthorized", "synthetic-private-body".into()).await;
         assert_eq!(

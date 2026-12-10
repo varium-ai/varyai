@@ -2,6 +2,7 @@
 
 use super::{scheduling::Health, Session, Target};
 use crate::services::{
+    quota_panel,
     routing_upstreams::SubscriptionProvider,
     subscription::{
         QuotaTier, TIER_FIVE_HOUR, TIER_SEVEN_DAY, TIER_SEVEN_DAY_FABLE, TIER_SEVEN_DAY_OPUS,
@@ -9,7 +10,7 @@ use crate::services::{
     },
     subscription_provider,
 };
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use tokio::sync::Semaphore;
 
 const FIVE_HOURS: i64 = 5 * 3600;
@@ -165,24 +166,52 @@ where
     });
 }
 
-/// Remove accounts with a known exhausted window in the saved candidate order.
+pub(super) fn weekly_reset_due(target: &Target, identity: &str, now: i64) -> bool {
+    target.effort.free != Some(true)
+        && quota_panel::week_enabled(identity)
+        && (target.scheduling.weekly_exhausted(now) || quota_panel::observed_week_full(identity))
+}
+
+#[derive(Default)]
+pub(super) struct FilteredBudget {
+    pub removed: bool,
+    pub weekly_reset_only: HashSet<usize>,
+}
+
+/// Preserve saved order and let eligible exhausted accounts reach the reset queue.
 pub(super) fn filter_exhausted(
     session: &Session,
     candidates: &mut Vec<usize>,
     states: &[Health],
     now: i64,
-) -> bool {
+) -> FilteredBudget {
     let before = candidates.len();
+    let mut weekly_reset_only = HashSet::new();
     candidates.retain(|&index| {
         session
             .targets
             .get(index)
             .zip(states.get(index))
             .is_some_and(|(target, health)| {
-                budget(target, health, &session.client, now) != Budget::Exhausted
+                if budget(target, health, &session.client, now) != Budget::Exhausted {
+                    return true;
+                }
+                let can_reset = target.official
+                    && target
+                        .credentials
+                        .as_ref()
+                        .and_then(|credentials| credentials.quota_identity())
+                        .is_some_and(|identity| weekly_reset_due(target, &identity, now));
+                if can_reset {
+                    weekly_reset_only.insert(index);
+                }
+                can_reset
             })
     });
-    candidates.len() < before
+    FilteredBudget {
+        removed: candidates.len() < before,
+        weekly_reset_only,
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -312,7 +341,7 @@ mod tests {
                 .map(|t| t.scheduling.snapshot())
                 .collect::<Vec<_>>()
         };
-        assert!(!filter_exhausted(session, &mut order, &snapshots(), now));
+        assert!(!filter_exhausted(session, &mut order, &snapshots(), now).removed);
         assert_eq!(order, [0, 1, 2]);
         session.targets[1].scheduling.observe_event(
             &json!({"type":"codex.rate_limits","rate_limits":{
@@ -320,8 +349,86 @@ mod tests {
             }}),
             now + 1,
         );
-        assert!(filter_exhausted(session, &mut order, &snapshots(), now + 1));
+        assert!(filter_exhausted(session, &mut order, &snapshots(), now + 1).removed);
         assert_eq!(order, [0, 2]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expiry_keeps_weekly_reset_candidates_but_excludes_other_exhausted_accounts(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            provider::Provider,
+            proxy::providers::codex_oauth_auth::CodexOAuthManager,
+            services::{codex_provider, intent_routing::catalog::freeze_execution, quota_panel},
+        };
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir()?;
+        let auth = Arc::new(CodexOAuthManager::new(root.path().join("accounts")));
+        let manager =
+            quota_panel::Manager::new(root.path().join("quota-controls.json"), auth.clone());
+        let now = chrono::Utc::now().timestamp();
+        let mut menu = super::super::global_tests::menu("http://127.0.0.1:1/v1/responses");
+        let session = Arc::make_mut(menu.groups.values_mut().next().ok_or("missing group")?);
+        for (index, week, window, free) in [
+            (0, true, 10080, false),
+            (1, false, 10080, false),
+            (2, true, 300, false),
+            (3, true, 10080, true),
+            (4, true, 0, false),
+        ] {
+            let account = uuid::Uuid::new_v4().to_string();
+            auth.add_test_account_with_user_identity(&account, "synthetic-access", &account)
+                .await?;
+            let mut provider =
+                Provider::with_id("codex-fixture".into(), "Synthetic".into(), json!({}), None);
+            codex_provider::bind(&mut provider, &account);
+            let mut target = session.targets[0].clone();
+            target.official = true;
+            target.effort.free = Some(free);
+            target.credentials = Some(Arc::new(
+                freeze_execution(&provider, auth.clone())
+                    .await
+                    .ok_or("missing synthetic credentials")?,
+            ));
+            manager
+                .set_test_policy(
+                    &account,
+                    quota_panel::Policy {
+                        week,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            target.scheduling = Arc::new(super::super::scheduling::Scheduling::new(true));
+            target.scheduling.claim_budget_refresh(now);
+            target.scheduling.observe_event(
+                &json!({"type":"codex.rate_limits","rate_limits":{
+                    "primary":{"window_minutes":window,"used_percent":100,"reset_at":now + 3600}
+                }}),
+                now,
+            );
+            assert_eq!(session.targets.len(), index + 1);
+            session.targets.push(target);
+        }
+        let states = session
+            .targets
+            .iter()
+            .map(|t| t.scheduling.snapshot())
+            .collect::<Vec<_>>();
+        let mut order = vec![1, 2, 3, 4, 5, 0];
+        let budget = filter_exhausted(session, &mut order, &states, now);
+        assert!(budget.removed);
+        assert_eq!(budget.weekly_reset_only, HashSet::from([1]));
+        assert_eq!(order, [1, 4, 5, 0]);
+
+        let mut single = vec![1];
+        let budget = filter_exhausted(session, &mut single, &states, now);
+        assert!(!budget.removed);
+        assert_eq!(budget.weekly_reset_only, HashSet::from([1]));
+        assert_eq!(single, [1]);
         Ok(())
     }
 }

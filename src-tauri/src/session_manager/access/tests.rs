@@ -95,11 +95,11 @@ fn wsl_and_unc_roots_are_rejected_before_filesystem_access() {
 }
 
 #[test]
-fn history_inventory_covers_each_app_and_the_external_omp_client_once() {
+fn history_inventory_covers_native_readers_and_the_external_omp_client_once() {
     use std::collections::HashSet;
     let ids: HashSet<_> = Agent::ALL.into_iter().map(Agent::gateway_id).collect();
     let expected: HashSet<String> = crate::app_config::AppType::all()
-        .filter(|app| app.as_str() != "glm")
+        .filter(|app| !matches!(app.as_str(), "glm" | "bosagent"))
         .map(|app| app.as_str().to_owned())
         .chain(["omp".into()])
         .collect();

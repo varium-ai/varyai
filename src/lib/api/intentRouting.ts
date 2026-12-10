@@ -128,7 +128,17 @@ export interface RoutingCatalogStatus {
   providerId: string;
   status: "updated" | "cached" | "unavailable";
   modelCount: number;
-  reason?: "notSignedIn" | "requestFailed" | "empty" | "timeout";
+  reason?:
+    | "notSignedIn"
+    | "requestFailed"
+    | "empty"
+    | "timeout"
+    | "network"
+    | "authentication"
+    | "forbidden"
+    | "rateLimited"
+    | "unavailable"
+    | "invalidResponse";
 }
 export const intentRoutingApi = {
   discoverCatalogs: () =>

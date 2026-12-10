@@ -179,6 +179,10 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
             matches!(plan(), Err("sessionHistory.nativeActive")),
             "{agent:?}"
         );
+        if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+            super::super::trash_tests::idle(&root.join(&path));
+            assert!(matches!(plan(), Err("sessionHistory.nativeActive")));
+        }
         age(&root);
         let plan = plan().unwrap();
         let bin_dir = tempfile::tempdir_in(&root).unwrap();

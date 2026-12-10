@@ -633,7 +633,9 @@ function GrantedTranscript({
                 ? "sessionHistory.changed"
                 : "sessionHistory.newerMessages"
               : agent === "doubaowork"
-                ? "sessionHistory.doubaoTaskHistory"
+                ? turns.length
+                  ? "sessionHistory.doubaoTaskHistory"
+                  : "sessionHistory.doubaoNoLocalTranscript"
                 : "sessionHistory.partialTranscript",
           )}
         </p>

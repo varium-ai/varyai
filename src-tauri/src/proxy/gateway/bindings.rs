@@ -169,6 +169,7 @@ pub fn supports_binding(app: &str) -> bool {
             | "zcode"
             | "deepseek-harness"
             | "t3code"
+            | "bosagent"
     )
 }
 
@@ -559,6 +560,7 @@ pub async fn enforce_agent(
         None
     };
     let managed_codex = intent_menu.is_some() || is_native_codex;
+    let mut recovered_model = false;
     let (alias, expected, group, temporary_route) = if managed_codex {
         let (native_group, resolved) = match state.intent_runtime.native.policy_model(&model) {
             Ok(policy) => policy,
@@ -574,6 +576,7 @@ pub async fn enforce_agent(
                 }
                 crate::proxy::intent::SideSessionRoute::Native => None,
             };
+        let mut expected_model = resolved.clone();
         let (policy_alias, group) = if let Some(menu) = intent_menu.as_ref() {
             let side = is_side
                 .then(|| side_route_alias("local-codex"))
@@ -581,7 +584,24 @@ pub async fn enforce_agent(
                 .and_then(|alias| menu.resolve_group_entry(&alias));
             match side {
                 Some((side_alias, group)) => (side_alias, Some(group)),
-                None => (resolved.clone(), menu.resolve_group(&resolved)),
+                None => match menu.resolve_group(&resolved) {
+                    Some(group) => (resolved.clone(), Some(group)),
+                    None => match if let Ok(body) = crate::proxy::pi::json::parse(&decoded) {
+                        state
+                            .intent_runtime
+                            .recover_legacy_codex_model(menu, &resolved, &parts.headers, &body)
+                            .await
+                    } else {
+                        None
+                    } {
+                        Some((alias, group)) => {
+                            expected_model = alias.clone();
+                            recovered_model = true;
+                            (alias, Some(group))
+                        }
+                        None => (resolved.clone(), None),
+                    },
+                },
             }
         } else {
             let consumer = format!(
@@ -604,7 +624,7 @@ pub async fn enforce_agent(
         };
         (
             group.as_ref().map(|_| policy_alias),
-            Some(AuthorizedCodexModel(resolved)),
+            Some(AuthorizedCodexModel(expected_model)),
             group,
             false,
         )
@@ -627,7 +647,7 @@ pub async fn enforce_agent(
     let policy_model = match (&alias, &expected) {
         // When the request follows its conversation's route, only that route's
         // or its actual members' permissions can authorize the operation.
-        (Some(alias), Some(expected)) if alias != &expected.0 => alias.clone(),
+        (Some(alias), Some(expected)) if recovered_model || alias != &expected.0 => alias.clone(),
         _ => model,
     };
     let grant = match tokio::task::spawn_blocking(move || {

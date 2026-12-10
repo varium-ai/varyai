@@ -1,3 +1,5 @@
+import { MANAGED_APP_IDS } from "@/config/appConfig";
+
 /** Only generated direct-model IDs and routing group UUIDs share the VaryAI routing namespace. */
 export function getUsageRoutingModelId(model: string): string | undefined {
   const direct = /^(?:vary-(?:provider|auto)\/)?(model-[0-9a-f]{64})$/i.exec(
@@ -192,58 +194,11 @@ export interface UsageRangeSelection {
   liveEndTime?: boolean;
 }
 
-/**
- * App types surfaced as dashboard filter buttons.
- *
- * `claude-desktop` is intentionally NOT listed: the Desktop gateway's proxy
- * traffic is still recorded under its own `app_type` (preserving route-takeover
- * billing audit — the request detail panel shows the real value), but the
- * dashboard folds it into `claude` for display. It is the embedded Claude Code
- * runtime running inside the Desktop shell, and Desktop *chat* usage never
- * passes through this app at all, so a separate "Claude Desktop" bucket would
- * only ever show a partial number and mislead users into reading it as the
- * Desktop's full usage. The backend collapses `claude-desktop → claude` in
- * every dashboard query (see `folded_app_type_sql`).
- * `opencode` and `pi` have no proxy handler; their usage reaches this
- * dashboard through session importers. `openclaw` / `hermes` appear only as
- * managed apps elsewhere.
- */
-export type AppType =
-  | "claude"
-  | "codex"
-  | "gemini"
-  | "grokbuild"
-  | "opencode"
-  | "pi"
-  | "workbuddy"
-  | "workbuddy-ai"
-  | "qoder"
-  | "doubaowork"
-  | "trae"
-  | "kimi"
-  | "qwen"
-  | "zcode"
-  | "deepseek-harness";
+/** Dashboard filters follow the managed Agent inventory. All includes legacy ledger IDs. */
+export const KNOWN_APP_TYPES: readonly AppType[] = MANAGED_APP_IDS;
 
+export type AppType = (typeof MANAGED_APP_IDS)[number];
 export type AppTypeFilter = "all" | AppType;
-
-export const KNOWN_APP_TYPES: ReadonlyArray<AppType> = [
-  "claude",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "pi",
-  "workbuddy",
-  "workbuddy-ai",
-  "qoder",
-  "doubaowork",
-  "trae",
-  "kimi",
-  "qwen",
-  "zcode",
-  "deepseek-harness",
-];
 
 /**
  * App types whose proxy uses an OpenAI-style protocol. Two consequences:

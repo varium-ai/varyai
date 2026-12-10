@@ -348,3 +348,185 @@ fn fractional_hermes_timestamps_are_matched_within_the_same_turn_window() {
     assert!(timely(&turn, 1700000000130, None));
     assert!(!timely(&turn, 1700000060130, None));
 }
+
+#[test]
+fn partial_history_scan_still_attributes_trae_and_openclaw_redactions() {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_iso = chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap()
+        .to_rfc3339();
+    let prompt = "Synthetic phone 13800138000 for partial attribution";
+
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let log_dir = root.join("20261209T120000/window1");
+        fs::create_dir_all(&log_dir).unwrap();
+        let session_id = "685cf837cfaa001122334455";
+        let task = json!({
+            "sessionId": session_id,
+            "session_id": session_id,
+            "time": now_ms,
+            "message_type": "task",
+            "user_message_context": {
+                "query": format!("[{{\"type\":\"text\",\"data\":{{\"content\":{:?}}}}}]", prompt),
+                "model_info": {"model": "fixture"}
+            }
+        });
+        let title = json!({
+            "chat_session_id": session_id,
+            "title": "Trae partial fixture",
+            "updated_at": now_ms,
+        });
+        fs::write(
+            log_dir.join("renderer.log"),
+            format!(
+                "{now_iso} [info] [trae-chat-core] [MetadataHandler] received metadata {task}\n\
+                 {now_iso} [info] [trae-chat-core] [RealtimeEventService] Session updated: {session_id} local {title}\n"
+            ),
+        )
+        .unwrap();
+        // Force partial=true via a corrupt/unreadable sibling folder under root.
+        let bad_dir = root.join("20261209T110000/window1/renderer.log");
+        fs::create_dir_all(&bad_dir).unwrap();
+
+        let finding = Finding {
+            at: now_ms,
+            audit_id: 1,
+            agent,
+            explicit_id: None,
+            turn: message_key(prompt).unwrap(),
+        };
+        let mut candidates = Candidates::new(1);
+        scan(
+            agent,
+            root,
+            &store(root).unwrap(),
+            &[finding],
+            &mut candidates,
+        )
+        .unwrap();
+        assert!(!candidates.ambiguous[0], "{agent:?}");
+        assert_eq!(candidates.ids[0].as_deref(), Some(session_id), "{agent:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sessions_dir = root.join("agents/main/sessions");
+    fs::create_dir_all(&sessions_dir).unwrap();
+    fs::write(
+        sessions_dir.join("one.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"type": "session", "id": "openclaw-one"}),
+            json!({"type": "message", "timestamp": now_iso, "message": {"role": "user", "content": prompt}})
+        ),
+    )
+    .unwrap();
+    // Corrupt sessions.json forces scan.partial = true in recent_entries(Agent::Openclaw).
+    fs::write(sessions_dir.join("sessions.json"), "{invalid json").unwrap();
+
+    let finding = Finding {
+        at: now_ms,
+        audit_id: 2,
+        agent: Agent::Openclaw,
+        explicit_id: None,
+        turn: message_key(prompt).unwrap(),
+    };
+    let mut candidates = Candidates::new(1);
+    scan(
+        Agent::Openclaw,
+        root,
+        &store(root).unwrap(),
+        &[finding],
+        &mut candidates,
+    )
+    .unwrap();
+    assert!(!candidates.ambiguous[0]);
+    assert_eq!(candidates.ids[0].as_deref(), Some("openclaw-one"));
+}
+
+#[test]
+fn request_turn_strips_system_reminder_blocks_and_user_input_wrapper() {
+    let prompt = "Synthetic phone 13800138000";
+    let body = json!({
+        "messages": [
+            {"role": "system", "content": "System prompt"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "<system-reminder>\nWorkspace info\n</system-reminder>"},
+                    {"type": "text", "text": "<system-reminder>\nRules\n</system-reminder>"},
+                    {"type": "text", "text": format!("<user_input>\n{prompt}\n</user_input>")}
+                ]
+            }
+        ]
+    });
+    let turn = security::extractor::CurrentTurn::for_agent(&body, "trae");
+    assert_eq!(request_turn(&body, &turn), message_key(prompt));
+}
+
+#[test]
+fn repeated_prompt_prefers_nearest_session_and_keeps_near_ties_ambiguous() {
+    let now = 1_796_892_509_845_i64;
+    let text = "Synthetic repeated prompt 13800138000";
+    let finding = Finding {
+        at: now,
+        audit_id: 1,
+        agent: Agent::Trae,
+        explicit_id: None,
+        turn: message_key(text).unwrap(),
+    };
+    let make_entry = |id: &str| FileEntry {
+        id: id.into(),
+        path: "renderer.log".into(),
+        key: id.into(),
+        modified: (now / 1000) as u64,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    let turn_at = |ms: i64| {
+        vec![Turn::text(
+            "user",
+            text,
+            &chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .to_rfc3339(),
+        )]
+    };
+
+    // Older failed/prior sessions 59s and 43s ago must not shadow a session 200ms away,
+    // regardless of scan order.
+    let older_a = (make_entry("older-a"), turn_at(now - 59_000));
+    let older_b = (make_entry("older-b"), turn_at(now - 43_000));
+    let current = (make_entry("current"), turn_at(now - 200));
+    for order in [
+        [&older_a, &older_b, &current],
+        [&current, &older_b, &older_a],
+        [&older_b, &current, &older_a],
+    ] {
+        let mut candidates = Candidates::new(1);
+        for (file, turns) in order {
+            match_turns(file, turns, std::slice::from_ref(&finding), &mut candidates);
+        }
+        assert!(!candidates.ambiguous[0]);
+        assert_eq!(candidates.ids[0].as_deref(), Some("current"));
+    }
+
+    // Two distinct sessions within the 5s margin remain ambiguous.
+    let mut tied = Candidates::new(1);
+    match_turns(
+        &make_entry("near-a"),
+        &turn_at(now - 200),
+        std::slice::from_ref(&finding),
+        &mut tied,
+    );
+    match_turns(
+        &make_entry("near-b"),
+        &turn_at(now - 1_500),
+        std::slice::from_ref(&finding),
+        &mut tied,
+    );
+    assert!(tied.ambiguous[0]);
+}

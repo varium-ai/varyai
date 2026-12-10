@@ -19,5 +19,6 @@ export type AppId =
   | "qwen"
   | "zcode"
   | "deepseek-harness"
+  | "bosagent"
   | "t3code"
   | "glm";

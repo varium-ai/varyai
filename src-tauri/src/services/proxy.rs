@@ -1502,6 +1502,7 @@ impl ProxyService {
                     .db
                     .get_bool_flag(super::trae_bridge::CONSENT_KEY)
                     .unwrap_or(false),
+            bosagent: self.is_running().await && self.intent_runtime.connections.active("bosagent"),
             t3code: self.is_running().await && self.intent_runtime.connections.active("t3code"),
             kimi: self.native_agent_active("kimi").await,
             qwen: self.native_agent_active("qwen").await,
@@ -1565,9 +1566,8 @@ impl ProxyService {
                 .get_bool_flag(super::qoder_proxy::ENABLED_KEY)
                 .map_err(|_| super::agent_connections::FAILED)?,
             // Desktop's shared adapter snapshots profiles rather than using legacy takeover.
-            "claude-desktop" | "opencode" | "openclaw" | "hermes" | "workbuddy-ai" | "t3code" => {
-                false
-            }
+            "claude-desktop" | "opencode" | "openclaw" | "hermes" | "workbuddy-ai" | "t3code"
+            | "bosagent" => false,
             _ => return Err(super::agent_connections::FAILED.into()),
         })
     }

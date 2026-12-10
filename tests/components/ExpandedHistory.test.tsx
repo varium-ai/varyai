@@ -31,8 +31,8 @@ import {
 
 const launchers = ["codex", "claude", "opencode", "grok", "pi", "omp"] as const;
 const inventory = [
-  ...MANAGED_APP_IDS.filter((id) => id !== "glm").map((id) =>
-    id === "grokbuild" ? ("grok" as const) : id,
+  ...MANAGED_APP_IDS.filter((id) => id !== "glm" && id !== "bosagent").map(
+    (id) => (id === "grokbuild" ? ("grok" as const) : id),
   ),
   "omp" as const,
 ];
@@ -154,6 +154,29 @@ it("reads a Doubao account transcript only after selecting the account action", 
   expect(account).toHaveBeenCalledWith(selected.reference);
 });
 
+it("explains that a synced Doubao card has no local transcript", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [],
+    complete: false,
+  });
+  const account = vi.spyOn(nativeHistoryApi, "readDoubaoAccount");
+  mount(
+    <HistoryTranscript
+      row={{ ...row("doubaowork"), nativeId: "123" }}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  expect(
+    await screen.findByText("sessionHistory.doubaoNoLocalTranscript"),
+  ).toBeVisible();
+  expect(btn("sessionHistory.doubaoReadAccount")).toBeEnabled();
+  expect(account).not.toHaveBeenCalled();
+});
+
 it.each(["en", "zh", "ja", "zh-TW"])(
   "shows a plain dollar sign for session cost and cache savings in %s",
   async (language) => {
@@ -235,6 +258,30 @@ it("keeps short matches from another Agent when one scan fails", async () => {
   );
   expect(screen.getByRole("checkbox", { name: "gemini" })).not.toBeChecked();
   expect(screen.getByRole("alert")).toBeVisible();
+});
+
+it("selects short native conversations from both TRAE editions in All Agents", async () => {
+  const agents = ["trae", "trae-intl", "codex"] as const;
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [{ ...row(agent), trashable: true }],
+    next: null,
+    partial: false,
+  }));
+  const short = vi
+    .spyOn(historyTrashApi, "short")
+    .mockImplementation(async (_agent, refs) => refs);
+  const move = vi.spyOn(historyTrashApi, "move").mockResolvedValue();
+  browse(agents.map((agent) => access(agent)));
+  await screen.findByRole("heading", { name: /^(trae|trae-intl|codex)$/ });
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  for (const agent of agents) {
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: agent })).toBeChecked(),
+    );
+    expect(short).toHaveBeenCalledWith(agent, [row(agent).reference]);
+  }
+  expect(move).not.toHaveBeenCalled();
 });
 
 it("starts turn one with the first user even after an assistant greeting", async () => {

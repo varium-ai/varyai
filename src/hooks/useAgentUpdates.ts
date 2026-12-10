@@ -76,6 +76,7 @@ export type InstallResult = {
     | "repaired"
     | "repairFailed"
     | "failed"
+    | "timedOut"
     | "missingNode"
     | "unverified"
     | "checkFailed"
@@ -680,6 +681,10 @@ export function useAgentUpdates(
             : cause instanceof Error
               ? cause.message
               : "";
+        if (message === "tool_lifecycle_timeout") {
+          setInstallResult({ app, outcome: "timedOut" });
+          return;
+        }
         if (message.includes("missing_node_npm")) {
           missingNode = true;
         }

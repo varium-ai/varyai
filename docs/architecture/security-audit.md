@@ -96,6 +96,15 @@ to a particular provider.
 
 Confirm behavior in `builtin_rules.rs`, `runtime.rs`, and the security DAO before changing settings or documentation.
 
+## DLP rule sandbox
+
+The Security Center runs the manual sandbox against the text submitted with
+**Run Test**. Editing the input clears the previous verdict and any masked
+matches. If a test was run, the sandbox prompts the user to run it again once
+there is text to check. A response from an earlier edit cannot populate the
+current result, even if the user restores the earlier text. This state is
+shared by the macOS and Windows renderers and has no Agent or protocol input.
+
 ## Unified security events
 
 The Security Center reads DLP audit rows and tool-risk observations from the Vary extension database through `get_security_events`, `get_security_events_summary`, and `clear_security_events`. These bounded, filtered read/clear operations run in a blocking worker, not in the request-forwarding path. The default security-events view combines DLP rows with risky tool observations; the tool-calls view also includes unchecked, uncertain, low-risk, and historical observations. Prefixed keys distinguish the sources. The existing DLP and tool-risk APIs remain available.

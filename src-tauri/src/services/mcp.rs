@@ -156,6 +156,7 @@ impl McpService {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => {}
         }
@@ -205,6 +206,7 @@ impl McpService {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => {}
         }
@@ -266,6 +268,7 @@ impl McpService {
                 | AppType::Glm
                 | AppType::Trae
                 | AppType::TraeIntl
+                | AppType::BosAgent
                 | AppType::T3Code
                 | AppType::DoubaoWork
         ) {

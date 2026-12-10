@@ -14,7 +14,7 @@ it("keeps every feature coverage matrix aligned with the full Agent inventory", 
     ...Array.from(backend![1].matchAll(/"([\w-]+)"/g), ([, id]) => id),
   ]);
   const matrices = ledger
-    .split(/^## /m)
+    .split(/^#{2,6} /m)
     .filter((section) => /\|\s*Agent ID\s*\|/.test(section));
   expect(matrices.length).toBeGreaterThan(0);
   for (const matrix of matrices) {

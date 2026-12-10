@@ -43,6 +43,7 @@ const APP_CONFIG: Array<{
   { id: "trae", icon: APP_ICON_NAME.trae, nameKey: "apps.trae" },
   { id: "kimi", icon: APP_ICON_NAME.kimi, nameKey: "apps.kimi" },
   { id: "qwen", icon: APP_ICON_NAME.qwen, nameKey: "apps.qwen" },
+  { id: "bosagent", icon: "bosagent", nameKey: "apps.bosagent" },
   { id: "t3code", icon: "t3code", nameKey: "apps.t3code" },
   { id: "zcode", icon: APP_ICON_NAME.zcode, nameKey: "apps.zcode" },
   {

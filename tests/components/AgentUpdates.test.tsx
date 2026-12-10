@@ -1507,6 +1507,41 @@ describe("Agent versions and updates", () => {
     expect(screen.queryByText("agentInstall.missingNode")).toBeNull();
   });
 
+  it("clears the Hermes install state and reports an installer timeout", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      claude: true,
+      hermes: false,
+    });
+    vi.mocked(settingsApi.runToolLifecycleAction).mockRejectedValue(
+      "tool_lifecycle_timeout",
+    );
+    mount();
+    const tab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    const row = await screen.findByRole("group", { name: "apps.hermes" });
+    fireEvent.click(
+      within(row).getByRole("button", { name: "agentInstall.install" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "agentInstall.confirm" }),
+    );
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.timedOut",
+      );
+      expect(
+        within(row).getByRole("button", { name: "agentInstall.install" }),
+      ).toBeEnabled();
+    });
+    expect(settingsApi.runToolLifecycleAction).toHaveBeenCalledWith(
+      ["hermes"],
+      "install",
+    );
+  });
+
   it.each<AppId>(["claude-desktop", "codex"])(
     "installs %s desktop package directly with progress and refreshes status",
     async (app) => {

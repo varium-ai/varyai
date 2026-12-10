@@ -318,6 +318,30 @@
 .history-detail {
   padding: 14px 18px;
   background: var(--mp-card);
+  scrollbar-width: none;
+}
+.history-detail[data-scrolling="true"] {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--mp-fg) 26%, transparent) transparent;
+}
+.history-detail::-webkit-scrollbar {
+  display: block;
+  width: 6px;
+  height: 6px;
+}
+.history-detail::-webkit-scrollbar-track {
+  background: transparent;
+}
+.history-detail::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: transparent;
+  transition: background-color 180ms ease;
+}
+.history-detail[data-scrolling="true"]::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--mp-fg) 26%, transparent);
+}
+.history-detail[data-scrolling="true"]::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--mp-fg) 42%, transparent);
 }
 .history-detail-back {
   position: sticky;

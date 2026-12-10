@@ -40,6 +40,7 @@ export const APP_ICON_NAME: Record<AppId, string> = {
   glm: "chatglm",
 
   t3code: "t3code",
+  bosagent: "bosagent",
 };
 
 export const APP_IDS: AppId[] = [
@@ -65,6 +66,7 @@ export const APP_IDS: AppId[] = [
   "glm",
 
   "t3code",
+  "bosagent",
 ];
 
 // Keep the GLM ID for existing data and proxy records, outside Agent management.
@@ -93,6 +95,7 @@ export const DEFAULT_VISIBLE_APPS: VisibleApps = {
   glm: false,
 
   t3code: false,
+  bosagent: false,
 };
 
 /** App IDs shown in Skills panels. */
@@ -111,6 +114,7 @@ export const SKILLS_APP_IDS: Exclude<
   | "zcode"
   | "deepseek-harness"
   | "glm"
+  | "bosagent"
   | "t3code"
 >[] = ["claude", "codex", "gemini", "grokbuild", "opencode", "hermes", "pi"];
 
@@ -216,6 +220,7 @@ export type McpAppId = Exclude<
   | "zcode"
   | "deepseek-harness"
   | "glm"
+  | "bosagent"
   | "t3code"
 >;
 export const MCP_APP_IDS: McpAppId[] = [
@@ -232,6 +237,12 @@ export function isMcpAppId(appId: string): appId is McpAppId {
 }
 
 export const APP_ICON_MAP: Record<AppId, AppConfig> = {
+  bosagent: {
+    label: "BosAgent",
+    icon: <ProviderIcon icon="bosagent" name="BosAgent" size={14} />,
+    activeClass: "bg-sky-500/10 text-sky-600",
+    badgeClass: "bg-sky-500/10 text-sky-700",
+  },
   t3code: {
     label: "T3 Code",
     icon: <ProviderIcon icon="t3code" name="T3 Code" size={14} />,

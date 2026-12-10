@@ -472,6 +472,7 @@ function HistoryBrowserContent({
   }
   function move(refs: HistoryRef[], gateway: GatewayHistoryRef[] = []) {
     if (refs.length) {
+      trash.change.reset();
       setMoveSelection({ refs, gateway });
       return;
     }
@@ -480,8 +481,35 @@ function HistoryBrowserContent({
   function applyMove(refs: HistoryRef[], gateway: GatewayHistoryRef[]) {
     trash.change.mutate(
       { kind: "move", refs, gateway },
-      { onSuccess: resetSelection },
+      {
+        onSuccess: () => {
+          resetSelection();
+          setMoveSelection(null);
+        },
+      },
     );
+  }
+  const moveError = moveSelection ? trash.change.error : null;
+  const retrySelection =
+    moveSelection && moveError
+      ? {
+          refs: moveSelection.refs.filter((ref) =>
+            trashable.some(
+              (row) => historyKey(row.reference) === historyKey(ref),
+            ),
+          ),
+          gateway: moveSelection.gateway.filter((ref) =>
+            via.some(
+              (row) => gatewaySelectionKey(row) === gatewaySelectionKey(ref),
+            ),
+          ),
+        }
+      : moveSelection;
+  const moveCount =
+    (retrySelection?.refs.length ?? 0) + (retrySelection?.gateway.length ?? 0);
+  function closeMove() {
+    trash.change.reset();
+    setMoveSelection(null);
   }
   async function refresh() {
     if (refreshing) return;
@@ -779,7 +807,7 @@ function HistoryBrowserContent({
               {t("sessionHistory.cleanup.noShortMatches")}
             </p>
           )}
-          {scanError || trash.change.error ? (
+          {scanError || (!moveSelection && trash.change.error) ? (
             <p className="history-notice" role="alert">
               {t(historyError(scanError ?? trash.change.error))}
             </p>
@@ -1030,16 +1058,25 @@ function HistoryBrowserContent({
       <ConfirmDialog
         isOpen={moveSelection !== null}
         title={t("sessionHistory.cleanup.moveOne")}
-        message={t("sessionHistory.cleanup.moveConfirm", {
-          count:
-            (moveSelection?.refs.length ?? 0) +
-            (moveSelection?.gateway.length ?? 0),
-        })}
-        onCancel={() => setMoveSelection(null)}
+        message={
+          moveCount
+            ? t("sessionHistory.cleanup.moveConfirm", { count: moveCount })
+            : ""
+        }
+        pending={busy && moveSelection !== null}
+        errorMessage={moveError ? t(historyError(moveError)) : undefined}
+        confirmText={
+          moveError ? t(moveCount ? "common.retry" : "common.close") : undefined
+        }
+        onCancel={closeMove}
         onConfirm={() => {
-          if (moveSelection)
-            applyMove(moveSelection.refs, moveSelection.gateway);
-          setMoveSelection(null);
+          if (!retrySelection || busy) return;
+          if (!moveCount) {
+            closeMove();
+            return;
+          }
+          setMoveSelection(retrySelection);
+          applyMove(retrySelection.refs, retrySelection.gateway);
         }}
       />
     </>

@@ -51,6 +51,10 @@ impl Server {
         let router = Router::new()
             .fallback(any(super::qoder::handle_official))
             .layer(axum::extract::DefaultBodyLimit::disable())
+            .layer(axum::middleware::from_fn_with_state(
+                super::request_diagnostics::RequestDiagnosticsRegistry::new(),
+                super::request_diagnostics::observe,
+            ))
             .with_state(state);
         let (tx, mut rx) = oneshot::channel();
         let (closed, _) = watch::channel(false);

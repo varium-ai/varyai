@@ -87,6 +87,7 @@ const AGENTS: &[&str] = &[
     "zcode",
     "deepseek-harness",
     "t3code",
+    "bosagent",
 ];
 
 #[derive(Debug, serde::Serialize)]
@@ -403,6 +404,55 @@ mod tests {
             assert_eq!(info.source, Some("cli"));
             assert!(info.version.is_none());
         }
+    }
+
+    #[test]
+    fn t3code_windows_nightly_takes_precedence_over_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        let cli = root
+            .path()
+            .join(if cfg!(windows) { "t3.cmd" } else { "t3" });
+        std::fs::write(cli, "synthetic CLI presence").unwrap();
+        let roots = [root.path().to_owned()];
+        let mut info = detect_in("t3code", &[], &roots, false);
+        assert_eq!(info.source, Some("cli"));
+
+        let install_dir = root.path().join("t3code");
+        std::fs::create_dir(&install_dir).unwrap();
+        std::fs::write(
+            install_dir.join("T3 Code (Nightly).exe"),
+            "synthetic desktop",
+        )
+        .unwrap();
+        let snapshot = desktop_apps::windows::Snapshot {
+            roots: roots.into(),
+            ..Default::default()
+        };
+        apply_windows_desktop("t3code", &mut info, &snapshot);
+        assert!(info.supported && info.installed);
+        assert_eq!(info.source, Some("desktop"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn t3code_nightly_macos_bundle_takes_precedence_over_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("t3"), "synthetic CLI presence").unwrap();
+        let contents = root.path().join("T3 Code (Nightly).app/Contents");
+        std::fs::create_dir_all(&contents).unwrap();
+        let plist = r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.t3tools.t3code</string><key>CFBundleShortVersionString</key><string>0.1.16</string></dict></plist>"#;
+        std::fs::write(contents.join("Info.plist"), plist).unwrap();
+        let roots = [root.path().to_owned()];
+        let info = detect_in("t3code", &roots, &roots, true);
+        assert_eq!(info.source, Some("desktop"));
+        assert_eq!(info.version.as_deref(), Some("0.1.16"));
+
+        let wrong_id = plist.replace("com.t3tools.t3code", "com.example.other");
+        std::fs::write(contents.join("Info.plist"), wrong_id).unwrap();
+        assert_eq!(
+            detect_in("t3code", &roots, &roots, true).source,
+            Some("cli")
+        );
     }
 
     #[test]

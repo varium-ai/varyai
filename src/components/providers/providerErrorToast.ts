@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import type { TFunction } from "i18next";
+import { modelDiscoveryErrorKey } from "@/lib/modelDiscoveryError";
 
 export type ProviderOperation =
   | "loadProviders"
@@ -48,7 +49,8 @@ export function providerErrorMessage(
     "configTooLarge",
   ];
   const reason =
-    cause === "providerImport.conflict"
+    modelDiscoveryErrorKey(cause) ??
+    (cause === "providerImport.conflict"
       ? "providerImport.conflict"
       : cause === "providerImport.invalid"
         ? "providerImport.invalid"
@@ -70,7 +72,7 @@ export function providerErrorMessage(
                   ? "modelProviders.invalidModels"
                   : code === "emptyCatalog"
                     ? "intentRouting.catalogReason.empty"
-                    : undefined;
+                    : undefined);
   return {
     title: t(
       operation === "copy"

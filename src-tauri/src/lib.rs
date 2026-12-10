@@ -41,6 +41,7 @@ mod services;
 pub use services::profile_bundle::ProfileBundleService;
 mod session_manager;
 mod settings;
+mod star_invitation;
 mod storage_setup;
 mod store;
 mod telemetry;
@@ -619,6 +620,7 @@ pub fn run() {
             // 也能向前端推送 `usage-log-recorded`。
             // 放在日志系统初始化之后，确保 init 的日志能正常输出。
             usage_events::init(app.handle().clone());
+            star_invitation::init(crate::config::get_device_config_dir().join("star-invitation-days.json"));
             security_events::init(app.handle().clone());
             tool_risk_events::init(app.handle().clone());
 
@@ -1655,6 +1657,8 @@ pub fn run() {
             commands::open_notification_settings,
             commands::send_system_notification,
             commands::open_external,
+            star_invitation::is_star_invitation_eligible,
+            star_invitation::star_varyai_repository,
             commands::get_init_error,
             storage_setup::get_storage_setup,
             storage_setup::complete_storage_setup,

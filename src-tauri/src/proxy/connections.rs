@@ -708,6 +708,9 @@ pub(crate) async fn handle(State(state): State<ProxyState>, request: Request) ->
             .remember(&parts.headers, &alias);
     }
     if let Some(purpose) = purpose {
+        if let Some(diag) = &diag {
+            diag.exclude_from_star_invitation();
+        }
         parts.extensions.insert(purpose);
     }
     if gemini.is_some_and(|(_, op)| op == "countTokens") {

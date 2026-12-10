@@ -54,6 +54,30 @@ it("returns to the conversation heading while preserving the conversation list p
   expect(back()).toBeNull();
 });
 
+it("shows the detail scrollbar while scrolling and hides it after idle", () => {
+  vi.useFakeTimers();
+  render(
+    <div>
+      <HistoryScrollPane>Conversation</HistoryScrollPane>
+    </div>,
+  );
+  const detail = screen.getByRole("region", { name: "sessionHistory.details" });
+  expect(detail).not.toHaveAttribute("data-scrolling");
+
+  fireEvent.scroll(detail, { target: { scrollTop: 120 } });
+  expect(detail).toHaveAttribute("data-scrolling", "true");
+
+  renderAct(() => {
+    vi.advanceTimersByTime(999);
+  });
+  expect(detail).toHaveAttribute("data-scrolling", "true");
+
+  renderAct(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(detail).not.toHaveAttribute("data-scrolling");
+});
+
 it.each(["codex", "claude", "openclaw", "hermes", "trae-intl"] as const)(
   "refreshes the %s list and open transcript without switching to a newer session",
   async (agent) => {

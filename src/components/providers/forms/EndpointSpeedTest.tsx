@@ -32,6 +32,7 @@ const ENDPOINT_TIMEOUT_SECS: Record<AppId, number> = {
   glm: 5,
 
   t3code: 5,
+  bosagent: 5,
 };
 
 interface TestResult {

@@ -64,7 +64,7 @@ const historyLaunchAgents = [
 ] as const;
 export type HistoryTargetAgent = (typeof historyLaunchAgents)[number];
 export type HistoryAgent =
-  | Exclude<AppId, "grokbuild" | "glm">
+  | Exclude<AppId, "grokbuild" | "glm" | "bosagent">
   | HistoryTargetAgent;
 
 export function canContinueHistory(

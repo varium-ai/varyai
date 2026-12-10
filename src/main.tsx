@@ -15,7 +15,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { SecuritySystemNotifier } from "@/components/SecuritySystemNotifier";
 import { ToolRiskNotifier } from "@/components/ToolRiskNotifier";
 import { AppUpdateDialog } from "@/components/AppUpdateDialog";
-import { UpdateProvider } from "@/contexts/UpdateContext";
+import { UpdateProvider, useUpdate } from "@/contexts/UpdateContext";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { showAppMessage } from "@/lib/appMessage";
@@ -32,6 +32,11 @@ import {
 } from "./lib/modelsDevAutoSync";
 import { initializeWindowActivity } from "@/lib/windowActivity";
 import { desktopFontPlatform } from "@/lib/platform";
+
+function MainWorkspace() {
+  const { hasUpdate, updateInfo, isDismissed } = useUpdate();
+  return <App updateOpen={hasUpdate && Boolean(updateInfo) && !isDismissed} />;
+}
 
 installGlobalErrorHandlers();
 document.addEventListener(
@@ -136,7 +141,7 @@ async function bootstrap() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
             <UpdateProvider>
-              {panel ? <TrayPanel /> : <App />}
+              {panel ? <TrayPanel /> : <MainWorkspace />}
               <AppUpdateDialog />
               {!panel && <SecuritySystemNotifier />}
               {!panel && <ToolRiskNotifier />}

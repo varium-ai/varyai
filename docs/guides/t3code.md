@@ -21,11 +21,11 @@ schemas require migration in T3 Code first. This version adds the Codex harness;
 it does not add a second Claude harness instance.
 
 VaryAI offers **Restart** when a running desktop instance predates its managed
-configuration. The action quits and reopens the verified T3 Code application,
-or opens it if already stopped. macOS uses its bundle identity; Windows uses
-the standard per-user or Program Files installation paths, including Alpha
-and Beta editions. Restarting does not migrate existing threads to another
-provider or model.
+configuration. For a stopped desktop with an active configured connection,
+VaryAI offers **Launch**. macOS verifies the app's bundle identity. Windows
+recognizes the stable, Alpha, Beta, and Nightly executables in standard
+per-user and Program Files installations or at a registered installer location.
+Existing threads keep their original provider and model after restart.
 
 This integration does not implement VaryAI's legacy per-provider configuration,
 MCP/Skills synchronization or profile bundles. Installation detection and

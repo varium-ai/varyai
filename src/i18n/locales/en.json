@@ -120,7 +120,7 @@
     "ruleActionBlock": "Block",
     "ruleActionAlert": "Alert",
     "ruleActionRedactRestore": "Hide & restore locally",
-    "dialogActionRedactRestore": "Hide & restore locally (Codex HTTP only)",
+    "dialogActionRedactRestore": "Hide & restore locally (supported HTTP routes)",
     "resultRedactRestore": "Tokenized for local restoration",
     "redactRestoreScope": "Enable per rule to restore masked text in replies on supported routes such as Codex HTTP Responses. When routing to a managed ChatGPT account or a subscription such as WorkBuddy that cannot restore replies, Vary AI masks matches before sending. Replies may contain [REDACTED]. Mappings for reversible routes stay on this device and expire on restart.",
     "redactRestoreRisk": "The model sees references, not plaintext: calculations, slicing and fixed-format schemas are unsupported. Restored shell, SQL, patches or embedded JSON may still be invalid or unsafe. Do not auto-execute output; retain tool approval and sandboxing. This does not supply plaintext to upstream tools or guarantee task correctness or zero leakage.",
@@ -337,6 +337,8 @@
     "deletingRule": "Deleting...",
     "toggleSuccess": "Rule status updated",
     "logsCleared": "Security events cleared",
+    "sandboxRunAgain": "The input changed. Select Run Test to check the updated text.",
+    "sandboxRunFailed": "Sandbox test failed. Try again.",
     "sandboxFailed": "Sandbox test failed: ",
     "riskCritical": "CRITICAL",
     "riskHigh": "HIGH",
@@ -1421,6 +1423,7 @@
     "zcode": "ZCode",
     "deepseek-harness": "DeepSeek Harness",
     "glm": "GLM",
+    "bosagent": "BosAgent",
     "t3code": "T3 Code"
   },
   "pi": {
@@ -2295,7 +2298,13 @@
       "gemini": "Gemini",
       "opencode": "OpenCode",
       "grokbuild": "Grok Build",
-      "pi": "Pi"
+      "pi": "Pi",
+      "claude-desktop": "Claude Desktop",
+      "openclaw": "OpenClaw",
+      "hermes": "Hermes",
+      "trae-intl": "TRAE International",
+      "bosagent": "BosAgent",
+      "t3code": "T3 Code"
     },
     "rawInputLabel": "Raw",
     "sessionSync": {
@@ -5060,7 +5069,7 @@
   },
   "sessionHistory": {
     "bodyMatch": "In conversation",
-    "nativeActive": "This session was recently active. Try again later.",
+    "nativeActive": "This session is active or was recently updated. Wait at least one minute after its last activity, then retry.",
     "nativeUnavailable": "The original Agent could not complete this operation.",
     "cleanup": {
       "noShortMatches": "No eligible conversations could be confirmed to have fewer than two turns.",
@@ -5087,7 +5096,7 @@
       "moveCount": "Move to trash ({{number}})",
       "short": "Select <2 turns",
       "more": "More conversation actions",
-      "moveConfirm": "Move the selected conversations ({{count}}) to trash? For supported local sessions, this also removes them from the original Agent’s active list. You can restore them from trash.",
+      "moveConfirm": "Move the selected conversations ({{count}}) to trash? You can restore them from trash. Hermes and OpenClaw conversations are hidden only in Vary; their original histories are unchanged. Other supported local conversations may also be removed from the original Agent’s list.",
       "moveOne": "Move to trash"
     },
     "methods": {
@@ -5127,6 +5136,7 @@
     "doubaoCopyResume": "Copy Doubao resume command",
     "doubaoResumeCopied": "Doubao resume command copied",
     "doubaoAccountUnavailable": "Install the official Doubao CLI and sign in with the account that owns this conversation, then try again.",
+    "doubaoNoLocalTranscript": "No local transcript is available for this conversation. Choosing a local folder does not guarantee the chat is saved locally. To read account messages, use “Read from my Doubao CLI account” with the official Doubao CLI signed in to the same account.",
     "doubaoTaskHistory": "Local agent-mode task record. Shows user and assistant text from the latest task run. Other chat messages may be unavailable.",
     "accessNeeded": "Local history access is off",
     "continue": "Continue chat",
@@ -6079,6 +6089,7 @@
     "openWebsite": "Open installation website",
     "cliHint": "Install the CLI with its official installer or supported package manager.",
     "installed": "{{app}} is installed and its CLI version was verified. Connect it separately when ready.",
+    "timedOut": "{{app}} installation timed out. Check the network and rescan before retrying.",
     "failed": "{{app}} could not be installed. Check the network, required runtime and installation permissions, or use the official website.",
     "missingNode": "{{app}} installation failed: Node.js / npm was not found. Please install Node.js first (and restart the app), or install from the official website.",
     "unverified": "{{app}} installation finished, but a working installed CLI could not be verified. Check installations or use the official website.",
@@ -6551,6 +6562,16 @@
       "failed": "The official service did not confirm the result; refresh and retry"
     }
   },
+  "modelDiscovery": {
+    "network": "Signed in, but the model service could not be reached. Check your network or selected proxy, then retry.",
+    "timeout": "Signed in, but loading models timed out. Check your network or selected proxy, then retry.",
+    "authentication": "Model-service sign-in credentials are unavailable or were rejected. Go back, sign in again, then retry.",
+    "forbidden": "Signed in, but the model service denied access (403). Check account access and the selected network or proxy, then retry.",
+    "rateLimited": "Signed in, but model discovery was rate limited (429). Wait a moment, then retry.",
+    "unavailable": "Signed in, but the model service is temporarily unavailable (5xx). Retry later.",
+    "invalidResponse": "Signed in, but the model service returned an unsupported response. Retry or update Vary AI.",
+    "empty": "Signed in, but the account returned no selectable models. Check this account’s Codex access, then retry."
+  },
   "onboarding": {
     "progress": "Setup progress",
     "chooseStep": "Choose a connection",
@@ -6611,5 +6632,19 @@
     "todayChecked": "Checked in today",
     "claimedReward": "Claimed +{{credit}}",
     "claimed": "Claimed"
+  },
+  "starInvitation": {
+    "title": "Enjoying Vary AI?",
+    "description": "A GitHub star helps more developers find Vary AI.",
+    "star": "Star on GitHub",
+    "starring": "Starring…",
+    "openGitHub": "Open on GitHub",
+    "opening": "Opening…",
+    "later": "Later",
+    "close": "Close",
+    "directFailed": "Could not star with the local GitHub CLI. You can star the repository in your browser.",
+    "browserFailed": "Could not open GitHub. Try again.",
+    "starred": "Starred. Thank you for your support!",
+    "opened": "GitHub opened."
   }
 }

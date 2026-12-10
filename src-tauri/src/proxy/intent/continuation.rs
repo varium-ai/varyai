@@ -266,6 +266,24 @@ impl Store {
             .collect()
     }
 
+    /// Distinguish an absent record from a record whose owner cannot be restored.
+    pub fn session_owner(
+        &self,
+        scope: String,
+        conversation: String,
+        key: &str,
+    ) -> Option<Option<String>> {
+        let state = self.inner.state();
+        let record = state.records.get(&(scope, conversation))?;
+        if !fresh(record.at, now()) {
+            return None;
+        }
+        match &record.snapshot {
+            Some(snapshot) => snapshot.sessions.get(key).cloned(),
+            None => Some(None),
+        }
+    }
+
     pub fn record(&self, scope: &str, id: &str, snapshot: Snapshot) {
         if !hex(scope) || !hex(id) {
             return;

@@ -41,6 +41,78 @@ fn completion(response: &Value) -> bool {
                         || url.path().starts_with("/chat/completion/"))
             })
 }
+
+#[derive(Default)]
+struct InvitationCompletions(HashMap<Key, InvitationRequest>);
+
+struct InvitationRequest {
+    started: Instant,
+    successful_response: bool,
+    received_body: bool,
+}
+
+impl InvitationCompletions {
+    fn observe(&mut self, key: &Key, method: &str, params: &Value) -> bool {
+        match method {
+            "Network.requestWillBeSent" => {
+                self.0.remove(key);
+                let request = &params["request"];
+                if self.0.len() < 32
+                    && request["method"] == "POST"
+                    && request["url"].as_str().is_some_and(|url| {
+                        url::Url::parse(url).is_ok_and(|url| {
+                            url.scheme() == "https"
+                                && url.host_str() == Some("www.doubao.com")
+                                && url.path() == "/chat/completion"
+                        })
+                    })
+                {
+                    self.0.insert(
+                        key.clone(),
+                        InvitationRequest {
+                            started: Instant::now(),
+                            successful_response: false,
+                            received_body: false,
+                        },
+                    );
+                }
+            }
+            "Network.responseReceived" => {
+                if let Some(request) = self.0.get_mut(key) {
+                    let response = &params["response"];
+                    request.successful_response = completion(response)
+                        && response["fromDiskCache"] != true
+                        && response["fromServiceWorker"] != true;
+                }
+            }
+            "Network.dataReceived" => {
+                if let Some(request) = self.0.get_mut(key) {
+                    request.received_body |= params["dataLength"].as_u64().is_some_and(|n| n > 0);
+                }
+            }
+            "Network.loadingFinished" => {
+                return self
+                    .0
+                    .remove(key)
+                    .is_some_and(|request| request.successful_response && request.received_body)
+            }
+            "Network.loadingFailed" | "Network.requestServedFromCache" => {
+                self.0.remove(key);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn detach(&mut self, session: &str) {
+        self.0.retain(|key, _| key.0 != session);
+    }
+}
+
+fn tool_collection_enabled() -> bool {
+    crate::services::tool_risk::runtime::collection_enabled()
+}
+
 fn page(target: &Value) -> bool {
     target["type"] == "page"
         && target["url"].as_str().is_some_and(|url| {
@@ -75,7 +147,7 @@ pub(super) async fn run(mut stop: watch::Receiver<bool>, legacy: Arc<AtomicBool>
         if *stop.borrow() {
             return;
         }
-        if crate::services::tool_risk::runtime::collection_enabled() {
+        if tool_collection_enabled() || crate::star_invitation::needs_usage_days() {
             if let Some(endpoint) = super::discover().await {
                 if connect(&endpoint, stop.clone(), &legacy).await.is_err() {
                     log::debug!("[ToolRisk] client=doubaowork report_observer=unavailable; native execution unchanged");
@@ -106,9 +178,13 @@ async fn connect(
     let mut sessions = HashSet::new();
     let mut streams: HashMap<Key, Stream> = HashMap::new();
     let mut pending: HashMap<u64, Key> = HashMap::new();
+    let mut invitation = InvitationCompletions::default();
+    let mut tool_generation = crate::services::tool_risk::runtime::collection_generation();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
-        if *stop.borrow() || !crate::services::tool_risk::runtime::collection_enabled() {
+        if *stop.borrow()
+            || (!tool_collection_enabled() && !crate::star_invitation::needs_usage_days())
+        {
             break;
         }
         let item = tokio::select! {
@@ -116,6 +192,7 @@ async fn connect(
             _ = ticker.tick() => {
                 streams.retain(|_, s| s.started.elapsed() < Duration::from_secs(if s.pending.is_some() { 5 } else { 600 }));
                 pending.retain(|_, key| streams.contains_key(key));
+                invitation.0.retain(|_, request| request.started.elapsed() < Duration::from_secs(600));
                 continue;
             }
             item = socket.next() => item,
@@ -133,6 +210,13 @@ async fn connect(
             _ => return Err(()),
         };
         let event: Value = serde_json::from_str(&raw).map_err(|_| ())?;
+        let collect_tools = tool_collection_enabled();
+        let generation = crate::services::tool_risk::runtime::collection_generation();
+        if !collect_tools || generation != tool_generation {
+            streams.clear();
+            pending.clear();
+            tool_generation = generation;
+        }
         if let Some(key) = event["id"].as_u64().and_then(|id| pending.remove(&id)) {
             let Some(stream) = streams.get_mut(&key) else {
                 continue;
@@ -178,6 +262,7 @@ async fn connect(
                 if let Some(session) = params["sessionId"].as_str() {
                     sessions.remove(session);
                     streams.retain(|key, _| key.0 != session);
+                    invitation.detach(session);
                 }
             }
             Some(method) => {
@@ -190,9 +275,16 @@ async fn connect(
                     continue;
                 }
                 let key = (session.to_owned(), request.to_owned());
+                if crate::star_invitation::needs_usage_days()
+                    && invitation.observe(&key, method, params)
+                {
+                    crate::star_invitation::record_completed_model_request();
+                }
                 match method {
                     "Network.responseReceived"
-                        if completion(&params["response"]) && streams.len() < 8 =>
+                        if collect_tools
+                            && completion(&params["response"])
+                            && streams.len() < 8 =>
                     {
                         streams.insert(
                             key.clone(),
@@ -281,6 +373,35 @@ fn ingest(stream: &mut Stream, bytes: &[u8], legacy: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invitation_requires_a_completed_native_chat_post() {
+        let mut tracker = InvitationCompletions::default();
+        let key = ("page".to_owned(), "request".to_owned());
+        let post =
+            json!({"request":{"method":"POST","url":"https://www.doubao.com/chat/completion"}});
+        let get =
+            json!({"request":{"method":"GET","url":"https://www.doubao.com/chat/completion"}});
+        let ok = json!({"response":{"status":200,"mimeType":"text/event-stream","url":"https://www.doubao.com/chat/completion"}});
+        let failed = json!({"response":{"status":503,"mimeType":"text/event-stream","url":"https://www.doubao.com/chat/completion"}});
+        let done = json!({"encodedDataLength":64});
+        for (start, response, terminal, result) in [
+            (&post, &ok, "Network.loadingFinished", true),
+            (&post, &ok, "Network.loadingFailed", false),
+            (&post, &failed, "Network.loadingFinished", false),
+            (&get, &ok, "Network.loadingFinished", false),
+        ] {
+            assert!(!tracker.observe(&key, "Network.requestWillBeSent", start));
+            assert!(!tracker.observe(&key, "Network.responseReceived", response));
+            assert!(!tracker.observe(&key, "Network.dataReceived", &json!({"dataLength":32})));
+            assert_eq!(tracker.observe(&key, terminal, &done), result);
+            assert!(!tracker.observe(&key, terminal, &done));
+        }
+        tracker.observe(&key, "Network.requestWillBeSent", &post);
+        tracker.observe(&key, "Network.responseReceived", &ok);
+        tracker.detach("page");
+        assert!(!tracker.observe(&key, "Network.loadingFinished", &done));
+    }
+
     #[test]
     fn only_native_chat_pages_and_completion_streams_are_observed() {
         assert!(page(

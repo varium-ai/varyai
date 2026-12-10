@@ -72,6 +72,8 @@ pub struct VisibleApps {
     pub doubaowork: bool,
     #[serde(default)]
     pub t3code: bool,
+    #[serde(default)]
+    pub bosagent: bool,
 }
 
 impl Default for VisibleApps {
@@ -98,6 +100,7 @@ impl Default for VisibleApps {
             trae_intl: false,
             doubaowork: false,
             t3code: false,
+            bosagent: false,
         }
     }
 }
@@ -126,6 +129,7 @@ impl VisibleApps {
             AppType::Trae => self.trae,
             AppType::TraeIntl => self.trae_intl,
             AppType::T3Code => self.t3code,
+            AppType::BosAgent => self.bosagent,
             AppType::DoubaoWork => self.doubaowork,
         }
     }
@@ -1078,6 +1082,7 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => None,
     }
@@ -1109,6 +1114,7 @@ pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), 
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => {}
     })

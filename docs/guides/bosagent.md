@@ -1,0 +1,7 @@
+# BosAgent desktop integration
+
+Open **Agent** in Vary AI and turn on the **BosAgent** connection. Select a shared chat model or routing group from the model picker. Vary AI starts its local gateway and configures the **Vary AI** connection in BosAgent with the selected default model. Use the row's launch or restart action when shown so that BosAgent reloads its model catalog. Start a new conversation to use the new default. Existing conversations may retain their saved model.
+
+The adapter uses BosAgent 0.3.3's versioned custom provider registry, runtime model catalog, desktop model settings and encrypted credential store. Requests use the authenticated loopback `/connections/bosagent/v1` OpenAI Chat Completions endpoint. The credential is generated for this local connection. Disconnecting revokes the credential and restores the managed fields while preserving unrelated providers and preferences. A newly created native credential-store key remains available for BosAgent to reuse.
+
+Installation discovery covers the legacy desktop app and the separate domestic and international editions introduced by 0.3.6. When both editions are installed, the single BosAgent row manages the domestic edition. Each edition keeps its own native configuration directory. If an earlier connection belongs to another edition, reapply the connection from the Agent row to move it to the selected installation. See the [coverage matrix](../qa/agent-feature-coverage.md#bosagent-managed-desktop-connection-2026-12-10) for verification status.

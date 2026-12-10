@@ -299,3 +299,247 @@ it("confirms a permanent deletion before purging a gateway entry", async () => {
   );
   await waitFor(() => expect(purge).toHaveBeenCalledWith(first));
 });
+
+it.each([
+  "claude",
+  "claude-desktop",
+  "codex",
+  "gemini",
+  "grok",
+  "opencode",
+  "openclaw",
+  "hermes",
+  "pi",
+  "omp",
+  "workbuddy",
+  "workbuddy-ai",
+  "qoder",
+  "trae",
+  "trae-intl",
+  "kimi",
+  "qwen",
+  "zcode",
+  "deepseek-harness",
+] as const)(
+  "shows the %s move outcome in the confirmation and allows a safe retry",
+  async (agent) => {
+    const reference = { agent, key: "synthetic-session" };
+    const entry = {
+      reference,
+      title: "Fixture conversation",
+      project: "/fixture",
+      deletedAt,
+    };
+    let moved = false;
+    let rejectMove: ((error: string) => void) | undefined;
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(gatewayTrashApi, "list").mockResolvedValue({ entries: [] });
+    vi.spyOn(historyTrashApi, "list").mockImplementation(async () => ({
+      entries: moved ? [entry] : [],
+      hiddenMatchKeys: [],
+    }));
+    vi.spyOn(nativeHistoryApi, "list").mockImplementation(async () => ({
+      rows: moved
+        ? []
+        : [
+            {
+              ...entry,
+              nativeId: reference.key,
+              updated: 1,
+              archived: false,
+              trashable: true,
+            },
+          ],
+      next: null,
+      partial: false,
+    }));
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      messages: [{ role: "user", text: "Synthetic question", images: 0 }],
+      next: null,
+      complete: true,
+      revision: "fixture",
+      project: "/fixture",
+      terminals: [],
+      desktopAvailable: false,
+      targets: [],
+      commandPreview: null,
+    });
+    const move = vi.mocked(historyTrashApi.move);
+    const error = [
+      "opencode",
+      "openclaw",
+      "hermes",
+      "trae",
+      "trae-intl",
+    ].includes(agent)
+      ? "sessionHistory.changed"
+      : "sessionHistory.nativeActive";
+    move.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectMove = reject;
+        }),
+    );
+    move.mockImplementationOnce(async () => {
+      moved = true;
+    });
+    await mount([
+      {
+        agent,
+        scope: "fixture",
+        home: "/fixture",
+        granted: true,
+        hasSavedGrant: true,
+      },
+    ]);
+    await screen.findByRole("heading", { name: entry.title });
+    if (agent === "workbuddy-ai") {
+      fireEvent.keyDown(button(en.sessionHistory.cleanup.more), {
+        key: "Enter",
+      });
+      fireEvent.click(
+        await screen.findByRole("menuitem", {
+          name: en.sessionHistory.cleanup.moveOne,
+        }),
+      );
+    } else {
+      fireEvent.click(button("Clean up"));
+      fireEvent.click(screen.getByRole("checkbox", { name: entry.title }));
+      fireEvent.click(button("Move to trash (1)"));
+    }
+    const dialog = within(screen.getByRole("dialog"));
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(move).toHaveBeenCalledWith(agent, [reference]));
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-busy", "true");
+    expect(dialog.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    act(() => rejectMove?.(error));
+    const message =
+      error === "sessionHistory.nativeActive"
+        ? en.sessionHistory.nativeActive
+        : en.sessionHistory.changed;
+    expect(await dialog.findByRole("alert")).toHaveTextContent(message);
+    fireEvent.click(dialog.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(move).toHaveBeenCalledTimes(2);
+    expect(move).toHaveBeenLastCalledWith(agent, [reference]);
+    expect(await bin(1)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Fixture conversation/ }),
+    ).toBeNull();
+  },
+);
+
+it("retries only the remaining conversation after a mixed move partially succeeds", async () => {
+  const { entries } = fixtures();
+  const reference = { agent: "workbuddy" as const, key: "synthetic-session" };
+  const entry = {
+    reference,
+    title: "Fixture conversation",
+    project: "/fixture",
+    deletedAt,
+  };
+  let moved = false;
+  vi.spyOn(historyTrashApi, "list").mockImplementation(async () => ({
+    entries: moved ? [entry] : [],
+    hiddenMatchKeys: [],
+  }));
+  vi.spyOn(nativeHistoryApi, "list").mockImplementation(async () => ({
+    rows: moved
+      ? []
+      : [{ ...entry, nativeId: reference.key, updated: 1, archived: false }],
+    next: null,
+    partial: false,
+  }));
+  vi.mocked(historyTrashApi.move)
+    .mockRejectedValueOnce("sessionHistory.nativeActive")
+    .mockImplementationOnce(async () => {
+      moved = true;
+    });
+  await mount([
+    {
+      agent: reference.agent,
+      scope: "fixture",
+      home: "/fixture",
+      granted: true,
+      hasSavedGrant: true,
+    },
+  ]);
+  await screen.findByRole("button", { name: /Fixture conversation/ });
+  await screen.findByRole("button", { name: /First model/ });
+  fireEvent.click(button("Clean up"));
+  fireEvent.click(screen.getByRole("checkbox", { name: entry.title }));
+  fireEvent.click(
+    within(button(/First model/).parentElement!).getByRole("checkbox"),
+  );
+  fireEvent.click(button("Move to trash (2)"));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "Confirm" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent(
+    en.sessionHistory.nativeActive,
+  );
+  expect(entries).toEqual([{ ...first, deletedAt }]);
+  fireEvent.click(dialog.getByRole("button", { name: "Retry" }));
+  expect(await bin(2)).toBeVisible();
+  expect(gatewayTrashApi.move).toHaveBeenCalledTimes(1);
+  expect(historyTrashApi.move).toHaveBeenCalledTimes(2);
+  expect(historyTrashApi.move).toHaveBeenLastCalledWith(reference.agent, [
+    reference,
+  ]);
+});
+
+it.each(["hermes", "openclaw"] as const)(
+  "selects both one-turn %s sessions without selecting the two-turn session",
+  async (agent) => {
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+      entries: [],
+      hiddenMatchKeys: [],
+    });
+    const rows = [
+      "First one-turn chat",
+      "Second one-turn chat",
+      "Two-turn chat",
+    ].map((title, index) => ({
+      title,
+      reference: { agent, key: `chat-${index}` },
+      nativeId: `chat-${index}`,
+      project: "/fixture",
+      updated: index + 1,
+      trashable: true,
+      archived: false,
+    }));
+    vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows,
+      next: null,
+      partial: false,
+    });
+    const short = vi
+      .spyOn(historyTrashApi, "short")
+      .mockResolvedValue(rows.slice(0, 2).map((r) => r.reference));
+    await mount([
+      {
+        agent,
+        granted: true,
+        hasSavedGrant: true,
+        scope: "scope",
+        home: "/fixture",
+      },
+    ]);
+    await screen.findByText(rows[0].title);
+    fireEvent.click(button("Clean up"));
+    const boxes = rows.map((r) =>
+      screen.getByRole("checkbox", { name: r.title }),
+    );
+    boxes.forEach((box) => expect(box).toBeEnabled());
+    fireEvent.click(button("Select <2 turns"));
+    await waitFor(() => expect(button("Move to trash (2)")).toBeEnabled());
+    expect(short).toHaveBeenCalledWith(
+      agent,
+      expect.arrayContaining(rows.map((r) => r.reference)),
+    );
+    expect(boxes[0]).toBeChecked();
+    expect(boxes[1]).toBeChecked();
+    expect(boxes[2]).not.toBeChecked();
+  },
+);

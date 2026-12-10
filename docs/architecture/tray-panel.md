@@ -71,6 +71,14 @@ quota query families; card refresh reads only its account/provider. Main-window
 navigation from this tab opens Providers. Keep the four-tab indicator and keyboard
 wrapping based on the tab count, and preserve the fixed native panel height.
 
+The Expiry routing template keeps a Codex account with a known exhausted weekly
+window eligible for a reset when its account policy enables automatic weekly
+resets. Routing tries ordinary candidates first. Before consuming a card, it
+confirms the account and reads the current weekly window from the official
+endpoint. A candidate retained only for this reset is forwarded to after a
+confirmed reset. Official Codex requests that bypass routing groups do not use
+this fallback.
+
 Quota card styling follows Magpie's `panelQuotaCard` and `quotaSpark` at
 [`58f24cc`](https://github.com/yetone/magpie/tree/58f24cc23527776b5f1958cfd4a8092a659bdfb5/internal/gui/assets).
 Use 34-point rings with 3-point strokes, compact two-line pool labels, and amber
