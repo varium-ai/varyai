@@ -132,7 +132,7 @@ fn is_redirect(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        return meta.file_attributes() & 0x400 != 0;
+        meta.file_attributes() & 0x400 != 0
     }
     #[cfg(not(windows))]
     meta.is_symlink()

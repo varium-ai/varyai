@@ -100,6 +100,7 @@ fn find_gh() -> Option<PathBuf> {
     let filename = "gh.exe";
     #[cfg(not(windows))]
     let filename = "gh";
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_mut))]
     let mut directories = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
