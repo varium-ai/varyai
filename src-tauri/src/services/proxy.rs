@@ -7339,6 +7339,7 @@ mod tests {
         let service = ProxyService::new(Arc::new(Database::memory()?));
         for edition in Edition::ALL {
             assert!(!Client(edition).installed());
+            service.db.set_setting(edition.consent_key(), "true")?;
             let bridge = service.agent_connections.bridge_for(edition);
             bridge.bridge_select(true)?;
             bridge.bridge_select(false)?;
