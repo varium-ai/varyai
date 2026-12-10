@@ -214,13 +214,16 @@ fn updates(
     rows: impl Iterator<Item = Result<Value>>,
     stream: bool,
     export: Option<bool>,
-) -> Result<HashMap<String, Tool>> {
+) -> Result<(HashMap<String, Tool>, Option<usize>)> {
     let mut tools = HashMap::<String, Tool>::new();
     let mut chunks = Chunks::default();
     let own = field(&s["info"], "id");
     let parent = s["parent_session_id"].as_str();
     let mut seen_own = false;
     let mut in_turn = false;
+    let mut prompt_indexes = HashSet::new();
+    let mut count_verified = true;
+    let mut prompt_open = false;
     for row in rows {
         let row = row?;
         let p = &row["params"];
@@ -238,9 +241,30 @@ fn updates(
         ) || kind.is_empty()
         {
             out.complete = false;
+            count_verified = false;
             continue;
         }
         out.records += 1;
+        match kind {
+            "user_message_chunk" if u["_meta"]["hostTurn"] != true => {
+                if let Some(index) = u["_meta"]["promptIndex"].as_u64() {
+                    if !prompt_indexes.contains(&index) {
+                        count_verified &= !prompt_open && index == prompt_indexes.len() as u64;
+                        prompt_indexes.insert(index);
+                    } else if !prompt_open {
+                        count_verified = false;
+                    }
+                    prompt_open = true;
+                } else {
+                    count_verified = false;
+                }
+            }
+            "turn_completed" => prompt_open = false,
+            "agent_message_chunk" if u["_meta"]["hostTurn"] != true && !prompt_open => {
+                count_verified = false
+            }
+            _ => (),
+        }
         let at = update_time(&row);
         if stream && matches!(kind, "user_message_chunk" | "agent_message_chunk") {
             if u["_meta"]["hostTurn"] != true {
@@ -353,8 +377,12 @@ fn updates(
             | "session_info_update"
             | "config_option_update"
             | "plan" => (),
-            _ if stream => out.complete = false,
-            _ => (),
+            _ => {
+                count_verified = false;
+                if stream {
+                    out.complete = false;
+                }
+            }
         }
     }
     chunks.flush(out);
@@ -370,7 +398,10 @@ fn updates(
             }
         }
     }
-    Ok(tools)
+    Ok((
+        tools,
+        (count_verified && !prompt_open).then_some(prompt_indexes.len()),
+    ))
 }
 
 // Grok wraps actual user input in user_query and adds host context to other blocks.
@@ -571,7 +602,7 @@ pub(super) fn load(
     out.title = title(&s);
     out.countable_history = s["parent_session_id"].is_null();
     let has_history = before[2].is_some();
-    let tools = updates(
+    let (tools, prompt_count) = updates(
         &mut out,
         &s,
         events.by_ref().map(journal::require_record),
@@ -580,7 +611,9 @@ pub(super) fn load(
     )?;
     let (event_hash, _, whole, _) = events.finish()?;
     out.complete &= whole;
+    let events_count_matches = s["num_messages"].as_u64() == Some(out.records as u64);
     let mut history_hash = String::new();
+    let mut checkpoint_verified = true;
     if let Some((path, _, _)) = &before[2] {
         let mut history = open(path)?;
         let count = chat(
@@ -592,11 +625,13 @@ pub(super) fn load(
         let (hash, _, whole, _) = history.finish()?;
         history_hash = hash;
         out.complete &= whole;
+        checkpoint_verified &= whole;
         if s["num_chat_messages"]
             .as_u64()
             .is_some_and(|n| n != count as u64)
         {
             out.complete = false;
+            checkpoint_verified = false;
         }
         out.records += count;
     } else if s["num_messages"]
@@ -605,6 +640,13 @@ pub(super) fn load(
         || (out.turns.is_empty() && s["num_chat_messages"].as_u64().is_some_and(|n| n > 0))
     {
         out.complete = false;
+    }
+    // Tool attachments may be unrenderable while the native prompt indexes still
+    // prove the total. Truncated files, forks, rewinds and count mismatches do not.
+    checkpoint_verified &= prompt_count
+        .is_none_or(|count| out.turns.iter().filter(|turn| turn.role == "user").count() <= count);
+    if whole && events_count_matches && checkpoint_verified && out.countable_history {
+        out.native_prompt_count = prompt_count;
     }
     if out.title.is_none() {
         out.title = out
@@ -637,6 +679,158 @@ mod tests {
         )
         .unwrap();
     }
+    #[test]
+    fn completed_prompt_count_survives_unrenderable_tool_attachments() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project").join(ID);
+        fs::create_dir_all(&dir).unwrap();
+        let mut events = vec![
+            event(
+                ID,
+                json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Synthetic question"},"_meta":{"promptIndex":0}}),
+            ),
+            event(
+                ID,
+                json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","content":[{"type":"unsupported_attachment"}]}),
+            ),
+            event(
+                ID,
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Synthetic answer"}}),
+            ),
+            event(ID, json!({"sessionUpdate":"turn_completed"})),
+        ];
+        let summary = dir.join("summary.json");
+        fs::write(
+            &summary,
+            json!({"info":{"id":ID},"num_messages":events.len()}).to_string(),
+        )
+        .unwrap();
+        lines(&dir.join("updates.jsonl"), &events);
+        let home = store(root.path()).unwrap();
+        let file = entries(Agent::Grok, root.path(), &home)
+            .unwrap()
+            .0
+            .pop()
+            .unwrap();
+        let read = || {
+            load(Agent::Grok, root.path(), &home, &file, None)
+                .unwrap()
+                .0
+        };
+        let parsed = read();
+        assert!(!parsed.complete);
+        assert_eq!(parsed.turn_count(), Some(1));
+        assert!(parsed.is_short());
+        events.pop();
+        lines(&dir.join("updates.jsonl"), &events);
+        fs::write(
+            &summary,
+            json!({"info":{"id":ID},"num_messages":events.len()}).to_string(),
+        )
+        .unwrap();
+        assert!(!read().is_short());
+        events.push(event(ID, json!({"sessionUpdate":"turn_completed"})));
+        for unsafe_event in [
+            json!({"sessionUpdate":"compaction_checkpoint"}),
+            json!({"sessionUpdate":"future_unknown_event"}),
+            json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Missing prompt index"}}),
+            json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Gapped prompt index"},"_meta":{"promptIndex":2}}),
+        ] {
+            let mut changed = events.clone();
+            changed.push(event(ID, unsafe_event));
+            changed.push(event(ID, json!({"sessionUpdate":"turn_completed"})));
+            lines(&dir.join("updates.jsonl"), &changed);
+            fs::write(
+                &summary,
+                json!({"info":{"id":ID},"num_messages":changed.len()}).to_string(),
+            )
+            .unwrap();
+            assert!(!read().is_short());
+        }
+        lines(&dir.join("updates.jsonl"), &events);
+        fs::write(
+            &summary,
+            json!({"info":{"id":ID},"num_messages":events.len()+1}).to_string(),
+        )
+        .unwrap();
+        assert!(!read().is_short());
+        fs::write(
+            &summary,
+            json!({"info":{"id":ID},"num_messages":events.len()}).to_string(),
+        )
+        .unwrap();
+        let full = events
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        fs::write(dir.join("updates.jsonl"), full.trim_end()).unwrap();
+        assert!(!read().is_short());
+        lines(&dir.join("updates.jsonl"), &events);
+        let mut two = events.clone();
+        two.extend([
+            event(ID,json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Second prompt"},"_meta":{"promptIndex":1}})),
+            event(ID,json!({"sessionUpdate":"turn_completed"})),
+        ]);
+        lines(&dir.join("updates.jsonl"), &two);
+        fs::write(
+            &summary,
+            json!({"info":{"id":ID},"num_messages":two.len()}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(read().turn_count(), Some(2));
+        assert!(!read().is_short());
+        lines(&dir.join("updates.jsonl"), &events);
+        lines(
+            &dir.join("chat_history.jsonl"),
+            &[
+                json!({"type":"user","prompt_index":0,"content":"Synthetic prompt"}),
+                json!({"type":"assistant","content":[{"type":"unsupported_attachment"}]}),
+            ],
+        );
+        fs::write(
+            &summary,
+            json!({"info":{"id":ID},"num_messages":events.len(),"num_chat_messages":2}).to_string(),
+        )
+        .unwrap();
+        assert!(read().is_short());
+        fs::write(
+            &summary,
+            json!({"info":{"id":ID},"num_messages":events.len(),"num_chat_messages":3}).to_string(),
+        )
+        .unwrap();
+        assert!(!read().is_short());
+    }
+
+    #[test]
+    #[ignore = "requires read-only Grok history in VARY_TEST_GROK_HISTORY"]
+    fn installed_grok_history_completeness() {
+        let root = PathBuf::from(std::env::var_os("VARY_TEST_GROK_HISTORY").unwrap());
+        let home = store(&root).unwrap();
+        let (files, _) = entries(Agent::Grok, &root, &home).unwrap();
+        assert!(!files.is_empty());
+        let mut snapshots = Vec::new();
+        for file in &files {
+            let dir = root.join(file.path.parent().unwrap());
+            for name in ["summary.json", "updates.jsonl", "chat_history.jsonl"] {
+                let path = dir.join(name);
+                if path.is_file() {
+                    snapshots.push((path.clone(), fs::read(path).unwrap()));
+                }
+            }
+            let (parsed, _) = load(Agent::Grok, &root, &home, file, None).unwrap();
+            println!(
+                "Grok history: complete={}, countable={}, turns={:?}, short={}",
+                parsed.complete,
+                parsed.countable_history,
+                parsed.turn_count(),
+                parsed.is_short()
+            );
+        }
+        for (path, before) in snapshots {
+            assert!(fs::read(path).unwrap() == before);
+        }
+    }
+
     #[test]
     #[ignore = "requires an offline Grok Build executable in VARY_TEST_GROK"]
     fn installed_grok_export_agrees_on_streamed_messages() {

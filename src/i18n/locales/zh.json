@@ -5071,6 +5071,8 @@
     "nativeActive": "此会话仍在活动或刚刚更新。请在最后一次活动结束至少 1 分钟后重试。",
     "nativeUnavailable": "原 Agent 当前无法完成此操作。",
     "cleanup": {
+      "shortResult": "已选择 {{count}} 条少于 2 轮的对话。",
+      "skippedUnverified": "已跳过 {{count}} 条无法确认总轮数的对话。",
       "noShortMatches": "当前可清理的会话中，没有能确认少于两轮的记录。",
       "clearSelection": "取消所有选择",
       "binButton": "回收站 ({{countLabel}})",
@@ -5095,7 +5097,7 @@
       "moveCount": "移入回收站 ({{number}})",
       "short": "选 <2 轮",
       "more": "更多对话操作",
-      "moveConfirm": "将选中的 {{count}} 条对话移入回收站？可在回收站还原。Hermes 和 OpenClaw 对话只在 Vary 中隐藏，原始记录不变。其他支持此操作的本地对话也可能从原 Agent 的列表移出。",
+      "moveConfirm": "将选中的 {{count}} 条对话移入回收站？之后可以从回收站恢复。OpenCode、Hermes、OpenClaw 和 TRAE 对话仅在 Vary 中隐藏，原始记录保持不变。其他支持的本地对话也可能从原 Agent 的列表中移除。",
       "moveOne": "移入回收站"
     },
     "methods": {

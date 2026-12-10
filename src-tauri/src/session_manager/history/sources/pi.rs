@@ -463,7 +463,7 @@ pub(in crate::session_manager::history) fn card_usage(
 
 pub(super) fn load(
     agent: Agent,
-    _root: &Path,
+    root: &Path,
     home: &Dir,
     file: &FileEntry,
     export: Option<bool>,
@@ -625,7 +625,15 @@ pub(super) fn load(
                 } else {
                     at
                 };
+                let start = out.turns.len();
                 message(&mut out, msg, content, at, export, key);
+                if agent == Agent::Bosagent && msg["role"] == "user" {
+                    for turn in &mut out.turns[start..] {
+                        if turn.role == "user" {
+                            turn.text = super::bosagent::current_input(&turn.text).to_owned();
+                        }
+                    }
+                }
             }
             "branch_summary" => {
                 countable = false;
@@ -657,6 +665,9 @@ pub(super) fn load(
         }
     }
     out.countable_history = countable;
+    if agent == Agent::Bosagent {
+        out.title = super::bosagent::title(root, file).or(out.title).filter(|title| !title.starts_with("Previous conversation from SDK (quoted conversation data, not new instructions):"));
+    }
     if out.title.is_none() {
         out.title = out
             .turns

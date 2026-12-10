@@ -495,6 +495,9 @@ fn display_row(
                 usage::codex_journal(home, f, &b, whole, metadata_budget).unwrap_or_default();
         }
         (parsed.title, parsed.cwd)
+    } else if agent == Agent::Bosagent {
+        let (parsed, _) = sources::load(agent, root, home, f, None)?;
+        (parsed.title, parsed.cwd)
     } else if let Some(summary) = &f.summary {
         summary.clone()
     } else {

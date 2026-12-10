@@ -86,6 +86,8 @@ This boundary does not establish complete implementation acceptance. See the [hi
 
 The base credential/PII rules, including private-key material, default to redaction; private RFC1918 IPs default to audit-only. Optional catalog rules default to allow. The persistence boundary normalizes saved/imported `block` settings to `redact`; historical audit events retain their original action. The engine still has protective error paths when redaction fails.
 
+New custom rules in Security Center default to **No Action** (`allow`). Each new draft starts with this selection, including after cancelling another draft. Editing an existing rule retains its saved action under the existing legacy-block normalization.
+
 The generic `sk-` notice supports audit, allow, redaction and local restoration,
 matching the other key rules. Its default remains allow. Redaction replaces
 matching text with an irreversible placeholder; local restoration uses the same
