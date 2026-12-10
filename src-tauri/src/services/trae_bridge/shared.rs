@@ -124,6 +124,19 @@ impl Client {
         }
         Ok(executable)
     }
+    /// Whether this edition's desktop client is installed locally. On platforms
+    /// without the bridge helper this is always false, which only makes cleanup
+    /// skip a client that can never reconnect.
+    pub(crate) fn installed(self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            return self.installed_executable().is_ok();
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            false
+        }
+    }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(super) fn connection_executable(self) -> Result<PathBuf, AppError> {
         // DevToolsActivePort can survive the application that wrote it.

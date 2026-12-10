@@ -6025,18 +6025,25 @@
     "interrupted": "下載中斷",
     "resumeDownload": "繼續下載",
     "stopping": "正在停止…",
-    "cancelled": "已停止下載 {{app}}。",
+    "stopInstall": "停止安裝",
+    "cancelled": "已停止 {{app}} 的安裝。",
     "verifying": "驗簽中…",
     "desktopInstalled": "{{app}} 已完成安裝並通過官方簽章驗證。請先在 Vary 中啟用連線，再開啟應用程式。",
-    "desktopFailedReason": "{{app}} 安裝失敗：{{reason}}。",
     "failureReasons": {
       "download": "下載安裝套件失敗",
       "verification": "安裝套件雜湊或官方簽章驗證失敗",
       "archive": "安裝套件解包失敗",
       "alreadyInstalled": "應用程式已安裝",
       "install": "安裝應用程式失敗",
-      "unsupported": "目前平台不支援此桌面安裝"
-    }
+      "unsupported": "目前平台不支援此桌面安裝",
+      "network": "安裝器無法存取下載來源，請檢查代理與網路",
+      "permissions": "安裝器缺少寫入檔案所需的權限",
+      "diskSpace": "磁碟空間不足",
+      "runtime": "缺少安裝器需要的執行環境（Git / Python / Node.js / uv）",
+      "updaterBusy": "此工具已有另一個實例正在更新",
+      "homebrewTrust": "Homebrew 尚未信任此 tap"
+    },
+    "failedReason": "{{app}} 安裝失敗：{{reason}}。"
   },
   "subscriptionLogin": {
     "title": "請在瀏覽器中完成 {{name}} 登入",
@@ -6163,7 +6170,7 @@
   "providerImport": {
     "catalogUnchecked": "尚無此供應商的模型清單，無法確認這些模型是否可用。匯入後，可在供應商編輯頁取得目前帳號的模型清單。",
     "catalogMisses": "有 {{count}} 個模型未列在此供應商已儲存的模型清單中。匯入會保留這些模型，可在供應商編輯頁重新取得清單以確認。",
-    "success": "供應商設定已匯入",
+    "success": "匯入成功",
     "title": "從其他應用匯入",
     "magpieScope": "API 供應商將匯入介面位址、金鑰、模型和支援的請求標頭。Magpie 的額度、限流、路由、代理及額外請求參數等進階設定不會移轉。",
     "readOnly": "Vary AI 只讀取這些應用的設定，不會改動它們。勾選要匯入的供應商。",
@@ -6172,7 +6179,6 @@
     "missing": "未在本機找到",
     "empty": "此應用中沒有供應商",
     "sourceFailed": "無法讀取此來源，請檢查設定後重試。",
-    "success": "匯入成功",
     "noChanges": "未匯入任何設定",
     "result": "已匯入 {{added}} 項，略過 {{skipped}} 項。",
     "failed": "匯入失敗，請檢查來源設定後重試。",

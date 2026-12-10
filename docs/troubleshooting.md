@@ -129,6 +129,29 @@ Agent reports a configuration conflict, review its status and reconnect it.
 Load the updated backend to use this behavior. The synthetic timing and regression
 record is in [Provider and routing CRUD latency](qa/2026-11-14-provider-routing-crud-latency.md).
 
+## An Agent CLI installation stays on Installing
+
+Vary runs each CLI Agent's own installer (for example an `install.sh`/`install.ps1`
+bootstrap or a package-manager command) and only learns whether it succeeded when
+that process exits. Some of those installers bootstrap a runtime over the network:
+Hermes, for example, downloads its own Git and `uv` and then clones its repository
+before it creates a Python environment, so a stalled proxy makes the row look stuck.
+
+The installing row now offers **Stop installation**. Stopping kills the installer
+and its child processes, keeps the previously installed version untouched and
+reports the row as stopped instead of failed. Hermes' own installer is also
+bounded by a ten-minute deadline, because it downloads a runtime before it starts
+work; the other installers keep their package manager's timeout.
+
+A stopped run is not an installation failure: retry after the network settles. A
+timeout or a failed installer is reported with a classified reason instead of the
+installer's raw output, which can contain local paths or credentials. The reasons
+distinguish an unreachable download source or proxy, missing file permissions, a
+full disk, a missing runtime and the tool's own updater already running. When the
+reason is the network, check the system proxy and its fake-IP DNS before retrying;
+a proxy that accepts the connection but never delivers data is the common cause of
+a silent hang.
+
 ## Application update download appears stuck
 
 The update dialog shows preparation, download and installation separately on macOS and Windows. During download it shows received bytes, the total size and percentage when the server supplies a size, or an indeterminate progress bar when the size is unknown. Progress remains in the footer while release notes scroll. After 15 seconds without new data, a message explains that the network may be slow; receiving more data clears that message.

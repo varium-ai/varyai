@@ -543,7 +543,7 @@ async fn evaluate(endpoint: &str, input: Value) -> Result<Value, ()> {
                     .is_some_and(|url| {
                         url.scheme() == "doubaowork"
                             && url.host_str() == Some("doubaowork-chat")
-                            && url.path() == "/chat"
+                            && (url.path() == "/chat" || url.path().starts_with("/chat/"))
                     })
         })
         .and_then(|t| t["targetId"].as_str())

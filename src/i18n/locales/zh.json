@@ -6098,18 +6098,25 @@
     "interrupted": "下载中断",
     "resumeDownload": "继续下载",
     "stopping": "正在停止…",
-    "cancelled": "已停止下载 {{app}}。",
+    "stopInstall": "停止安装",
+    "cancelled": "已停止 {{app}} 的安装。",
     "verifying": "验签中…",
     "desktopInstalled": "{{app}} 已完成安装并已通过官方签名校验。请先在 Vary 中启用连接，再打开应用。",
-    "desktopFailedReason": "{{app}} 安装失败：{{reason}}。",
     "failureReasons": {
       "download": "下载安装包失败",
       "verification": "安装包哈希或官方签名校验失败",
       "archive": "安装包解包失败",
       "alreadyInstalled": "应用已安装",
       "install": "安装应用失败",
-      "unsupported": "当前平台不支持此桌面安装"
-    }
+      "unsupported": "当前平台不支持此桌面安装",
+      "network": "安装器无法访问下载源，请检查代理与网络",
+      "permissions": "安装器缺少写入文件所需的权限",
+      "diskSpace": "磁盘空间不足",
+      "runtime": "缺少安装器需要的运行时（Git / Python / Node.js / uv）",
+      "updaterBusy": "该工具已有另一个实例正在更新",
+      "homebrewTrust": "Homebrew 尚未信任该 tap"
+    },
+    "failedReason": "{{app}} 安装失败：{{reason}}。"
   },
   "subscriptionLogin": {
     "title": "请在浏览器中完成 {{name}} 登录",
@@ -6236,7 +6243,7 @@
   "providerImport": {
     "catalogUnchecked": "尚无此供应商的模型列表，无法确认这些模型是否可用。导入后，可在供应商编辑页获取当前账号的模型列表。",
     "catalogMisses": "有 {{count}} 个模型未出现在此供应商已保存的模型列表中。导入会保留它们，可在供应商编辑页重新获取模型列表以确认。",
-    "success": "供应商配置已导入",
+    "success": "导入成功",
     "title": "从其他应用导入",
     "magpieScope": "API 供应商将导入接口地址、密钥、模型和支持的请求头。Magpie 的额度、限流、路由、代理及额外请求参数等高级配置不会迁移。",
     "readOnly": "Vary AI 只读取这些应用的配置，不会改动它们。勾选要导入的供应商。",
@@ -6245,7 +6252,6 @@
     "missing": "未在本机找到",
     "empty": "此应用中没有供应商",
     "sourceFailed": "无法读取此来源，请检查配置后重试。",
-    "success": "导入成功",
     "noChanges": "未导入任何配置",
     "result": "已导入 {{added}} 项，跳过 {{skipped}} 项。",
     "failed": "导入失败，请检查来源配置后重试。",

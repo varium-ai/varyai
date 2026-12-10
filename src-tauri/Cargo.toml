@@ -151,6 +151,13 @@ opt-level = "s"
 panic = "unwind"
 strip = "symbols"
 
+[profile.dev]
+# MSVC's linker enforces a debug-record limit on PDB files. With the default
+# full debug info (debug=2) and this dependency tree, the final link of
+# cc_switch_lib.dll fails with LNK1318 "LIMIT (12)". Line-tables-only keeps
+# backtraces and line numbers while staying under the PDB record limit.
+debug = "line-tables-only"
+
 [profile.test]
 # Match CI (CARGO_PROFILE_TEST_DEBUG=0) so the large unit-test binary links
 # quickly without overflowing macOS compact unwind tables.

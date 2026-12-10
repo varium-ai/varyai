@@ -6104,18 +6104,25 @@
     "interrupted": "Download interrupted",
     "resumeDownload": "Resume download",
     "stopping": "Stopping…",
-    "cancelled": "Download stopped for {{app}}.",
+    "stopInstall": "Stop installation",
+    "cancelled": "{{app}} installation was stopped.",
     "verifying": "Verifying…",
     "desktopInstalled": "{{app}} is installed and its publisher signature was verified. Enable its connection in Vary before launching it.",
-    "desktopFailedReason": "{{app}} could not be installed: {{reason}}.",
     "failureReasons": {
       "download": "could not download the package",
       "verification": "package signature or checksum verification failed",
       "archive": "could not unpack the installer package",
       "alreadyInstalled": "the application is already installed",
       "install": "could not install the application",
-      "unsupported": "desktop installation is not supported on this platform"
-    }
+      "unsupported": "desktop installation is not supported on this platform",
+      "network": "the installer could not reach its download source; check the proxy and network",
+      "permissions": "the installer lacked permission to write its files",
+      "diskSpace": "the disk ran out of space",
+      "runtime": "a runtime the installer needs (Git, Python, Node.js or uv) is missing",
+      "updaterBusy": "another instance of the tool is updating",
+      "homebrewTrust": "Homebrew has not trusted this tap"
+    },
+    "failedReason": "{{app}} could not be installed: {{reason}}."
   },
   "subscriptionLogin": {
     "title": "Finish signing in to {{name}} in your browser",
@@ -6242,7 +6249,7 @@
   "providerImport": {
     "catalogUnchecked": "Vary AI has no saved model list for this provider. After importing, fetch the model list in the provider editor to check which configured models this account can use.",
     "catalogMisses": "The saved provider catalog does not list {{count}} of these models. Importing keeps them. Fetch the model list in the provider editor to check availability.",
-    "success": "Provider configuration imported",
+    "success": "Import successful",
     "title": "Import from other apps",
     "magpieScope": "API providers import with their endpoints, keys, models and supported headers. Magpie's advanced settings, including spending limits, rate limits, routing, proxies and extra request parameters, are not imported.",
     "readOnly": "Vary AI only reads these apps' settings and changes nothing in them. Pick the providers to import.",
@@ -6251,7 +6258,6 @@
     "missing": "Not found on this computer",
     "empty": "No providers in this app",
     "sourceFailed": "This source could not be read. Check its configuration and try again.",
-    "success": "Import successful",
     "noChanges": "No configurations were imported",
     "result": "Imported {{added}}. Skipped {{skipped}}.",
     "failed": "Import failed. Check the source configuration and try again.",

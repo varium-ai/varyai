@@ -417,7 +417,7 @@ export function AgentConnectionsPage({
     ({ app, outcome, failureReason }) => {
       const message =
         outcome === "failed" && failureReason
-          ? t("agentInstall.desktopFailedReason", {
+          ? t("agentInstall.failedReason", {
               app: name(app),
               reason: t(`agentInstall.failureReasons.${failureReason}`),
             })
@@ -1301,7 +1301,7 @@ export function AgentConnectionsPage({
       app !== "doubaowork" &&
       app !== "deepseek-harness" &&
       !!state &&
-      enabled &&
+      (enabled || isTrae(app)) &&
       (!state.recoveryPending || isTrae(app)) &&
       state.desktopState === "stopped" &&
       desktopInstalledForLaunch;
@@ -1329,7 +1329,9 @@ export function AgentConnectionsPage({
               : "agentConnections.restart",
           )}
           title={
-            enabled || canRestartHarnessManually
+            enabled ||
+            canRestartHarnessManually ||
+            desktopActionMode === "launch"
               ? undefined
               : t("agentConnections.states.restoredRestartRequired")
           }

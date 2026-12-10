@@ -16,6 +16,7 @@ import type { AppId } from "@/lib/api";
 import { proxyApi } from "@/lib/api/proxy";
 import { updatePromptState } from "@/components/agents/updatePrompts";
 import { trackDownloadSpeed } from "@/lib/downloadProgress";
+import { parseLifecycleError } from "@/lib/installFailure";
 
 const cliTools: Partial<Record<AppId, string>> = {
   claude: "claude",
@@ -82,10 +83,13 @@ export type InstallResult = {
     | "checkFailed"
     | "alreadyInstalled"
     | "websiteOpened";
+  /** Classified reason from the native command or the desktop installer. */
   failureReason?: string;
 };
 type InstallTask = {
   attempt: symbol;
+  /** CLI installs run an external installer; desktop installs download a package. */
+  mode: "cli" | "desktop";
   progress: DesktopInstallProgress | null;
   bytesPerSecond: number;
   stopping: boolean;
@@ -323,15 +327,11 @@ export function useAgentUpdates(
             }
           } catch (cause) {
             failed = true;
-            // Only known desktop error codes are safe to show; CLI output stays private.
+            // Only known codes are safe to show; installer output stays private.
             if (!tool && typeof cause === "string") {
               failureReason = desktopUpdateFailures.get(cause);
-            } else if (
-              tool &&
-              typeof cause === "string" &&
-              cause.includes("from untrusted tap ")
-            ) {
-              failureReason = "homebrewTrust";
+            } else if (tool) {
+              failureReason = parseLifecycleError(cause).failureReason;
             }
           }
           const to = await observeUpdatedVersion(app, from, failed);
@@ -473,12 +473,14 @@ export function useAgentUpdates(
     // Do not let a late event from a dismissed dialog confirm a new target.
     if (!target || target !== installTarget) return null;
     const attempt = Symbol(target.app);
+    const desktop = !target.repair && canInstallDesktop(target.app);
     store.patch({
       installTarget: null,
       installTasks: {
         ...installTasks,
         [target.app]: {
           attempt,
+          mode: desktop ? "desktop" : "cli",
           progress: null,
           bytesPerSecond: 0,
           stopping: false,
@@ -512,6 +514,26 @@ export function useAgentUpdates(
       if (await settingsApi.cancelDesktopAgentInstall(app)) return;
     } catch {
       // A rejected IPC request does not mean the download was cancelled.
+    }
+    updateTask(app, task.attempt, { stopping: false });
+  }
+  /** Stop an external CLI installer. These have no progress channel, so the only
+   *  completion signal is the cancelled result of the pending lifecycle call. */
+  async function stopCliInstall(app: AppId) {
+    const task = store.snapshot().installTasks[app];
+    if (
+      !task ||
+      task.mode !== "cli" ||
+      task.attempt !== installTasks[app]?.attempt ||
+      task.stopping
+    )
+      return;
+    updateTask(app, task.attempt, { stopping: true });
+    const tool = cliTools[app];
+    try {
+      if (tool && (await settingsApi.cancelToolLifecycleAction([tool]))) return;
+    } catch {
+      // A rejected IPC request does not mean the installer was stopped.
     }
     updateTask(app, task.attempt, { stopping: false });
   }
@@ -668,25 +690,28 @@ export function useAgentUpdates(
       }
       let failed = false;
       let missingNode = false;
+      let cancelled = false;
+      let timedOut = false;
+      let failureReason: string | undefined;
       try {
         await settingsApi.runToolLifecycleAction(
           [tool!],
           repair ? "repair" : "install",
         );
       } catch (cause) {
-        failed = true;
-        const message =
-          typeof cause === "string"
-            ? cause
-            : cause instanceof Error
-              ? cause.message
-              : "";
-        if (message === "tool_lifecycle_timeout") {
-          setInstallResult({ app, outcome: "timedOut" });
-          return;
-        }
-        if (message.includes("missing_node_npm")) {
+        const failure = parseLifecycleError(cause);
+        if (failure.stop === "cancelled") {
+          cancelled = true;
+        } else if (failure.stop === "timeout") {
+          timedOut = true;
+        } else if (
+          typeof cause === "string" &&
+          cause.includes("missing_node_npm")
+        ) {
           missingNode = true;
+        } else {
+          failed = true;
+          failureReason = failure.failureReason;
         }
       }
       // An exit code alone is not evidence that the selected CLI is usable.
@@ -710,17 +735,22 @@ export function useAgentUpdates(
         app,
         // Codex's backend confirms the exact entry; the refresh may see a
         // different PATH or only a shared desktop presence record.
-        outcome: repair
-          ? failed
-            ? "repairFailed"
-            : "repaired"
-          : missingNode
-            ? "missingNode"
-            : failed
-              ? "failed"
-              : verified || app === "codex"
-                ? "installed"
-                : "unverified",
+        outcome: cancelled
+          ? "cancelled"
+          : timedOut
+            ? "timedOut"
+            : repair
+              ? failed
+                ? "repairFailed"
+                : "repaired"
+              : missingNode
+                ? "missingNode"
+                : failed
+                  ? "failed"
+                  : verified || app === "codex"
+                    ? "installed"
+                    : "unverified",
+        failureReason,
       });
     } catch {
       setInstallResult({ app, outcome: "failed" });
@@ -746,6 +776,7 @@ export function useAgentUpdates(
     installTarget,
     installTasks,
     stopDownload,
+    stopCliInstall,
     resumeDownload,
     requestInstall,
     confirmInstall,

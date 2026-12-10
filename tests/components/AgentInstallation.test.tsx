@@ -427,9 +427,15 @@ describe("Agent installation shortcuts", () => {
         settingsApi.runToolLifecycleAction,
       ).toHaveBeenCalledExactlyOnceWith(["opencode"], "install"),
     );
+    expect(screen.getByText("agentInstall.installing")).toBeInTheDocument();
+    // The install button is replaced by the stop affordance while the external
+    // installer runs, so a duplicate click cannot start a second run.
     expect(
-      screen.getByRole("button", { name: "agentInstall.installing" }),
-    ).toBeDisabled();
+      within(open).queryByRole("button", { name: "agentInstall.install" }),
+    ).toBeNull();
+    expect(
+      within(open).getByRole("button", { name: "agentInstall.stopInstall" }),
+    ).toBeEnabled();
     fireEvent.mouseDown(
       screen.getByRole("tab", {
         name: /^agentConnections.directory.installed/,

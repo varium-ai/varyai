@@ -283,7 +283,16 @@ impl TraeBridge<'_> {
                     }
                 })
             },
-            || self.client().remove(ID).map_err(|_| FAILED.into()),
+            || {
+                // A client that is not installed has nothing to remove and can
+                // never reconnect, so finish the cleanup instead of leaving the
+                // outbox pending forever.
+                if self.client().installed() {
+                    self.client().remove(ID).map_err(|_| FAILED.into())
+                } else {
+                    Ok(())
+                }
+            },
             || self.client().restore().map_err(|_| FAILED.into()),
             |model| self.client().selection_pending(ID, model) == Some(true),
             |model| self.client().select(ID, model).map_err(|_| FAILED.into()),

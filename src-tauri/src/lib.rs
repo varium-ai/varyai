@@ -1853,6 +1853,7 @@ pub fn run() {
             commands::get_desktop_agent_installers,
             commands::install_desktop_agent,
             commands::cancel_desktop_agent_install,
+            commands::cancel_tool_lifecycle_action,
             commands::resume_desktop_agent_install,
             commands::update_desktop_agent,
             commands::get_qoder_certificate_status,

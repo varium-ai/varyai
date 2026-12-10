@@ -23,6 +23,7 @@ pub(crate) use desktop_apps::excluded_desktop_bundle_path;
 pub(crate) use desktop_apps::windows::T3CODE_WINDOWS_LAYOUTS;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
+mod tool_cancel;
 mod tool_lifecycle;
 pub use agent_packages::{DesktopAgentInstallerInfo, DesktopInstallProgress};
 #[tauri::command]
@@ -154,6 +155,55 @@ const VALID_TOOLS: [&str; 9] = [
 static TOOL_LIFECYCLE: Lazy<tool_lifecycle::LifecycleCoordinator> =
     Lazy::new(tool_lifecycle::LifecycleCoordinator::default);
 
+static ACTIVE_TOOL_RUNS: Lazy<std::sync::Mutex<HashMap<String, tool_cancel::CancelFlag>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Publishes the cancel flag for the tools a lifecycle command is currently
+/// running, so the row's Stop action can reach the blocked installer.
+struct ToolRunCancelGuard {
+    tools: Vec<String>,
+    flag: tool_cancel::CancelFlag,
+}
+
+impl ToolRunCancelGuard {
+    fn register(tools: &[&str]) -> Self {
+        let flag = tool_cancel::CancelFlag::new();
+        let mut active = match ACTIVE_TOOL_RUNS.lock() {
+            Ok(active) => active,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for tool in tools {
+            active.insert((*tool).to_owned(), flag.clone());
+        }
+        Self {
+            tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+            flag,
+        }
+    }
+
+    fn flag(&self) -> &tool_cancel::CancelFlag {
+        &self.flag
+    }
+}
+
+impl Drop for ToolRunCancelGuard {
+    fn drop(&mut self) {
+        let mut active = match ACTIVE_TOOL_RUNS.lock() {
+            Ok(active) => active,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for tool in &self.tools {
+            // A stale guard must not unregister a newer run for the same tool.
+            if active
+                .get(tool)
+                .is_some_and(|current| current.same_request(&self.flag))
+            {
+                active.remove(tool);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WslShellPreferenceInput {
@@ -265,6 +315,7 @@ pub async fn run_tool_lifecycle_action(
     let bounded = requested.contains(&"hermes");
 
     let reservation = TOOL_LIFECYCLE.reserve(&requested)?;
+    let cancel_guard = ToolRunCancelGuard::register(&requested);
     let planning_tools = requested.clone();
     // Installation probes and subprocesses must not block the async runtime.
     let (command_line, shared_packages) = tokio::task::spawn_blocking(move || {
@@ -275,11 +326,13 @@ pub async fn run_tool_lifecycle_action(
     let package_permit = TOOL_LIFECYCLE.package_permit(shared_packages).await;
     tokio::task::spawn_blocking(move || {
         let _reservation = reservation;
+        // Kept alive for the whole run: dropping it unregisters the Stop action.
+        let cancel_guard = cancel_guard;
         let _package_permit = package_permit;
         run_tool_update_with_retry(
             &requested,
             action,
-            || run_tool_lifecycle_silently(&command_line, label, bounded),
+            || run_tool_lifecycle_silently(&command_line, label, bounded, cancel_guard.flag()),
             std::thread::sleep,
         )
     })
@@ -287,15 +340,45 @@ pub async fn run_tool_lifecycle_action(
     .map_err(|e| format!("tool lifecycle task join error: {e}"))?
 }
 
+/// Stop a running CLI install/update. Returns true when a run received the
+/// request; the awaiting lifecycle call then fails with `cancelled`.
+#[tauri::command]
+pub async fn cancel_tool_lifecycle_action(tools: Vec<String>) -> Result<bool, String> {
+    let requested = normalize_requested_tools(&tools);
+    if requested.is_empty() {
+        return Err("No supported tools selected".to_string());
+    }
+    Ok(signal_tool_runs(&requested))
+}
+
+fn signal_tool_runs(tools: &[&str]) -> bool {
+    let active = match ACTIVE_TOOL_RUNS.lock() {
+        Ok(active) => active,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut signalled = false;
+    for tool in tools {
+        if let Some(flag) = active.get(*tool) {
+            if !flag.is_cancelled() {
+                flag.cancel();
+                signalled = true;
+            }
+        }
+    }
+    signalled
+}
+
 /// 静默执行工具安装/更新脚本：直接捕获子进程输出并阻塞到命令真正结束，
 /// 不再弹出可见终端窗口（与 `launch_terminal_running` 的"开窗即返回"形成对比，
 /// 后者仍保留给 provider 切换等需要交互式终端的场景）。
-/// 失败时回传 stderr/stdout 末尾若干行，供前端 toast 提示。
+/// 安装器可能卡在无响应的下载上：hermes 的官方安装器受 `HERMES_LIFECYCLE_TIMEOUT`
+/// 约束，所有工具的运行都响应 `cancel`（整棵进程树击杀，返回 `cancelled`）。
 #[cfg(not(target_os = "windows"))]
 fn run_tool_lifecycle_silently(
     command_line: &str,
     _label: &str,
     bounded: bool,
+    cancel: &tool_cancel::CancelFlag,
 ) -> Result<(), String> {
     use std::process::Command;
     // command_line 是 bash 风格脚本（含 `set -e` 与多行命令）；强制用 bash 执行，
@@ -309,7 +392,7 @@ fn run_tool_lifecycle_silently(
         let inherited = std::env::var("PATH").unwrap_or_default();
         cmd.env("PATH", merge_path_segments(&login_path, &inherited));
     }
-    run_lifecycle_process(cmd, bounded)
+    run_lifecycle_process(cmd, bounded, cancel)
 }
 
 /// Windows 静默执行：command_line 是 .bat 内容（@echo off + call/wsl 行，CRLF 分隔），
@@ -319,6 +402,7 @@ fn run_tool_lifecycle_silently(
     command_line: &str,
     label: &str,
     bounded: bool,
+    cancel: &tool_cancel::CancelFlag,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -339,49 +423,142 @@ fn run_tool_lifecycle_silently(
     if let Some(path) = effective_path_os() {
         cmd.env("PATH", path);
     }
-    run_lifecycle_process(cmd, bounded)
+    run_lifecycle_process(cmd, bounded, cancel)
 }
 
+/// Hermes' official installer bootstraps git, uv and a virtualenv over the
+/// network; a first install legitimately takes minutes, so the run gets a hard
+/// deadline. Other CLI lifecycle commands keep their package manager's own
+/// timeout and are only stop-able.
 const HERMES_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// Codes the renderer distinguishes from a plain installer exit error.
 const TOOL_LIFECYCLE_TIMEOUT_ERROR: &str = "tool_lifecycle_timeout";
+const CANCELLED: &str = "cancelled";
+/// The CLI's own updater refused to run while another instance updates.
+const UPDATER_BUSY: &str = "updaterBusy";
 
-fn run_lifecycle_process(mut cmd: std::process::Command, bounded: bool) -> Result<(), String> {
-    if !bounded {
-        let output = cmd.output().map_err(|_| "Could not start the installer.")?;
-        return finish_lifecycle_output(&output);
-    }
-    let output = bounded_lifecycle_output(cmd, HERMES_LIFECYCLE_TIMEOUT)?;
+fn run_lifecycle_process(
+    cmd: std::process::Command,
+    bounded: bool,
+    cancel: &tool_cancel::CancelFlag,
+) -> Result<(), String> {
+    let deadline = bounded.then(|| CommandDeadline::new(HERMES_LIFECYCLE_TIMEOUT));
+    let output = lifecycle_output(cmd, deadline, Some(cancel))?;
     #[cfg(windows)]
     if matches!(output.status.code(), Some(124 | 137)) {
         return Err(TOOL_LIFECYCLE_TIMEOUT_ERROR.into());
     }
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err("hermes_lifecycle_failed".into())
-    }
+    finish_lifecycle_output(&output)
 }
 
 fn bounded_lifecycle_output(
-    mut cmd: std::process::Command,
+    cmd: std::process::Command,
     timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    lifecycle_output(cmd, Some(CommandDeadline::new(timeout)), None)
+}
+
+/// Run a captured installer and translate the two controlled outcomes — a
+/// deadline expiry and a user Stop — into lifecycle codes. Both kill the whole
+/// process tree, so every run is isolated into its own process group.
+fn lifecycle_output(
+    mut cmd: std::process::Command,
+    deadline: Option<CommandDeadline>,
+    cancel: Option<&tool_cancel::CancelFlag>,
 ) -> Result<std::process::Output, String> {
     use std::process::Stdio;
 
+    // There is no visible terminal to answer a prompt, so a lifecycle run never
+    // reads stdin; EOF is the honest answer instead of a silent wait.
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(not(windows))]
     isolate_child_process_group(&mut cmd);
     let child = cmd.spawn().map_err(|_| "Could not start the installer.")?;
-    let deadline = CommandDeadline::new(timeout);
-    wait_child_output(child, Some(deadline)).map_err(|error| {
-        if error == deadline.timeout_error() {
+    wait_child_output_watched(child, deadline, cancel).map_err(|error| match deadline {
+        Some(deadline) if error == deadline.timeout_error() => {
             TOOL_LIFECYCLE_TIMEOUT_ERROR.to_owned()
-        } else {
-            error
         }
+        _ => error,
     })
+}
+
+/// Classify installer output into a stable, safe reason.
+///
+/// The raw tail can contain local paths, registry URLs with credentials or other
+/// user data, so it must not cross the IPC boundary. These codes are localized by
+/// `agentInstall.failureReasons` in the renderer.
+fn classify_installer_failure(raw: &str) -> &'static str {
+    let text = raw.to_ascii_lowercase();
+    let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+
+    if any(&["another instance is currently performing an update"]) {
+        return UPDATER_BUSY;
+    }
+    // Homebrew keeps its own actionable wording in the update report.
+    if any(&["from untrusted tap "]) {
+        return "homebrewTrust";
+    }
+    if any(&[
+        "eacces",
+        "eperm",
+        "permission denied",
+        "access is denied",
+        "operation not permitted",
+        "requires administrator",
+        "requires elevation",
+    ]) {
+        return "permissions";
+    }
+    if any(&[
+        "enospc",
+        "no space left",
+        "not enough space",
+        "insufficient disk",
+    ]) {
+        return "diskSpace";
+    }
+    if any(&[
+        "unsupported platform",
+        "unsupported architecture",
+        "no pinned uv artifact for",
+        "is not supported on this",
+    ]) {
+        return "unsupported";
+    }
+    if any(&[
+        "command not found",
+        "is not recognized as an internal or external command",
+        "no such file or directory",
+        ": not found",
+    ]) {
+        return "runtime";
+    }
+    if any(&[
+        "could not resolve",
+        "unable to access",
+        "failed to connect",
+        "connection timed out",
+        "operation timed out",
+        "connection reset",
+        "network is unreachable",
+        "recv failure",
+        "econnreset",
+        "econnrefused",
+        "etimedout",
+        "eai_again",
+        "getaddrinfo",
+        "ssl",
+        "tls",
+        "handshake",
+        "proxy",
+        "502 bad gateway",
+        "503 service",
+    ]) {
+        return "network";
+    }
+    "install"
 }
 
 /// Retry only a single Claude update when its native updater is temporarily busy.
@@ -396,17 +573,20 @@ fn run_tool_update_with_retry(
     loop {
         let result = run();
         match &result {
-            Err(error)
-                if retry_busy
-                    && retries < 2
-                    && error.contains("Another instance is currently performing an update") =>
-            {
+            Err(error) if retry_busy && retries < 2 && is_updater_busy_error(error) => {
                 retries += 1;
                 wait(std::time::Duration::from_secs(2 * retries));
             }
             _ => return result,
         }
     }
+}
+
+/// The retry check runs on the classified code, while direct callers and tests
+/// may still hand in the CLI's own wording.
+fn is_updater_busy_error(error: &str) -> bool {
+    error.ends_with(&format!(":{UPDATER_BUSY}"))
+        || error.contains("Another instance is currently performing an update")
 }
 
 fn is_missing_node_npm_output(raw: &str, exit_code: Option<i32>) -> bool {
@@ -422,7 +602,10 @@ fn is_missing_node_npm_output(raw: &str, exit_code: Option<i32>) -> bool {
         || lower.contains("no such file or directory")
 }
 
-/// Return the final output lines when an installation or update command fails.
+/// Report a failed lifecycle command as a classified code.
+///
+/// The raw tail can carry local paths, registry URLs with credentials or other
+/// user data, so only a stable reason crosses the IPC boundary.
 fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
@@ -434,17 +617,16 @@ fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), String> 
     } else {
         stderr.trim()
     };
-    if is_missing_node_npm_output(raw, output.status.code()) {
-        return Err("missing_node_npm".to_string());
-    }
-    let detail = last_lines(raw, 8);
-    Err(if detail.is_empty() {
-        format!("命令执行失败 (exit code: {:?})", output.status.code())
-    } else {
-        detail
-    })
+    Err(lifecycle_failure(raw, output.status.code()))
 }
 
+/// Map installer output to the failure code sent to the renderer.
+fn lifecycle_failure(raw: &str, status_code: Option<i32>) -> String {
+    if is_missing_node_npm_output(raw, status_code) {
+        return "missing_node_npm".to_string();
+    }
+    format!("install_failed:{}", classify_installer_failure(raw))
+}
 /// 取文本末尾最多 `n` 行（npm / pip 的关键错误通常出现在输出尾部）。
 fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -3748,9 +3930,37 @@ fn isolate_child_process_group(cmd: &mut std::process::Command) {
     }
 }
 
+/// How long a watched wait may still run, or why it must stop now. A Stop wins
+/// over the deadline: the user's intent is the more specific answer.
+fn stop_reason(
+    deadline: Option<CommandDeadline>,
+    cancel: Option<&tool_cancel::CancelFlag>,
+) -> Result<std::time::Duration, String> {
+    if cancel.is_some_and(|flag| flag.is_cancelled()) {
+        return Err(CANCELLED.to_string());
+    }
+    match deadline {
+        Some(deadline) => deadline.remaining(),
+        None => Ok(LIFECYCLE_POLL_INTERVAL),
+    }
+}
+
 fn wait_child_output(
+    child: std::process::Child,
+    deadline: Option<CommandDeadline>,
+) -> Result<std::process::Output, String> {
+    wait_child_output_watched(child, deadline, None)
+}
+
+const LIFECYCLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Same contract as `wait_child_output`, plus a user Stop request. The flag is
+/// polled next to the deadline, so a blocked installer now fails in under a
+/// second instead of holding the caller forever.
+fn wait_child_output_watched(
     mut child: std::process::Child,
     deadline: Option<CommandDeadline>,
+    cancel: Option<&tool_cancel::CancelFlag>,
 ) -> Result<std::process::Output, String> {
     use std::io::Read;
 
@@ -3772,45 +3982,44 @@ fn wait_child_output(
         })
     });
 
-    let status = match deadline {
-        None => child
+    let status = if deadline.is_none() && cancel.is_none() {
+        child
             .wait()
-            .map_err(|e| format!("Failed to wait for command: {e}"))?,
-        Some(deadline) => {
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break status,
-                    Ok(None) => {
-                        let remaining = match deadline.remaining() {
-                            Ok(remaining) => remaining,
-                            Err(error) => {
-                                if terminate_child_tree(&mut child) {
-                                    let _ = child.wait();
-                                }
-                                // Do not join pipe readers on timeout. If tree termination fails,
-                                // a descendant may still own the write handle and never produce EOF.
-                                drop(stdout_handle);
-                                drop(stderr_handle);
-                                return Err(error);
+            .map_err(|e| format!("Failed to wait for command: {e}"))?
+    } else {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    let remaining = match stop_reason(deadline, cancel) {
+                        Ok(remaining) => remaining,
+                        Err(reason) => {
+                            if terminate_child_tree(&mut child) {
+                                let _ = child.wait();
                             }
-                        };
-                        std::thread::sleep(std::cmp::min(
-                            std::time::Duration::from_millis(50),
-                            remaining,
-                        ));
-                    }
-                    Err(e) => {
-                        if terminate_child_tree(&mut child) {
-                            let _ = child.wait();
+                            // Do not join pipe readers when the run is killed. If tree
+                            // termination fails, a descendant may still own the write
+                            // handle and never produce EOF.
+                            drop(stdout_handle);
+                            drop(stderr_handle);
+                            return Err(reason);
                         }
-                        return Err(format!("Failed to wait for command: {e}"));
+                    };
+                    std::thread::sleep(std::cmp::min(LIFECYCLE_POLL_INTERVAL, remaining));
+                }
+                Err(e) => {
+                    if terminate_child_tree(&mut child) {
+                        let _ = child.wait();
                     }
+                    return Err(format!("Failed to wait for command: {e}"));
                 }
             }
         }
     };
 
-    if let Some(deadline) = deadline {
+    // A descendant can outlive the tracked child while still holding the write end
+    // of the pipes; the same deadline and Stop rules apply while draining them.
+    if deadline.is_some() || cancel.is_some() {
         while stdout_handle
             .as_ref()
             .is_some_and(|handle| !handle.is_finished())
@@ -3818,19 +4027,16 @@ fn wait_child_output(
                 .as_ref()
                 .is_some_and(|handle| !handle.is_finished())
         {
-            let remaining = match deadline.remaining() {
+            let remaining = match stop_reason(deadline, cancel) {
                 Ok(remaining) => remaining,
-                Err(error) => {
+                Err(reason) => {
                     let _ = terminate_child_tree(&mut child);
                     drop(stdout_handle);
                     drop(stderr_handle);
-                    return Err(error);
+                    return Err(reason);
                 }
             };
-            std::thread::sleep(std::cmp::min(
-                std::time::Duration::from_millis(50),
-                remaining,
-            ));
+            std::thread::sleep(std::cmp::min(LIFECYCLE_POLL_INTERVAL, remaining));
         }
     }
 
@@ -9045,5 +9251,109 @@ mod tests {
             assert!(hermes.contains("powershell -NoProfile"));
             assert!(!hermes.contains("pip"));
         }
+    }
+
+    #[test]
+    fn stop_signal_reaches_only_the_running_tool_and_ignores_stale_guards() {
+        assert!(!signal_tool_runs(&["hermes"]));
+        let guard = ToolRunCancelGuard::register(&["hermes"]);
+        assert!(!guard.flag().is_cancelled());
+        assert!(signal_tool_runs(&["hermes"]));
+        assert!(guard.flag().is_cancelled());
+        // Repeating the request must not report a second stop.
+        assert!(!signal_tool_runs(&["hermes"]));
+
+        let retry = ToolRunCancelGuard::register(&["claude"]);
+        drop(guard);
+        assert!(signal_tool_runs(&["claude"]));
+        assert!(retry.flag().is_cancelled());
+        drop(retry);
+        assert!(!signal_tool_runs(&["claude"]));
+    }
+
+    #[test]
+    fn lifecycle_stop_codes_stay_machine_readable() {
+        assert_eq!(CANCELLED, "cancelled");
+        assert_eq!(TOOL_LIFECYCLE_TIMEOUT_ERROR, "tool_lifecycle_timeout");
+        assert_eq!(
+            lifecycle_failure(
+                "fatal: unable to access 'https://github.com/x.git/': Could not resolve host",
+                Some(1)
+            ),
+            "install_failed:network"
+        );
+        assert_eq!(
+            lifecycle_failure("npm ERR! code EACCES", Some(243)),
+            "install_failed:permissions"
+        );
+        assert_eq!(
+            lifecycle_failure("Error: ENOSPC: no space left on device", Some(1)),
+            "install_failed:diskSpace"
+        );
+        assert_eq!(
+            lifecycle_failure("python3: not found", Some(127)),
+            "install_failed:runtime"
+        );
+        assert_eq!(
+            lifecycle_failure(
+                "Error: Another instance is currently performing an update",
+                Some(1)
+            ),
+            "install_failed:updaterBusy"
+        );
+        assert_eq!(
+            lifecycle_failure("brew refused: from untrusted tap synthetic/tap", Some(1)),
+            "install_failed:homebrewTrust"
+        );
+        // Unrecognized output must not reach the renderer verbatim.
+        assert_eq!(
+            lifecycle_failure("synthetic-private-installer-output", Some(1)),
+            "install_failed:install"
+        );
+        assert!(
+            !lifecycle_failure("/Users/synthetic/private/path failed", Some(1))
+                .contains("synthetic/private")
+        );
+    }
+    #[cfg(target_os = "windows")]
+    fn silent_installer_command() -> std::process::Command {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "ping -n 30 127.0.0.1 > nul"]);
+        cmd
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn silent_installer_command() -> std::process::Command {
+        let mut cmd = std::process::Command::new("bash");
+        cmd.args(["-c", "sleep 30"]);
+        cmd
+    }
+
+    #[test]
+    fn stop_request_ends_a_blocked_installer() {
+        let cancel = tool_cancel::CancelFlag::new();
+        let signal = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            signal.cancel();
+        });
+        let started = std::time::Instant::now();
+        let error = lifecycle_output(silent_installer_command(), None, Some(&cancel))
+            .expect_err("a stopped installer must not report success");
+        assert_eq!(error, CANCELLED);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn stalled_installer_reports_its_deadline() {
+        let started = std::time::Instant::now();
+        let error = lifecycle_output(
+            silent_installer_command(),
+            Some(CommandDeadline::new(std::time::Duration::from_millis(400))),
+            None,
+        )
+        .expect_err("a stalled installer must hit its deadline");
+        assert_eq!(error, TOOL_LIFECYCLE_TIMEOUT_ERROR);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }
