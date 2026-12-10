@@ -879,6 +879,16 @@
 .history-markdown ul {
   list-style: disc;
 }
+.history-markdown a {
+  color: var(--mp-link);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.history-markdown a:focus-visible {
+  outline: 2px solid var(--mp-link);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
 .history-markdown ol {
   list-style: decimal;
 }

@@ -1,7 +1,72 @@
 import Markdown, { type ExtraProps } from "react-markdown";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { settingsApi } from "@/lib/api/settings";
 import { splitHistoryMatch } from "./HistoryHighlight";
 
 type Element = NonNullable<ExtraProps["node"]>;
+
+function externalUrl(href: string | undefined) {
+  if (!href) return;
+  try {
+    const url = new URL(href);
+    if (url.protocol === "https:" || url.protocol === "http:") return href;
+  } catch {
+    // Incomplete and relative destinations remain visible as ordinary text.
+  }
+}
+
+function linkText() {
+  function link(element: Element) {
+    if (element.tagName === "a" || element.tagName === "pre") return;
+    if (element.tagName === "code") {
+      const child = element.children[0];
+      if (
+        element.children.length !== 1 ||
+        child.type !== "text" ||
+        /\s/.test(child.value) ||
+        !externalUrl(child.value)
+      )
+        return;
+    }
+    element.children = element.children.flatMap(
+      (child): Element["children"] => {
+        if (child.type === "element") link(child);
+        if (child.type !== "text") return [child];
+        const children: Element["children"] = [];
+        let offset = 0;
+        for (const match of child.value.matchAll(
+          /https?:\/\/[^\s<>"'`，。；：！？、（）【】《》]+/giu,
+        )) {
+          let url = match[0].replace(/[.,;:!?]+$/g, "");
+          while (/[)\]}]$/.test(url)) {
+            const closing = url.slice(-1);
+            const opening = closing === ")" ? "(" : closing === "]" ? "[" : "{";
+            if (url.split(closing).length <= url.split(opening).length) break;
+            url = url.slice(0, -1);
+          }
+          if (!externalUrl(url)) continue;
+          children.push(
+            { type: "text", value: child.value.slice(offset, match.index) },
+            {
+              type: "element",
+              tagName: "a",
+              properties: { href: url },
+              children: [{ type: "text", value: url }],
+            },
+          );
+          offset = match.index + url.length;
+        }
+        children.push({ type: "text", value: child.value.slice(offset) });
+        return children;
+      },
+    );
+  }
+  return (root: { children: { type: string }[] }) => {
+    for (const child of root.children)
+      if (child.type === "element") link(child as Element);
+  };
+}
 
 function highlightText(term: string) {
   function mark(element: Element) {
@@ -35,13 +100,34 @@ export function HistoryMarkdown({
   text: string;
   term?: string;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="history-markdown">
       <Markdown
         skipHtml
-        disallowedElements={["img", "a"]}
+        disallowedElements={["img"]}
         unwrapDisallowed
-        rehypePlugins={term ? [highlightText(term)] : []}
+        components={{
+          a: ({ href, title, children }) => {
+            const url = externalUrl(href);
+            if (!url) return <>{children}</>;
+            return (
+              <a
+                href={url}
+                title={title}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void settingsApi.openExternal(url).catch(() => {
+                    toast.error(t("notifications.openLinkFailed"));
+                  });
+                }}
+              >
+                {children}
+              </a>
+            );
+          },
+        }}
+        rehypePlugins={term ? [linkText, highlightText(term)] : [linkText]}
       >
         {text}
       </Markdown>

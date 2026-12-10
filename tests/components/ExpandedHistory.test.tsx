@@ -16,6 +16,7 @@ import { I18nextProvider } from "react-i18next";
 import en from "@/i18n/locales/en.json";
 import * as clipboard from "@/lib/clipboard";
 import { proxyApi } from "@/lib/api/proxy";
+import { settingsApi } from "@/lib/api/settings";
 import { MANAGED_APP_IDS, getAppLabel } from "@/config/appConfig";
 import { HistoryAccessPage } from "@/components/sessions/HistoryAccessPage";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
@@ -1596,5 +1597,105 @@ it.each(inventory)(
     expect(
       await screen.findByText("sessionHistory.redactionCount"),
     ).toBeVisible();
+  },
+);
+
+it.each(inventory)(
+  "keeps %s user and assistant hyperlinks inline through the native transcript entry point",
+  async (agent) => {
+    const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
+    const text =
+      "Before [linked words](https://example.invalid/guide?q=1#part) after.";
+    const messages = [
+      { role: "user", text, images: 0 },
+      { role: "assistant", text, images: 0 },
+      { role: "user", text: "https://www.baidu.com", images: 0 },
+      { role: "assistant", text: "`https://www.baidu.com`", images: 0 },
+      {
+        role: "assistant",
+        text: "[unsupported](javascript:alert%281%29) [incomplete](https://)",
+        images: 0,
+      },
+      {
+        role: "assistant",
+        text: "[Historical tool result: fixture]\n[literal](https://example.invalid/tool)",
+        images: 0,
+      },
+    ];
+    const native = { ...detail, messages };
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue(native);
+    mount(
+      <HistoryTranscript
+        row={row(agent)}
+        stores={[access(agent)]}
+        term="linked"
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const links = await screen.findAllByRole("link", { name: "linked words" });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.parentElement?.tagName).toBe("P");
+      expect(link.parentElement?.textContent).toBe(
+        "Before linked words after.",
+      );
+      expect(link).toHaveAttribute(
+        "href",
+        "https://example.invalid/guide?q=1#part",
+      );
+      expect(link.querySelector("mark")).toHaveTextContent("linked");
+    }
+    expect(
+      screen.getAllByRole("link", { name: "https://www.baidu.com" }),
+    ).toHaveLength(2);
+    expect(document.querySelector("code a")).toHaveAttribute(
+      "href",
+      "https://www.baidu.com",
+    );
+    expect(screen.queryByRole("link", { name: "unsupported" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "incomplete" })).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(links[0]);
+    fireEvent.click(
+      screen.getAllByRole("link", { name: "https://www.baidu.com" })[0],
+    );
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    expect(open).toHaveBeenNthCalledWith(
+      1,
+      "https://example.invalid/guide?q=1#part",
+    );
+    expect(open).toHaveBeenNthCalledWith(2, "https://www.baidu.com");
+    expect(nativeHistoryApi.read).toHaveBeenCalledWith(row(agent).reference, 0);
+    expect(native.messages).toEqual(messages);
+    expect(
+      screen.getByText(
+        (_, element) =>
+          element?.tagName === "PRE" &&
+          element.textContent ===
+            "[Historical tool result: fixture]\n[literal](https://example.invalid/tool)",
+      ),
+    ).toBeInTheDocument();
+  },
+);
+
+it.each(inventory)(
+  "does not read or render links when %s history access is disabled",
+  (agent) => {
+    mount(
+      <HistoryTranscript
+        row={row(agent)}
+        stores={[access(agent, false)]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.denied",
+    );
+    expect(nativeHistoryApi.read).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).toBeNull();
   },
 );

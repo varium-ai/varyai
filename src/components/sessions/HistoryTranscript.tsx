@@ -35,30 +35,6 @@ import {
 } from "./historyDisplay";
 
 type Message = HistoryDetail["messages"][number];
-function Text({ text, term }: { text: string; term?: string }) {
-  return (
-    <>
-      {text.split(/(```[^\n]*\n[\s\S]*?(?:\n```|$))/g).map((part, i) =>
-        part.startsWith("```") ? (
-          <pre key={i}>
-            <code>
-              <HistoryHighlight
-                text={part.replace(/^```[^\n]*\n|\n```$/g, "")}
-                term={term}
-              />
-            </code>
-          </pre>
-        ) : (
-          part && (
-            <p key={i}>
-              <HistoryHighlight text={part} term={term} />
-            </p>
-          )
-        ),
-      )}
-    </>
-  );
-}
 function timeline(messages: Message[]) {
   const turns: Message[][] = [];
   let hasUser = false;
@@ -78,13 +54,11 @@ function isTool(m: Message) {
 function Turn({
   messages,
   index,
-  markdown,
   model,
   term,
 }: {
   messages: Message[];
   index: number;
-  markdown: boolean;
   model: string;
   term?: string;
 }) {
@@ -121,11 +95,7 @@ function Turn({
                 ? t("sessionHistory.userTurn", { turn: index + 1 })
                 : model}
             </small>
-            {markdown && m.role === "assistant" ? (
-              <HistoryMarkdown text={m.text} term={term} />
-            ) : (
-              <Text text={m.text} term={term} />
-            )}
+            <HistoryMarkdown text={m.text} term={term} />
             {m.images > 0 && (
               <small>{t("sessionHistory.images", { count: m.images })}</small>
             )}
@@ -658,7 +628,6 @@ function GrantedTranscript({
       )}
       {turns.slice(offset).map((msgs, i) => (
         <Turn
-          markdown={agent === "doubaowork"}
           key={i + offset}
           messages={msgs}
           term={term}
