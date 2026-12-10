@@ -68,6 +68,13 @@ pub async fn get_config_status(
     app: String,
 ) -> Result<ConfigStatus, String> {
     match AppType::from_str(&app).map_err(|e| e.to_string())? {
+        AppType::BosAgent => {
+            let path = crate::services::agent_connections::bosagent::root()?;
+            Ok(ConfigStatus {
+                exists: path.join("host/desktop.json").is_file(),
+                path: path.to_string_lossy().into_owned(),
+            })
+        }
         AppType::T3Code => {
             let path = crate::services::agent_connections::t3code::settings_path();
             Ok(ConfigStatus {
@@ -225,6 +232,7 @@ pub async fn get_claude_code_config_path() -> Result<String, String> {
 #[tauri::command]
 pub async fn get_config_dir(app: String) -> Result<String, String> {
     let dir = match AppType::from_str(&app).map_err(|e| e.to_string())? {
+        AppType::BosAgent => crate::services::agent_connections::bosagent::root()?,
         AppType::T3Code => {
             let path = crate::services::agent_connections::t3code::settings_path();
             path.parent().unwrap_or(&path).to_path_buf()
@@ -265,6 +273,7 @@ pub async fn get_config_dir(app: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, String> {
     let config_dir = match AppType::from_str(&app).map_err(|e| e.to_string())? {
+        AppType::BosAgent => crate::services::agent_connections::bosagent::root()?,
         AppType::T3Code => {
             let path = crate::services::agent_connections::t3code::settings_path();
             path.parent().unwrap_or(&path).to_path_buf()

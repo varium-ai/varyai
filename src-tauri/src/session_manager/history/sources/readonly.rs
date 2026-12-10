@@ -20,6 +20,8 @@ mod standard_usage;
 pub(in crate::session_manager::history) use standard_usage::card_usage as standard_card_usage;
 mod trae_native;
 pub(in crate::session_manager::history) use trae_native::fill_missing_models;
+#[cfg(test)]
+pub(in crate::session_manager::history) use trae_native::fixtures as trae_fixtures;
 mod workbuddy_usage;
 pub(in crate::session_manager::history) use workbuddy_usage::journal_cost as workbuddy_cost;
 #[cfg(test)]
@@ -50,9 +52,9 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
             }
         }
         Agent::Trae | Agent::TraeIntl => {
-            let base = dirs::data_dir()?;
-            let cn = base.join("Trae CN/logs");
-            let intl = base.join("Trae/logs");
+            use crate::services::trae_bridge::shared::Edition;
+            let cn = trae::logs_dir(Edition::China)?;
+            let intl = trae::logs_dir(Edition::International)?;
             if agent == Agent::Trae {
                 (cn, intl)
             } else {
@@ -81,6 +83,11 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
             crate::config::get_home_dir().join(".qoder"),
         ),
         Agent::T3code => return t3code::settings_path().parent().map(Path::to_owned),
+        Agent::Bosagent => {
+            return crate::services::agent_connections::bosagent::root()
+                .ok()
+                .map(|root| root.join("runtime/sessions"))
+        }
         _ => return None,
     };
     if !is_local_absolute(&path) || !is_local_absolute(&other) {

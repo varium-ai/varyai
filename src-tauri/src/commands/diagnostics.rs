@@ -15,7 +15,7 @@ impl Drop for ExportGuard {
     }
 }
 
-const CANONICAL_AGENTS: [&str; 21] = [
+const CANONICAL_AGENTS: [&str; 22] = [
     "claude",
     "claude-desktop",
     "codex",
@@ -36,6 +36,7 @@ const CANONICAL_AGENTS: [&str; 21] = [
     "trae",
     "trae-intl",
     "t3code",
+    "bosagent",
     "doubaowork",
 ];
 
@@ -99,6 +100,7 @@ async fn build_bundle_context(state: &crate::AppState) -> DiagnosticBundleContex
                     "glm" => (status.glm, false),
                     "trae" => (status.trae, status.trae_waiting),
                     "trae-intl" => (status.trae_intl, false),
+                    "bosagent" => (status.bosagent, false),
                     "t3code" => (status.t3code, false),
                     "doubaowork" => (status.doubaowork, status.doubaowork_waiting),
                     _ => (false, false),

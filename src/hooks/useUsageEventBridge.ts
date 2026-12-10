@@ -12,18 +12,40 @@ import { usageKeys } from "@/lib/query/usage";
  *
  * 该 hook 只挂在 UsageDashboard 上，避免在主界面其他位置无意义触发。
  */
+const USAGE_EVENT_THROTTLE_MS = 2000;
+
 export function useUsageEventBridge() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
     let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastInvalidatedAt = 0;
+
+    const triggerInvalidate = () => {
+      lastInvalidatedAt = Date.now();
+      queryClient.invalidateQueries({ queryKey: usageKeys.all });
+    };
 
     (async () => {
       const off = await listen("usage-log-recorded", () => {
-        // invalidate 整个 usage 命名空间：summary / trends / providerStats /
-        // modelStats / logs 全部跟着重拉
-        queryClient.invalidateQueries({ queryKey: usageKeys.all });
+        if (disposed) return;
+        const elapsed = Date.now() - lastInvalidatedAt;
+        if (elapsed >= USAGE_EVENT_THROTTLE_MS) {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          triggerInvalidate();
+        } else if (timer === undefined) {
+          timer = setTimeout(() => {
+            timer = undefined;
+            if (!disposed) {
+              triggerInvalidate();
+            }
+          }, USAGE_EVENT_THROTTLE_MS - elapsed);
+        }
       });
 
       if (disposed) {
@@ -35,6 +57,10 @@ export function useUsageEventBridge() {
 
     return () => {
       disposed = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
       unlisten?.();
     };
   }, [queryClient]);

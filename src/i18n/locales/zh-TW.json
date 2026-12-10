@@ -64,6 +64,8 @@
     }
   },
   "security": {
+    "sandboxRunAgain": "輸入已變更，請重新執行偵測。",
+    "sandboxRunFailed": "沙箱偵測失敗，請重試。",
     "refreshLogs": "重新整理記錄",
     "riskCritical": "CRITICAL 嚴重",
     "refreshSuccess": "安全記錄已重新整理",
@@ -255,7 +257,7 @@
     "ruleActionBlock": "阻擋",
     "ruleActionAlert": "提醒",
     "ruleActionRedactRestore": "隱藏並本機還原",
-    "dialogActionRedactRestore": "隱藏並本機還原（僅 Codex HTTP）",
+    "dialogActionRedactRestore": "隱藏並本機還原（支援的 HTTP 通道）",
     "resultRedactRestore": "已替換為本機還原參照",
     "redactRestoreScope": "可逐條規則開啟回覆還原，適用於 Codex HTTP Responses 等支援的通道。路由至代管的 ChatGPT 帳號，或 WorkBuddy 等無法還原回覆的訂閱通道時，符合規則的內容會以單向遮蔽方式傳送，回覆中可能顯示 [REDACTED]。支援還原的通道會在本機保留對應，重新啟動後失效。",
     "redactRestoreRisk": "模型只能看到參照，無法計算、擷取原文或滿足固定格式限制。還原後的 Shell、SQL、修補程式或內嵌 JSON 仍可能無效或不安全；請勿自動執行輸出，保留工具核准和沙箱。此功能不會向上游工具提供原文，也不保證任務正確或零洩漏。",
@@ -1348,6 +1350,7 @@
     "zcode": "ZCode",
     "deepseek-harness": "DeepSeek Harness",
     "glm": "GLM",
+    "bosagent": "BosAgent",
     "t3code": "T3 Code"
   },
   "pi": {
@@ -2221,7 +2224,13 @@
       "gemini": "Gemini",
       "opencode": "OpenCode",
       "grokbuild": "Grok Build",
-      "pi": "Pi"
+      "pi": "Pi",
+      "claude-desktop": "Claude Desktop",
+      "openclaw": "OpenClaw",
+      "hermes": "Hermes",
+      "trae-intl": "TRAE（國際版）",
+      "bosagent": "BosAgent",
+      "t3code": "T3 Code"
     },
     "rawInputLabel": "原始",
     "sessionSync": {
@@ -4986,9 +4995,11 @@
   },
   "sessionHistory": {
     "bodyMatch": "內文符合",
-    "nativeActive": "此對話剛有活動，請稍後再試。",
+    "nativeActive": "此對話仍在活動或剛剛更新。請在最後一次活動結束至少 1 分鐘後重試。",
     "nativeUnavailable": "原 Agent 目前無法完成此操作。",
     "cleanup": {
+      "shortResult": "已選取 {{count}} 條少於 2 輪的對話。",
+      "skippedUnverified": "已略過 {{count}} 條無法確認總輪數的對話。",
       "noShortMatches": "目前可清理的對話中，沒有能確認少於兩輪的紀錄。",
       "clearSelection": "取消所有選取",
       "binButton": "資源回收筒 ({{countLabel}})",
@@ -5013,7 +5024,7 @@
       "moveCount": "移至資源回收筒 ({{number}})",
       "short": "選 <2 輪",
       "more": "更多對話操作",
-      "moveConfirm": "將選取的 {{count}} 則對話移至回收站？支援此操作的本機工作階段也會從原 Agent 的清單移出，可在回收站還原。",
+      "moveConfirm": "將選取的 {{count}} 條對話移至回收站？之後可以從回收站還原。OpenCode、Hermes、OpenClaw 和 TRAE 對話僅在 Vary 中隱藏，原始記錄保持不變。其他支援的本機對話也可能從原 Agent 的清單中移除。",
       "moveOne": "移至資源回收筒"
     },
     "methods": {
@@ -5053,6 +5064,7 @@
     "doubaoCopyResume": "複製豆包續聊指令",
     "doubaoResumeCopied": "已複製豆包續聊指令",
     "doubaoAccountUnavailable": "請安裝官方豆包 CLI 並登入此對話所屬的帳號後重試。",
+    "doubaoNoLocalTranscript": "此對話暫無可讀取的本機內文。選擇本機資料夾不代表聊天會儲存在本機。若要查看帳號中的訊息，請在官方豆包 CLI 登入同一帳號後，點選「從豆包 CLI 帳號讀取正文」。",
     "doubaoTaskHistory": "本機智慧代理任務記錄。這裡只顯示最近一次任務執行時儲存的提問與回覆，可能缺少其他聊天訊息。",
     "accessNeeded": "尚未授權讀取本機對話",
     "continue": "繼續對話",
@@ -5999,6 +6011,7 @@
     "websiteHint": "此工具暫不支援在這裡自動安裝。請開啟官網，下載安裝後重新偵測。Vary 不會替你啟動或安裝桌面 App。",
     "openWebsite": "開啟安裝官網",
     "cliHint": "使用官方安裝程式或支援的套件管理器安裝 CLI。",
+    "timedOut": "{{app}} 安裝逾時，請檢查網路並重新偵測後再試。",
     "installed": "{{app}} 已安裝，並已驗證 CLI 版本。需要使用時請另外接入。",
     "failed": "{{app}} 安裝失敗。請檢查網路、所需執行環境和安裝權限，或前往官網安裝。",
     "missingNode": "{{app}} 安裝失敗：未偵測到 Node.js / npm 環境。請先安裝 Node.js（安裝後重新啟動應用），或前往官網安裝。",
@@ -6014,18 +6027,25 @@
     "interrupted": "下載中斷",
     "resumeDownload": "繼續下載",
     "stopping": "正在停止…",
-    "cancelled": "已停止下載 {{app}}。",
+    "stopInstall": "停止安裝",
+    "cancelled": "已停止 {{app}} 的安裝。",
     "verifying": "驗簽中…",
     "desktopInstalled": "{{app}} 已完成安裝並通過官方簽章驗證。請先在 Vary 中啟用連線，再開啟應用程式。",
-    "desktopFailedReason": "{{app}} 安裝失敗：{{reason}}。",
     "failureReasons": {
       "download": "下載安裝套件失敗",
       "verification": "安裝套件雜湊或官方簽章驗證失敗",
       "archive": "安裝套件解包失敗",
       "alreadyInstalled": "應用程式已安裝",
       "install": "安裝應用程式失敗",
-      "unsupported": "目前平台不支援此桌面安裝"
-    }
+      "unsupported": "目前平台不支援此桌面安裝",
+      "network": "安裝器無法存取下載來源，請檢查代理與網路",
+      "permissions": "安裝器缺少寫入檔案所需的權限",
+      "diskSpace": "磁碟空間不足",
+      "runtime": "缺少安裝器需要的執行環境（Git / Python / Node.js / uv）",
+      "updaterBusy": "此工具已有另一個實例正在更新",
+      "homebrewTrust": "Homebrew 尚未信任此 tap"
+    },
+    "failedReason": "{{app}} 安裝失敗：{{reason}}。"
   },
   "subscriptionLogin": {
     "title": "請在瀏覽器中完成 {{name}} 登入",
@@ -6152,7 +6172,7 @@
   "providerImport": {
     "catalogUnchecked": "尚無此供應商的模型清單，無法確認這些模型是否可用。匯入後，可在供應商編輯頁取得目前帳號的模型清單。",
     "catalogMisses": "有 {{count}} 個模型未列在此供應商已儲存的模型清單中。匯入會保留這些模型，可在供應商編輯頁重新取得清單以確認。",
-    "success": "供應商設定已匯入",
+    "success": "匯入成功",
     "title": "從其他應用匯入",
     "magpieScope": "API 供應商將匯入介面位址、金鑰、模型和支援的請求標頭。Magpie 的額度、限流、路由、代理及額外請求參數等進階設定不會移轉。",
     "readOnly": "Vary AI 只讀取這些應用的設定，不會改動它們。勾選要匯入的供應商。",
@@ -6161,7 +6181,6 @@
     "missing": "未在本機找到",
     "empty": "此應用中沒有供應商",
     "sourceFailed": "無法讀取此來源，請檢查設定後重試。",
-    "success": "匯入成功",
     "noChanges": "未匯入任何設定",
     "result": "已匯入 {{added}} 項，略過 {{skipped}} 項。",
     "failed": "匯入失敗，請檢查來源設定後重試。",
@@ -6468,6 +6487,16 @@
       "failed": "官方服務尚未確認結果，請重新整理後重試"
     }
   },
+  "modelDiscovery": {
+    "network": "登入已完成，但無法連線至模型服務。請檢查網路或所選代理後重試。",
+    "timeout": "登入已完成，但取得模型逾時。請檢查網路或所選代理後重試。",
+    "authentication": "模型服務登入憑證無法使用或已被拒絕。請返回並重新登入後重試。",
+    "forbidden": "登入已完成，但模型服務拒絕存取（403）。請檢查帳號存取權限及所選網路或代理後重試。",
+    "rateLimited": "登入已完成，但取得模型受到速率限制（429）。請稍後重試。",
+    "unavailable": "登入已完成，但模型服務暫時無法使用（5xx）。請稍後重試。",
+    "invalidResponse": "登入已完成，但模型服務傳回不支援的資料。請重試或更新 Vary AI。",
+    "empty": "登入已完成，但帳號未傳回可選擇的模型。請檢查此帳號的 Codex 存取權限後重試。"
+  },
   "onboarding": {
     "progress": "連線進度",
     "chooseStep": "選擇連線方式",
@@ -6526,5 +6555,19 @@
     "todayChecked": "今日已簽到",
     "claimedReward": "已領取 +{{credit}}",
     "claimed": "已領取"
+  },
+  "starInvitation": {
+    "title": "喜歡 Vary AI 嗎？",
+    "description": "在 GitHub 上點個 Star，讓更多開發者發現 Vary AI。",
+    "star": "一鍵 Star",
+    "starring": "正在加星…",
+    "openGitHub": "在 GitHub 開啟",
+    "opening": "正在開啟…",
+    "later": "稍後提醒",
+    "close": "關閉",
+    "directFailed": "本機 GitHub CLI 無法完成加星。你可以在瀏覽器開啟儲存庫後點 Star。",
+    "browserFailed": "無法開啟 GitHub，請重試。",
+    "starred": "已加星，謝謝支持！",
+    "opened": "已開啟 GitHub。"
   }
 }

@@ -1502,6 +1502,7 @@ impl ProxyService {
                     .db
                     .get_bool_flag(super::trae_bridge::CONSENT_KEY)
                     .unwrap_or(false),
+            bosagent: self.is_running().await && self.intent_runtime.connections.active("bosagent"),
             t3code: self.is_running().await && self.intent_runtime.connections.active("t3code"),
             kimi: self.native_agent_active("kimi").await,
             qwen: self.native_agent_active("qwen").await,
@@ -1565,9 +1566,8 @@ impl ProxyService {
                 .get_bool_flag(super::qoder_proxy::ENABLED_KEY)
                 .map_err(|_| super::agent_connections::FAILED)?,
             // Desktop's shared adapter snapshots profiles rather than using legacy takeover.
-            "claude-desktop" | "opencode" | "openclaw" | "hermes" | "workbuddy-ai" | "t3code" => {
-                false
-            }
+            "claude-desktop" | "opencode" | "openclaw" | "hermes" | "workbuddy-ai" | "t3code"
+            | "bosagent" => false,
             _ => return Err(super::agent_connections::FAILED.into()),
         })
     }
@@ -7289,6 +7289,9 @@ mod tests {
             (Edition::China, Edition::International),
             (Edition::International, Edition::China),
         ] {
+            let directory = super::super::trae_bridge::shared::Client(disconnected).directory()?;
+            std::fs::create_dir_all(&directory)?;
+            std::fs::write(directory.join("installed-fixture"), b"synthetic")?;
             service
                 .agent_connections
                 .bridge_for(busy)
@@ -7323,6 +7326,26 @@ mod tests {
                 .connections
                 .active(disconnected.app()));
             assert!(bridge.bridge_owned(), "offline cleanup must remain queued");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn uninstalled_trae_editions_finish_disconnected_cleanup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::trae_bridge::shared::{Client, Edition};
+        let _home = TempHome::new();
+        let service = ProxyService::new(Arc::new(Database::memory()?));
+        for edition in Edition::ALL {
+            assert!(!Client(edition).installed());
+            service.db.set_setting(edition.consent_key(), "true")?;
+            let bridge = service.agent_connections.bridge_for(edition);
+            bridge.bridge_select(true)?;
+            bridge.bridge_select(false)?;
+            service.refresh_shared_trae(edition).await;
+            assert!(!service.intent_runtime.connections.active(edition.app()));
+            assert!(!bridge.bridge_owned());
         }
         Ok(())
     }

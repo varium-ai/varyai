@@ -347,6 +347,12 @@ export const settingsApi = {
     });
   },
 
+  /** Stop a running CLI install/update. Resolves true when a run was signalled;
+   *  that run then fails with the `cancelled` code. */
+  async cancelToolLifecycleAction(tools: string[]): Promise<boolean> {
+    return await invoke("cancel_tool_lifecycle_action", { tools });
+  },
+
   /** 探测各工具安装分布：枚举所有安装、标记冲突、生成锚定升级命令。
    *  诊断按钮、升级前确认、升级后补诊共用此命令，各取所需字段。 */
   async probeToolInstallations(

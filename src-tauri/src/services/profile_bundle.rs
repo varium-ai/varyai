@@ -272,7 +272,10 @@ fn scopes(apps: &[String]) -> Result<Vec<AppType>, AppError> {
             if candidate == AppType::Glm {
                 return Err(error("nativeConfigUnsupported"));
             }
-            if matches!(candidate, AppType::DoubaoWork | AppType::T3Code) {
+            if matches!(
+                candidate,
+                AppType::DoubaoWork | AppType::BosAgent | AppType::T3Code
+            ) {
                 return Err(error("nativeLoginOnly"));
             }
             result.push(candidate);
@@ -888,8 +891,10 @@ pub struct ProfileAgent {
 pub fn agents(state: &AppState) -> Result<Vec<ProfileAgent>, AppError> {
     AppType::all()
         .map(|app| {
-            let supported = !matches!(app, AppType::DoubaoWork | AppType::T3Code | AppType::Glm)
-                && !(cfg!(target_os = "linux") && app == AppType::ClaudeDesktop);
+            let supported = !matches!(
+                app,
+                AppType::DoubaoWork | AppType::BosAgent | AppType::T3Code | AppType::Glm
+            ) && !(cfg!(target_os = "linux") && app == AppType::ClaudeDesktop);
             let available = supported
                 && (shared::available(state, &app)?
                     || !state.db.get_all_providers(app.as_str())?.is_empty());

@@ -87,6 +87,7 @@ const createDefaultProviders = (): ProvidersByApp => ({
   glm: {},
 
   t3code: {},
+  bosagent: {},
 });
 
 const createDefaultCurrent = (): CurrentProviderState => ({
@@ -112,6 +113,7 @@ const createDefaultCurrent = (): CurrentProviderState => ({
   glm: "",
 
   t3code: "",
+  bosagent: "",
 });
 
 let providers = createDefaultProviders();
@@ -239,6 +241,7 @@ let mcpConfigs: McpConfigState = {
   glm: {},
 
   t3code: {},
+  bosagent: {},
 };
 
 const cloneProviders = (value: ProvidersByApp) =>
@@ -322,6 +325,7 @@ export const resetProviderState = () => {
     glm: {},
 
     t3code: {},
+    bosagent: {},
   };
 };
 

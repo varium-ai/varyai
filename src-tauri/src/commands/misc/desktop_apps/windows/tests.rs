@@ -6,6 +6,84 @@ fn file(path: &Path) {
 }
 
 #[test]
+fn bosagent_discovers_the_split_windows_executables() {
+    for (folder, executable, display) in [
+        ("bosagent-cn", "BosAgentCN.exe", "BosAgent-AI智能助手 0.3.6"),
+        ("bosagent-global", "BosAgentGlobal.exe", "BosAgent 0.3.6"),
+        ("BosAgent", "BosAgent.exe", "BosAgent 0.3.3"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(folder);
+        let executable = directory.join(executable);
+        file(&executable);
+        let snapshot = Snapshot {
+            roots: vec![root.path().to_path_buf()],
+            ..Snapshot::default()
+        };
+        assert!(detect("bosagent", &snapshot).is_some(), "{folder}");
+        assert_eq!(bosagent_executable(&snapshot).as_ref(), Some(&executable));
+        let snapshot = Snapshot {
+            registrations: vec![Registration {
+                name: display.into(),
+                location: directory.to_string_lossy().into_owned(),
+                ..Registration::default()
+            }],
+            ..Snapshot::default()
+        };
+        assert_eq!(
+            registered_executables("bosagent", &snapshot),
+            vec![executable]
+        );
+    }
+    let root = tempfile::tempdir().unwrap();
+    let global = root.path().join("bosagent-global/BosAgentGlobal.exe");
+    let domestic = root.path().join("bosagent-cn/BosAgentCN.exe");
+    file(&global);
+    file(&domestic);
+    let snapshot = Snapshot {
+        roots: vec![root.path().into()],
+        ..Snapshot::default()
+    };
+    assert_eq!(bosagent_executable(&snapshot), Some(domestic));
+}
+
+#[test]
+fn t3code_nightly_is_detected_in_default_and_versioned_registered_locations() {
+    let root = tempfile::tempdir().unwrap();
+    for folder in ["t3code", "T3 Code (Nightly)"] {
+        let snapshot = Snapshot {
+            roots: vec![root.path().into()],
+            ..Snapshot::default()
+        };
+        let executable = root.path().join(folder).join("T3 Code (Nightly).exe");
+        file(&executable);
+        assert!(detect("t3code", &snapshot).is_some(), "{folder}");
+        std::fs::remove_file(executable).unwrap();
+    }
+
+    let custom = root.path().join("Custom Apps");
+    let executable = custom.join("T3 Code (Nightly).exe");
+    file(&executable);
+    let mut snapshot = Snapshot {
+        registrations: vec![Registration {
+            name: "T3 Code (Nightly) 0.1.16-nightly.20261210.5992".into(),
+            location: custom.to_string_lossy().into_owned(),
+            ..Registration::default()
+        }],
+        ..Snapshot::default()
+    };
+    assert!(detect("t3code", &snapshot).is_some());
+    assert_eq!(
+        registered_executables("t3code", &snapshot),
+        vec![executable]
+    );
+    assert!(registration_matches("t3code", "T3 Code 0.1.15"));
+    snapshot.registrations[0].name = "T3 Code Helper 0.1.16".into();
+    assert!(detect("t3code", &snapshot).is_none());
+    assert!(registered_executables("t3code", &snapshot).is_empty());
+}
+
+#[test]
 fn doubaowork_shell_registration_requires_the_installed_work_executable() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("Custom Location").join("Application");
@@ -47,6 +125,7 @@ fn every_desktop_has_presence_without_running_it_or_requiring_metadata() {
         "zcode",
         "deepseek-harness",
         "t3code",
+        "bosagent",
     ] {
         for (folder, executable) in layouts(app) {
             let root = tempfile::tempdir().unwrap();
@@ -77,6 +156,7 @@ fn every_desktop_can_be_found_at_a_registered_custom_installation() {
         "zcode",
         "deepseek-harness",
         "t3code",
+        "bosagent",
     ] {
         let root = tempfile::tempdir().unwrap();
         let (name, executable) = layouts(app)[0];

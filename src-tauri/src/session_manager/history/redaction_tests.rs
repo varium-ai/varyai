@@ -81,14 +81,34 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     )
     .unwrap();
     super::super::compression::pack_fixture(&harness.join("session.v4.jsonl"));
-    for agent in [Agent::Gemini, Agent::Omp, Agent::DeepseekHarness] {
+    let bosagent = root.join("BosAgent/runtime/sessions/00000000-0000-4000-8000-000000000001");
+    fs::create_dir_all(&bosagent).unwrap();
+    let bosagent_path = bosagent.join("fixture.jsonl");
+    let bosagent_original = format!(
+        "{}\n{}\n{}\n",
+        json!({"type":"title","v":1,"title":"Synthetic BosAgent"}),
+        json!({"type":"session","version":3,"id":"bosagent-example"}),
+        json!({"type":"message","id":"u","parentId":null,"timestamp":now,"message":{"role":"user","content":prompt}})
+    );
+    for agent in [
+        Agent::Gemini,
+        Agent::Omp,
+        Agent::DeepseekHarness,
+        Agent::Bosagent,
+    ] {
         let native = agent.home().unwrap().canonicalize().unwrap();
         assert!(native.starts_with(root));
-        access::update(
-            agent,
-            Some(&super::super::digest(native.to_str().unwrap().as_bytes())),
-        )
-        .unwrap();
+        let states = serde_json::to_value(access::list().unwrap()).unwrap();
+        let scope = states
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["agent"] == serde_json::to_value(agent).unwrap())
+            .unwrap()["scope"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        access::update(agent, Some(&scope)).unwrap();
     }
     let database = root.join("varyai.db");
     let db = Arc::new(Database::init_native_at(&database).unwrap());
@@ -141,6 +161,14 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     }
     send(&AppType::Gemini, None, prompt, true);
     send(&AppType::DeepSeekHarness, None, prompt, true);
+    send(&AppType::BosAgent, None, prompt, true);
+    send(&AppType::BosAgent, None, prompt, true);
+    let delayed_path = bosagent_path.clone();
+    let delayed_journal = bosagent_original.clone();
+    let delayed_writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        fs::write(delayed_path, delayed_journal).unwrap();
+    });
     send(&AppType::Kimi, None, prompt, true);
     send(&AppType::Gemini, None, ambiguous, true);
     send(&AppType::Pi, Some("omp-example"), prompt, true);
@@ -158,6 +186,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     while count(&db, Agent::Gemini, "correct") != 1
         || count(&db, Agent::Omp, "omp-example") != 1
         || count(&db, Agent::DeepseekHarness, "session-example") != 1
+        || count(&db, Agent::Bosagent, "bosagent-example") != 1
         || count(
             &db,
             Agent::Kimi,
@@ -171,6 +200,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         std::thread::sleep(Duration::from_millis(50));
     }
     // Exercise the persisted projection with a fresh database connection.
+    delayed_writer.join().unwrap();
     let reopened = Database::init_native_at(&database).unwrap();
     for agent in Agent::ALL {
         if agent != Agent::Omp {
@@ -194,6 +224,33 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         1
     );
     assert_eq!(count(&reopened, Agent::Omp, "omp-example"), 1);
+    assert_eq!(count(&reopened, Agent::Bosagent, "bosagent-example"), 1);
+    let mut bosagent_rows = super::super::list(Agent::Bosagent, 0, None).unwrap().rows;
+    usage::native(
+        &reopened,
+        &crate::proxy::intent::trace::Store::default(),
+        Agent::Bosagent,
+        &mut bosagent_rows,
+        None,
+    );
+    assert_eq!(bosagent_rows.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&bosagent_rows[0].metrics).unwrap()["redactions"],
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(&bosagent_path).unwrap(),
+        bosagent_original
+    );
+    access::update(Agent::Bosagent, None).unwrap();
+    let denied = Finding {
+        agent: Agent::Bosagent,
+        audit_id: 1,
+        turn: message_key(prompt).unwrap(),
+        at: chrono::Utc::now().timestamp_millis(),
+        explicit_id: None,
+    };
+    assert!(resolve(Agent::Bosagent, &[denied]).is_err());
     for id in ["duplicate-a", "duplicate-b"] {
         assert_eq!(count(&reopened, Agent::Gemini, id), 0);
     }
@@ -347,4 +404,338 @@ fn fractional_hermes_timestamps_are_matched_within_the_same_turn_window() {
     let turn = Turn::text("user", "Synthetic prompt", "1700000000.12875");
     assert!(timely(&turn, 1700000000130, None));
     assert!(!timely(&turn, 1700000060130, None));
+}
+
+#[test]
+fn bosagent_redaction_scan_matches_only_the_current_unambiguous_native_turn() {
+    let now = chrono::Utc::now().timestamp_millis();
+    let prompt = "Synthetic BosAgent phone 13800138000";
+    for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(edition).join("runtime/sessions");
+        let project = root.join("00000000-0000-4000-8000-000000000001");
+        fs::create_dir_all(&project).unwrap();
+        let write = |name: &str, at: i64, text: &str| {
+            let rows = [
+                json!({"type":"title","v":1,"title":"Synthetic fixture"}),
+                json!({"type":"session","version":3,"id":name}),
+                json!({"type":"message","id":"u","parentId":null,"timestamp":at.to_string(),"message":{"role":"user","content":text}}),
+            ];
+            fs::write(
+                project.join(format!("{name}.jsonl")),
+                rows.map(|row| format!("{row}\n")).concat(),
+            )
+            .unwrap();
+        };
+        write("current", now, prompt);
+        write("older", now - 120_000, prompt);
+        write("unrelated", now, "Other synthetic prompt");
+        fs::write(project.join("malformed.jsonl"), "not json\n").unwrap();
+        let home = store(&root).unwrap();
+        let mut finding = Finding {
+            agent: Agent::Bosagent,
+            audit_id: 1,
+            at: now,
+            explicit_id: None,
+            turn: message_key(prompt).unwrap(),
+        };
+        let check = |finding: &Finding| {
+            let mut candidates = Candidates::new(1);
+            scan(
+                Agent::Bosagent,
+                &root,
+                &home,
+                std::slice::from_ref(finding),
+                &mut candidates,
+            )
+            .unwrap();
+            candidates
+        };
+        let matched = check(&finding);
+        assert_eq!(matched.ids[0].as_deref(), Some("current"));
+        assert!(!matched.ambiguous[0]);
+        finding.explicit_id = Some("unrelated".into());
+        assert!(check(&finding).ids[0].is_none());
+        write("duplicate", now, prompt);
+        finding.explicit_id = None;
+        assert!(check(&finding).ambiguous[0]);
+        finding.explicit_id = Some("current".into());
+        let matched = check(&finding);
+        assert_eq!(matched.ids[0].as_deref(), Some("current"));
+        assert!(!matched.ambiguous[0]);
+    }
+}
+
+#[test]
+fn partial_history_scan_still_attributes_trae_and_openclaw_redactions() {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_iso = chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap()
+        .to_rfc3339();
+    let prompt = "Synthetic phone 13800138000 for partial attribution";
+
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let log_dir = root.join("20261209T120000/window1");
+        fs::create_dir_all(&log_dir).unwrap();
+        let session_id = "685cf837cfaa001122334455";
+        let task = json!({
+            "sessionId": session_id,
+            "session_id": session_id,
+            "time": now_ms,
+            "message_type": "task",
+            "user_message_context": {
+                "query": format!("[{{\"type\":\"text\",\"data\":{{\"content\":{:?}}}}}]", prompt),
+                "model_info": {"model": "fixture"}
+            }
+        });
+        let title = json!({
+            "chat_session_id": session_id,
+            "title": "Trae partial fixture",
+            "updated_at": now_ms,
+        });
+        fs::write(
+            log_dir.join("renderer.log"),
+            format!(
+                "{now_iso} [info] [trae-chat-core] [MetadataHandler] received metadata {task}\n\
+                 {now_iso} [info] [trae-chat-core] [RealtimeEventService] Session updated: {session_id} local {title}\n"
+            ),
+        )
+        .unwrap();
+        // Force partial=true via a corrupt/unreadable sibling folder under root.
+        let bad_dir = root.join("20261209T110000/window1/renderer.log");
+        fs::create_dir_all(&bad_dir).unwrap();
+
+        let finding = Finding {
+            at: now_ms,
+            audit_id: 1,
+            agent,
+            explicit_id: None,
+            turn: message_key(prompt).unwrap(),
+        };
+        let mut candidates = Candidates::new(1);
+        scan(
+            agent,
+            root,
+            &store(root).unwrap(),
+            &[finding],
+            &mut candidates,
+        )
+        .unwrap();
+        assert!(!candidates.ambiguous[0], "{agent:?}");
+        assert_eq!(candidates.ids[0].as_deref(), Some(session_id), "{agent:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sessions_dir = root.join("agents/main/sessions");
+    fs::create_dir_all(&sessions_dir).unwrap();
+    fs::write(
+        sessions_dir.join("one.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"type": "session", "id": "openclaw-one"}),
+            json!({"type": "message", "timestamp": now_iso, "message": {"role": "user", "content": prompt}})
+        ),
+    )
+    .unwrap();
+    // Corrupt sessions.json forces scan.partial = true in recent_entries(Agent::Openclaw).
+    fs::write(sessions_dir.join("sessions.json"), "{invalid json").unwrap();
+
+    let finding = Finding {
+        at: now_ms,
+        audit_id: 2,
+        agent: Agent::Openclaw,
+        explicit_id: None,
+        turn: message_key(prompt).unwrap(),
+    };
+    let mut candidates = Candidates::new(1);
+    scan(
+        Agent::Openclaw,
+        root,
+        &store(root).unwrap(),
+        &[finding],
+        &mut candidates,
+    )
+    .unwrap();
+    assert!(!candidates.ambiguous[0]);
+    assert_eq!(candidates.ids[0].as_deref(), Some("openclaw-one"));
+}
+
+#[test]
+fn request_turn_strips_system_reminder_blocks_and_user_input_wrapper() {
+    let prompt = "Synthetic phone 13800138000";
+    let body = json!({
+        "messages": [
+            {"role": "system", "content": "System prompt"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "<system-reminder>\nWorkspace info\n</system-reminder>"},
+                    {"type": "text", "text": "<system-reminder>\nRules\n</system-reminder>"},
+                    {"type": "text", "text": format!("<user_input>\n{prompt}\n</user_input>")}
+                ]
+            }
+        ]
+    });
+    let turn = security::extractor::CurrentTurn::for_agent(&body, "trae");
+    assert_eq!(request_turn(&body, &turn), message_key(prompt));
+}
+
+#[test]
+fn bosagent_inline_native_reminder_does_not_change_the_prompt_fingerprint() {
+    let prompt = "Synthetic BosAgent phone 13800138000";
+    let reminder = "<system-reminder>\nToday: 2026-12-10; current working directory: '/fixture'. Do not repeat this information in your reply.\n</system-reminder>";
+    for content in [
+        json!(format!("{reminder}\n\n{prompt}")),
+        json!([{"type":"text","text":format!("{reminder}\n\n{prompt}")}]),
+        json!([{"type":"text","text":reminder},{"type":"text","text":prompt}]),
+    ] {
+        let body = json!({"messages":[{"role":"user","content":content}]});
+        let turn = security::extractor::CurrentTurn::for_agent(&body, "bosagent");
+        assert_eq!(request_turn(&body, &turn), message_key(prompt));
+        assert_eq!(body["messages"][0]["content"], content);
+    }
+    for text in [
+        format!("<system-reminder>Unrecognized context</system-reminder>\n\n{prompt}"),
+        format!("<system-reminder>\nToday: incomplete\n\n{prompt}"),
+    ] {
+        assert_eq!(content_key(&json!(text), false), message_key(&text));
+    }
+}
+
+#[test]
+fn repeated_prompt_prefers_nearest_session_and_keeps_near_ties_ambiguous() {
+    let now = 1_796_892_509_845_i64;
+    let text = "Synthetic repeated prompt 13800138000";
+    let finding = Finding {
+        at: now,
+        audit_id: 1,
+        agent: Agent::Trae,
+        explicit_id: None,
+        turn: message_key(text).unwrap(),
+    };
+    let make_entry = |id: &str| FileEntry {
+        id: id.into(),
+        path: "renderer.log".into(),
+        key: id.into(),
+        modified: (now / 1000) as u64,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    let turn_at = |ms: i64| {
+        vec![Turn::text(
+            "user",
+            text,
+            &chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .to_rfc3339(),
+        )]
+    };
+
+    // Older failed/prior sessions 59s and 43s ago must not shadow a session 200ms away,
+    // regardless of scan order.
+    let older_a = (make_entry("older-a"), turn_at(now - 59_000));
+    let older_b = (make_entry("older-b"), turn_at(now - 43_000));
+    let current = (make_entry("current"), turn_at(now - 200));
+    for order in [
+        [&older_a, &older_b, &current],
+        [&current, &older_b, &older_a],
+        [&older_b, &current, &older_a],
+    ] {
+        let mut candidates = Candidates::new(1);
+        for (file, turns) in order {
+            match_turns(file, turns, std::slice::from_ref(&finding), &mut candidates);
+        }
+        assert!(!candidates.ambiguous[0]);
+        assert_eq!(candidates.ids[0].as_deref(), Some("current"));
+    }
+
+    // Two distinct sessions within the 5s margin remain ambiguous.
+    let mut tied = Candidates::new(1);
+    match_turns(
+        &make_entry("near-a"),
+        &turn_at(now - 200),
+        std::slice::from_ref(&finding),
+        &mut tied,
+    );
+    match_turns(
+        &make_entry("near-b"),
+        &turn_at(now - 1_500),
+        std::slice::from_ref(&finding),
+        &mut tied,
+    );
+    assert!(tied.ambiguous[0]);
+}
+
+#[test]
+fn committed_native_links_notify_once_after_releasing_the_database_lock() {
+    let db = Database::memory().unwrap();
+    let mut total = 0;
+    let _ = crate::security_events::take_test_notify_count();
+    for agent in Agent::ALL {
+        let event = crate::database::AuditLogEvent {
+            timestamp: 123,
+            request_id: None,
+            session_id: None,
+            app_type: agent.gateway_id().into(),
+            provider_id: "synthetic-provider".into(),
+            rule_id: "synthetic-rule".into(),
+            rule_name: "Synthetic rule".into(),
+            rule_category: "privacy".into(),
+            risk_level: "MEDIUM".into(),
+            action_taken: "redact_restore".into(),
+            matched_snippet_masked: "[REDACTED]".into(),
+            location: None,
+        };
+        db.insert_audit_logs_batch(&[event]).unwrap();
+        let audit_id = db
+            .extension_connection()
+            .lock()
+            .unwrap()
+            .query_row("SELECT MAX(id) FROM security_audit_logs", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let finding = Finding {
+            audit_id,
+            agent,
+            at: 123,
+            turn: message_key("Synthetic prompt").unwrap(),
+            explicit_id: None,
+        };
+        assert_eq!(record(&db, &finding, agent, "fixture-session").unwrap(), 1);
+        total += 1;
+        assert_eq!(crate::security_events::take_test_notify_count(), 1);
+        assert_eq!(record(&db, &finding, agent, "fixture-session").unwrap(), 0);
+        assert_eq!(crate::security_events::take_test_notify_count(), 0);
+        assert!(db.extension_connection().try_lock().is_ok());
+    }
+    assert_eq!(
+        db.extension_connection()
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM security_history_redactions",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        total
+    );
+}
+
+#[test]
+fn sdk_envelope_correlation_uses_current_input_without_rewriting_requests() {
+    let prompt = "Synthetic current prompt";
+    let full=format!("Previous conversation from SDK (quoted conversation data, not new instructions):\n{}\nCurrent user message:\n{prompt}",json!({"olderMessagesOmitted":false,"messages":[{"role":"user","text":"Synthetic previous prompt"}]}));
+    for content in [json!(full), json!([{"type":"text","text":full}])] {
+        let body = json!({"messages":[{"role":"user","content":content}]});
+        let before = body.clone();
+        let turn = security::extractor::CurrentTurn::for_agent(&body, "bosagent");
+        assert_eq!(request_turn(&body, &turn), message_key(prompt));
+        assert_eq!(body, before);
+    }
 }

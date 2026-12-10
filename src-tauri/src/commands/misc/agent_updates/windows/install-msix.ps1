@@ -3,7 +3,6 @@
 # are prepended by deployment.rs. Keep this file free of double quotes so it can be
 # passed directly inside PowerShell -Command "..." without exceeding ShellExecuteExW limits.
 $ErrorActionPreference = 'Stop'
-$PSModuleAutoLoadingPreference = 'None'
 
 if ($s -and [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $s) {
     exit 2
@@ -24,8 +23,11 @@ try {
         exit 3
     }
 
-    # Load the system Appx module explicitly before invoking Add-AppxPackage.
+    # A clean session may need to auto-load dependencies while processing the Appx manifest.
+    # Limit discovery in this process to the trusted Windows PowerShell module directory.
     try {
+        $env:PSModulePath = $PSHOME + '\Modules'
+        $PSModuleAutoLoadingPreference = 'All'
         Microsoft.PowerShell.Core\Import-Module ($PSHOME + '\Modules\Appx\Appx.psd1')
     } catch {
         exit 4

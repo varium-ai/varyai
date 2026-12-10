@@ -52,9 +52,13 @@ pub(super) fn label(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn project_directory(agent: Agent, name: &str) -> bool {
+    name.starts_with('-') || (agent == Agent::Bosagent && canonical_id(name))
+}
+
 fn header(mut next: impl FnMut() -> Result<Value>, agent: Agent) -> Result<(Value, bool)> {
     let mut h = next()?;
-    let slot = agent == Agent::Omp && h["type"] == "title";
+    let slot = matches!(agent, Agent::Omp | Agent::Bosagent) && h["type"] == "title";
     if slot {
         let title = h["title"].take();
         h = next()?;
@@ -84,7 +88,7 @@ fn index_file(
     );
     let mut lines = Vec::new();
     reader.read_until(b'\n', &mut lines).map_err(|_| FAILED)?;
-    if agent == Agent::Omp
+    if matches!(agent, Agent::Omp | Agent::Bosagent)
         && serde_json::from_slice::<Value>(&lines).is_ok_and(|v| v["type"] == "title")
     {
         reader.read_until(b'\n', &mut lines).map_err(|_| FAILED)?;
@@ -139,7 +143,7 @@ pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<File
             };
             if ty.is_dir()
                 && prefix.as_os_str().is_empty()
-                && name.to_str().is_some_and(|s| s.starts_with('-'))
+                && name.to_str().is_some_and(|s| project_directory(agent, s))
             {
                 match child(&dir, &name) {
                     Ok(d) => dirs.push((name, d)),
@@ -361,7 +365,7 @@ fn message(
     }
 }
 
-fn session_file(home: &Dir, file: &FileEntry) -> Result<cap_std::fs::File> {
+fn session_file(agent: Agent, home: &Dir, file: &FileEntry) -> Result<cap_std::fs::File> {
     let mut parts = file.path.components();
     let Component::Normal(first) = parts.next().ok_or(STALE)? else {
         return Err(STALE);
@@ -369,7 +373,7 @@ fn session_file(home: &Dir, file: &FileEntry) -> Result<cap_std::fs::File> {
     match (parts.next(), parts.next()) {
         (None, None) => regular(home, Path::new(first)),
         (Some(Component::Normal(name)), None)
-            if first.to_str().is_some_and(|s| s.starts_with('-')) =>
+            if first.to_str().is_some_and(|s| project_directory(agent, s)) =>
         {
             regular(&child(home, Path::new(first))?, Path::new(name))
         }
@@ -384,7 +388,7 @@ pub(in crate::session_manager::history) fn card_usage(
     budget: &mut usize,
 ) -> Result<(Option<String>, Option<String>)> {
     use std::io::{Seek, SeekFrom};
-    let mut f = session_file(home, file)?;
+    let mut f = session_file(agent, home, file)?;
     let size = f.metadata().map_err(|_| STALE)?.len();
     let packed = compression::packed(&file.path);
     let (head, whole, tail) = if packed {
@@ -459,12 +463,12 @@ pub(in crate::session_manager::history) fn card_usage(
 
 pub(super) fn load(
     agent: Agent,
-    _root: &Path,
+    root: &Path,
     home: &Dir,
     file: &FileEntry,
     export: Option<bool>,
 ) -> Result<(native::Parsed, String)> {
-    let f = session_file(home, file)?;
+    let f = session_file(agent, home, file)?;
     let mut journal = journal::Journal::open(f, &file.path)?;
     let mut rows = journal.by_ref().map(journal::require_record);
     let (h, slot) = header(|| rows.next().ok_or(UNSUPPORTED)?, agent)?;
@@ -491,7 +495,11 @@ pub(super) fn load(
             return Err(UNSUPPORTED);
         }
         let i = entries.len();
-        if agent == Agent::Omp && version > 1 && i == 0 && field(&row, "id").is_empty() {
+        if matches!(agent, Agent::Omp | Agent::Bosagent)
+            && version > 1
+            && i == 0
+            && field(&row, "id").is_empty()
+        {
             linear = true;
         }
         let parent = if linear {
@@ -617,7 +625,15 @@ pub(super) fn load(
                 } else {
                     at
                 };
+                let start = out.turns.len();
                 message(&mut out, msg, content, at, export, key);
+                if agent == Agent::Bosagent && msg["role"] == "user" {
+                    for turn in &mut out.turns[start..] {
+                        if turn.role == "user" {
+                            turn.text = super::bosagent::current_input(&turn.text).to_owned();
+                        }
+                    }
+                }
             }
             "branch_summary" => {
                 countable = false;
@@ -649,6 +665,9 @@ pub(super) fn load(
         }
     }
     out.countable_history = countable;
+    if agent == Agent::Bosagent {
+        out.title = super::bosagent::title(root, file).or(out.title).filter(|title| !title.starts_with("Previous conversation from SDK (quoted conversation data, not new instructions):"));
+    }
     if out.title.is_none() {
         out.title = out
             .turns
@@ -784,7 +803,7 @@ pub(super) mod tests {
     #[test]
     fn cards_read_only_assistant_prices_for_both_pi_stores() {
         let id = Uuid::new_v4().to_string();
-        for agent in [Agent::Pi, Agent::Omp] {
+        for agent in [Agent::Pi, Agent::Omp, Agent::Bosagent] {
             let tmp = tempfile::tempdir().unwrap();
             let home = store(tmp.path()).unwrap();
             let path = PathBuf::from("card.jsonl");
@@ -897,39 +916,41 @@ pub(super) mod tests {
     #[test]
     fn excludes_links_and_auxiliary_trees() {
         use std::os::unix::fs::symlink;
-        let root = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let file = root.path().join("valid.jsonl");
-        let rows = [json!({"type":"session","id":"example","version":3})];
-        save(&file, &rows);
-        save(&other.path().join("elsewhere.jsonl"), &rows);
-        symlink(other.path(), root.path().join("--linked--")).unwrap();
-        symlink(
-            other.path().join("elsewhere.jsonl"),
-            root.path().join("alias.jsonl"),
-        )
-        .unwrap();
-        fs::create_dir_all(root.path().join("--project--/workers")).unwrap();
-        save(
-            &root.path().join("--project--/workers/subagent.jsonl"),
-            &rows,
-        );
-        let home = store(root.path()).unwrap();
-        let (mut files, partial) = entries(Agent::Pi, root.path(), &home).unwrap();
-        assert!(!partial && files.len() == 1);
-        fs::remove_file(&file).unwrap();
-        symlink(other.path().join("elsewhere.jsonl"), file).unwrap();
-        assert!(matches!(
-            load(Agent::Pi, root.path(), &home, &files.pop().unwrap(), None),
-            Err(STALE)
-        ));
+        for agent in [Agent::Pi, Agent::Omp, Agent::Bosagent] {
+            let root = tempfile::tempdir().unwrap();
+            let other = tempfile::tempdir().unwrap();
+            let file = root.path().join("valid.jsonl");
+            let rows = [json!({"type":"session","id":"example","version":3})];
+            save(&file, &rows);
+            save(&other.path().join("elsewhere.jsonl"), &rows);
+            symlink(other.path(), root.path().join("--linked--")).unwrap();
+            symlink(
+                other.path().join("elsewhere.jsonl"),
+                root.path().join("alias.jsonl"),
+            )
+            .unwrap();
+            fs::create_dir_all(root.path().join("--project--/workers")).unwrap();
+            save(
+                &root.path().join("--project--/workers/subagent.jsonl"),
+                &rows,
+            );
+            let home = store(root.path()).unwrap();
+            let (mut files, partial) = entries(agent, root.path(), &home).unwrap();
+            assert!(!partial && files.len() == 1);
+            fs::remove_file(&file).unwrap();
+            symlink(other.path().join("elsewhere.jsonl"), file).unwrap();
+            assert!(matches!(
+                load(agent, root.path(), &home, &files.pop().unwrap(), None),
+                Err(STALE)
+            ));
+        }
     }
 
     #[test]
     fn selected_branch_edits_shell_images_and_exports() {
-        for agent in [Agent::Pi, Agent::Omp] {
+        for agent in [Agent::Pi, Agent::Omp, Agent::Bosagent] {
             let root = tempfile::tempdir().unwrap();
-            let dir = if agent == Agent::Omp {
+            let dir = if matches!(agent, Agent::Omp | Agent::Bosagent) {
                 root.path().join("-project")
             } else {
                 root.path().to_owned()
@@ -938,7 +959,7 @@ pub(super) mod tests {
             let path = dir.join("renamed.jsonl");
             let id = "fixture-id";
             let mut rows = vec![];
-            if agent == Agent::Omp {
+            if matches!(agent, Agent::Omp | Agent::Bosagent) {
                 rows.push(json!({"type":"title","v":1,"title":"Indexed title"}));
             }
             rows.extend([
@@ -958,7 +979,7 @@ pub(super) mod tests {
                 panic!("expected one fixture")
             };
             assert_eq!(file.id, id);
-            if agent == Agent::Omp {
+            if matches!(agent, Agent::Omp | Agent::Bosagent) {
                 assert_eq!(
                     file.summary.as_ref().unwrap().1.as_deref(),
                     Some("/project")

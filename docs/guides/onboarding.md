@@ -18,3 +18,16 @@ Choose one connection method:
 After an import, API-key connection or account connection is saved successfully, the guide automatically saves its completion state, closes and opens the application's Tools page. There is no success confirmation page or extra button. If saving the completion state fails, **Retry** repeats only that step, preserving the saved connection. Failed connection saves remain in the guide for correction or retry. Provider credentials are never placed in the copied setup-help prompt. The guide stores no credentials in browser storage and does not change the storage schema.
 
 The guide supports English, Simplified Chinese, Traditional Chinese and Japanese, as well as the application's light and dark themes. Its header and footer remain visible while the contents scroll on smaller windows.
+
+ChatGPT / Codex model discovery runs after authentication and uses the signed-in
+account's selected proxy. A successful browser login does not establish access
+to the separate Codex model endpoint. Discovery feedback distinguishes network
+failure, timeout, rejected authentication (401), denied access (403), rate
+limiting (429), temporary service errors (5xx), unsupported responses and empty
+selectable catalogs. Retry uses the completed account without another login.
+For rejected authentication, return to the connection chooser and sign in again.
+Only fixed error categories are shown or logged; response bodies, account IDs,
+credentials and proxy addresses are omitted. Unknown failures retain generic
+feedback. Cached models remain available to existing connections when refresh
+fails, and onboarding still waits for a successful nonempty discovery before
+saving its provider.

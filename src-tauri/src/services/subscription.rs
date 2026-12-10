@@ -937,8 +937,27 @@ pub(crate) async fn query_codex_quota_with_client(
     expired_message: &str,
 ) -> Result<SubscriptionQuota, String> {
     crate::codex_client::resolve_version().await;
+    query_codex_quota_at(
+        client,
+        "https://chatgpt.com/backend-api/wham/usage",
+        access_token,
+        account_id,
+        tool_label,
+        expired_message,
+    )
+    .await
+}
+
+pub(crate) async fn query_codex_quota_at(
+    client: &reqwest::Client,
+    url: &str,
+    access_token: &str,
+    account_id: Option<&str>,
+    tool_label: &str,
+    expired_message: &str,
+) -> Result<SubscriptionQuota, String> {
     let mut req = client
-        .get("https://chatgpt.com/backend-api/wham/usage")
+        .get(url)
         .header("Authorization", format!("Bearer {access_token}"))
         .header(
             "originator",

@@ -11,12 +11,14 @@ import i18n from "i18next";
 import en from "@/i18n/locales/en.json";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageDashboard } from "@/components/usage/UsageDashboard";
-import { APP_IDS } from "@/config/appConfig";
+import { APP_IDS, MANAGED_APP_IDS } from "@/config/appConfig";
 
 const useProviderStatsMock = vi.hoisted(() => vi.fn());
 const useModelStatsMock = vi.hoisted(() => vi.fn());
 const useUsageModelLabelsMock = vi.hoisted(() => vi.fn());
 const usageHeroMock = vi.hoisted(() => vi.fn());
+const usageTrendMock = vi.hoisted(() => vi.fn());
+const requestLogMock = vi.hoisted(() => vi.fn());
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -60,11 +62,17 @@ vi.mock("@/components/usage/UsageHero", () => ({
 }));
 
 vi.mock("@/components/usage/UsageTrendChart", () => ({
-  UsageTrendChart: () => <div data-testid="usage-trend" />,
+  UsageTrendChart: (props: unknown) => {
+    usageTrendMock(props);
+    return <div data-testid="usage-trend" />;
+  },
 }));
 
 vi.mock("@/components/usage/RequestLogTable", () => ({
-  RequestLogTable: () => <div data-testid="request-log-table" />,
+  RequestLogTable: (props: unknown) => {
+    requestLogMock(props);
+    return <div data-testid="request-log-table" />;
+  },
 }));
 
 vi.mock("@/components/usage/ProviderStatsTable", () => ({
@@ -109,6 +117,8 @@ vi.mock("@/components/ui/select", async () => {
   };
 });
 
+const agentFilterLabels: Partial<Record<string, string>> = en.usage.appFilter;
+
 const renderDashboard = (props: ComponentProps<typeof UsageDashboard> = {}) => {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -137,6 +147,8 @@ describe("UsageDashboard", () => {
     useUsageModelLabelsMock.mockReset();
     useUsageModelLabelsMock.mockReturnValue({ data: [] });
     usageHeroMock.mockReset();
+    usageTrendMock.mockReset();
+    requestLogMock.mockReset();
     useProviderStatsMock.mockReturnValue({ data: [] });
     useModelStatsMock.mockReturnValue({ data: [] });
   });
@@ -196,28 +208,37 @@ describe("UsageDashboard", () => {
     expect(screen.getByTestId("select-5000")).toBeInTheDocument();
   });
 
-  it("filters usage queries to Pi", async () => {
+  it.each(MANAGED_APP_IDS)("filters all usage views to %s", (appType) => {
     renderDashboard();
 
-    const pi = screen.getByRole("button", { name: "Pi" });
-    expect(pi).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(pi);
-    expect(pi).toHaveAttribute("aria-pressed", "true");
+    const all = screen.getByRole("button", { name: en.usage.appFilter.all });
+    const label = agentFilterLabels[appType];
+    expect(label).toBeTruthy();
+    const agent = screen.getByRole("button", { name: label });
+    expect(all).toHaveAttribute("aria-pressed", "true");
+    expect(agent).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(agent);
+    expect(agent).toHaveAttribute("aria-pressed", "true");
+    expect(all).toHaveAttribute("aria-pressed", "false");
 
-    await waitFor(() =>
-      expect(useProviderStatsMock).toHaveBeenLastCalledWith(
-        expect.anything(),
-        { appType: "pi" },
-        expect.anything(),
-      ),
+    expect(useProviderStatsMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { appType },
+      expect.anything(),
     );
     expect(useModelStatsMock).toHaveBeenLastCalledWith(
       expect.anything(),
-      { appType: "pi", providerName: undefined },
+      { appType, providerName: undefined },
       expect.anything(),
     );
+    for (const view of [usageHeroMock, usageTrendMock, requestLogMock]) {
+      expect(view).toHaveBeenLastCalledWith(
+        expect.objectContaining({ appType }),
+      );
+    }
+    fireEvent.click(all);
     expect(usageHeroMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ appType: "pi" }),
+      expect.objectContaining({ appType: undefined }),
     );
   });
 

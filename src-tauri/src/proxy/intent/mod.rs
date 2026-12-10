@@ -5,6 +5,9 @@ mod capacity_tests;
 mod catalog_continuation_http_tests;
 #[cfg(test)]
 mod catalog_continuation_tests;
+mod chat_usage;
+#[cfg(test)]
+mod chat_usage_tests;
 mod checkpoint;
 mod codex_replay;
 mod compaction;
@@ -12,6 +15,9 @@ mod compaction;
 mod concurrency_tests;
 mod continuation;
 pub(super) mod identity;
+mod legacy_codex;
+#[cfg(test)]
+mod legacy_codex_tests;
 pub(super) mod length;
 pub(crate) use codex_replay::{is_instruction_message, is_page_context as is_codex_page_context};
 pub(crate) use compaction::is_anthropic_compaction;
@@ -2076,6 +2082,23 @@ pub(crate) async fn handle(
     } else {
         bytes
     };
+    let recovered = match (menu.as_ref(), original["model"].as_str()) {
+        (Some(menu), Some(model)) if menu.resolve_group(model).is_none() => {
+            state
+                .intent_runtime
+                .recover_legacy_codex_model(menu, model, &parts.headers, &original)
+                .await
+        }
+        _ => None,
+    };
+    let bytes = if let Some((alias, _)) = &recovered {
+        match native::rewrite_model(bytes, &mut original, alias) {
+            Ok(bytes) => bytes,
+            Err(code) => return fail(StatusCode::BAD_REQUEST, code),
+        }
+    } else {
+        bytes
+    };
     if super::gateway::codex_model_changed(&parts.extensions, &original) {
         if let Some(diag) = &diag {
             diag.record_error("catalog", "routing_catalog_stale", None, None, Vec::new());
@@ -2589,9 +2612,19 @@ async fn execute(
         trace.mark_kind("compact");
     }
     let is_compact = compact.is_some() || prompt_compact;
-    let named_conversation = identity::named(&parts.headers);
+    if is_compact || count_tokens || external {
+        if let Some(diag) = &diag {
+            diag.exclude_from_star_invitation();
+        }
+    }
+    let legacy_session = (consumer == legacy_codex::CONSUMER && refresh_credentials)
+        .then(|| legacy_codex::session_id(&parts.headers, &original))
+        .flatten();
+    let named_conversation = legacy_session.or_else(|| identity::named(&parts.headers));
     let desktop_probe = desktop_purpose == Some(super::connections::desktop::Purpose::Probe);
-    let conversation = (!desktop_probe).then(|| identity::affinity(&parts.headers, &bytes));
+    let conversation = (!desktop_probe).then(|| {
+        legacy_session.map_or_else(|| identity::affinity(&parts.headers, &bytes), str::to_owned)
+    });
     if !count_tokens && !desktop_probe && !trace::is_side_request(&parts.headers) {
         let recorded_alias = original["model"]
             .as_str()
@@ -3530,17 +3563,18 @@ async fn execute(
             }
         }
     }
-    if !count_tokens
-        && pinned.is_none()
-        && session.group.quota_order.is_some()
-        && subscription_budget::filter_exhausted(
-            &session,
-            &mut candidates,
-            &states,
-            chrono::Utc::now().timestamp(),
-        )
-        && candidates.is_empty()
-    {
+    let subscription_budget =
+        if !count_tokens && pinned.is_none() && session.group.quota_order.is_some() {
+            subscription_budget::filter_exhausted(
+                &session,
+                &mut candidates,
+                &states,
+                chrono::Utc::now().timestamp(),
+            )
+        } else {
+            subscription_budget::FilteredBudget::default()
+        };
+    if subscription_budget.removed && candidates.is_empty() {
         return fail(
             StatusCode::TOO_MANY_REQUESTS,
             "routing_subscription_quota_exhausted",
@@ -3735,6 +3769,8 @@ async fn execute(
     let mut replay_recovery = replay_recovery::Recovery::default();
     let mut reset_deferred = std::collections::VecDeque::<(usize, usize, String)>::new();
     let mut reset_checked = std::collections::HashSet::<String>::new();
+    let mut reset_confirmed = std::collections::HashSet::<String>::new();
+    let mut budget_reset_unavailable = false;
     let mut speculative_bind: Option<usize> = None;
     let mut last_failed: Option<FailedAttempt> = None;
     let mut rejected_protocol_variants: Vec<(String, String, &'static str)> = Vec::new();
@@ -3742,10 +3778,11 @@ async fn execute(
         fail_with(failed, status, code)
     };
     'attempts: loop {
-        if attempts.is_empty()
-            && !reset_deferred.is_empty()
-            && retry_deadline.is_some_and(|at| Instant::now() >= at)
-        {
+        if retry_deadline.is_some_and(|at| Instant::now() >= at) {
+            if reset_deferred.is_empty() {
+                break;
+            }
+            attempts.clear();
             transient.clear();
             retry_deadline = None;
         }
@@ -3754,7 +3791,7 @@ async fn execute(
                 .get_or_insert_with(|| Instant::now() + Duration::from_secs(retry_seconds));
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break;
+                continue;
             }
             let now = chrono::Utc::now().timestamp();
             let until_ready = transient
@@ -3766,7 +3803,7 @@ async fn execute(
             let pause = left.min(Duration::from_secs(until_ready.max(1)));
             tokio::time::sleep(pause).await;
             if Instant::now() >= deadline {
-                break;
+                continue;
             }
             trace.step(trace::Kind::Retry, None, None);
             let now = chrono::Utc::now().timestamp();
@@ -3791,6 +3828,7 @@ async fn execute(
                 if reset_checked.insert(identity.clone())
                     && crate::services::quota_panel::auto_week(&identity).await
                 {
+                    reset_confirmed.insert(identity.clone());
                     if let Some(target) = session.targets.get(index) {
                         target.scheduling.reset_confirmed();
                     }
@@ -3801,9 +3839,6 @@ async fn execute(
         let Some((candidate, index)) = attempts.pop_front() else {
             break;
         };
-        if retry_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            break;
-        }
         let Some(target) = session.targets.get(index) else {
             rollback_speculative_session(
                 &scoped,
@@ -3827,28 +3862,6 @@ async fn execute(
             && !count_tokens
             && compact.is_none()
             && (!attempts.is_empty() || !reset_deferred.is_empty());
-        if !count_tokens && target.effort.free != Some(true) {
-            if let Some(identity) = target.credentials.as_ref().and_then(|c| c.quota_identity()) {
-                let now = chrono::Utc::now().timestamp();
-                if !reset_checked.contains(&identity)
-                    && crate::services::quota_panel::week_enabled(&identity)
-                    && (target.scheduling.weekly_exhausted(now)
-                        || crate::services::quota_panel::observed_week_full(&identity))
-                {
-                    log_skip("weekly_quota_reset_pending");
-                    reset_deferred.push_back((candidate, index, identity));
-                    continue;
-                }
-                if crate::services::quota_panel::credits(
-                    &identity,
-                    target.scheduling.exhausted(now),
-                ) == crate::services::quota_panel::CreditsMode::Off
-                {
-                    log_skip("credits_disabled");
-                    continue;
-                }
-            }
-        }
         if refused_models.contains(&(target.provider_id.clone(), target.model.clone()))
             || overflow_tokens.is_some_and(|tokens| {
                 target
@@ -3947,6 +3960,32 @@ async fn execute(
                 StatusCode::BAD_REQUEST,
                 "routing_official_requires_stream_and_store_false",
             );
+        }
+        if !count_tokens && target.effort.free != Some(true) {
+            if let Some(identity) = target.credentials.as_ref().and_then(|c| c.quota_identity()) {
+                let now = chrono::Utc::now().timestamp();
+                let reset_only = subscription_budget.weekly_reset_only.contains(&index);
+                if !reset_checked.contains(&identity)
+                    && (reset_only || subscription_budget::weekly_reset_due(target, &identity, now))
+                {
+                    log_skip("weekly_quota_reset_pending");
+                    reset_deferred.push_back((candidate, index, identity));
+                    continue;
+                }
+                if reset_only && !reset_confirmed.contains(&identity) {
+                    log_skip("weekly_quota_reset_unavailable");
+                    budget_reset_unavailable = true;
+                    continue;
+                }
+                if crate::services::quota_panel::credits(
+                    &identity,
+                    target.scheduling.exhausted(now),
+                ) == crate::services::quota_panel::CreditsMode::Off
+                {
+                    log_skip("credits_disabled");
+                    continue;
+                }
+            }
         }
         let reject_mask = |speculative_bind: &mut _, error| {
             rollback_speculative_session(
@@ -4419,6 +4458,7 @@ async fn execute(
                 Ok(session.resolve_client())
             }
         };
+        let mut internal_chat_usage = None;
         let response = if restore.is_some()
             || specialized
             || (protocol != output && !official_conversion)
@@ -5135,6 +5175,18 @@ async fn execute(
                     }
                 }
             }
+            if !external
+                && protocol == Protocol::Chat
+                && output == Protocol::Chat
+                && streaming
+                && super::response_processor::usage_logging_enabled(&state)
+            {
+                if let Some((updated, option)) = chat_usage::RequestOption::insert(&payload) {
+                    payload = updated;
+                    internal_chat_usage = Some(option);
+                    headers.remove(header::CONTENT_LENGTH);
+                }
+            }
             if log::log_enabled!(log::Level::Debug) {
                 if let Ok(body_val) = serde_json::from_slice::<serde_json::Value>(&payload) {
                     super::forwarder::log_prompt_cache_trace_id(
@@ -5355,13 +5407,17 @@ async fn execute(
                 } else {
                     response
                 };
-                if (!responses_replay
-                    && !(injected_prompt_cache_key && response.status() == StatusCode::BAD_REQUEST))
-                    || response.status().is_success()
-                {
+                let status = response.status();
+                let inspect_usage_rejection = internal_chat_usage.is_some()
+                    && matches!(
+                        status,
+                        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+                    );
+                let inspect_replay_rejection = responses_replay
+                    || (injected_prompt_cache_key && status == StatusCode::BAD_REQUEST);
+                if status.is_success() || !(inspect_replay_rejection || inspect_usage_rejection) {
                     break response;
                 }
-                let status = response.status();
                 let response_headers = response.headers().clone();
                 let read_error = tokio::time::timeout(
                     Duration::from_secs(5),
@@ -5371,6 +5427,7 @@ async fn execute(
                     Ok(Ok(Ok(bytes))) => bytes,
                     _ if (status == StatusCode::BAD_REQUEST && retry_bad_request)
                         || retry_protocol_variant(status.as_u16())
+                        || (inspect_usage_rejection && !inspect_replay_rejection)
                         || (pinned.is_none() && failover_status(status.as_u16())) =>
                     {
                         break super::hyper_client::ProxyResponse::buffered(
@@ -5407,6 +5464,16 @@ async fn execute(
                         );
                     }
                 };
+                if let Some(stripped) = internal_chat_usage
+                    .as_ref()
+                    .and_then(|option| option.retry(&payload, status.as_u16(), &error_bytes))
+                {
+                    payload = stripped;
+                    internal_chat_usage = None;
+                    headers.remove(header::CONTENT_LENGTH);
+                    trace.step(trace::Kind::Retry, Some(candidate), Some(status.as_u16()));
+                    continue;
+                }
                 if injected_prompt_cache_key {
                     if let Some(stripped) =
                         strip_prompt_cache_key_if_refused(&payload, status.as_u16(), &error_bytes)
@@ -5702,6 +5769,8 @@ async fn execute(
         } else {
             response
         };
+        let mut client_stream = (internal_chat_usage.is_some() && response.is_sse())
+            .then(chat_usage::ClientStream::default);
         let response_headers = public_response_headers(response.headers());
         let mut upstream = Box::pin(response.bytes_stream());
         if count_tokens {
@@ -5896,6 +5965,7 @@ async fn execute(
             upstream_status: status.as_u16(),
             finished: false,
         };
+        let invitation_diag = diag.clone();
         let stream = async_stream::stream! {
             let mut content_timed = false;
             let mut response_id_recorded = false;
@@ -5930,12 +6000,26 @@ async fn execute(
                         {
                             observation.trace.speed(decode_ms, output_tokens);
                         }
-                        observation.collector.push(&bytes); yield Ok::<_, std::io::Error>(bytes); }
+                        observation.collector.push(&bytes);
+                        if let Some(filter) = &mut client_stream {
+                            for frame in filter.push(bytes) {
+                                yield Ok::<_, std::io::Error>(frame);
+                            }
+                        } else {
+                            yield Ok::<_, std::io::Error>(bytes);
+                        }
+                    }
                     Err(_) => {
+                        if let Some(tail) = client_stream.as_mut().and_then(chat_usage::ClientStream::finish) {
+                            yield Ok::<_, std::io::Error>(tail);
+                        }
                         observation.finish(502, trace::State::Failed);
                         yield Err(std::io::Error::other("Routing upstream stream failed")); return;
                     }
                 }
+            }
+            if let Some(tail) = client_stream.as_mut().and_then(chat_usage::ClientStream::finish) {
+                yield Ok::<_, std::io::Error>(tail);
             }
             let observer = &mut observation.observer;
             let updated = scoped.update(|bindings| {
@@ -5969,6 +6053,11 @@ async fn execute(
             observation.trace.speed(decode_ms, output_tokens);
             observation.trace.observe_account(candidate, &account_scheduling);
             let trace_failed = observer.failed || (streaming && !observer.completed && !observer.trace_terminal && !observer.oversized);
+            if trace_failed {
+                if let Some(diag) = &invitation_diag {
+                    diag.exclude_from_star_invitation();
+                }
+            }
             if trace_failed { account_scheduling.failed(&http::HeaderMap::new(), chrono::Utc::now().timestamp()); }
             else { account_scheduling.succeeded(); }
             observation.finish(
@@ -6031,6 +6120,13 @@ async fn execute(
             last_failed.as_ref(),
             StatusCode::BAD_REQUEST,
             "context_length_exceeded",
+        );
+    }
+    if budget_reset_unavailable && last_failed.is_none() {
+        return fail(
+            None,
+            StatusCode::TOO_MANY_REQUESTS,
+            "routing_subscription_quota_exhausted",
         );
     }
     fail(

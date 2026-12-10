@@ -68,9 +68,8 @@ fn start_history_worker(db: Arc<Database>) {
         return;
     }
     tauri::async_runtime::spawn(async move {
+        let slots = Arc::new(tokio::sync::Semaphore::new(8));
         while let Some(mut batch) = rx.recv().await {
-            // Native clients may flush their journals just after dispatch.
-            tokio::time::sleep(Duration::from_millis(750)).await;
             while batch.len() < 250 {
                 let Ok(more) = rx.try_recv() else {
                     break;
@@ -78,16 +77,46 @@ fn start_history_worker(db: Arc<Database>) {
                 batch.extend(more);
             }
             let database = db.clone();
-            if let Ok(pending) = tokio::task::spawn_blocking(move || settle(&database, batch)).await
-            {
-                if !pending.is_empty() {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    let database = db.clone();
-                    let _ = tokio::task::spawn_blocking(move || settle(&database, pending)).await;
-                }
-            }
+            let Ok(permit) = slots.clone().acquire_owned().await else {
+                break;
+            };
+            tauri::async_runtime::spawn(async move {
+                let _permit = permit;
+                retry_history(
+                    batch,
+                    |pending| {
+                        let database = database.clone();
+                        async move {
+                            tokio::task::spawn_blocking(move || settle(&database, pending))
+                                .await
+                                .unwrap_or_default()
+                        }
+                    },
+                    tokio::time::sleep,
+                )
+                .await;
+            });
         }
     });
+}
+
+async fn retry_history<Attempt, AttemptFuture, Wait, WaitFuture>(
+    mut pending: Vec<Finding>,
+    mut attempt: Attempt,
+    mut wait: Wait,
+) where
+    Attempt: FnMut(Vec<Finding>) -> AttemptFuture,
+    AttemptFuture: Future<Output = Vec<Finding>>,
+    Wait: FnMut(Duration) -> WaitFuture,
+    WaitFuture: Future<Output = ()>,
+{
+    for delay in [750, 2_000, 5_000, 10_000, 20_000, 20_000] {
+        if pending.is_empty() {
+            break;
+        }
+        wait(Duration::from_millis(delay)).await;
+        pending = attempt(pending).await;
+    }
 }
 
 fn queue_history(items: &[PendingAuditEvent], receipts: &[AuditWriteReceipt]) {
@@ -101,8 +130,17 @@ fn queue_history(items: &[PendingAuditEvent], receipts: &[AuditWriteReceipt]) {
             if !matches!(event.log.action_taken.as_str(), "redact" | "redact_restore") {
                 return None;
             }
+            let Some(turn) = event.history_turn else {
+                log::info!(
+                    "[SecurityAudit] stage=history_attribution outcome=skipped_no_turn app={} action={} has_session_id={}",
+                    event.log.app_type,
+                    event.log.action_taken,
+                    event.log.session_id.is_some(),
+                );
+                return None;
+            };
             Some(Finding {
-                turn: event.history_turn?,
+                turn,
                 agent: Agent::ALL
                     .into_iter()
                     .find(|a| a.gateway_id() == event.log.app_type)?,
@@ -451,6 +489,72 @@ mod retry_tests {
             1
         );
         assert_eq!(rows.items.iter().map(|r| r.trigger_count).sum::<i64>(), 5);
+    }
+}
+
+#[cfg(test)]
+mod history_retry_tests {
+    use super::*;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn delayed_journals_are_retried_beyond_the_first_two_seconds() {
+        let finding = Finding {
+            audit_id: 1,
+            agent: Agent::Bosagent,
+            at: 123,
+            explicit_id: None,
+            turn: super::super::identity::fingerprint("Synthetic delayed BosAgent prompt").unwrap(),
+        };
+        let mut attempts = 0;
+        let mut waits = Vec::new();
+        retry_history(
+            vec![finding],
+            |batch| {
+                attempts += 1;
+                ready(if attempts < 5 { batch } else { Vec::new() })
+            },
+            |delay| {
+                waits.push(delay);
+                ready(())
+            },
+        )
+        .await;
+        assert_eq!(attempts, 5);
+        assert!(waits.iter().copied().sum::<Duration>() >= Duration::from_secs(20));
+    }
+
+    #[tokio::test]
+    async fn unresolved_findings_expire_and_resolved_findings_stop_immediately() {
+        let finding = Finding {
+            audit_id: 1,
+            agent: Agent::Bosagent,
+            at: 123,
+            explicit_id: None,
+            turn: super::super::identity::fingerprint("Synthetic unmatched prompt").unwrap(),
+        };
+        for resolved in [false, true] {
+            let mut attempts = 0;
+            let mut waits = Vec::new();
+            retry_history(
+                vec![finding.clone()],
+                |batch| {
+                    attempts += 1;
+                    ready(if resolved { Vec::new() } else { batch })
+                },
+                |delay| {
+                    waits.push(delay);
+                    ready(())
+                },
+            )
+            .await;
+            if resolved {
+                assert_eq!(attempts, 1);
+            } else {
+                assert_eq!(attempts, 6);
+                assert!(waits.iter().copied().sum::<Duration>() <= Duration::from_secs(61));
+            }
+        }
     }
 }
 

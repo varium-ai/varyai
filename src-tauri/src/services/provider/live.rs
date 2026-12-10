@@ -541,6 +541,7 @@ fn settings_contain_common_config(app_type: &AppType, settings: &Value, snippet:
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork
         | AppType::ClaudeDesktop => false,
@@ -628,6 +629,7 @@ pub(crate) fn remove_common_config_from_settings(
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork
         | AppType::ClaudeDesktop => Ok(settings.clone()),
@@ -700,6 +702,7 @@ fn apply_common_config_to_settings(
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork
         | AppType::ClaudeDesktop => Ok(settings.clone()),
@@ -1568,6 +1571,7 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => {
             return Err(AppError::InvalidInput(
@@ -1832,6 +1836,7 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
                 | AppType::Glm
                 | AppType::Trae
                 | AppType::TraeIntl
+                | AppType::BosAgent
                 | AppType::T3Code
                 | AppType::DoubaoWork
         ) {
@@ -1880,7 +1885,7 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
 /// Read current live settings for an app type
 pub fn read_live_settings(app_type: AppType) -> Result<Value, AppError> {
     match app_type {
-        AppType::T3Code | AppType::DoubaoWork | AppType::TraeIntl => Ok(serde_json::json!({})),
+        AppType::BosAgent | AppType::T3Code | AppType::DoubaoWork | AppType::TraeIntl => Ok(serde_json::json!({})),
         AppType::Glm => Err(crate::services::agent_clients::glm_native_config_unsupported()),
         app @ (AppType::Kimi | AppType::Qwen | AppType::ZCode | AppType::DeepSeekHarness | AppType::Trae) => Ok(crate::services::agent_clients::Document::read(app.as_str(),&crate::services::agent_clients::config_path(app.as_str())?)?.value),
         AppType::Codex => {
@@ -2141,6 +2146,7 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => {
             unreachable!("additive mode apps are handled by early return")

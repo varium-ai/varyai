@@ -71,7 +71,7 @@ fn log_records(bytes: &[u8], mut consume: impl FnMut(&[u8]) -> Result<()>) -> Re
 #[derive(Default)]
 struct Manifest {
     tables: BTreeSet<u64>,
-    log: u64,
+    log: Option<u64>,
     previous_log: u64,
 }
 
@@ -84,7 +84,7 @@ impl Manifest {
                         return Err(UNSUPPORTED);
                     }
                 }
-                2 => self.log = varint(&mut p)?,
+                2 => self.log = Some(varint(&mut p)?),
                 3 | 4 => {
                     varint(&mut p)?;
                 }
@@ -154,9 +154,8 @@ pub(super) fn current(
     let raw = bounded(home, &manifest_path, budget)?;
     let mut version = Manifest::default();
     log_records(&raw, |record| version.edit(record))?;
-    if version.log == 0 {
-        return Err(STALE);
-    }
+    // Chromium can recover its first journal from a manifest with log number zero.
+    let log_number = version.log.ok_or(STALE)?;
     let mut live = BTreeMap::<Vec<u8>, (u64, Option<Vec<u8>>)>::new();
     let mut put = |key: &[u8], seq: u64, value: Option<&[u8]>| -> Result<()> {
         if live.len() >= MAX_RECORDS {
@@ -193,7 +192,7 @@ pub(super) fn current(
             .filter(|s| decimal(s))
             .and_then(|s| s.parse::<u64>().ok())
         {
-            if id >= version.log || id == version.previous_log {
+            if id >= log_number || id == version.previous_log {
                 logs.push(PathBuf::from(item.file_name()));
             }
         }
@@ -244,15 +243,22 @@ pub(super) fn current(
             }
         }
     }
-    Ok(live
-        .into_iter()
-        .filter_map(|(key, (seq, value))| {
-            let ((db, os, 1), _) = prefix(&key)? else {
-                return None;
-            };
-            stores.contains(&(db, os)).then_some((seq, value?))
-        })
-        .collect())
+    // Account switches can leave multiple Chromium databases in the same profile.
+    // Select a single snapshot store by its latest live record, not by database ID.
+    // Keep catalog validation within that store and never fall back to an older account.
+    let mut snapshots = BTreeMap::<_, Vec<_>>::new();
+    for (key, (seq, value)) in live {
+        let Some(((db, os, 1), _)) = prefix(&key) else {
+            continue;
+        };
+        if let Some(value) = value.filter(|_| stores.contains(&(db, os))) {
+            snapshots.entry((db, os)).or_default().push((seq, value));
+        }
+    }
+    Ok(snapshots
+        .into_values()
+        .max_by_key(|rows| rows.iter().map(|(seq, _)| *seq).max())
+        .unwrap_or_default())
 }
 
 pub(super) fn payload(

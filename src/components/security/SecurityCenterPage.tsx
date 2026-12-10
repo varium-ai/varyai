@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, FlaskConical, Plus, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -52,7 +52,7 @@ function createEmptyRule(): CustomSecurityRule {
     ruleType: "keyword",
     pattern: "",
     riskLevel: "HIGH",
-    action: "redact",
+    action: "allow",
     enabled: true,
     description: "",
     updatedAt: Date.now(),
@@ -87,6 +87,8 @@ export function SecurityCenterPage({
     RuleMatchResult[] | null
   >(null);
   const [isTestingSandbox, setIsTestingSandbox] = useState(false);
+  const [sandboxNeedsRerun, setSandboxNeedsRerun] = useState(false);
+  const sandboxInputRevision = useRef(0);
 
   const {
     rules,
@@ -234,16 +236,31 @@ export function SecurityCenterPage({
     }
   };
 
-  const handleRunSandbox = async () => {
-    if (!sandboxText.trim()) {
-      setSandboxResults([]);
-      return;
+  const handleSandboxTextChange = (text: string) => {
+    sandboxInputRevision.current += 1;
+    setSandboxText(text);
+    setSandboxResults(null);
+    if (sandboxResults !== null || isTestingSandbox) {
+      setSandboxNeedsRerun(true);
     }
+  };
+
+  const handleRunSandbox = async () => {
+    if (isTestingSandbox || !sandboxText.trim()) return;
+
+    const inputRevision = sandboxInputRevision.current;
+    setSandboxResults(null);
+    setSandboxNeedsRerun(false);
     setIsTestingSandbox(true);
     try {
-      setSandboxResults(await securityApi.testRuleMatch(sandboxText));
-    } catch (error) {
-      toast.error(t("security.sandboxFailed") + String(error));
+      const results = await securityApi.testRuleMatch(sandboxText);
+      if (inputRevision === sandboxInputRevision.current) {
+        setSandboxResults(results);
+      }
+    } catch {
+      if (inputRevision === sandboxInputRevision.current) {
+        toast.error(t("security.sandboxRunFailed"));
+      }
     } finally {
       setIsTestingSandbox(false);
     }
@@ -490,7 +507,7 @@ export function SecurityCenterPage({
                 size="sm"
                 className="rounded-lg"
                 onClick={() => void handleRunSandbox()}
-                disabled={isTestingSandbox}
+                disabled={isTestingSandbox || !sandboxText.trim()}
               >
                 <FlaskConical className="mr-1.5 h-3.5 w-3.5" />
                 {isTestingSandbox
@@ -500,10 +517,17 @@ export function SecurityCenterPage({
             </div>
             <Textarea
               value={sandboxText}
-              onChange={(event) => setSandboxText(event.target.value)}
+              onChange={(event) => handleSandboxTextChange(event.target.value)}
               placeholder={t("security.sandboxPlaceholder")}
               className="mt-3 min-h-20 resize-y font-mono text-xs"
             />
+            <div role="status">
+              {sandboxNeedsRerun && sandboxText.trim() && (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  {t("security.sandboxRunAgain")}
+                </p>
+              )}
+            </div>
             {sandboxResults && (
               <div className="mt-4 space-y-2 border-t border-border/70 pt-3">
                 <div className="flex items-center justify-between text-xs">

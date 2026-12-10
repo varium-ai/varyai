@@ -1054,6 +1054,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             | Agent::Workbuddy
             | Agent::WorkbuddyAi
             | Agent::Hermes
+            | Agent::Openclaw
             | Agent::Qoder
     ) {
         parsed.native_prompt_count = whole_journal(&buf, whole).then_some(0);
@@ -1144,6 +1145,10 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 }
             }
             Agent::Openclaw | Agent::Hermes => {
+                // Legacy journals do not have an authoritative active window after a reset.
+                if agent == Agent::Openclaw && (!v.is_object() || ty == Some("reset")) {
+                    parsed.countable_history = false;
+                }
                 let msg = if ty == Some("message") {
                     &v["message"]
                 } else if agent == Agent::Hermes {
@@ -1151,10 +1156,13 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 } else {
                     continue;
                 };
-                if agent == Agent::Hermes && field(msg, "role") == Some("user") {
+                let role = field(msg, "role");
+                if role == Some("user") {
                     record_prompt(&mut parsed);
+                } else if agent == Agent::Openclaw && role.is_none() {
+                    parsed.countable_history = false;
                 }
-                message(&mut parsed, field(msg, "role"), &msg["content"], at);
+                message(&mut parsed, role, &msg["content"], at);
             }
             _ => return Err(UNSUPPORTED),
         }

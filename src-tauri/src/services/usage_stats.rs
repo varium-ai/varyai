@@ -271,25 +271,6 @@ fn dedup_app_type_match_sql(left: &str, right: &str) -> String {
     )
 }
 
-/// SQL 标量表达式：把 Claude Desktop 网关的 `claude-desktop` app_type 在“展示口径”
-/// 上折叠进 `claude`，其余 app_type 原样返回。
-///
-/// 背景：Desktop 网关流量在记账层按各自入口写为 `app_type='claude-desktop'`，
-/// 以保留路由接管的账单审计精度（不要回退这一点）。但 Dashboard 把它当作
-/// Claude Code 呈现——它本质就是跑在 Desktop 壳里的内嵌 Claude Code 运行时，
-/// 且 Desktop 聊天用量永远不经过本软件，单列只会让用户误以为是“桌面版全部用量”。
-///
-/// 用法：把任一参与“按应用筛选/分组”的 `app_type` 列包进此表达式即可，
-/// 这样 `= 'claude'` 过滤会同时命中 `claude-desktop`、`GROUP BY` 会把两者合并，
-/// 而不改动任何已存储的行（详情面板仍读原始 `app_type`）。
-///
-/// 注意：包裹后该列上的索引在此比较中失效，但这些都是已带时间过滤的聚合扫描，
-/// app_type 本就不是主访问路径，可接受。仅用于读侧；跨源去重使用更窄的
-/// [`dedup_app_type_match_sql`]，额度检查（`check_provider_limits`）仍保留原始精确比较。
-fn folded_app_type_sql(column: &str) -> String {
-    format!("CASE WHEN {column} = 'claude-desktop' THEN 'claude' ELSE {column} END")
-}
-
 /// SQL 片段：把日志/汇总行 LEFT JOIN 到 providers 表以取得供应商名称。
 /// `proxy_request_logs` 与 `usage_daily_rollups` 的 (provider_id, app_type)
 /// 形状相同，两者皆可作为 `log_alias`。providers 主键即 (id, app_type)，
@@ -781,7 +762,7 @@ impl Database {
             params_vec.push(Box::new(end));
         }
         if let Some(at) = app_type {
-            conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+            conditions.push("l.app_type = ?".to_string());
             params_vec.push(Box::new(at.to_string()));
         }
         push_provider_model_filters(
@@ -817,7 +798,7 @@ impl Database {
             &rollup_bounds,
         );
         if let Some(at) = app_type {
-            rollup_conditions.push(format!("{} = ?", folded_app_type_sql("r.app_type")));
+            rollup_conditions.push("r.app_type = ?".to_string());
             rollup_params.push(Box::new(at.to_string()));
         }
         push_provider_model_filters(
@@ -987,9 +968,6 @@ impl Database {
 
         let fresh_input_detail = fresh_input_sql("l");
         let fresh_input_rollup = fresh_input_sql("r");
-        // 折叠 claude-desktop → claude：内层投影成同一桶名，外层 GROUP BY 自然合并。
-        let detail_app_type = folded_app_type_sql("l.app_type");
-        let rollup_app_type = folded_app_type_sql("r.app_type");
 
         let sql = format!(
             "SELECT app_type,
@@ -1001,7 +979,7 @@ impl Database {
                 SUM(cache_read_t) as cache_read_t,
                 SUM(success_count) as success_count
             FROM (
-                SELECT {detail_app_type} as app_type,
+                SELECT l.app_type,
                     COUNT(*) as req_count,
                     COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as cost,
                     COALESCE(SUM({fresh_input_detail}), 0) as input_t,
@@ -1012,7 +990,7 @@ impl Database {
                 FROM proxy_request_logs l {detail_join} {detail_where}
                 GROUP BY l.app_type
                 UNION ALL
-                SELECT {rollup_app_type} as app_type,
+                SELECT r.app_type,
                     COALESCE(SUM(r.request_count), 0),
                     COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
                     COALESCE(SUM({fresh_input_rollup}), 0),
@@ -1119,7 +1097,7 @@ impl Database {
             let mut extra_conditions: Vec<String> = Vec::new();
             let mut extra_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
             if let Some(at) = app_type {
-                extra_conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+                extra_conditions.push("l.app_type = ?".to_string());
                 extra_params.push(Box::new(at.to_string()));
             }
             push_provider_model_filters(
@@ -1233,7 +1211,7 @@ impl Database {
         let mut extra_conditions: Vec<String> = Vec::new();
         let mut extra_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
         if let Some(at) = app_type {
-            extra_conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+            extra_conditions.push("l.app_type = ?".to_string());
             extra_params.push(Box::new(at.to_string()));
         }
         push_provider_model_filters(
@@ -1317,7 +1295,7 @@ impl Database {
             &rollup_bounds,
         );
         if let Some(at) = app_type {
-            rollup_conditions.push(format!("{} = ?", folded_app_type_sql("r.app_type")));
+            rollup_conditions.push("r.app_type = ?".to_string());
             rollup_params.push(Box::new(at.to_string()));
         }
         push_provider_model_filters(
@@ -1451,7 +1429,7 @@ impl Database {
             detail_params.push(Box::new(end));
         }
         if let Some(at) = app_type {
-            detail_conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+            detail_conditions.push("l.app_type = ?".to_string());
             detail_params.push(Box::new(at.to_string()));
         }
         push_provider_name_filter(
@@ -1488,7 +1466,7 @@ impl Database {
             &rollup_bounds,
         );
         if let Some(at) = app_type {
-            rollup_conditions.push(format!("{} = ?", folded_app_type_sql("r.app_type")));
+            rollup_conditions.push("r.app_type = ?".to_string());
             rollup_params.push(Box::new(at.to_string()));
         }
         push_provider_name_filter(
@@ -1621,7 +1599,7 @@ impl Database {
             detail_params.push(Box::new(end));
         }
         if let Some(at) = app_type {
-            detail_conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+            detail_conditions.push("l.app_type = ?".to_string());
             detail_params.push(Box::new(at.to_string()));
         }
         push_provider_model_filters(
@@ -1654,7 +1632,7 @@ impl Database {
             &rollup_bounds,
         );
         if let Some(at) = app_type {
-            rollup_conditions.push(format!("{} = ?", folded_app_type_sql("r.app_type")));
+            rollup_conditions.push("r.app_type = ?".to_string());
             rollup_params.push(Box::new(at.to_string()));
         }
         push_provider_model_filters(
@@ -1778,9 +1756,7 @@ impl Database {
         let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
         if let Some(ref app_type) = filters.app_type {
-            // 仅过滤口径折叠 claude-desktop→claude；行投影仍返回原始 app_type，
-            // 详情面板据此展示真实入口（路由接管账单审计需要）。
-            conditions.push(format!("{} = ?", folded_app_type_sql("l.app_type")));
+            conditions.push("l.app_type = ?".to_string());
             params.push(Box::new(app_type.clone()));
         }
         // 与 Dashboard 顶部下拉筛选同口径：Provider 按展示名精确匹配（会话占位
@@ -3238,78 +3214,77 @@ mod tests {
     }
 
     #[test]
-    fn test_claude_desktop_folds_into_claude_for_display() -> Result<(), AppError> {
+    fn usage_statistics_filter_by_original_agent_for_detail_and_rollups() -> Result<(), AppError> {
         let db = Database::memory()?;
         let ts = local_ts(2026, 6, 10, 12, 0, 0);
+        let start = local_ts(2026, 6, 7, 0, 0, 0);
+        let end = local_ts(2026, 6, 11, 0, 0, 0);
+        let agents: Vec<_> = crate::AppType::all().collect();
 
         {
             let conn = lock_conn!(db.conn);
-            // 一条 Claude Code 行 + 一条 Claude Desktop 网关行，同一时间窗。
-            insert_usage_log(
-                &conn,
-                "cc-1",
-                "claude",
-                "p-claude",
-                "claude-sonnet-4-5",
-                "proxy",
-                ts,
-                100,
-                10,
-                0,
-                0,
-                200,
-                "0.5",
-            )?;
-            insert_usage_log(
-                &conn,
-                "cd-1",
-                "claude-desktop",
-                "p-desktop",
-                "claude-opus-4-8",
-                "proxy",
-                ts,
-                200,
-                20,
-                0,
-                0,
-                200,
-                "1.5",
-            )?;
+            for agent in &agents {
+                let id = agent.as_str();
+                insert_usage_log(
+                    &conn, id, id, id, id, "proxy", ts, 100, 10, 0, 0, 200, "0.5",
+                )?;
+                conn.execute(
+                    "INSERT INTO usage_daily_rollups (
+                        date, app_type, provider_id, model, request_count, success_count,
+                        input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        total_cost_usd, avg_latency_ms
+                    ) VALUES ('2026-06-08', ?1, ?1, ?1, 2, 2, 200, 20, 0, 0, '1.0', 100)",
+                    [id],
+                )?;
+            }
         }
 
-        // ① 分应用汇总：desktop 折叠进 claude，不再单列 claude-desktop 桶。
-        let by_app = db.get_usage_summary_by_app(None, None, None, None)?;
-        assert_eq!(by_app.len(), 1, "应只剩一个合并后的 claude 桶");
-        assert_eq!(by_app[0].app_type, "claude");
-        assert_eq!(by_app[0].summary.total_requests, 2, "两条行都计入 claude");
-        assert!(
-            !by_app.iter().any(|a| a.app_type == "claude-desktop"),
-            "不应再出现 claude-desktop 桶"
-        );
-
-        // ② 选中 claude 过滤：汇总应同时覆盖 desktop 行。
-        let claude_summary = db.get_usage_summary(None, None, Some("claude"), None, None)?;
-        assert_eq!(claude_summary.total_requests, 2);
-
-        // ③ 请求日志按 claude 过滤返回两行，且 desktop 行投影仍是原始 app_type。
-        let logs = db.get_request_logs(
-            &LogFilters {
-                app_type: Some("claude".to_string()),
-                ..Default::default()
-            },
-            0, // 页码从 0 开始
-            50,
-        )?;
-        assert_eq!(logs.total, 2, "claude 过滤含 desktop 行");
-        assert!(
-            logs.data.iter().any(|r| r.app_type == "claude-desktop"),
-            "详情面板需要看到真实入口，行投影不可被折叠"
-        );
-
-        // ④ 折叠不外溢：codex 过滤为空。
-        let codex_summary = db.get_usage_summary(None, None, Some("codex"), None, None)?;
-        assert_eq!(codex_summary.total_requests, 0);
-
+        let by_app = db.get_usage_summary_by_app(Some(start), Some(end), None, None)?;
+        assert_eq!(by_app.len(), agents.len());
+        for agent in &agents {
+            let id = agent.as_str();
+            let scope = Some(id);
+            assert!(
+                by_app
+                    .iter()
+                    .any(|row| row.app_type == id && row.summary.total_requests == 3),
+                "summary bucket: {id}"
+            );
+            let summary = db.get_usage_summary(Some(start), Some(end), scope, None, None)?;
+            assert_eq!(summary.total_requests, 3, "summary: {id}");
+            for (from, to, expected) in [(ts - 1800, ts + 1800, 1), (start, end, 3)] {
+                let trends = db.get_daily_trends(Some(from), Some(to), scope, None, None)?;
+                assert_eq!(
+                    trends.iter().map(|row| row.request_count).sum::<u64>(),
+                    expected,
+                    "trend: {id}"
+                );
+            }
+            let providers = db.get_provider_stats(Some(start), Some(end), scope, None, None)?;
+            assert_eq!(providers.len(), 1, "providers: {id}");
+            assert_eq!(providers[0].provider_id, id);
+            assert_eq!(providers[0].request_count, 3);
+            let models = db.get_model_stats(Some(start), Some(end), scope, None, None)?;
+            assert_eq!(models.len(), 1, "models: {id}");
+            assert_eq!(models[0].model, id);
+            assert_eq!(models[0].request_count, 3);
+            let logs = db.get_request_logs(
+                &LogFilters {
+                    app_type: Some(id.to_owned()),
+                    ..Default::default()
+                },
+                0,
+                50,
+            )?;
+            assert_eq!(logs.total, 1, "logs: {id}");
+            assert_eq!(logs.data[0].app_type, id);
+        }
+        let all = db.get_usage_summary(Some(start), Some(end), None, None, None)?;
+        assert_eq!(all.total_requests, 3 * agents.len() as u64);
+        for scope in [Some("unknown-agent"), Some("' OR 1=1 --")] {
+            let empty = db.get_usage_summary(Some(start), Some(end), scope, None, None)?;
+            assert_eq!(empty.total_requests, 0);
+        }
         Ok(())
     }
 

@@ -55,6 +55,7 @@ const APP_DISPLAY_NAME: Record<AppId, string> = {
   glm: "GLM",
 
   t3code: "T3 Code",
+  bosagent: "BosAgent",
 };
 
 /** 应用图标 + 角标（Claude Code / Desktop 用角标区分终端与桌面） */

@@ -27,6 +27,35 @@ export function AgentInstallButton({
   const desktop = updates.canInstallDesktop(app);
   const progress = task?.progress;
   const interrupted = progress?.stage === "interrupted";
+  // External CLI installers report no progress, only completion, so the row
+  // offers an explicit stop instead of a download meter.
+  if (task?.mode === "cli") {
+    return (
+      <>
+        <span className="mp-agent-update" aria-busy={!task.stopping}>
+          <Loader2
+            size={11}
+            className="animate-spin motion-reduce:animate-none"
+          />
+          <span>
+            {t(repair ? "agentInstall.repairing" : "agentInstall.installing")}
+          </span>
+        </span>
+        <button
+          type="button"
+          className="mp-agent-update"
+          disabled={task.stopping}
+          onClick={() => void updates.stopCliInstall(app)}
+        >
+          {t(
+            task.stopping
+              ? "agentInstall.stopping"
+              : "agentInstall.stopInstall",
+          )}
+        </button>
+      </>
+    );
+  }
   if (task && (progress?.stage === "downloading" || interrupted)) {
     return (
       <>

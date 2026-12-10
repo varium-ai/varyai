@@ -418,8 +418,8 @@ fn native_recycle_actions_follow_the_source_record() {
                 | Agent::WorkbuddyAi
         );
         let forget = match agent {
-            Agent::Hermes => !handoff::cli_present("hermes"),
-            Agent::Opencode => !handoff::cli_present("opencode"),
+            Agent::Hermes | Agent::Openclaw | Agent::Opencode => true,
+            Agent::Trae | Agent::TraeIntl => true,
             _ => false,
         };
         assert_eq!(
@@ -617,4 +617,530 @@ fn desktop_cleanup_across_granted_profiles() {
         assert!(!path.exists());
     }
     assert!(recycled().is_empty() && list(agent, 0, None).unwrap().rows.is_empty());
+}
+
+#[test]
+fn trae_and_trae_intl_hide_restore_and_purge_without_touching_logs() {
+    const FIXTURE: &str = "VARY_TRAE_RECYCLE_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash_tests::trae_and_trae_intl_hide_restore_and_purge_without_touching_logs",
+            ])
+            .env(FIXTURE, &root)
+            .env("HOME", &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("XDG_CONFIG_HOME", root.join(".config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("APPDATA", root.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("AppData/Local"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let temp = PathBuf::from(root);
+    assert!(temp.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for (agent, scope_id) in [(Agent::Trae, "trae"), (Agent::TraeIntl, "trae-intl")] {
+        let home = agent.home().unwrap();
+        assert!(home.starts_with(&temp), "{agent:?}: {}", home.display());
+        let log_dir = home.join("20261207T120000/window1");
+        fs::create_dir_all(&log_dir).unwrap();
+        let log_path = log_dir.join("renderer.log");
+        let session_id = "685cf837cfaa001122334455";
+        let task = serde_json::json!({
+            "sessionId": session_id,
+            "session_id": session_id,
+            "message_type": "task",
+            "user_message_context": {
+                "query": "[{\"type\":\"text\",\"data\":{\"content\":\"Fixture question\"}}]",
+                "model_info": {"model": "fixture"}
+            }
+        });
+        let payload = serde_json::json!({
+            "chat_session_id": session_id,
+            "title": "Synthetic Trae session",
+            "updated_at": 1700000001000_i64,
+        });
+        let log_body = format!(
+            "2026-12-07T12:00:00Z [info] [trae-chat-core] [MetadataHandler] received metadata {task}\n\
+             2026-12-07T12:00:01Z [info] [trae-chat-core] [RealtimeEventService] Session updated: one local {payload}\n"
+        );
+        fs::write(&log_path, &log_body).unwrap();
+        idle(&log_path);
+
+        let acc = serde_json::to_value(crate::session_manager::access::list().unwrap()).unwrap();
+        let scope = acc
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["agent"] == scope_id)
+            .unwrap()["scope"]
+            .as_str()
+            .unwrap();
+        crate::session_manager::access::update(agent, Some(scope)).unwrap();
+
+        let rows = list(agent, 0, None).unwrap().rows;
+        assert_eq!(rows.len(), 1, "{agent:?}");
+        assert!(rows[0].trashable, "{agent:?}");
+        let reference = rows[0].reference.clone();
+
+        // Incomplete log-only sessions must not be falsely flagged by short_sessions.
+        assert!(trash::short_sessions(agent, vec![reference.clone()])
+            .unwrap()
+            .is_empty());
+
+        trash::move_sessions(agent, vec![reference]).unwrap();
+        assert!(list(agent, 0, None).unwrap().rows.is_empty(), "{agent:?}");
+        assert_eq!(fs::read_to_string(&log_path).unwrap(), log_body);
+
+        let recycled = || trash::list(agent, str::to_owned).unwrap().entries;
+        let entries = recycled();
+        assert_eq!(entries.len(), 1, "{agent:?}");
+        trash::restore(entries[0].reference.clone()).unwrap();
+        assert_eq!(list(agent, 0, None).unwrap().rows.len(), 1, "{agent:?}");
+
+        let restored_ref = list(agent, 0, None).unwrap().rows[0].reference.clone();
+        trash::move_sessions(agent, vec![restored_ref]).unwrap();
+        trash::purge(recycled().pop().unwrap().reference).unwrap();
+        assert!(recycled().is_empty(), "{agent:?}");
+        assert!(list(agent, 0, None).unwrap().rows.is_empty(), "{agent:?}");
+        assert_eq!(fs::read_to_string(&log_path).unwrap(), log_body);
+    }
+}
+
+#[test]
+fn trae_editions_select_confirmed_native_short_sessions_with_disposable_grants() {
+    use serde_json::json;
+    const FIXTURE: &str = "VARY_TRAE_SHORT_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash_tests::trae_editions_select_confirmed_native_short_sessions_with_disposable_grants",
+            ])
+            .env(FIXTURE, &root)
+            .env("HOME", &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("XDG_CONFIG_HOME", root.join(".config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("APPDATA", root.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("AppData/Local"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let temp = PathBuf::from(root);
+    assert!(temp.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let home = agent.home().unwrap();
+        assert!(home.starts_with(&temp));
+        let log = home.join("20261210T120000/window1/renderer.log");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let ids: Vec<_> = (0..6)
+            .map(|n| format!("685cf837cfaa0011223344{n:02x}"))
+            .collect();
+        let log_body = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    "2026-12-10T12:00:00Z [info] [trae-chat-core] [RealtimeEventService] Session updated: {id} local {}\n",
+                    json!({
+                        "chat_session_id":id,"title":"Fixture","updated_at":1760000001000_u64,
+                    })
+                )
+            })
+            .collect::<String>();
+        fs::write(&log, &log_body).unwrap();
+        let inventory = json!({"partial":false,"sessions":ids.iter().map(|id| json!({
+            "id":id,"title":"Fixture","model":"fixture","time":1760000001000_u64,
+        })).collect::<Vec<_>>()});
+        let transcripts = ids
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(n, id)| {
+                let payload = if n == 4 {
+                    json!({"complete":true,"messages":"invalid"})
+                } else {
+                    let users = if n == 3 { 1 } else { n.min(2) };
+                    let mut messages = (0..users)
+                        .map(|_| json!({"role":"user","text":"Synthetic question","time":0}))
+                        .collect::<Vec<_>>();
+                    if users > 0 {
+                        messages
+                            .push(json!({"role":"assistant","text":"Synthetic answer","time":0}));
+                    }
+                    json!({"complete":n != 3,"messages":messages})
+                };
+                (id.clone(), payload)
+            })
+            .collect();
+        sources::readonly::trae_fixtures::with(agent, inventory, transcripts, || {
+            assert!(matches!(list(agent, 0, None), Err("sessionHistory.denied")));
+            let scope = digest(home.canonicalize().unwrap().to_str().unwrap().as_bytes());
+            super::super::access::update(agent, Some(&scope)).unwrap();
+            let rows = list(agent, 0, None).unwrap().rows;
+            assert_eq!(rows.len(), ids.len());
+            assert!(rows.iter().all(|row| row.trashable));
+            let refs: Vec<_> = rows.iter().map(|row| row.reference.clone()).collect();
+            let expected: HashSet<_> = rows
+                .iter()
+                .filter(|row| ids[..2].contains(&row.native_id))
+                .map(|row| row.reference.key.clone())
+                .collect();
+            let selected = trash::short_sessions(agent, refs.clone()).unwrap();
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(|r| r.key.clone())
+                    .collect::<HashSet<_>>(),
+                expected,
+                "{agent:?}"
+            );
+            for row in rows.iter().filter(|row| ids[..3].contains(&row.native_id)) {
+                let count = ids.iter().position(|id| id == &row.native_id).unwrap();
+                assert_eq!(
+                    detail(row.reference.clone(), 0).unwrap().turn_count,
+                    Some(count)
+                );
+            }
+            let wrong_agent = if agent == Agent::Trae {
+                Agent::TraeIntl
+            } else {
+                Agent::Trae
+            };
+            assert!(trash::short_sessions(
+                agent,
+                vec![Reference {
+                    agent: wrong_agent,
+                    key: refs[0].key.clone()
+                }]
+            )
+            .is_err());
+            trash::move_sessions(agent, selected).unwrap();
+            assert_eq!(list(agent, 0, None).unwrap().rows.len(), 4);
+            for entry in trash::list(agent, str::to_owned).unwrap().entries {
+                trash::restore(entry.reference).unwrap();
+            }
+            assert_eq!(list(agent, 0, None).unwrap().rows.len(), 6);
+            super::super::access::update_global(super::super::access::GlobalMode::Off).unwrap();
+            assert!(matches!(
+                trash::short_sessions(agent, refs),
+                Err("sessionHistory.denied")
+            ));
+            super::super::access::update_global(super::super::access::GlobalMode::On).unwrap();
+            assert_eq!(fs::read_to_string(&log).unwrap(), log_body);
+        });
+    }
+}
+
+#[test]
+fn hermes_and_openclaw_short_sessions_recycle_without_native_writes() {
+    const FIXTURE: &str = "VARY_HERMES_OPENCLAW_RECYCLE_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("recycle-test.marker"), []).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cli = root.join("hermes-bin/hermes");
+            fs::create_dir_all(cli.parent().unwrap()).unwrap();
+            fs::write(&cli, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+            child.env("SHELL", "/bin/sh").env(
+                "PATH",
+                std::env::join_paths([
+                    cli.parent().unwrap(),
+                    Path::new("/usr/bin"),
+                    Path::new("/bin"),
+                ])
+                .unwrap(),
+            );
+        }
+        let status = child.args([
+                "--exact",
+                "session_manager::history::trash_tests::hermes_and_openclaw_short_sessions_recycle_without_native_writes",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HERMES_HOME", root.join("hermes"))
+            .env("OPENCLAW_STATE_DIR", root.join("openclaw"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(root.join("recycle-test.marker").is_file());
+    #[cfg(unix)]
+    assert_eq!(
+        crate::commands::session_cli("hermes").unwrap(),
+        root.join("hermes-bin/hermes")
+    );
+    for (agent, relative) in [
+        (Agent::Hermes, "hermes/sessions"),
+        (Agent::Openclaw, "openclaw/agents/main/sessions"),
+    ] {
+        let path = root.join(relative);
+        assert!(agent.home().unwrap().starts_with(&root));
+        fs::create_dir_all(&path).unwrap();
+        let mut originals = Vec::new();
+        for (id, count) in [("empty", 0), ("first", 1), ("second", 1), ("long", 2)] {
+            let messages =
+                std::iter::once(serde_json::json!({"role":"assistant", "content":"Greeting"}))
+                    .chain(
+                        (0..count).map(
+                            |_| serde_json::json!({"role":"user", "content":"Synthetic prompt"}),
+                        ),
+                    )
+                    .collect::<Vec<_>>();
+            let (file, data) = if agent == Agent::Hermes {
+                (
+                    path.join(format!("session_{id}.json")),
+                    serde_json::json!({"session_id": id, "messages": messages}).to_string(),
+                )
+            } else {
+                let mut data = format!("{}\n", serde_json::json!({"type":"session","id":id}));
+                for message in messages {
+                    data.push_str(&format!(
+                        "{}\n",
+                        serde_json::json!({"type":"message","message":message})
+                    ));
+                }
+                (path.join(format!("{id}.jsonl")), data)
+            };
+            fs::write(&file, &data).unwrap();
+            originals.push((file, data));
+        }
+        super::super::access::list().unwrap();
+        let rows = || list(agent, 0, None).unwrap().rows;
+        let listed = rows();
+        assert_eq!(listed.len(), 4);
+        let selected =
+            trash::short_sessions(agent, listed.iter().map(|r| r.reference.clone()).collect())
+                .unwrap();
+        assert_eq!(selected.len(), 3, "{agent:?}");
+        for row in &listed {
+            assert!(row.trashable);
+            assert_eq!(
+                selected.iter().any(|r| r.key == row.reference.key),
+                row.native_id != "long"
+            );
+        }
+        trash::move_sessions(agent, selected).unwrap();
+        let visible = rows();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].native_id, "long");
+        let mut bin = trash::list(agent, str::to_owned).unwrap().entries;
+        assert_eq!(bin.len(), 3);
+        trash::restore(bin.pop().unwrap().reference).unwrap();
+        assert_eq!(rows().len(), 2);
+        for entry in bin {
+            trash::purge(entry.reference).unwrap();
+        }
+        assert!(trash::list(agent, str::to_owned)
+            .unwrap()
+            .entries
+            .is_empty());
+        assert_eq!(rows().len(), 2);
+        for (file, data) in originals {
+            assert_eq!(fs::read_to_string(file).unwrap(), data);
+        }
+    }
+}
+
+#[test]
+fn opencode_cleanup_does_not_depend_on_an_installed_cli() {
+    let file = FileEntry {
+        id: "ses_0123456789abcdefABCDEFGHIJ".into(),
+        key: "synthetic-key".into(),
+        path: PathBuf::from("opencode.db/session/ses_0123456789abcdefABCDEFGHIJ"),
+        modified: 0,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    assert!(trash::eligible(Agent::Opencode, &file));
+}
+
+#[test]
+fn opencode_short_selection_and_recycle_preserve_every_native_store() {
+    const FIXTURE: &str = "VARY_OPENCODE_RECYCLE_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session_manager::history::trash_tests::opencode_short_selection_and_recycle_preserve_every_native_store"])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env_remove("OPENCODE_DB")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let home = root.join("data/opencode");
+    assert_eq!(Agent::Opencode.home().unwrap(), home);
+    fs::create_dir_all(&home).unwrap();
+    let write_json = |path: PathBuf, value: serde_json::Value| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+    };
+    let snapshot = || {
+        fn collect(root: &Path, base: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for file in fs::read_dir(root).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_dir() {
+                    collect(&path, base, out);
+                } else {
+                    out.push((
+                        path.strip_prefix(base).unwrap().into(),
+                        fs::read(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut out = vec![];
+        collect(&home, &home, &mut out);
+        out.sort();
+        out
+    };
+    for layout in ["legacy", "v1", "v2"] {
+        if layout != "legacy" {
+            fs::remove_dir_all(&home).unwrap();
+            fs::create_dir_all(&home).unwrap();
+        }
+        let db_path = home.join("opencode.db");
+        let db = (layout != "legacy").then(|| rusqlite::Connection::open(&db_path).unwrap());
+        if let Some(db) = &db {
+            if layout == "v1" {
+                db.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER,revert TEXT); CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT); CREATE TABLE part(id TEXT PRIMARY KEY,message_id TEXT,session_id TEXT,data TEXT);").unwrap();
+            } else {
+                db.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER); CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT);").unwrap();
+            }
+        }
+        for (sid, turns) in [("ses_short", 1), ("ses_long", 2), ("ses_partial", 1)] {
+            let title = format!("{layout} fixture");
+            if let Some(db) = &db {
+                let table = if layout == "v1" {
+                    "session"
+                } else {
+                    "session_v2"
+                };
+                let extra = if layout == "v1" { ",NULL" } else { "" };
+                db.execute(
+                    &format!("INSERT INTO {table} VALUES(?1,?2,'/fixture',1,2{extra})"),
+                    rusqlite::params![sid, title],
+                )
+                .unwrap();
+            } else {
+                write_json(
+                    home.join(format!("storage/session/project/{sid}.json")),
+                    serde_json::json!({"id":sid,"title":title,"directory":"/fixture","time":{"created":1,"updated":2}}),
+                );
+            }
+            for index in 0..turns {
+                let mid = format!("msg_{sid}_{index}");
+                let pid = format!("prt_{sid}_{index}");
+                let message = serde_json::json!({"id":mid,"sessionID":sid,"role":"user","time":{"created":index+1}});
+                let part = serde_json::json!({"id":pid,"sessionID":sid,"messageID":mid,"type": if sid == "ses_partial" {"unsupported"} else {"text"},"text":"Synthetic prompt"});
+                if let Some(db) = &db {
+                    if layout == "v1" {
+                        db.execute(
+                            "INSERT INTO message VALUES(?1,?2,?3,?4)",
+                            rusqlite::params![mid, sid, index, message.to_string()],
+                        )
+                        .unwrap();
+                        db.execute(
+                            "INSERT INTO part VALUES(?1,?2,?3,?4)",
+                            rusqlite::params![pid, mid, sid, part.to_string()],
+                        )
+                        .unwrap();
+                    } else {
+                        let content = if sid == "ses_partial" {
+                            serde_json::json!({"files":[{"mime":"application/pdf"}]})
+                        } else {
+                            serde_json::json!({"text":"Synthetic prompt"})
+                        };
+                        db.execute(
+                            "INSERT INTO session_message VALUES(?1,?2,'user',?3,?3,?4)",
+                            rusqlite::params![mid, sid, index, content.to_string()],
+                        )
+                        .unwrap();
+                    }
+                } else {
+                    write_json(
+                        home.join(format!("storage/message/{sid}/{mid}.json")),
+                        message,
+                    );
+                    write_json(home.join(format!("storage/part/{mid}/{pid}.json")), part);
+                }
+            }
+        }
+        drop(db);
+        let before = snapshot();
+        super::super::access::list().unwrap();
+        let rows = || list(Agent::Opencode, 0, None).unwrap().rows;
+        let scope = Grant::acquire(Agent::Opencode).unwrap().scope;
+        let listed = rows();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().all(|row| row.trashable));
+        let refs = listed
+            .iter()
+            .map(|row| row.reference.clone())
+            .collect::<Vec<_>>();
+        let stats =
+            serde_json::to_value(trash::short_selection(Agent::Opencode, refs.clone()).unwrap())
+                .unwrap();
+        assert_eq!(stats["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(stats["skippedUnverified"], 1);
+        let matches = trash::short_sessions(Agent::Opencode, refs).unwrap();
+        assert_eq!(matches.len(), 1);
+        let expected = listed
+            .iter()
+            .find(|row| row.native_id == "ses_short")
+            .unwrap();
+        assert_eq!(matches[0].key, expected.reference.key);
+        super::super::access::update_global(super::super::access::GlobalMode::Off).unwrap();
+        assert!(matches!(
+            trash::move_sessions(Agent::Opencode, matches.clone()),
+            Err("sessionHistory.denied")
+        ));
+        super::super::access::update_global(super::super::access::GlobalMode::On).unwrap();
+        trash::move_sessions(Agent::Opencode, matches).unwrap();
+        assert_eq!(rows().len(), 2);
+        let entry = trash::list(Agent::Opencode, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        trash::restore(entry.reference).unwrap();
+        assert_eq!(rows().len(), 3);
+        trash::move_sessions(Agent::Opencode, vec![expected.reference.clone()]).unwrap();
+        let entry = trash::list(Agent::Opencode, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        trash::purge(entry.reference).unwrap();
+        assert_eq!(rows().len(), 2);
+        assert!(trash::list(Agent::Opencode, str::to_owned)
+            .unwrap()
+            .entries
+            .is_empty());
+        assert!(snapshot() == before);
+        fs::remove_file(trash::index_path(Agent::Opencode, &scope)).unwrap();
+    }
 }

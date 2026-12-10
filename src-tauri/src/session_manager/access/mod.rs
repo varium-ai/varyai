@@ -39,10 +39,11 @@ pub enum Agent {
     Qwen,
     Zcode,
     T3code,
+    Bosagent,
 }
 
 impl Agent {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Codex,
         Self::Claude,
         Self::Opencode,
@@ -64,6 +65,7 @@ impl Agent {
         Self::Qwen,
         Self::Zcode,
         Self::T3code,
+        Self::Bosagent,
     ];
     pub fn gateway_id(self) -> &'static str {
         match self {
@@ -88,6 +90,7 @@ impl Agent {
             Self::Qwen => "qwen",
             Self::Zcode => "zcode",
             Self::T3code => "t3code",
+            Self::Bosagent => "bosagent",
         }
     }
     pub(super) fn home(self) -> Option<PathBuf> {
@@ -233,6 +236,7 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
         additional_roots.sort();
         additional_roots.dedup();
     }
+    let mut bosagent_title_scope = None;
     let (home, scope) = home
         .and_then(|home| {
             let mut identity = Sha256::new();
@@ -243,6 +247,16 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
                 identity.update(path.to_str()?.as_bytes());
                 display.push_str(" + ");
                 display.push_str(path.to_str()?);
+            }
+            if agent == Agent::Bosagent {
+                let root = Path::new(&home);
+                let metadata = root.parent()?.parent()?.join("host/sessions.json");
+                let mut expanded = identity.clone();
+                expanded.update([0]);
+                expanded.update(metadata.to_str()?.as_bytes());
+                bosagent_title_scope = Some(format!("{:x}", expanded.finalize()));
+                display.push_str(" + ");
+                display.push_str(metadata.to_str()?);
             }
             if agent == Agent::Opencode {
                 let root = Path::new(&home);
@@ -278,7 +292,11 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
         granted: settings.enabled
             && !settings.disabled.contains(&agent)
             && scope.is_some()
-            && scope.as_ref() == previous,
+            && (scope.as_ref() == previous
+                || (agent == Agent::Bosagent
+                    && bosagent_title_scope
+                        .as_ref()
+                        .is_some_and(|scope| Some(scope) == previous))),
         has_saved_grant: previous.is_some(),
         home,
         scope,
@@ -318,6 +336,15 @@ fn discover(
     let mut stores = Vec::new();
     for (agent, home) in homes {
         let mut store = probe(agent, &home, settings);
+        if agent == Agent::Bosagent
+            && store.granted
+            && store.scope.as_ref() != settings.grants.get(&agent)
+        {
+            if let Some(scope) = &store.scope {
+                settings.grants.insert(agent, scope.clone());
+                changed = true;
+            }
+        }
         if settings.enabled && !store.has_saved_grant && !settings.disabled.contains(&agent) {
             if let Some(scope) = &store.scope {
                 settings.grants.insert(agent, scope.clone());

@@ -13,8 +13,10 @@ const OnboardingWizard = lazy(() =>
 /** Reuse the existing acknowledgement flag without changing stored settings. */
 export function FirstRunNoticeDialog({
   onConnected,
+  onBlockingChange,
 }: {
   onConnected?: () => void;
+  onBlockingChange?: (blocked: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const { data: settings } = useSettingsQuery();
@@ -31,6 +33,11 @@ export function FirstRunNoticeDialog({
       setOpen(true);
     }
   }, [settings, records.isSuccess, records.data]);
+
+  const blocking = open || !records.isSuccess || records.data.length === 0;
+  useEffect(() => {
+    onBlockingChange?.(blocking);
+  }, [blocking, onBlockingChange]);
 
   const handleFinish = async (connected: boolean) => {
     if (!settings) throw new Error("unavailable");

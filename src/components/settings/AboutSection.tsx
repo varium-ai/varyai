@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Globe, Info, Loader2, RefreshCw } from "lucide-react";
+import { Github, Globe, Info, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -8,7 +8,11 @@ import { settingsApi } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { motion } from "framer-motion";
 import appIcon from "@/assets/icons/app-icon.png";
-import { APP_DISPLAY_NAME, OFFICIAL_WEBSITE_URL } from "@/config/brand";
+import {
+  APP_DISPLAY_NAME,
+  GITHUB_REPOSITORY_URL,
+  OFFICIAL_WEBSITE_URL,
+} from "@/config/brand";
 import { useUpdate } from "@/contexts/UpdateContext";
 
 interface AboutSectionProps {
@@ -77,13 +81,13 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-8">
             <div className="flex flex-col items-center gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <img src={appIcon} alt={APP_DISPLAY_NAME} className="h-5 w-5" />
                 <h4 className="text-lg font-semibold text-foreground">
                   {APP_DISPLAY_NAME}
                 </h4>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" className="gap-1.5 bg-background/80">
                   <span className="text-muted-foreground">
                     {t("common.version")}
@@ -104,7 +108,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -131,6 +135,20 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
             >
               <Globe className="h-3.5 w-3.5" />
               {t("settings.officialWebsite")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                void settingsApi
+                  .openExternal(GITHUB_REPOSITORY_URL)
+                  .catch(() => toast.error(t("starInvitation.browserFailed")))
+              }
+              className="h-8 gap-1.5 text-xs"
+            >
+              <Github className="h-3.5 w-3.5" aria-hidden="true" />
+              GitHub
             </Button>
           </div>
         </div>

@@ -101,6 +101,7 @@ vi.mock("@/lib/api/settings", () => ({
     getDesktopAgentInstallers: vi.fn(),
     installDesktopAgent: vi.fn(),
     cancelDesktopAgentInstall: vi.fn(),
+    cancelToolLifecycleAction: vi.fn(),
     resumeDesktopAgentInstall: vi.fn(),
     openExternal: vi.fn(),
   },
@@ -170,37 +171,44 @@ describe("Agent versions and updates", () => {
   it.each<AppId>(["claude-desktop", "trae"])(
     "offers and verifies desktop updates for %s",
     async (app) => {
-    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
-      [app]: true,
-    });
-    const info: AgentVersion = {
-      supported: true,
-      installed: true,
-      version: "1.0.0",
-      latest_version: "1.1.0",
-      source: "desktop",
-    };
-    vi.mocked(settingsApi.getAgentVersions).mockResolvedValue({ [app]: info });
-    vi.mocked(settingsApi.updateDesktopAgent).mockImplementation(async () => {
-      vi.mocked(settingsApi.getAgentVersions).mockResolvedValue({
-        [app]: { ...info, version: "1.1.0" },
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        [app]: true,
       });
-    });
-    mount();
-    const row = await screen.findByRole("article", { name: `apps.${app}` });
-    const update = await within(row).findByRole("button", {
-      name: "agentUpdates.update",
-    });
-    expect(within(row).getByText("App 1.0.0")).toBeInTheDocument();
-    expect(settingsApi.updateDesktopAgent).not.toHaveBeenCalled();
-    fireEvent.click(update);
-    fireEvent.click(update);
-    expect(await within(row).findByText("App 1.1.0")).toBeInTheDocument();
-    expect(await screen.findByText(/agentUpdates.changed/)).toBeInTheDocument();
-    expect(settingsApi.updateDesktopAgent).toHaveBeenCalledExactlyOnceWith(app);
-    expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
-    expect(settingsApi.probeToolInstallations).not.toHaveBeenCalled();
-  });
+      const info: AgentVersion = {
+        supported: true,
+        installed: true,
+        version: "1.0.0",
+        latest_version: "1.1.0",
+        source: "desktop",
+      };
+      vi.mocked(settingsApi.getAgentVersions).mockResolvedValue({
+        [app]: info,
+      });
+      vi.mocked(settingsApi.updateDesktopAgent).mockImplementation(async () => {
+        vi.mocked(settingsApi.getAgentVersions).mockResolvedValue({
+          [app]: { ...info, version: "1.1.0" },
+        });
+      });
+      mount();
+      const row = await screen.findByRole("article", { name: `apps.${app}` });
+      const update = await within(row).findByRole("button", {
+        name: "agentUpdates.update",
+      });
+      expect(within(row).getByText("App 1.0.0")).toBeInTheDocument();
+      expect(settingsApi.updateDesktopAgent).not.toHaveBeenCalled();
+      fireEvent.click(update);
+      fireEvent.click(update);
+      expect(await within(row).findByText("App 1.1.0")).toBeInTheDocument();
+      expect(
+        await screen.findByText(/agentUpdates.changed/),
+      ).toBeInTheDocument();
+      expect(settingsApi.updateDesktopAgent).toHaveBeenCalledExactlyOnceWith(
+        app,
+      );
+      expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+      expect(settingsApi.probeToolInstallations).not.toHaveBeenCalled();
+    },
+  );
   it("includes desktop agents and Qwen CLI in mixed batch updates", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
       qwen: true,
@@ -343,10 +351,10 @@ describe("Agent versions and updates", () => {
       expect(settingsApi.updateDesktopAgent).toHaveBeenCalledTimes(2);
     },
   );
-  it("explains a Homebrew trust block without disclosing raw CLI output", async () => {
+  it("explains a Homebrew trust block from its classified reason", async () => {
     const translate = vi.spyOn(i18n, "t");
     vi.mocked(settingsApi.runToolLifecycleAction).mockRejectedValue(
-      "Refusing to load formula from untrusted tap synthetic-private-tap",
+      "install_failed:homebrewTrust",
     );
     mount();
     const row = await screen.findByRole("article", { name: "apps.claude" });
@@ -360,7 +368,6 @@ describe("Agent versions and updates", () => {
       "agentUpdates.failureReasons.homebrewTrust",
       expect.any(Object),
     );
-    expect(screen.queryByText(/synthetic-private-tap/)).not.toBeInTheDocument();
     translate.mockRestore();
   });
   it("retains another app's deferred hint while a CLI update succeeds", async () => {
@@ -1507,6 +1514,135 @@ describe("Agent versions and updates", () => {
     expect(screen.queryByText("agentInstall.missingNode")).toBeNull();
   });
 
+  it("clears the Hermes install state and reports an installer timeout", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      claude: true,
+      hermes: false,
+    });
+    vi.mocked(settingsApi.runToolLifecycleAction).mockRejectedValue(
+      "tool_lifecycle_timeout",
+    );
+    mount();
+    const tab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    const row = await screen.findByRole("group", { name: "apps.hermes" });
+    fireEvent.click(
+      within(row).getByRole("button", { name: "agentInstall.install" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "agentInstall.confirm" }),
+    );
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.timedOut",
+      );
+      expect(
+        within(row).getByRole("button", { name: "agentInstall.install" }),
+      ).toBeEnabled();
+    });
+    expect(settingsApi.runToolLifecycleAction).toHaveBeenCalledWith(
+      ["hermes"],
+      "install",
+    );
+  });
+
+  it("stops a running CLI installation and reports the stop", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      claude: false,
+      codex: true,
+    });
+    let rejectInstall!: (reason?: unknown) => void;
+    vi.mocked(settingsApi.runToolLifecycleAction).mockImplementation(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectInstall = reject;
+        }),
+    );
+    vi.mocked(settingsApi.cancelToolLifecycleAction)
+      .mockRejectedValueOnce("synthetic-private-stop-error")
+      .mockResolvedValue(true);
+    mount();
+    const tab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    const row = within(
+      await screen.findByRole("group", { name: "Claude Code" }),
+    );
+    fireEvent.click(
+      await row.findByRole("button", { name: "agentInstall.install" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "agentInstall.confirm" }),
+    );
+    expect(row.getByText("agentInstall.installing")).toBeInTheDocument();
+
+    fireEvent.click(
+      await row.findByRole("button", { name: "agentInstall.stopInstall" }),
+    );
+    await waitFor(() =>
+      expect(
+        row.getByRole("button", { name: "agentInstall.stopInstall" }),
+      ).toBeEnabled(),
+    );
+    expect(screen.queryByText(/synthetic-private-stop-error/)).toBeNull();
+
+    fireEvent.click(
+      row.getByRole("button", { name: "agentInstall.stopInstall" }),
+    );
+    expect(vi.mocked(settingsApi.cancelToolLifecycleAction).mock.calls).toEqual(
+      [[["claude"]], [["claude"]]],
+    );
+    expect(row.getByText("agentInstall.stopping")).toBeInTheDocument();
+
+    await act(async () => rejectInstall("cancelled"));
+    expect(
+      await row.findByRole("button", { name: "agentInstall.install" }),
+    ).toBeInTheDocument();
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      "agentInstall.cancelled",
+    );
+  });
+
+  it("reports a classified CLI installation failure without echoing installer output", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      claude: false,
+      codex: true,
+    });
+    vi.mocked(settingsApi.runToolLifecycleAction).mockRejectedValue(
+      "install_failed:permissions",
+    );
+    const translate = vi.spyOn(i18n, "t");
+    mount();
+    const tab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    const row = within(
+      await screen.findByRole("group", { name: "Claude Code" }),
+    );
+    fireEvent.click(
+      await row.findByRole("button", { name: "agentInstall.install" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "agentInstall.confirm" }),
+    );
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "agentInstall.failedReason",
+      ),
+    );
+    expect(translate).toHaveBeenCalledWith(
+      "agentInstall.failureReasons.permissions",
+      expect.any(Object),
+    );
+    translate.mockRestore();
+  });
   it.each<AppId>(["claude-desktop", "codex"])(
     "installs %s desktop package directly with progress and refreshes status",
     async (app) => {
@@ -1664,13 +1800,11 @@ describe("Agent versions and updates", () => {
       expect(await a.findByText(/0 B \/ 100 B · 0 B\/s/)).toBeInTheDocument();
       expect(await b.findByText(/50 B \/ 100 B · 0 B\/s/)).toBeInTheDocument();
       act(() =>
-        tasks
-          .get(second)!
-          .progress({
-            stage: "interrupted",
-            downloadedBytes: 50,
-            totalBytes: 100,
-          }),
+        tasks.get(second)!.progress({
+          stage: "interrupted",
+          downloadedBytes: 50,
+          totalBytes: 100,
+        }),
       );
       expect(b.getByText(/50 B \/ 100 B/)).not.toHaveTextContent("/s");
       expect(a.queryByText("agentInstall.resumeDownload")).toBeNull();
@@ -1694,13 +1828,11 @@ describe("Agent versions and updates", () => {
       );
       expect(settingsApi.installDesktopAgent).toHaveBeenCalledTimes(2);
       act(() =>
-        tasks
-          .get(second)!
-          .progress({
-            stage: "downloading",
-            downloadedBytes: 50,
-            totalBytes: 100,
-          }),
+        tasks.get(second)!.progress({
+          stage: "downloading",
+          downloadedBytes: 50,
+          totalBytes: 100,
+        }),
       );
       expect(b.queryByText("agentInstall.resumeDownload")).toBeNull();
       fireEvent.click(
@@ -1865,7 +1997,7 @@ describe("Agent versions and updates", () => {
       );
       await waitFor(() =>
         expect(toast.error).toHaveBeenCalledExactlyOnceWith(
-          "agentInstall.desktopFailedReason",
+          "agentInstall.failedReason",
         ),
       );
       expect(translate).toHaveBeenCalledWith(

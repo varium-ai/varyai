@@ -170,6 +170,22 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
         .groups
         .insert(unpublished_alias.clone(), Arc::new(unpublished));
 
+    for session in resource.groups.values_mut() {
+        for target in &mut Arc::make_mut(session).targets {
+            let root = target.url.as_str().trim_end_matches("/responses");
+            let mut provider = super::template_agent_matrix_tests::static_provider(
+                &target.provider_id,
+                root,
+                "openai_responses",
+            );
+            provider.settings_config["base_url"] = json!(root);
+            provider.settings_config["config"] = json!(format!(
+                "model_provider = 'p'\n[model_providers.p]\nbase_url = '{root}'\nwire_api = 'responses'\n"
+            ));
+            target.upstream = Some(provider);
+        }
+    }
+
     let db = Arc::new(Database::memory()?);
     let mut policy = KeyPolicy {
         name: "Synthetic member policy".into(),
@@ -198,6 +214,7 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
         "zcode",
         "deepseek-harness",
         "t3code",
+        "bosagent",
     ];
     for app in apps {
         db.bind_gateway_agent(app, Some(&key.key.id))?;
@@ -244,10 +261,21 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
     let client = reqwest::Client::builder().no_proxy().build()?;
     let local = format!("http://127.0.0.1:{}", info.port);
     let send = |app: &str, model: &str| {
+        let (endpoint, body) = if app == "bosagent" {
+            (
+                "chat/completions",
+                json!({"model":model,"messages":[{"role":"user","content":"Synthetic request"}]}),
+            )
+        } else {
+            (
+                "responses",
+                json!({"model":model,"input":"Synthetic request"}),
+            )
+        };
         client
-            .post(format!("{local}/connections/{app}/v1/responses"))
+            .post(format!("{local}/connections/{app}/v1/{endpoint}"))
             .bearer_auth("synthetic-agent-token")
-            .json(&json!({"model":model,"input":"Synthetic request"}))
+            .json(&body)
             .send()
     };
     let direct_response = send("deepseek-harness", &permitted_alias).await?;
@@ -269,6 +297,12 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
             "{app} policy error code: {}",
             reply["error"]["code"]
         );
+        if app == "bosagent" {
+            assert_eq!(
+                reply["choices"][0]["message"]["content"],
+                "Synthetic response"
+            );
+        }
     }
     let codex_ingress = [
         ("/intent/v1/responses", "synthetic-local-token"),
@@ -438,8 +472,13 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
     let routes: Vec<_> = apps
         .into_iter()
         .map(|app| {
+            let endpoint = if app == "bosagent" {
+                "chat/completions"
+            } else {
+                "responses"
+            };
             (
-                format!("/connections/{app}/v1/responses"),
+                format!("/connections/{app}/v1/{endpoint}"),
                 "synthetic-agent-token",
                 alias.as_str(),
             )
@@ -458,11 +497,17 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
     for status in [402, 520] {
         primary_rejection.store(status, Ordering::SeqCst);
         for (path, token, model) in &routes {
+            let prompt = format!("Synthetic fallback for {status} at {path}");
+            let body = if path.ends_with("/chat/completions") {
+                json!({"model":model,"messages":[{"role":"user","content":prompt}]})
+            } else {
+                json!({"model":model,"input":prompt})
+            };
             assert_eq!(
                 client
                     .post(format!("{local}{path}"))
                     .bearer_auth(token)
-                    .json(&json!({"model":model,"input":format!("Synthetic fallback for {status} at {path}")}))
+                    .json(&body)
                     .send()
                     .await?
                     .status(),
@@ -641,6 +686,7 @@ async fn readable_connection_catalogs_publish_names_and_forward_legacy_ids(
         "qoder",
         "deepseek-harness",
         "t3code",
+        "bosagent",
         "claude",
         "pi",
         "workbuddy",

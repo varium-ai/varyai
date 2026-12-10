@@ -64,6 +64,8 @@
     }
   },
   "security": {
+    "sandboxRunAgain": "入力が変更されました。もう一度テストを実行してください。",
+    "sandboxRunFailed": "サンドボックステストに失敗しました。もう一度お試しください。",
     "refreshLogs": "記録を更新",
     "riskCritical": "CRITICAL（重大）",
     "refreshSuccess": "セキュリティ記録を更新しました",
@@ -255,7 +257,7 @@
     "ruleActionBlock": "ブロック",
     "ruleActionAlert": "警告",
     "ruleActionRedactRestore": "非表示・ローカル復元",
-    "dialogActionRedactRestore": "非表示・ローカル復元（Codex HTTP のみ）",
+    "dialogActionRedactRestore": "非表示・ローカル復元（対応 HTTP 経路）",
     "resultRedactRestore": "ローカル復元用の参照に置換",
     "redactRestoreScope": "ルールごとに、Codex HTTP Responses などの対応経路の応答でマスクした文字列を復元できます。ルーティング先が管理対象の ChatGPT アカウント、または WorkBuddy など応答を復元できないサブスクリプションの場合、一致した文字列はマスクして送信され、応答に [REDACTED] と表示されることがあります。復元用の対応表は端末内に保存され、再起動時に失効します。",
     "redactRestoreRisk": "モデルが見るのは参照であり、元の値の計算・切り出し・固定形式には対応しません。復元後のシェル、SQL、パッチ、埋め込み JSON も不正または危険な場合があります。出力を自動実行せず、ツール承認とサンドボックスを維持してください。上流ツールに原文は渡せず、タスクの正確性や漏えいゼロは保証しません。",
@@ -1347,6 +1349,7 @@
     "zcode": "ZCode",
     "deepseek-harness": "DeepSeek Harness",
     "glm": "GLM",
+    "bosagent": "BosAgent",
     "t3code": "T3 Code"
   },
   "pi": {
@@ -2220,7 +2223,13 @@
       "gemini": "Gemini",
       "opencode": "OpenCode",
       "grokbuild": "Grok Build",
-      "pi": "Pi"
+      "pi": "Pi",
+      "claude-desktop": "Claude Desktop",
+      "openclaw": "OpenClaw",
+      "hermes": "Hermes",
+      "trae-intl": "TRAE（国際版）",
+      "bosagent": "BosAgent",
+      "t3code": "T3 Code"
     },
     "rawInputLabel": "原始",
     "sessionSync": {
@@ -4985,9 +4994,11 @@
   },
   "sessionHistory": {
     "bodyMatch": "本文に一致",
-    "nativeActive": "このセッションは最近使用されました。後でもう一度お試しください。",
+    "nativeActive": "このセッションは実行中か、最近更新されました。最後の操作が終わってから1分以上待って再試行してください。",
     "nativeUnavailable": "元のエージェントで操作を完了できませんでした。",
     "cleanup": {
+      "shortResult": "2 ターン未満の会話を {{count}} 件選択しました。",
+      "skippedUnverified": "総ターン数を確認できない会話 {{count}} 件をスキップしました。",
       "noShortMatches": "整理できる会話のうち、2 ターン未満と確認できたものはありません。",
       "clearSelection": "選択をすべて解除",
       "binButton": "ゴミ箱 ({{countLabel}})",
@@ -5012,7 +5023,7 @@
       "moveCount": "ゴミ箱に移動 ({{number}})",
       "short": "2 ターン未満を選択",
       "more": "その他の会話操作",
-      "moveConfirm": "選択した {{count}} 件の会話をゴミ箱に移動しますか？対応するローカルセッションは元の Agent の会話一覧からも取り除かれます。ゴミ箱から復元できます。",
+      "moveConfirm": "選択した会話 {{count}} 件をゴミ箱に移動しますか？ 後でゴミ箱から復元できます。OpenCode、Hermes、OpenClaw、TRAE の会話は Vary 内でのみ非表示になり、元の履歴は変更されません。その他の対応するローカル会話は、元の Agent の一覧からも削除される場合があります。",
       "moveOne": "ゴミ箱に移動"
     },
     "methods": {
@@ -5052,6 +5063,7 @@
     "doubaoCopyResume": "豆包の再開コマンドをコピー",
     "doubaoResumeCopied": "豆包の再開コマンドをコピーしました",
     "doubaoAccountUnavailable": "公式の豆包 CLI をインストールし、この会話を所有するアカウントでログインしてから再試行してください。",
+    "doubaoNoLocalTranscript": "この会話の本文はローカルでは読み取れません。ローカルフォルダーを選択しても、会話がローカルに保存されるとは限りません。アカウントのメッセージを読むには、公式の Doubao CLI で同じアカウントにログインし、アカウント履歴を読み取ってください。",
     "doubaoTaskHistory": "ローカルのエージェントタスク記録です。直近の実行で保存された質問と応答を表示します。他のチャットメッセージは含まれない場合があります。",
     "accessNeeded": "ローカル履歴の読み取りは未許可です",
     "continue": "会話を続ける",
@@ -5998,6 +6010,7 @@
     "websiteHint": "このツールの自動インストールには対応していません。公式サイトからインストールし、再検出してください。Vary はデスクトップ App を起動・インストールしません。",
     "openWebsite": "インストールサイトを開く",
     "cliHint": "公式インストーラーまたは対応するパッケージマネージャーで CLI をインストールします。",
+    "timedOut": "{{app}} のインストールがタイムアウトしました。ネットワークを確認して再検出してから、もう一度お試しください。",
     "installed": "{{app}} をインストールし、CLI バージョンを確認しました。接続は別途行ってください。",
     "failed": "{{app}} をインストールできませんでした。ネットワーク、実行環境、権限を確認するか、公式サイトをご利用ください。",
     "missingNode": "{{app}} のインストールに失敗しました：Node.js / npm 環境が見つかりません。先に Node.js をインストール（インストール後にアプリを再起動）するか、公式サイトからインストールしてください。",
@@ -6013,18 +6026,25 @@
     "interrupted": "ダウンロードが中断されました",
     "resumeDownload": "ダウンロードを再開",
     "stopping": "停止中…",
-    "cancelled": "{{app}} のダウンロードを停止しました。",
+    "stopInstall": "インストールを停止",
+    "cancelled": "{{app}} のインストールを中止しました。",
     "verifying": "署名確認中…",
     "desktopInstalled": "{{app}} のインストールと公式署名の検証が完了しました。起動する前に Vary で接続を有効にしてください。",
-    "desktopFailedReason": "{{app}} をインストールできませんでした：{{reason}}。",
     "failureReasons": {
       "download": "パッケージをダウンロードできませんでした",
       "verification": "署名またはチェックサムの検証に失敗しました",
       "archive": "インストーラーを展開できませんでした",
       "alreadyInstalled": "アプリはすでにインストールされています",
       "install": "アプリをインストールできませんでした",
-      "unsupported": "このプラットフォームではデスクトップインストールに対応していません"
-    }
+      "unsupported": "このプラットフォームではデスクトップインストールに対応していません",
+      "network": "インストーラーが配布元に接続できませんでした。プロキシとネットワークを確認してください",
+      "permissions": "インストーラーにファイル書き込みの権限がありませんでした",
+      "diskSpace": "ディスクの空き容量が不足しています",
+      "runtime": "インストーラーが必要とするランタイム（Git / Python / Node.js / uv）が見つかりません",
+      "updaterBusy": "このツールの別のインスタンスが更新中です",
+      "homebrewTrust": "Homebrew がこの tap を信頼していません"
+    },
+    "failedReason": "{{app}} をインストールできませんでした：{{reason}}。"
   },
   "subscriptionLogin": {
     "title": "ブラウザーで {{name}} へのログインを完了してください",
@@ -6151,7 +6171,7 @@
   "providerImport": {
     "catalogUnchecked": "このプロバイダーのモデル一覧が未取得のため、利用可否を確認できません。インポート後、プロバイダーの編集画面でこのアカウントのモデル一覧を取得してください。",
     "catalogMisses": "保存済みのプロバイダーの一覧に {{count}} 件のモデルが見つかりません。これらもインポートされます。編集画面でモデル一覧を再取得して確認してください。",
-    "success": "プロバイダー設定をインポートしました",
+    "success": "インポートが完了しました",
     "title": "他のアプリからインポート",
     "magpieScope": "API プロバイダーの接続先、キー、モデル、対応するヘッダーをインポートします。利用額の上限、レート制限、ルーティング、プロキシ、追加リクエストパラメーターなど、Magpie の詳細設定は移行されません。",
     "readOnly": "Vary AI は他のアプリの設定を読み取るだけで、変更しません。インポートするプロバイダーを選択してください。",
@@ -6160,7 +6180,6 @@
     "missing": "このコンピューターに見つかりません",
     "empty": "このアプリにプロバイダーはありません",
     "sourceFailed": "設定を読み取れませんでした。設定を確認してください。",
-    "success": "インポートが完了しました",
     "noChanges": "インポートされた設定はありません",
     "result": "{{added}} 件をインポートし、{{skipped}} 件をスキップしました。",
     "failed": "インポートに失敗しました。元の設定を確認してください。",
@@ -6467,6 +6486,16 @@
       "failed": "公式サービスで結果を確認できません。更新して再試行してください"
     }
   },
+  "modelDiscovery": {
+    "network": "ログインは完了しましたが、モデルサービスに接続できません。ネットワークまたは選択したプロキシを確認して再試行してください。",
+    "timeout": "ログインは完了しましたが、モデルの取得がタイムアウトしました。ネットワークまたは選択したプロキシを確認して再試行してください。",
+    "authentication": "モデルサービスのログイン情報が利用できないか拒否されました。戻って再度ログインしてからお試しください。",
+    "forbidden": "ログインは完了しましたが、モデルサービスがアクセスを拒否しました（403）。アカウントのアクセス権とネットワークまたはプロキシを確認してください。",
+    "rateLimited": "ログインは完了しましたが、モデルの取得が制限されました（429）。しばらくしてから再試行してください。",
+    "unavailable": "ログインは完了しましたが、モデルサービスが一時的に利用できません（5xx）。後で再試行してください。",
+    "invalidResponse": "ログインは完了しましたが、モデルサービスから未対応の応答が返されました。再試行するか Vary AI を更新してください。",
+    "empty": "ログインは完了しましたが、選択可能なモデルがありません。このアカウントの Codex アクセス権を確認して再試行してください。"
+  },
   "onboarding": {
     "progress": "セットアップの進行状況",
     "chooseStep": "接続方法を選択",
@@ -6525,5 +6554,19 @@
     "todayChecked": "本日チェックイン済み",
     "claimedReward": "受取済み +{{credit}}",
     "claimed": "受取済み"
+  },
+  "starInvitation": {
+    "title": "Vary AI を気に入っていただけましたか？",
+    "description": "GitHub でスターを付けると、より多くの開発者が Vary AI を見つけやすくなります。",
+    "star": "スターを付ける",
+    "starring": "スターを追加中…",
+    "openGitHub": "GitHub で開く",
+    "opening": "開いています…",
+    "later": "後で通知する",
+    "close": "閉じる",
+    "directFailed": "ローカルの GitHub CLI でスターを付けられませんでした。ブラウザーでリポジトリを開いてスターを付けられます。",
+    "browserFailed": "GitHub を開けませんでした。もう一度お試しください。",
+    "starred": "スターを追加しました。応援ありがとうございます！",
+    "opened": "GitHub を開きました。"
   }
 }

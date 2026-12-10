@@ -1,5 +1,6 @@
 use super::*;
 
+pub(in crate::session_manager::history) mod bosagent;
 mod grok;
 pub(super) mod opencode;
 pub(super) mod pi;
@@ -20,7 +21,7 @@ fn entry(agent: Agent, root: &Path, id: String, path: PathBuf, modified: u64) ->
 
 pub(super) fn entries(agent: Agent, root: &Path, home: &Dir) -> Result<(Vec<FileEntry>, bool)> {
     match agent {
-        Agent::Pi | Agent::Omp => pi::entries(agent, root, home),
+        Agent::Pi | Agent::Omp | Agent::Bosagent => pi::entries(agent, root, home),
         Agent::Grok => grok::entries(agent, root, home),
         Agent::Opencode => opencode::entries(agent, root, home),
         _ => readonly::entries(agent, root, home),
@@ -35,7 +36,7 @@ pub(super) fn load(
     export: Option<bool>,
 ) -> Result<(native::Parsed, String)> {
     match agent {
-        Agent::Pi | Agent::Omp => pi::load(agent, root, home, file, export),
+        Agent::Pi | Agent::Omp | Agent::Bosagent => pi::load(agent, root, home, file, export),
         Agent::Grok => grok::load(agent, root, home, file, export),
         Agent::Opencode => opencode::load(agent, root, home, file, export),
         _ => readonly::load(agent, root, home, file, export),

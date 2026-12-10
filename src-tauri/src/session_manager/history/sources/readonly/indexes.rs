@@ -564,7 +564,10 @@ fn openclaw_messages(
         .map_err(|_| UNSUPPORTED)?;
     let mut remaining = MAX_BYTES;
     let mut positions = HashMap::new();
-    let mut first_visible = 0;
+    let mut first_visible = (0, 0, 0);
+    let mut resolved_window = true;
+    let mut prompts = 0;
+    let mut invalid_messages = 0;
     let mut count = 0;
     while let Some(row) = rows.next().map_err(|_| UNSUPPORTED)? {
         use rusqlite::types::ValueRef;
@@ -603,14 +606,15 @@ fn openclaw_messages(
         remaining -= bytes.len();
         let event: Value = serde_json::from_slice(bytes).map_err(|_| UNSUPPORTED)?;
         // Only the last active reset defines the client-visible history window.
+        let position = (parsed.turns.len(), prompts, invalid_messages);
         if event["type"] == "reset" {
-            first_visible = event["firstKeptEntryId"]
-                .as_str()
-                .and_then(|id| positions.get(id).copied())
-                .unwrap_or(parsed.turns.len());
+            let kept = &event["firstKeptEntryId"];
+            let retained = kept.as_str().and_then(|id| positions.get(id).copied());
+            resolved_window = kept.is_null() || retained.is_some();
+            first_visible = retained.unwrap_or(position);
         }
         if let Some(id) = event["id"].as_str() {
-            positions.entry(id.to_owned()).or_insert(parsed.turns.len());
+            positions.entry(id.to_owned()).or_insert(position);
         }
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
@@ -619,12 +623,18 @@ fn openclaw_messages(
         }
         let msg = &event["message"];
         let at: String = row.get(2).map_err(|_| UNSUPPORTED)?;
-        files::message(parsed, msg["role"].as_str(), &msg["content"], Some(&at));
+        let role = msg["role"].as_str();
+        match role {
+            Some("user") => prompts += 1,
+            None | Some("") => invalid_messages += 1,
+            _ => (),
+        }
+        files::message(parsed, role, &msg["content"], Some(&at));
     }
-    if count == 0 {
-        parsed.native_prompt_count = Some(0);
-    }
-    parsed.turns.drain(..first_visible);
+    let (first_turn, skipped_prompts, skipped_invalid) = first_visible;
+    parsed.native_prompt_count = (resolved_window && invalid_messages == skipped_invalid)
+        .then_some(prompts - skipped_prompts);
+    parsed.turns.drain(..first_turn);
     Ok(())
 }
 

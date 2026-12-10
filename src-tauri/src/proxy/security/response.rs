@@ -45,6 +45,7 @@ pub fn build_blocked_response(app_type: &AppType, reason: &str) -> Result<Respon
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => {
             json!({

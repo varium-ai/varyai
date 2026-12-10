@@ -30,6 +30,7 @@ fn ids(app: &str) -> &'static [&'static str] {
         "doubaowork" => &["com.work.pc.doubao"],
         "qwen" => &["com.alibaba.qwen-code"],
         "deepseek-harness" => &["com.deepseek.dsh"],
+        "bosagent" => crate::services::agent_connections::bosagent::MACOS_BUNDLE_IDS,
         "t3code" => &["com.t3tools.t3code"],
         _ => &[],
     }
@@ -39,10 +40,25 @@ pub(super) fn find_in(app: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     if agent_desktop_bundles(app).is_empty() {
         return None;
     }
+    if app == "bosagent" {
+        return ids(app).iter().find_map(|id| {
+            find_matching(app, roots, |path, _| {
+                bosagent_bundle_id(path).as_deref() == Some(*id)
+            })
+        });
+    }
+    find_matching(app, roots, |path, named| matches(app, path, named))
+}
+
+fn find_matching(
+    app: &str,
+    roots: &[PathBuf],
+    matches: impl Fn(&Path, bool) -> bool,
+) -> Option<PathBuf> {
     for root in roots {
         for name in agent_desktop_bundles(app) {
             let path = root.join(name);
-            if matches(app, &path, true) {
+            if matches(&path, true) {
                 return Some(path);
             }
         }
@@ -77,13 +93,21 @@ pub(super) fn find_in(app: &str, roots: &[PathBuf]) -> Option<PathBuf> {
                         .iter()
                         .any(|known| name == *known)
                 });
-                if matches(app, &path, named) {
+                if matches(&path, named) {
                     return Some(path);
                 }
             }
         }
     }
     None
+}
+
+pub(super) fn bosagent_bundle_id(path: &Path) -> Option<String> {
+    let resolved = path.canonicalize().ok()?;
+    if path.is_symlink() || !resolved.is_dir() || excluded_desktop_bundle_path(&resolved) {
+        return None;
+    }
+    field(path, "CFBundleIdentifier").filter(|id| ids("bosagent").contains(&id.as_str()))
 }
 
 fn matches(app: &str, path: &Path, named: bool) -> bool {
@@ -222,6 +246,14 @@ fn spotlight(app: &str) -> Option<PathBuf> {
         }
         paths
     });
+    if app == "bosagent" {
+        return ids(app).iter().find_map(|id| {
+            paths
+                .iter()
+                .find(|path| bosagent_bundle_id(path).as_deref() == Some(*id))
+                .cloned()
+        });
+    }
     paths.into_iter().find(|path| matches(app, path, false))
 }
 
@@ -281,6 +313,29 @@ mod tests {
         std::fs::create_dir_all(path.join("Contents")).unwrap();
         std::fs::write(path.join("Contents/Info.plist"), format!(r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleShortVersionString</key><string>5.6.2</string></dict></plist>"#)).unwrap();
         path
+    }
+
+    #[test]
+    fn bosagent_discovers_domestic_international_and_legacy_bundle_identities() {
+        for (name, id) in [
+            ("BosAgent-AI智能助手.app", "dev.bosagent.app.cn"),
+            ("BosAgent.app", "dev.bosagent.app.global"),
+            ("Renamed BosAgent.app", "dev.bosagent.app"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = bundle(root.path(), name, id);
+            assert_eq!(find_in("bosagent", &[root.path().into()]), Some(path));
+        }
+        let root = tempfile::tempdir().unwrap();
+        bundle(root.path(), "BosAgent.app", "dev.bosagent.app.cn.test");
+        assert!(find_in("bosagent", &[root.path().into()]).is_none());
+        let global = tempfile::tempdir().unwrap();
+        bundle(global.path(), "BosAgent.app", "dev.bosagent.app.global");
+        let domestic = bundle(root.path(), "Renamed.app", "dev.bosagent.app.cn");
+        assert_eq!(
+            find_in("bosagent", &[global.path().into(), root.path().into()]),
+            Some(domestic)
+        );
     }
 
     #[test]

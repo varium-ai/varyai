@@ -3327,6 +3327,73 @@ describe("Agent connections", () => {
     "deepseek-harness",
   ] as const;
   it.each(
+    ["Macintosh", "Windows NT 10.0"].flatMap((userAgent) =>
+      [false, true].flatMap((compact) =>
+        (["desktop", "cli"] as const).map((source) => ({
+          userAgent,
+          compact,
+          source,
+        })),
+      ),
+    ),
+  )(
+    "offers T3 Code desktop restart for $source on $userAgent (compact=$compact)",
+    async ({ userAgent, compact, source }) => {
+      const platform = vi.spyOn(navigator, "userAgent", "get");
+      platform.mockReturnValue(userAgent);
+      try {
+        vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+          t3code: true,
+        });
+        const versions = {
+          t3code: {
+            supported: true,
+            installed: true,
+            version: "0.1.16",
+            latest_version: null,
+            source,
+          },
+        };
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+        });
+        client.setQueryData(["agent-desktop-versions"], versions);
+        vi.mocked(agentConnectionsApi.list).mockResolvedValue([
+          {
+            app: "t3code",
+            enabled: true,
+            configured: true,
+            recoveryPending: false,
+            model: "vary-auto/shared",
+            restartRequired: true,
+            desktopState: "restart_required",
+          },
+        ]);
+        mount(compact, client);
+        const row = await screen.findByRole("article", { name: "apps.t3code" });
+        const action = { name: "agentConnections.restart" };
+        await within(row).findByText("agentConnections.states.restartRequired");
+        if (source === "cli") {
+          expect(within(row).queryByRole("button", action)).toBeNull();
+          expect(agentConnectionsApi.restart).not.toHaveBeenCalled();
+          return;
+        }
+        fireEvent.click(within(row).getByRole("button", action));
+        const dialog = await screen.findByRole("dialog");
+        expect(agentConnectionsApi.restart).not.toHaveBeenCalled();
+        fireEvent.click(within(dialog).getByRole("button", action));
+        await waitFor(() =>
+          expect(agentConnectionsApi.restart).toHaveBeenCalledExactlyOnceWith(
+            "t3code",
+            true,
+          ),
+        );
+      } finally {
+        platform.mockRestore();
+      }
+    },
+  );
+  it.each(
     restartableDesktopApps.flatMap((app) =>
       ["Macintosh", "Windows NT 10.0"].flatMap((userAgent) =>
         [false, true].map((compact) => ({ app, userAgent, compact })),
@@ -7778,7 +7845,7 @@ describe("stopped desktop launch action", () => {
     },
   );
 
-  it.each(["codex", "deepseek-harness"] as const)(
+  it.each(["codex", "deepseek-harness", "t3code"] as const)(
     "shows launch button for hybrid %s only when desktop app is installed",
     async (app) => {
       vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({

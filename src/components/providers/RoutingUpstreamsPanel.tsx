@@ -8,7 +8,6 @@ import { isImageGenerationModel } from "@/lib/providerModelKind";
 import {
   routingUpstreamsApi,
   type RoutingUpstream,
-  type ProviderCopySource,
 } from "@/lib/api/routingUpstreams";
 import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { Button } from "@/components/ui/button";
@@ -152,7 +151,6 @@ export function RoutingUpstreamsPanel({
   const [query, setQuery] = useState("");
   const [showOff, setShowOff] = useState(false);
   const [providerOrder, setProviderOrder] = useState(readProviderOrder);
-  const [copyFrom, setCopyFrom] = useState<ProviderCopySource>();
   const [probing, setProbing] = useState(false);
   const [startReauth, setStartReauth] = useState(false);
   const [editorPreset, setEditorPreset] = useState<GlobalProviderPreset | null>(
@@ -196,7 +194,7 @@ export function RoutingUpstreamsPanel({
   const focusPending = useRef(false);
   const editorKey = draft?.revision
     ? (loadedRecord?.id ?? draft.id)
-    : `new-${copyFrom?.id ?? "custom"}`;
+    : "new-custom";
   const normalizedName = draft?.name.trim().toLowerCase();
   const originalName = draft?.revision
     ? (
@@ -373,7 +371,6 @@ export function RoutingUpstreamsPanel({
           },
         };
     setDiscovered([]);
-    setCopyFrom(undefined);
     setDraft(value);
     const nextModels =
       value.source.kind !== "codex"
@@ -614,7 +611,6 @@ export function RoutingUpstreamsPanel({
       if (
         !draft.revision &&
         draft.presetId &&
-        !copyFrom &&
         !catalog.length &&
         !parsed.length
       ) {
@@ -670,19 +666,16 @@ export function RoutingUpstreamsPanel({
           ...source,
           baseUrl: trimmedBaseUrl,
           models: parsed,
-          mode: !draft.revision
-            ? parsed.some((row) => !isImageGenerationModel(row))
+          mode:
+            !draft.revision &&
+            parsed.some((row) => !isImageGenerationModel(row))
               ? "picked"
-              : copyFrom
-                ? "vendor"
-                : source.mode
-            : source.mode,
+              : source.mode,
           catalog,
           ...(apiKey ? { apiKey } : {}),
         },
       };
-      if (copyFrom) await saveRecord(value, copyFrom);
-      else if (loadedRecord && value.id !== loadedRecord.id) {
+      if (loadedRecord && value.id !== loadedRecord.id) {
         const saved = await saveRecord(value, undefined, loadedRecord.id);
         returnToProvider.current = saved.id;
         const nextOrder = providerOrder.map((id) =>
@@ -739,14 +732,14 @@ export function RoutingUpstreamsPanel({
   }
   function savedCredentialSource() {
     if (!draft || draft.source.kind !== "api") throw new Error("unavailable");
-    const originId = copyFrom?.id ?? loadedRecord?.id ?? draft.id;
+    const originId = loadedRecord?.id ?? draft.id;
     const saved =
       loadedRecord?.id === originId
         ? loadedRecord
         : records.data?.find((record) => record.id === originId);
     if (
       saved?.source.kind !== "api" ||
-      saved.revision !== (copyFrom?.revision ?? draft.revision) ||
+      saved.revision !== draft.revision ||
       saved.source.baseUrl !== draft.source.baseUrl
     )
       throw new Error("unavailable");
@@ -775,26 +768,32 @@ export function RoutingUpstreamsPanel({
           : "ANTHROPIC_AUTH_TOKEN",
     });
   }
-  function stageDuplicate(saved: RoutingUpstream) {
-    if (busy || draft || selected || saved.source.kind !== "api") return;
-    edit(saved);
-    const next = {
-      ...structuredClone(saved),
-      id: "",
-      revision: 0,
-      name: t("providerEditor.copyName", { name: saved.name }),
-    };
-    const nextModels =
-      saved.source.kind === "api"
-        ? JSON.stringify(saved.source.models, null, 2)
-        : "[]";
-    setDraft(next);
-    setCopyFrom({ id: saved.id, revision: saved.revision });
-    initial.current = JSON.stringify({
-      draft: next,
-      models: nextModels,
-      apiKey: "",
-    });
+  async function duplicate(record: RoutingUpstream) {
+    if (busy || draft || selected || record.source.kind !== "api") return;
+    const baseName = t("providerEditor.copyName", { name: record.name });
+    const names = new Set(
+      records.data?.map((row) => row.name.trim().toLowerCase()),
+    );
+    let name = Array.from(baseName).slice(0, 120).join("").trim();
+    for (let index = 2; names.has(name.toLowerCase()); index++) {
+      const suffix = ` (${index})`;
+      name = `${Array.from(baseName)
+        .slice(0, 120 - suffix.length)
+        .join("")
+        .trimEnd()}${suffix}`;
+    }
+    setBusy(true);
+    try {
+      await saveRecord(
+        { ...structuredClone(record), id: "", revision: 0, name },
+        { id: record.id, revision: record.revision },
+      );
+      refresh();
+    } catch (cause) {
+      report("save", cause);
+    } finally {
+      setBusy(false);
+    }
   }
   async function fetchDraftModels(
     catalogFormat?: GlobalProviderPreset["apiFormat"],
@@ -863,7 +862,6 @@ export function RoutingUpstreamsPanel({
       const currentSource = latestEditorInput.current.draft?.source;
       const selectFetchedModels =
         !draft.revision &&
-        !copyFrom &&
         currentSource?.kind === "api" &&
         currentSource.mode === "vendor" &&
         catalog.length > 0;
@@ -1248,13 +1246,12 @@ export function RoutingUpstreamsPanel({
             className="pv-row-copy"
             aria-label={`${t("providerEditor.duplicate")} ${record.name}`}
             title={`${t("providerEditor.duplicate")} ${record.name}`}
-            aria-haspopup="dialog"
             disabled={
               busy || !!draft || !!selected || record.source.kind !== "api"
             }
             onClick={(event) => {
               event.stopPropagation();
-              stageDuplicate(record);
+              void duplicate(record);
             }}
           >
             <Copy size={14} aria-hidden="true" />
@@ -1557,13 +1554,9 @@ export function RoutingUpstreamsPanel({
           draft={draft}
           nameError={nameError}
           originalId={loadedRecord?.id ?? draft.id}
-          copySourceName={copyFrom ? loadedRecord?.name : undefined}
           another={
-            !!copyFrom ||
-            (!!draft.presetId &&
-              !!records.data?.some(
-                (record) => record.presetId === draft.presetId,
-              ))
+            !!draft.presetId &&
+            !!records.data?.some((record) => record.presetId === draft.presetId)
           }
           models={models}
           discovered={discovered}

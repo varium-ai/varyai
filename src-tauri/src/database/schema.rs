@@ -3928,14 +3928,19 @@ impl Database {
 
         conn.execute("DROP INDEX IF EXISTS idx_request_logs_dedup_lookup", [])
             .map_err(|e| AppError::Database(format!("删除旧使用量去重索引失败: {e}")))?;
-
-        // 查询层为了兼容历史 NULL data_source 行，会使用
-        // COALESCE(data_source, 'proxy')。普通 data_source 索引无法匹配该表达式，
-        // 会让跨源去重子查询退化成大量扫描；表达式索引让 SQLite 能按同一表达式查找。
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_request_logs_dedup_lookup_expr
-             ON proxy_request_logs(app_type, COALESCE(data_source, 'proxy'), input_tokens,
-                                   output_tokens, cache_read_tokens, created_at,
+            "DROP INDEX IF EXISTS idx_request_logs_dedup_lookup_expr",
+            [],
+        )
+        .map_err(|e| AppError::Database(format!("删除旧使用量去重索引失败: {e}")))?;
+
+        // Put exact-match columns (output_tokens, cache_read_tokens) and the 10-minute
+        // created_at range before input_tokens, because effective_usage_log_filter wraps
+        // input_tokens in an OR with arithmetic expressions for cache-inclusive agents.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_dedup_lookup_v2
+             ON proxy_request_logs(app_type, COALESCE(data_source, 'proxy'), output_tokens,
+                                   cache_read_tokens, created_at, input_tokens,
                                    cache_creation_tokens)",
             [],
         )

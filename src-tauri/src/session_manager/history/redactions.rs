@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::path::Path;
 
 const TURN_WINDOW_MS: i64 = 60_000;
+const AMBIGUOUS_MARGIN_MS: i64 = 5_000;
 const MAX_CANDIDATES: usize = 24;
 const MAX_TEXT_BYTES: usize = 128 * 1024;
 
@@ -34,9 +35,28 @@ fn message_key(text: &str) -> Option<ContentFingerprint> {
     fingerprint(text)
 }
 
+fn is_system_reminder(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("<system-reminder") && text.ends_with("</system-reminder>")
+}
+
+fn unwrap_user_input(text: &str) -> &str {
+    let text = text.trim();
+    if let Some(inner) = text.strip_suffix("</user_input>") {
+        if let Some(rest) = inner.strip_prefix("<user_input") {
+            if let Some((_, body)) = rest.split_once('>') {
+                return body.trim();
+            }
+        }
+    }
+    text
+}
+
 fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
     if let Some(text) = value.as_str() {
-        return message_key(text);
+        return message_key(super::sources::bosagent::current_input(unwrap_user_input(
+            without_native_reminder(text),
+        )));
     }
     let mut parts = value
         .as_array()?
@@ -46,7 +66,10 @@ fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
                 && matches!(part["type"].as_str(), None | Some("input_text" | "text"))
         })
         .filter_map(|part| part["text"].as_str())
-        .filter(|text| !gemini || !is_gemini_context(text));
+        .filter(|text| !is_system_reminder(text) && (!gemini || !is_gemini_context(text)))
+        .map(without_native_reminder)
+        .map(unwrap_user_input)
+        .map(super::sources::bosagent::current_input);
     let first = parts.next()?;
     let Some(second) = parts.next() else {
         return message_key(first);
@@ -65,6 +88,24 @@ fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
         joined.push_str(part);
     }
     message_key(&joined)
+}
+
+fn without_native_reminder(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix("<system-reminder>\nToday: ") else {
+        return text;
+    };
+    let Some((reminder, prompt)) = rest.split_once("</system-reminder>\n\n") else {
+        return text;
+    };
+    if reminder.contains("; current working directory: '")
+        && reminder.ends_with("'. Do not repeat this information in your reply.\n")
+        && !prompt.trim().is_empty()
+    {
+        prompt
+    } else {
+        text
+    }
 }
 
 // Gemini CLI combines its separately journaled setup turn with the prompt on the wire.
@@ -110,7 +151,7 @@ pub(crate) struct Finding {
     pub explicit_id: Option<String>,
 }
 
-fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
+fn timely_delta(turn: &Turn, at: i64, latest_modified: Option<u64>) -> Option<i64> {
     let stamp = if let Ok(time) = chrono::DateTime::parse_from_rfc3339(&turn.at) {
         time.timestamp_millis()
     } else if let Ok(value) = turn.at.parse::<i64>() {
@@ -120,14 +161,12 @@ fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
             value
         }
     } else if let Some((seconds, fraction)) = turn.at.split_once('.') {
-        let Ok(seconds) = seconds.parse::<i64>() else {
-            return false;
-        };
+        let seconds = seconds.parse::<i64>().ok()?;
         if fraction.is_empty()
             || !fraction.bytes().all(|b| b.is_ascii_digit())
             || !(0..10_000_000_000).contains(&seconds)
         {
-            return false;
+            return None;
         }
         let millis = fraction
             .bytes()
@@ -135,18 +174,26 @@ fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
             .take(3)
             .fold(0, |v, d| v * 10 + i64::from(d - b'0'));
         seconds * 1000 + millis
-    } else if let Some(modified) = latest_modified.filter(|_| turn.at.is_empty()) {
+    } else {
+        let modified = latest_modified.filter(|_| turn.at.is_empty())?;
         i64::try_from(modified)
             .unwrap_or_default()
             .saturating_mul(1000)
-    } else {
-        return false;
     };
-    (at.saturating_sub(TURN_WINDOW_MS)..=at.saturating_add(3_000)).contains(&stamp)
+    (at.saturating_sub(TURN_WINDOW_MS)..=at.saturating_add(3_000))
+        .contains(&stamp)
+        .then(|| at.saturating_sub(stamp).abs())
+}
+
+#[cfg(test)]
+fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
+    timely_delta(turn, at, latest_modified).is_some()
 }
 
 struct Candidates {
     ids: Vec<Option<String>>,
+    best_delta: Vec<i64>,
+    runner_up_delta: Vec<i64>,
     ambiguous: Vec<bool>,
     remaining: usize,
 }
@@ -154,9 +201,28 @@ impl Candidates {
     fn new(count: usize) -> Self {
         Self {
             ids: vec![None; count],
+            best_delta: vec![i64::MAX; count],
+            runner_up_delta: vec![i64::MAX; count],
             ambiguous: vec![false; count],
             remaining: MAX_CANDIDATES,
         }
+    }
+
+    fn record(&mut self, index: usize, id: &str, delta: i64) {
+        if self.ids[index].as_deref() == Some(id) {
+            self.best_delta[index] = self.best_delta[index].min(delta);
+        } else if self.ids[index].is_none() {
+            self.ids[index] = Some(id.to_owned());
+            self.best_delta[index] = delta;
+        } else if delta < self.best_delta[index] {
+            self.runner_up_delta[index] = self.runner_up_delta[index].min(self.best_delta[index]);
+            self.ids[index] = Some(id.to_owned());
+            self.best_delta[index] = delta;
+        } else {
+            self.runner_up_delta[index] = self.runner_up_delta[index].min(delta);
+        }
+        self.ambiguous[index] = self.runner_up_delta[index]
+            <= self.best_delta[index].saturating_add(AMBIGUOUS_MARGIN_MS);
     }
 }
 fn scan(
@@ -175,27 +241,57 @@ fn scan(
         / 1000;
     let since = earliest.max(0) as u64;
     let (entries, partial) = match agent {
-        Agent::Claude | Agent::Codex | Agent::Pi | Agent::Omp | Agent::Grok | Agent::Opencode => {
-            walk(dir, agent, root)?
-        }
+        Agent::Claude
+        | Agent::Codex
+        | Agent::Pi
+        | Agent::Omp
+        | Agent::Bosagent
+        | Agent::Grok
+        | Agent::Opencode => walk(dir, agent, root)?,
         _ => super::sources::readonly::recent_entries(agent, root, dir, since)?,
     };
-    if partial {
+    if partial && entries.is_empty() {
+        log::info!(
+            "[HistoryRedactions] stage=scan outcome=partial_empty agent={:?}",
+            agent
+        );
         return Err(super::UNSUPPORTED);
     }
+    let mut recent_count = 0usize;
+    let mut loaded_count = 0usize;
     for file in entries.iter().filter(|e| e.modified >= since) {
+        recent_count += 1;
         candidates.remaining = candidates
             .remaining
             .checked_sub(1)
             .ok_or(super::UNSUPPORTED)?;
         let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
-            let (bytes, whole) = super::read(dir, &file.path, super::MAX_BYTES)?;
-            super::native::decode(agent, &file.id, &bytes, whole)?
+            let Ok((bytes, whole)) = super::read(dir, &file.path, super::MAX_BYTES) else {
+                continue;
+            };
+            let Ok(parsed) = super::native::decode(agent, &file.id, &bytes, whole) else {
+                continue;
+            };
+            parsed
         } else {
-            load_snapshot(agent, root, dir, file, None)?.0
+            let Ok((parsed, _)) = load_snapshot(agent, root, dir, file, None) else {
+                continue;
+            };
+            parsed
         };
+        loaded_count += 1;
         match_turns(file, &parsed.turns, findings, candidates);
     }
+    log::info!(
+        "[HistoryRedactions] stage=scan agent={:?} total_entries={} recent_entries={} loaded={} partial={} matched={} ambiguous={}",
+        agent,
+        entries.len(),
+        recent_count,
+        loaded_count,
+        partial,
+        candidates.ids.iter().filter(|id| id.is_some()).count(),
+        candidates.ambiguous.iter().filter(|a| **a).count(),
+    );
     Ok(())
 }
 
@@ -214,23 +310,20 @@ fn match_turns(
                 .explicit_id
                 .as_ref()
                 .is_some_and(|id| id != &file.id)
-                || candidates.ambiguous[i]
-                || !timely(
-                    turn,
-                    finding.at,
-                    (journal && index + 1 == turns.len()).then_some(file.modified),
-                )
             {
                 continue;
             }
+            let Some(delta) = timely_delta(
+                turn,
+                finding.at,
+                (journal && index + 1 == turns.len()).then_some(file.modified),
+            ) else {
+                continue;
+            };
             if *key.get_or_insert_with(|| message_key(&turn.text)) != Some(finding.turn) {
                 continue;
             }
-            if candidates.ids[i].as_ref().is_some_and(|id| id != &file.id) {
-                candidates.ambiguous[i] = true;
-            } else {
-                candidates.ids[i] = Some(file.id.clone());
-            }
+            candidates.record(i, &file.id, delta);
         }
     }
 }
@@ -252,7 +345,7 @@ fn record(db: &Database, finding: &Finding, owner: Agent, raw: &str) -> rusqlite
         .extension_connection()
         .lock()
         .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    conn.execute(
+    let inserted = conn.execute(
         "INSERT OR IGNORE INTO security_history_redactions(audit_id,app_type,session_id)
         SELECT id,?1,?2 FROM security_audit_logs
         WHERE id=?3 AND app_type=?4 AND action_taken IN ('redact','redact_restore')
@@ -264,7 +357,12 @@ fn record(db: &Database, finding: &Finding, owner: Agent, raw: &str) -> rusqlite
             finding.agent.gateway_id(),
             finding.at
         ],
-    )
+    )?;
+    drop(conn);
+    if inserted > 0 {
+        crate::security_events::notify_audit_recorded();
+    }
+    Ok(inserted)
 }
 
 pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
@@ -275,6 +373,13 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
     let mut pending = Vec::new();
     for (agent, group) in by_agent {
         let result = resolve(agent, &group);
+        if let Err(err) = &result {
+            log::info!(
+                "[HistoryRedactions] stage=settle outcome=resolve_err agent={:?} count={} err={err}",
+                agent,
+                group.len(),
+            );
+        }
         let retry_scan = !matches!(result, Err("sessionHistory.denied"));
         let own = result.ok();
         // Pi and oh-my-pi can share the Pi endpoint. Search both granted
@@ -298,10 +403,31 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
                 _ => None,
             };
             if let Some((owner, id)) = target {
-                if record(db, &finding, owner, id).is_err() {
-                    pending.push(finding);
+                match record(db, &finding, owner, id) {
+                    Ok(inserted) => {
+                        log::info!(
+                            "[HistoryRedactions] stage=settle outcome=recorded agent={:?} owner={:?} audit_id={} inserted={}",
+                            agent,
+                            owner,
+                            finding.audit_id,
+                            inserted,
+                        );
+                    }
+                    Err(err) => {
+                        log::info!(
+                            "[HistoryRedactions] stage=settle outcome=record_err agent={:?} audit_id={} err={err}",
+                            agent,
+                            finding.audit_id,
+                        );
+                        pending.push(finding);
+                    }
                 }
             } else if own_id.is_none() && omp_id.is_none() && (retry_scan || omp.is_some()) {
+                log::info!(
+                    "[HistoryRedactions] stage=settle outcome=unmatched_retry agent={:?} audit_id={}",
+                    agent,
+                    finding.audit_id,
+                );
                 pending.push(finding);
             }
         }

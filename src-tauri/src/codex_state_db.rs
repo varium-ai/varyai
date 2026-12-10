@@ -6,7 +6,10 @@
 //! when set, a second DB lives there. Both history migration and the session
 //! list's title lookup need the same resolution, so it lives here once.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use toml_edit::DocumentMut;
 
@@ -35,6 +38,45 @@ pub(crate) fn codex_state_db_paths(config_dir: &Path, config_text: &str) -> Vec<
         push_unique_path(&mut paths, sqlite_home.join(CODEX_STATE_DB_FILENAME));
     }
     paths
+}
+
+/// Read only the selector for the exact thread in the managed legacy provider.
+/// Present databases must agree if they both contain the thread.
+pub(crate) fn saved_legacy_selector(config: &Path, thread: &str) -> Option<String> {
+    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+    const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+    let mut text = String::new();
+    std::fs::File::open(config)
+        .ok()?
+        .take(MAX_CONFIG_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return None;
+    }
+    let mut saved = None;
+    for path in codex_state_db_paths(config.parent()?, &text) {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return None,
+        }
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        db.busy_timeout(std::time::Duration::ZERO).ok()?;
+        let row = db.query_row(
+            "SELECT model_provider, CASE WHEN length(model) <= 256 THEN model END FROM threads WHERE id = ?1",
+            [thread],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+        ).optional().ok()?;
+        if let Some((provider, model)) = row {
+            let model = model?;
+            if provider != "varyai" || saved.as_ref().is_some_and(|previous| previous != &model) {
+                return None;
+            }
+            saved = Some(model);
+        }
+    }
+    saved.filter(|selector| selector.contains('/'))
 }
 
 fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {

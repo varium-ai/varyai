@@ -366,6 +366,26 @@ mod tests {
     }
 
     #[test]
+    fn elevated_command_limits_autoload_to_system_modules_before_importing_appx() {
+        let command = build_elevated_command(
+            Path::new(r"C:\Temp\pkg.msix"),
+            &"a".repeat(64),
+            "S-1-5-21-100-200-300-1001",
+        )
+        .unwrap();
+        let restrict_path = command
+            .find(r"$env:PSModulePath = $PSHOME + '\Modules'")
+            .expect("restrict module discovery to the system directory");
+        let enable_autoload = command
+            .find("$PSModuleAutoLoadingPreference = 'All'")
+            .expect("allow Appx to auto-load its system dependencies");
+        let import_appx = command
+            .find(r"Microsoft.PowerShell.Core\Import-Module ($PSHOME + '\Modules\Appx\Appx.psd1')")
+            .expect("import Appx by its absolute system path");
+        assert!(restrict_path < enable_autoload && enable_autoload < import_appx);
+    }
+
+    #[test]
     fn windows_sid_parser_trims_bom_and_whitespace() {
         assert_eq!(
             parse_windows_sid("\u{feff} S-1-5-21-123-456-789-1001 \r\n"),
@@ -415,10 +435,27 @@ mod tests {
             .status()
             .unwrap();
         let failure = AppxFailure::from_exit_code(status.code());
+        if failure == AppxFailure::ImportModuleFailed {
+            // Appx can be unavailable on Windows Server CI. A workstation must reach deployment.
+            let server = Command::new(&powershell)
+                .args(POWERSHELL_OPTIONS)
+                .args([
+                    "-Command",
+                    r"if ((Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' InstallationType) -like 'Server*') { exit 0 } else { exit 1 }",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            if server.success() {
+                eprintln!("Appx deployment assertion skipped because the module failed to load on Windows Server");
+                return;
+            }
+        }
         assert!(
-            matches!(failure, AppxFailure::ImportModuleFailed)
-                || matches!(failure, AppxFailure::Deployment(code) if code != 0x8007_0020),
-            "expected non-sharing-violation Appx deployment HRESULT (or ImportModuleFailed on Server), got {failure:?} (raw={:?})",
+            matches!(failure, AppxFailure::Deployment(code) if code != 0x8007_0020),
+            "expected non-sharing-violation Appx deployment HRESULT, got {failure:?} (raw={:?})",
             status.code()
         );
     }

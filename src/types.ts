@@ -320,6 +320,7 @@ export interface VisibleApps {
   glm?: boolean;
 
   t3code?: boolean;
+  bosagent?: boolean;
 }
 
 // WebDAV 同步状态

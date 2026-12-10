@@ -95,7 +95,7 @@ fn wsl_and_unc_roots_are_rejected_before_filesystem_access() {
 }
 
 #[test]
-fn history_inventory_covers_each_app_and_the_external_omp_client_once() {
+fn history_inventory_covers_native_readers_and_the_external_omp_client_once() {
     use std::collections::HashSet;
     let ids: HashSet<_> = Agent::ALL.into_iter().map(Agent::gateway_id).collect();
     let expected: HashSet<String> = crate::app_config::AppType::all()
@@ -110,6 +110,29 @@ fn history_inventory_covers_each_app_and_the_external_omp_client_once() {
             serde_json::from_value::<Agent>(serde_json::to_value(agent).unwrap()).unwrap(),
             agent
         );
+    }
+}
+
+#[test]
+fn every_history_agent_respects_disabled_global_and_changed_home_grants() {
+    for agent in Agent::ALL {
+        let dir = tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let prefs = dir.path().join("history.json");
+        let mut settings = Settings::default();
+        let scope = probe(agent, &first, &settings).scope.unwrap();
+        set_grant(&prefs, &mut settings, agent, &first, Some(&scope)).unwrap();
+        assert!(probe(agent, &first, &settings).granted);
+        assert!(!probe(agent, &second, &settings).granted);
+        set_global(&prefs, &mut settings, GlobalMode::Off).unwrap();
+        assert!(!probe(agent, &first, &settings).granted);
+        set_global(&prefs, &mut settings, GlobalMode::On).unwrap();
+        assert!(probe(agent, &first, &settings).granted);
+        set_grant(&prefs, &mut settings, agent, &first, None).unwrap();
+        assert!(!probe(agent, &first, &settings).granted);
     }
 }
 
@@ -159,4 +182,61 @@ fn global_pause_preserves_agent_choices_and_reset_restores_discovery() {
     let other = dir.path().join("other");
     fs::create_dir(&other).unwrap();
     assert!(!discover(&prefs, &mut settings, [(a, other)]).unwrap()[0].granted);
+}
+
+#[test]
+fn bosagent_titles_reuse_existing_reading_settings_without_reauthorization() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("BosAgent-cn/runtime/sessions");
+    fs::create_dir_all(&root).unwrap();
+    let canonical = root.canonicalize().unwrap();
+    let mut settings = Settings::default();
+    let stable_scope = format!(
+        "{:x}",
+        Sha256::digest(canonical.to_str().unwrap().as_bytes())
+    );
+    settings
+        .grants
+        .insert(Agent::Bosagent, stable_scope.clone());
+    let state = probe(Agent::Bosagent, &canonical, &settings);
+    assert!(state.granted);
+    assert_eq!(state.scope.as_deref(), Some(stable_scope.as_str()));
+    let mut expanded = Sha256::new();
+    expanded.update(canonical.to_str().unwrap().as_bytes());
+    expanded.update([0]);
+    expanded.update(
+        canonical
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("host/sessions.json")
+            .to_str()
+            .unwrap()
+            .as_bytes(),
+    );
+    settings
+        .grants
+        .insert(Agent::Bosagent, format!("{:x}", expanded.finalize()));
+    assert!(probe(Agent::Bosagent, &canonical, &settings).granted);
+    let prefs = temp.path().join("history.json");
+    assert!(
+        discover(
+            &prefs,
+            &mut settings,
+            [(Agent::Bosagent, canonical.clone())]
+        )
+        .unwrap()[0]
+            .granted
+    );
+    assert_eq!(settings.grants.get(&Agent::Bosagent), Some(&stable_scope));
+    settings.disabled.insert(Agent::Bosagent);
+    assert!(!probe(Agent::Bosagent, &canonical, &settings).granted);
+    settings.disabled.clear();
+    settings.enabled = false;
+    assert!(!probe(Agent::Bosagent, &canonical, &settings).granted);
+    settings.enabled = true;
+    let other = temp.path().join("BosAgent-global/runtime/sessions");
+    fs::create_dir_all(&other).unwrap();
+    assert!(!probe(Agent::Bosagent, &other, &settings).granted);
 }

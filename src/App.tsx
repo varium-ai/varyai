@@ -27,11 +27,14 @@ import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { isMac, DRAG_REGION_ATTR } from "@/lib/platform";
 import { GlobalSecurityToggle } from "@/components/security/GlobalSecurityToggle";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { StarInvitation } from "@/components/StarInvitation";
 import type { EditingState } from "@/hooks/useWorkspaceEditing";
 
-export default function App() {
+export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
+  const [onboardingBlocksInvitation, setOnboardingBlocksInvitation] =
+    useState(true);
   const [view, setView] = useState<WorkspaceView>("agents");
   const [addingProvider, setAddingProvider] = useState(false);
   const [editor, setEditor] = useState<EditingState>({
@@ -178,7 +181,18 @@ export default function App() {
           unavailable={gateway.isError}
         />
       </footer>
+      <StarInvitation
+        blocked={
+          view !== "agents" ||
+          onboardingBlocksInvitation ||
+          updateOpen ||
+          editor.dirty ||
+          editor.busy ||
+          !!nextView
+        }
+      />
       <FirstRunNoticeDialog
+        onBlockingChange={setOnboardingBlocksInvitation}
         onConnected={() => {
           setAddingProvider(false);
           setView("agents");

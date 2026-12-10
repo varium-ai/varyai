@@ -49,6 +49,7 @@ async function show(
     installTasks: {},
     updateBusy: false,
     stopDownload: vi.fn(async () => {}),
+    stopCliInstall: vi.fn(async () => {}),
     resumeDownload: vi.fn(async () => {}),
     requestInstall: vi.fn(),
     confirmInstall: vi.fn(async () => {}),

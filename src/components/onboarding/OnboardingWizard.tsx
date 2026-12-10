@@ -39,6 +39,7 @@ import {
 } from "@/lib/api/model-fetch";
 import { copilotGetModelsForAccount } from "@/lib/api/copilot";
 import { nativeSubscriptionApi } from "@/lib/api/nativeSubscription";
+import { modelDiscoveryErrorKey } from "@/lib/modelDiscoveryError";
 import { CopyAgentSetupButton } from "@/components/CopyAgentSetupButton";
 import { DRAG_REGION_ATTR, isMac } from "@/lib/platform";
 import appIcon from "@/assets/icons/app-icon.png";
@@ -230,7 +231,7 @@ export function OnboardingWizard({
           draft.revision,
           accountId,
         );
-        if (!models.length) throw new Error("unavailable");
+        if (!models.length) throw "routingUpstreams.emptyCatalog";
         loadingModels = false;
         const keepSelection =
           !!existing &&
@@ -311,10 +312,10 @@ export function OnboardingWizard({
       }
       setSigning(undefined);
       await completeConnection();
-    } catch {
+    } catch (cause) {
       setError(
         loadingModels
-          ? "onboarding.accountModelsFailed"
+          ? (modelDiscoveryErrorKey(cause) ?? "onboarding.accountModelsFailed")
           : "onboarding.accountFailed",
       );
     } finally {

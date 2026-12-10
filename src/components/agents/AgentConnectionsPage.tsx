@@ -102,6 +102,7 @@ const installToastKind = {
   repairFailed: "error",
   checkFailed: "error",
   failed: "error",
+  timedOut: "error",
 } as const satisfies Record<
   InstallResult["outcome"],
   "success" | "info" | "warning" | "error"
@@ -173,6 +174,7 @@ const hybridDesktopApps = new Set<AppId>(["codex", "kimi"]);
 const isTrae = (app: AppId | null) => app === "trae" || app === "trae-intl";
 const websites: Record<AppId, string | null> = {
   t3code: "https://t3.codes/",
+  bosagent: "https://bosagent.cn/download",
   "claude-desktop": "https://claude.ai/download",
   claude: "https://code.claude.com/docs/en/overview",
   pi: "https://pi.dev/",
@@ -415,7 +417,7 @@ export function AgentConnectionsPage({
     ({ app, outcome, failureReason }) => {
       const message =
         outcome === "failed" && failureReason
-          ? t("agentInstall.desktopFailedReason", {
+          ? t("agentInstall.failedReason", {
               app: name(app),
               reason: t(`agentInstall.failureReasons.${failureReason}`),
             })
@@ -1299,7 +1301,7 @@ export function AgentConnectionsPage({
       app !== "doubaowork" &&
       app !== "deepseek-harness" &&
       !!state &&
-      enabled &&
+      (enabled || isTrae(app)) &&
       (!state.recoveryPending || isTrae(app)) &&
       state.desktopState === "stopped" &&
       desktopInstalledForLaunch;
@@ -1327,7 +1329,9 @@ export function AgentConnectionsPage({
               : "agentConnections.restart",
           )}
           title={
-            enabled || canRestartHarnessManually
+            enabled ||
+            canRestartHarnessManually ||
+            desktopActionMode === "launch"
               ? undefined
               : t("agentConnections.states.restoredRestartRequired")
           }

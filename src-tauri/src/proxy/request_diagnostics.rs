@@ -185,6 +185,7 @@ impl RequestDiagnosticsRegistry {
             error_detail: None,
             upstream_hints: Vec::new(),
             stall_tier: 0,
+            invitation_excluded: false,
         }));
         if let Ok(mut map) = self.inner.active.lock() {
             map.insert(id, state.clone());
@@ -448,6 +449,7 @@ struct RequestDiagState {
     error_detail: Option<&'static str>,
     upstream_hints: Vec<&'static str>,
     stall_tier: u8,
+    invitation_excluded: bool,
 }
 
 impl RequestDiagState {
@@ -470,6 +472,12 @@ impl RequestDiagnosticHandle {
     pub(crate) fn set_agent(&self, agent: &'static str) {
         if let Ok(mut s) = self.state.lock() {
             s.agent = agent;
+        }
+    }
+
+    pub(super) fn exclude_from_star_invitation(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.invitation_excluded = true;
         }
     }
 
@@ -743,6 +751,7 @@ pub(crate) fn canonical_agent_id(raw: &str) -> Option<&'static str> {
         "deepseek-harness" => Some("deepseek-harness"),
         "glm" => Some("glm"),
         "t3code" => Some("t3code"),
+        "bosagent" => Some("bosagent"),
         _ => None,
     }
 }
@@ -815,7 +824,7 @@ pub(crate) fn infer_agent_from_path(path: &str) -> &'static str {
     if path.starts_with("/workbuddy/") {
         return "workbuddy";
     }
-    if path.starts_with("/qoder/") {
+    if path.starts_with("/qoder/") || path == QODER_OFFICIAL_MODEL_PATH {
         return "qoder";
     }
     if path.starts_with("/gateway/") {
@@ -975,12 +984,47 @@ impl Drop for ActiveGuard {
     }
 }
 
+const QODER_OFFICIAL_MODEL_PATH: &str = "/algo/api/v2/service/pro/sse/agent_chat_generation";
+
+fn is_invitation_model_path(path: &str) -> bool {
+    path.ends_with("/chat/completions")
+        || path.ends_with("/responses")
+        || path.ends_with("/messages")
+        || path.ends_with(":generateContent")
+        || path.ends_with(":streamGenerateContent")
+        || path == QODER_OFFICIAL_MODEL_PATH
+}
+
+fn qualifies_for_invitation(state: &RequestDiagState, status: u16) -> bool {
+    !state.invitation_excluded
+        && (200..300).contains(&status)
+        && state.attempts > 0
+        && state.chunks > 0
+        && state.error_code.is_none()
+        && canonical_agent_id(state.agent).is_some_and(|id| id != "glm")
+}
+
 struct DiagBody {
     body: Body,
     state: Arc<Mutex<RequestDiagState>>,
     guard: Option<ActiveGuard>,
     status: u16,
     finished: bool,
+    invitation_recorded: bool,
+}
+
+impl DiagBody {
+    fn record_invitation_completion(&mut self) {
+        if !self.invitation_recorded
+            && self
+                .state
+                .try_lock()
+                .is_ok_and(|state| qualifies_for_invitation(&state, self.status))
+        {
+            self.invitation_recorded = true;
+            crate::star_invitation::record_completed_model_request();
+        }
+    }
 }
 
 impl http_body::Body for DiagBody {
@@ -997,6 +1041,9 @@ impl http_body::Body for DiagBody {
                 if let Ok(mut s) = self.state.lock() {
                     s.chunks = s.chunks.saturating_add(1);
                     s.last_chunk_at = Some(Instant::now());
+                }
+                if self.body.is_end_stream() {
+                    self.record_invitation_completion();
                 }
             }
             Poll::Ready(Some(Err(_))) => {
@@ -1025,6 +1072,7 @@ impl http_body::Body for DiagBody {
             }
             Poll::Ready(None) => {
                 self.finished = true;
+                self.record_invitation_completion();
                 if let Some(mut guard) = self.guard.take() {
                     guard.mark_resolved();
                 }
@@ -1146,6 +1194,9 @@ pub(crate) async fn observe(
 
     let agent = infer_agent_from_path(raw_path);
     let method = static_method(request.method());
+    let invitation_excluded = method != "POST"
+        || !is_invitation_model_path(raw_path)
+        || super::intent::trace::request_kind(request.headers(), false).is_some();
     let route = sanitize_route_path(raw_path);
     let (id, state) = registry.register(agent, method, route);
     let mut guard = ActiveGuard {
@@ -1155,9 +1206,13 @@ pub(crate) async fn observe(
         resolved: false,
     };
 
-    request.extensions_mut().insert(RequestDiagnosticHandle {
+    let handle = RequestDiagnosticHandle {
         state: state.clone(),
-    });
+    };
+    if invitation_excluded {
+        handle.exclude_from_star_invitation();
+    }
+    request.extensions_mut().insert(handle);
 
     let response = next.run(request).await;
     let status = response.status().as_u16();
@@ -1233,6 +1288,7 @@ pub(crate) async fn observe(
             guard: Some(guard),
             status,
             finished: false,
+            invitation_recorded: false,
         }),
     )
 }

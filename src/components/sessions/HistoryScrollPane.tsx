@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+const SCROLLBAR_IDLE_HIDE_MS = 1000;
+
 export function HistoryScrollPane({
   children,
   sessionKey,
@@ -20,7 +22,26 @@ export function HistoryScrollPane({
     const columns = pane?.parentElement;
     if (!pane || !columns) return;
 
-    const onScroll = () => {
+    let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearScrollActive = () => {
+      if (hideTimer !== undefined) {
+        clearTimeout(hideTimer);
+        hideTimer = undefined;
+      }
+      pane.removeAttribute("data-scrolling");
+    };
+    const markScrollActive = () => {
+      pane.setAttribute("data-scrolling", "true");
+      if (hideTimer !== undefined) {
+        clearTimeout(hideTimer);
+      }
+      hideTimer = setTimeout(() => {
+        hideTimer = undefined;
+        pane.removeAttribute("data-scrolling");
+      }, SCROLLBAR_IDLE_HIDE_MS);
+    };
+
+    const updateScrolled = () => {
       setScrolled(
         pane.scrollTop > 1 ||
           (columns.scrollTop > 0 &&
@@ -28,14 +49,20 @@ export function HistoryScrollPane({
               columns.getBoundingClientRect().top - 1),
       );
     };
+    const onPaneScroll = () => {
+      updateScrolled();
+      markScrollActive();
+    };
     // The stacked layout scrolls the columns, while the desktop layout scrolls the detail pane.
-    pane.addEventListener("scroll", onScroll);
-    columns.addEventListener("scroll", onScroll);
+    pane.addEventListener("scroll", onPaneScroll);
+    columns.addEventListener("scroll", updateScrolled);
     pane.scrollTop = 0;
-    onScroll();
+    clearScrollActive();
+    updateScrolled();
     return () => {
-      pane.removeEventListener("scroll", onScroll);
-      columns.removeEventListener("scroll", onScroll);
+      clearScrollActive();
+      pane.removeEventListener("scroll", onPaneScroll);
+      columns.removeEventListener("scroll", updateScrolled);
     };
   }, [sessionKey]);
 

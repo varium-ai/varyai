@@ -162,6 +162,7 @@ pub(crate) fn build_provider_from_request(
         | AppType::Glm
         | AppType::Trae
         | AppType::TraeIntl
+        | AppType::BosAgent
         | AppType::T3Code
         | AppType::DoubaoWork => {
             return Err(AppError::InvalidInput(

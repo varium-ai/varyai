@@ -19,8 +19,11 @@ mod codex_cli;
 mod desktop_apps;
 #[cfg(target_os = "macos")]
 pub(crate) use desktop_apps::excluded_desktop_bundle_path;
+#[cfg(any(windows, test))]
+pub(crate) use desktop_apps::windows::T3CODE_WINDOWS_LAYOUTS;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
+mod tool_cancel;
 mod tool_lifecycle;
 pub use agent_packages::{DesktopAgentInstallerInfo, DesktopInstallProgress};
 #[tauri::command]
@@ -152,6 +155,55 @@ const VALID_TOOLS: [&str; 9] = [
 static TOOL_LIFECYCLE: Lazy<tool_lifecycle::LifecycleCoordinator> =
     Lazy::new(tool_lifecycle::LifecycleCoordinator::default);
 
+static ACTIVE_TOOL_RUNS: Lazy<std::sync::Mutex<HashMap<String, tool_cancel::CancelFlag>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Publishes the cancel flag for the tools a lifecycle command is currently
+/// running, so the row's Stop action can reach the blocked installer.
+struct ToolRunCancelGuard {
+    tools: Vec<String>,
+    flag: tool_cancel::CancelFlag,
+}
+
+impl ToolRunCancelGuard {
+    fn register(tools: &[&str]) -> Self {
+        let flag = tool_cancel::CancelFlag::new();
+        let mut active = match ACTIVE_TOOL_RUNS.lock() {
+            Ok(active) => active,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for tool in tools {
+            active.insert((*tool).to_owned(), flag.clone());
+        }
+        Self {
+            tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+            flag,
+        }
+    }
+
+    fn flag(&self) -> &tool_cancel::CancelFlag {
+        &self.flag
+    }
+}
+
+impl Drop for ToolRunCancelGuard {
+    fn drop(&mut self) {
+        let mut active = match ACTIVE_TOOL_RUNS.lock() {
+            Ok(active) => active,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for tool in &self.tools {
+            // A stale guard must not unregister a newer run for the same tool.
+            if active
+                .get(tool)
+                .is_some_and(|current| current.same_request(&self.flag))
+            {
+                active.remove(tool);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WslShellPreferenceInput {
@@ -260,8 +312,10 @@ pub async fn run_tool_lifecycle_action(
         ToolLifecycleAction::Update => "tool_update",
         ToolLifecycleAction::Repair => return Err("Unsupported tool action target".into()),
     };
+    let bounded = requested.contains(&"hermes");
 
     let reservation = TOOL_LIFECYCLE.reserve(&requested)?;
+    let cancel_guard = ToolRunCancelGuard::register(&requested);
     let planning_tools = requested.clone();
     // Installation probes and subprocesses must not block the async runtime.
     let (command_line, shared_packages) = tokio::task::spawn_blocking(move || {
@@ -272,11 +326,13 @@ pub async fn run_tool_lifecycle_action(
     let package_permit = TOOL_LIFECYCLE.package_permit(shared_packages).await;
     tokio::task::spawn_blocking(move || {
         let _reservation = reservation;
+        // Kept alive for the whole run: dropping it unregisters the Stop action.
+        let cancel_guard = cancel_guard;
         let _package_permit = package_permit;
         run_tool_update_with_retry(
             &requested,
             action,
-            || run_tool_lifecycle_silently(&command_line, label),
+            || run_tool_lifecycle_silently(&command_line, label, bounded, cancel_guard.flag()),
             std::thread::sleep,
         )
     })
@@ -284,12 +340,46 @@ pub async fn run_tool_lifecycle_action(
     .map_err(|e| format!("tool lifecycle task join error: {e}"))?
 }
 
+/// Stop a running CLI install/update. Returns true when a run received the
+/// request; the awaiting lifecycle call then fails with `cancelled`.
+#[tauri::command]
+pub async fn cancel_tool_lifecycle_action(tools: Vec<String>) -> Result<bool, String> {
+    let requested = normalize_requested_tools(&tools);
+    if requested.is_empty() {
+        return Err("No supported tools selected".to_string());
+    }
+    Ok(signal_tool_runs(&requested))
+}
+
+fn signal_tool_runs(tools: &[&str]) -> bool {
+    let active = match ACTIVE_TOOL_RUNS.lock() {
+        Ok(active) => active,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut signalled = false;
+    for tool in tools {
+        if let Some(flag) = active.get(*tool) {
+            if !flag.is_cancelled() {
+                flag.cancel();
+                signalled = true;
+            }
+        }
+    }
+    signalled
+}
+
 /// 静默执行工具安装/更新脚本：直接捕获子进程输出并阻塞到命令真正结束，
 /// 不再弹出可见终端窗口（与 `launch_terminal_running` 的"开窗即返回"形成对比，
 /// 后者仍保留给 provider 切换等需要交互式终端的场景）。
-/// 失败时回传 stderr/stdout 末尾若干行，供前端 toast 提示。
+/// 安装器可能卡在无响应的下载上：hermes 的官方安装器受 `HERMES_LIFECYCLE_TIMEOUT`
+/// 约束，所有工具的运行都响应 `cancel`（整棵进程树击杀，返回 `cancelled`）。
 #[cfg(not(target_os = "windows"))]
-fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), String> {
+fn run_tool_lifecycle_silently(
+    command_line: &str,
+    _label: &str,
+    bounded: bool,
+    cancel: &tool_cancel::CancelFlag,
+) -> Result<(), String> {
     use std::process::Command;
     // command_line 是 bash 风格脚本（含 `set -e` 与多行命令）；强制用 bash 执行，
     // 避免用户默认 shell 为 fish/zsh 时 `set -e` 等语义不一致。
@@ -302,14 +392,18 @@ fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), S
         let inherited = std::env::var("PATH").unwrap_or_default();
         cmd.env("PATH", merge_path_segments(&login_path, &inherited));
     }
-    let output = cmd.output().map_err(|e| format!("启动安装进程失败: {e}"))?;
-    finish_lifecycle_output(&output)
+    run_lifecycle_process(cmd, bounded, cancel)
 }
 
 /// Windows 静默执行：command_line 是 .bat 内容（@echo off + call/wsl 行，CRLF 分隔），
 /// 写临时 .bat 后用 `cmd /C` 执行，`CREATE_NO_WINDOW` 抑制 console 窗口。
 #[cfg(target_os = "windows")]
-fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), String> {
+fn run_tool_lifecycle_silently(
+    command_line: &str,
+    label: &str,
+    bounded: bool,
+    cancel: &tool_cancel::CancelFlag,
+) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -329,9 +423,143 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), St
     if let Some(path) = effective_path_os() {
         cmd.env("PATH", path);
     }
-    let output = cmd.output();
+    run_lifecycle_process(cmd, bounded, cancel)
+}
 
-    finish_lifecycle_output(&output.map_err(|e| format!("启动安装进程失败: {e}"))?)
+/// Hermes' official installer bootstraps git, uv and a virtualenv over the
+/// network; a first install legitimately takes minutes, so the run gets a hard
+/// deadline. Other CLI lifecycle commands keep their package manager's own
+/// timeout and are only stop-able.
+const HERMES_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+/// Codes the renderer distinguishes from a plain installer exit error.
+const TOOL_LIFECYCLE_TIMEOUT_ERROR: &str = "tool_lifecycle_timeout";
+const CANCELLED: &str = "cancelled";
+/// The CLI's own updater refused to run while another instance updates.
+const UPDATER_BUSY: &str = "updaterBusy";
+
+fn run_lifecycle_process(
+    cmd: std::process::Command,
+    bounded: bool,
+    cancel: &tool_cancel::CancelFlag,
+) -> Result<(), String> {
+    let deadline = bounded.then(|| CommandDeadline::new(HERMES_LIFECYCLE_TIMEOUT));
+    let output = lifecycle_output(cmd, deadline, Some(cancel))?;
+    #[cfg(windows)]
+    if matches!(output.status.code(), Some(124 | 137)) {
+        return Err(TOOL_LIFECYCLE_TIMEOUT_ERROR.into());
+    }
+    finish_lifecycle_output(&output)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn bounded_lifecycle_output(
+    cmd: std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    lifecycle_output(cmd, Some(CommandDeadline::new(timeout)), None)
+}
+
+/// Run a captured installer and translate the two controlled outcomes — a
+/// deadline expiry and a user Stop — into lifecycle codes. Both kill the whole
+/// process tree, so every run is isolated into its own process group.
+fn lifecycle_output(
+    mut cmd: std::process::Command,
+    deadline: Option<CommandDeadline>,
+    cancel: Option<&tool_cancel::CancelFlag>,
+) -> Result<std::process::Output, String> {
+    use std::process::Stdio;
+
+    // There is no visible terminal to answer a prompt, so a lifecycle run never
+    // reads stdin; EOF is the honest answer instead of a silent wait.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(not(windows))]
+    isolate_child_process_group(&mut cmd);
+    let child = cmd.spawn().map_err(|_| "Could not start the installer.")?;
+    wait_child_output_watched(child, deadline, cancel).map_err(|error| match deadline {
+        Some(deadline) if error == deadline.timeout_error() => {
+            TOOL_LIFECYCLE_TIMEOUT_ERROR.to_owned()
+        }
+        _ => error,
+    })
+}
+
+/// Classify installer output into a stable, safe reason.
+///
+/// The raw tail can contain local paths, registry URLs with credentials or other
+/// user data, so it must not cross the IPC boundary. These codes are localized by
+/// `agentInstall.failureReasons` in the renderer.
+fn classify_installer_failure(raw: &str) -> &'static str {
+    let text = raw.to_ascii_lowercase();
+    let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
+
+    if any(&["another instance is currently performing an update"]) {
+        return UPDATER_BUSY;
+    }
+    // Homebrew keeps its own actionable wording in the update report.
+    if any(&["from untrusted tap "]) {
+        return "homebrewTrust";
+    }
+    if any(&[
+        "eacces",
+        "eperm",
+        "permission denied",
+        "access is denied",
+        "operation not permitted",
+        "requires administrator",
+        "requires elevation",
+    ]) {
+        return "permissions";
+    }
+    if any(&[
+        "enospc",
+        "no space left",
+        "not enough space",
+        "insufficient disk",
+    ]) {
+        return "diskSpace";
+    }
+    if any(&[
+        "unsupported platform",
+        "unsupported architecture",
+        "no pinned uv artifact for",
+        "is not supported on this",
+    ]) {
+        return "unsupported";
+    }
+    if any(&[
+        "command not found",
+        "is not recognized as an internal or external command",
+        "no such file or directory",
+        ": not found",
+    ]) {
+        return "runtime";
+    }
+    if any(&[
+        "could not resolve",
+        "unable to access",
+        "failed to connect",
+        "connection timed out",
+        "operation timed out",
+        "connection reset",
+        "network is unreachable",
+        "recv failure",
+        "econnreset",
+        "econnrefused",
+        "etimedout",
+        "eai_again",
+        "getaddrinfo",
+        "ssl",
+        "tls",
+        "handshake",
+        "proxy",
+        "502 bad gateway",
+        "503 service",
+    ]) {
+        return "network";
+    }
+    "install"
 }
 
 /// Retry only a single Claude update when its native updater is temporarily busy.
@@ -346,17 +574,20 @@ fn run_tool_update_with_retry(
     loop {
         let result = run();
         match &result {
-            Err(error)
-                if retry_busy
-                    && retries < 2
-                    && error.contains("Another instance is currently performing an update") =>
-            {
+            Err(error) if retry_busy && retries < 2 && is_updater_busy_error(error) => {
                 retries += 1;
                 wait(std::time::Duration::from_secs(2 * retries));
             }
             _ => return result,
         }
     }
+}
+
+/// The retry check runs on the classified code, while direct callers and tests
+/// may still hand in the CLI's own wording.
+fn is_updater_busy_error(error: &str) -> bool {
+    error.ends_with(&format!(":{UPDATER_BUSY}"))
+        || error.contains("Another instance is currently performing an update")
 }
 
 fn is_missing_node_npm_output(raw: &str, exit_code: Option<i32>) -> bool {
@@ -372,7 +603,10 @@ fn is_missing_node_npm_output(raw: &str, exit_code: Option<i32>) -> bool {
         || lower.contains("no such file or directory")
 }
 
-/// Return the final output lines when an installation or update command fails.
+/// Report a failed lifecycle command as a classified code.
+///
+/// The raw tail can carry local paths, registry URLs with credentials or other
+/// user data, so only a stable reason crosses the IPC boundary.
 fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
@@ -384,17 +618,16 @@ fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), String> 
     } else {
         stderr.trim()
     };
-    if is_missing_node_npm_output(raw, output.status.code()) {
-        return Err("missing_node_npm".to_string());
-    }
-    let detail = last_lines(raw, 8);
-    Err(if detail.is_empty() {
-        format!("命令执行失败 (exit code: {:?})", output.status.code())
-    } else {
-        detail
-    })
+    Err(lifecycle_failure(raw, output.status.code()))
 }
 
+/// Map installer output to the failure code sent to the renderer.
+fn lifecycle_failure(raw: &str, status_code: Option<i32>) -> String {
+    if is_missing_node_npm_output(raw, status_code) {
+        return "missing_node_npm".to_string();
+    }
+    format!("install_failed:{}", classify_installer_failure(raw))
+}
 /// 取文本末尾最多 `n` 行（npm / pip 的关键错误通常出现在输出尾部）。
 fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -588,18 +821,29 @@ const GROK_INSTALL_UNIX: &str =
 /// `python3 -m pip ... || python -m pip ...`:Hermes PyPI 包要求 Python >=3.11,
 /// 但 macOS 系统 `python3` 常是 3.9,而 pyenv 下 `python` shim 还可能不存在,会把
 /// 真正的 Python 版本问题盖成 "python command exists in these Python versions"。
-const HERMES_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
-const HERMES_UPDATE_UNIX: &str =
-    "hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+const HERMES_INSTALL_UNIX: &str = r#"bash -c 'tmp=$(mktemp) || exit; trap "rm -f -- \"$tmp\"" EXIT; curl -fsSL --connect-timeout 30 --max-time 120 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o "$tmp" && bash "$tmp" --non-interactive'"#;
 
-#[cfg(target_os = "windows")]
-const HERMES_INSTALL_WINDOWS_SCRIPT: &str =
-    "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex";
+#[cfg(any(target_os = "windows", test))]
+const HERMES_INSTALL_WINDOWS_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$directory = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+$installer = Join-Path $directory 'install.ps1'
+try {
+    New-Item -ItemType Directory -Path $directory | Out-Null
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Uri 'https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1' -OutFile $installer
+    $LASTEXITCODE = 0
+    & $installer -NonInteractive
+    exit $LASTEXITCODE
+} finally {
+    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $directory -Force -ErrorAction SilentlyContinue
+}
+"#;
 #[cfg(target_os = "windows")]
 const GROK_INSTALL_WINDOWS_SCRIPT: &str = "irm https://x.ai/cli/install.ps1 | iex";
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn powershell_encoded_command(script: &str) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
@@ -610,10 +854,10 @@ fn powershell_encoded_command(script: &str) -> String {
     STANDARD.encode(bytes)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn hermes_install_windows_command() -> String {
     format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(HERMES_INSTALL_WINDOWS_SCRIPT)
     )
 }
@@ -628,8 +872,6 @@ fn grok_install_windows_command() -> String {
 
 #[cfg(target_os = "windows")]
 fn hermes_update_windows_command() -> String {
-    // fallback 是 powershell.exe，不是 .cmd/.bat；这里不需要 `call`。PowerShell 的
-    // `irm | iex` 已被 EncodedCommand 收进单一参数,避免 `cmd.exe` 解析管道符。
     format!("hermes update || {}", hermes_install_windows_command())
 }
 
@@ -716,7 +958,9 @@ fn tool_action_shell_command_for_shell(
             match (action, shell) {
                 (ToolLifecycleAction::Repair, _) => return None,
                 (ToolLifecycleAction::Install, LifecycleCommandShell::Posix) => HERMES_INSTALL_UNIX,
-                (ToolLifecycleAction::Update, LifecycleCommandShell::Posix) => HERMES_UPDATE_UNIX,
+                (ToolLifecycleAction::Update, LifecycleCommandShell::Posix) => {
+                    return Some(format!("hermes update || {HERMES_INSTALL_UNIX}"));
+                }
                 #[cfg(target_os = "windows")]
                 (ToolLifecycleAction::Install, LifecycleCommandShell::WindowsBatch) => {
                     return Some(hermes_install_windows_command());
@@ -795,6 +1039,11 @@ fn build_tool_action_line(
         if let Some(distro) = wsl_distro_for_tool(tool) {
             let command = wsl_tool_action_shell_command(tool, action)
                 .ok_or_else(|| format!("Unsupported tool action target: {tool}"))?;
+            let command = if tool == "hermes" {
+                hermes_wsl_lifecycle_command(&command)
+            } else {
+                command
+            };
             return build_wsl_tool_action_line(&distro, &command, wsl_shell, wsl_shell_flag)
                 .map(|line| (line, true));
         }
@@ -859,6 +1108,15 @@ fn build_tool_action_line(
         }
         Ok((command, shared_packages))
     }
+}
+
+#[cfg(any(windows, test))]
+fn hermes_wsl_lifecycle_command(command: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    // Keep the script's quoting out of cmd.exe and bound children inside WSL.
+    let payload = STANDARD.encode(command);
+    format!("bash -o pipefail -c 'echo {payload} | base64 -d | timeout --kill-after=2s 590s bash'")
 }
 
 #[cfg(target_os = "windows")]
@@ -1441,7 +1699,7 @@ pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_executable_file(path: &std::path::Path) -> bool {
+pub(crate) fn is_executable_file(path: &std::path::Path) -> bool {
     path.is_file()
 }
 
@@ -1570,10 +1828,18 @@ fn try_get_version_wsl(
         ("sh".to_string(), "-c", cmd)
     };
 
-    let output = Command::new("wsl.exe")
+    let mut command = Command::new("wsl.exe");
+    command
         .args(["-d", distro, "--", &shell, flag, &cmd])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = if tool == "hermes" {
+        match bounded_lifecycle_output(command, INSTALL_PROBE_TIMEOUT) {
+            Ok(output) => Ok(output),
+            Err(_) => return ShellProbe::FoundButFailed("Hermes version probe failed".into()),
+        }
+    } else {
+        command.output()
+    };
 
     match output {
         Ok(out) => {
@@ -3600,11 +3866,15 @@ struct CommandDeadline {
 }
 
 impl CommandDeadline {
-    fn from_timeout(timeout: Option<std::time::Duration>) -> Option<Self> {
-        timeout.map(|limit| Self {
+    fn new(limit: std::time::Duration) -> Self {
+        Self {
             expires_at: std::time::Instant::now() + limit,
             limit,
-        })
+        }
+    }
+
+    fn from_timeout(timeout: Option<std::time::Duration>) -> Option<Self> {
+        timeout.map(Self::new)
     }
 
     fn remaining(self) -> Result<std::time::Duration, String> {
@@ -3661,9 +3931,37 @@ fn isolate_child_process_group(cmd: &mut std::process::Command) {
     }
 }
 
+/// How long a watched wait may still run, or why it must stop now. A Stop wins
+/// over the deadline: the user's intent is the more specific answer.
+fn stop_reason(
+    deadline: Option<CommandDeadline>,
+    cancel: Option<&tool_cancel::CancelFlag>,
+) -> Result<std::time::Duration, String> {
+    if cancel.is_some_and(|flag| flag.is_cancelled()) {
+        return Err(CANCELLED.to_string());
+    }
+    match deadline {
+        Some(deadline) => deadline.remaining(),
+        None => Ok(LIFECYCLE_POLL_INTERVAL),
+    }
+}
+
 fn wait_child_output(
+    child: std::process::Child,
+    deadline: Option<CommandDeadline>,
+) -> Result<std::process::Output, String> {
+    wait_child_output_watched(child, deadline, None)
+}
+
+const LIFECYCLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Same contract as `wait_child_output`, plus a user Stop request. The flag is
+/// polled next to the deadline, so a blocked installer now fails in under a
+/// second instead of holding the caller forever.
+fn wait_child_output_watched(
     mut child: std::process::Child,
     deadline: Option<CommandDeadline>,
+    cancel: Option<&tool_cancel::CancelFlag>,
 ) -> Result<std::process::Output, String> {
     use std::io::Read;
 
@@ -3685,45 +3983,44 @@ fn wait_child_output(
         })
     });
 
-    let status = match deadline {
-        None => child
+    let status = if deadline.is_none() && cancel.is_none() {
+        child
             .wait()
-            .map_err(|e| format!("Failed to wait for command: {e}"))?,
-        Some(deadline) => {
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break status,
-                    Ok(None) => {
-                        let remaining = match deadline.remaining() {
-                            Ok(remaining) => remaining,
-                            Err(error) => {
-                                if terminate_child_tree(&mut child) {
-                                    let _ = child.wait();
-                                }
-                                // Do not join pipe readers on timeout. If tree termination fails,
-                                // a descendant may still own the write handle and never produce EOF.
-                                drop(stdout_handle);
-                                drop(stderr_handle);
-                                return Err(error);
+            .map_err(|e| format!("Failed to wait for command: {e}"))?
+    } else {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    let remaining = match stop_reason(deadline, cancel) {
+                        Ok(remaining) => remaining,
+                        Err(reason) => {
+                            if terminate_child_tree(&mut child) {
+                                let _ = child.wait();
                             }
-                        };
-                        std::thread::sleep(std::cmp::min(
-                            std::time::Duration::from_millis(50),
-                            remaining,
-                        ));
-                    }
-                    Err(e) => {
-                        if terminate_child_tree(&mut child) {
-                            let _ = child.wait();
+                            // Do not join pipe readers when the run is killed. If tree
+                            // termination fails, a descendant may still own the write
+                            // handle and never produce EOF.
+                            drop(stdout_handle);
+                            drop(stderr_handle);
+                            return Err(reason);
                         }
-                        return Err(format!("Failed to wait for command: {e}"));
+                    };
+                    std::thread::sleep(std::cmp::min(LIFECYCLE_POLL_INTERVAL, remaining));
+                }
+                Err(e) => {
+                    if terminate_child_tree(&mut child) {
+                        let _ = child.wait();
                     }
+                    return Err(format!("Failed to wait for command: {e}"));
                 }
             }
         }
     };
 
-    if let Some(deadline) = deadline {
+    // A descendant can outlive the tracked child while still holding the write end
+    // of the pipes; the same deadline and Stop rules apply while draining them.
+    if deadline.is_some() || cancel.is_some() {
         while stdout_handle
             .as_ref()
             .is_some_and(|handle| !handle.is_finished())
@@ -3731,19 +4028,16 @@ fn wait_child_output(
                 .as_ref()
                 .is_some_and(|handle| !handle.is_finished())
         {
-            let remaining = match deadline.remaining() {
+            let remaining = match stop_reason(deadline, cancel) {
                 Ok(remaining) => remaining,
-                Err(error) => {
+                Err(reason) => {
                     let _ = terminate_child_tree(&mut child);
                     drop(stdout_handle);
                     drop(stderr_handle);
-                    return Err(error);
+                    return Err(reason);
                 }
             };
-            std::thread::sleep(std::cmp::min(
-                std::time::Duration::from_millis(50),
-                remaining,
-            ));
+            std::thread::sleep(std::cmp::min(LIFECYCLE_POLL_INTERVAL, remaining));
         }
     }
 
@@ -4175,7 +4469,13 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
         "kimi" => &["Kimi Code.app"],
         "qwen" => &["Qwen Code Desktop.app"],
         "deepseek-harness" => &["DeepSeek Harness.app"],
-        "t3code" => &["T3 Code.app", "T3 Code (Alpha).app"],
+        "bosagent" => &["BosAgent-AI智能助手.app", "BosAgent.app"],
+        "t3code" => &[
+            "T3 Code.app",
+            "T3 Code (Alpha).app",
+            "T3 Code (Beta).app",
+            "T3 Code (Nightly).app",
+        ],
         _ => &[],
     }
 }
@@ -4219,6 +4519,24 @@ fn agent_installed_in(app: &str, desktop_roots: &[PathBuf], cli_dirs: &[PathBuf]
 #[cfg(target_os = "macos")]
 pub(crate) fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
     desktop_apps::find(app)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn installed_bosagent_identity() -> Option<String> {
+    desktop_apps::bosagent_bundle_id(&desktop_apps::find("bosagent")?)
+}
+
+#[cfg(windows)]
+pub(crate) fn installed_bosagent_identity() -> Option<String> {
+    installed_bosagent_executable()?
+        .file_name()?
+        .to_str()
+        .map(str::to_owned)
+}
+
+#[cfg(windows)]
+pub(crate) fn installed_bosagent_executable() -> Option<PathBuf> {
+    desktop_apps::windows::bosagent_executable(&desktop_apps::windows::snapshot())
 }
 
 #[cfg(target_os = "windows")]
@@ -6076,6 +6394,70 @@ mod tests {
         "Error: Another instance is currently performing an update Please wait and try again later";
 
     #[test]
+    fn hermes_bootstrap_uses_non_interactive_setup_on_every_shell() {
+        let windows = hermes_install_windows_command();
+        assert!(windows.contains(" -NonInteractive "));
+        let (_, encoded) = windows.split_once("-EncodedCommand ").unwrap();
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let encoded = STANDARD.decode(encoded).unwrap();
+        let script = String::from_utf16(
+            &encoded
+                .chunks_exact(2)
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(script.contains("-OutFile $installer"));
+        assert!(script.contains("& $installer -NonInteractive"));
+        assert!(script.contains("exit $LASTEXITCODE"));
+        assert!(script.contains("Remove-Item -LiteralPath $installer"));
+        assert!(!script.contains("iex"));
+        for action in [ToolLifecycleAction::Install, ToolLifecycleAction::Update] {
+            let command =
+                tool_action_shell_command_for_shell("hermes", action, LifecycleCommandShell::Posix)
+                    .unwrap();
+            assert!(command.contains("bash \"$tmp\" --non-interactive"));
+            let wsl = hermes_wsl_lifecycle_command(&command);
+            assert!(wsl.contains("timeout --kill-after=2s 590s bash"));
+            assert!(!wsl.contains('"'));
+            let (_, tail) = wsl.split_once("echo ").unwrap();
+            let (payload, _) = tail.split_once(" | base64 -d").unwrap();
+            assert_eq!(STANDARD.decode(payload).unwrap(), command.as_bytes());
+        }
+    }
+
+    #[test]
+    fn hermes_lifecycle_reports_a_stalled_installer_as_timed_out() {
+        use std::process::Command;
+        use std::time::Duration;
+
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            let mut command = Command::new("powershell.exe");
+            command
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "Start-Sleep -Seconds 30",
+                ])
+                .creation_flags(CREATE_NO_WINDOW);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let fixture = tempfile::tempdir().unwrap();
+        command.current_dir(fixture.path());
+        let result = bounded_lifecycle_output(command, Duration::from_millis(200));
+        assert_eq!(result.unwrap_err(), TOOL_LIFECYCLE_TIMEOUT_ERROR);
+    }
+
+    #[test]
     fn only_known_native_updates_bypass_shared_package_writes() {
         assert_eq!(
             tool_lifecycle::uses_shared_packages(
@@ -6977,7 +7359,7 @@ mod tests {
             let install = static_fallback_command_for("hermes", ToolLifecycleAction::Install);
             assert!(
                 install
-                    .starts_with("powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand "),
+                    .starts_with("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "),
                 "should use PowerShell EncodedCommand installer: {install}"
             );
             let encoded = install
@@ -7003,7 +7385,7 @@ mod tests {
             let update = static_fallback_command("hermes");
             assert!(
                 update.starts_with(
-                    "hermes update || powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand "
+                    "hermes update || powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "
                 ),
                 "should try CLI update before PowerShell installer: {update}"
             );
@@ -7209,7 +7591,7 @@ mod tests {
             let update_cmd =
                 wsl_tool_action_shell_command("hermes", ToolLifecycleAction::Update).unwrap();
             assert!(
-                update_cmd.starts_with("hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL "),
+                update_cmd.starts_with("hermes update || bash -c 'tmp=$(mktemp) || exit;"),
                 "WSL hermes 更新应先尝试 CLI 自更新再回退官方 installer,得到: {update_cmd}"
             );
             let fallback = update_cmd
@@ -7217,8 +7599,8 @@ mod tests {
                 .map(|(_, fallback)| fallback)
                 .expect("update should include installer fallback");
             assert!(
-                !fallback.contains('|')
-                    && fallback.contains(" -o $tmp && bash $tmp")
+                !fallback.contains("| bash")
+                    && fallback.contains(" -o \"$tmp\" && bash \"$tmp\" --non-interactive")
                     && !update_cmd.contains("powershell")
                     && !update_cmd.contains("pip"),
                 "WSL hermes fallback 不能依赖 pipefail/Windows installer/pip,得到: {update_cmd}"
@@ -7227,23 +7609,26 @@ mod tests {
             let install_cmd =
                 wsl_tool_action_shell_command("hermes", ToolLifecycleAction::Install).unwrap();
             assert!(
-                install_cmd.starts_with("bash -c 'tmp=$(mktemp) && curl -fsSL "),
+                install_cmd.starts_with("bash -c 'tmp=$(mktemp) || exit;"),
                 "WSL hermes 安装应直接走官方 Unix installer,得到: {install_cmd}"
             );
             assert!(
-                !install_cmd.contains('|') && install_cmd.contains(" -o $tmp && bash $tmp"),
+                !install_cmd.contains("| bash")
+                    && install_cmd.contains(" -o \"$tmp\" && bash \"$tmp\" --non-interactive"),
                 "WSL hermes 安装不应依赖 pipefail,得到: {install_cmd}"
             );
         }
 
         #[test]
         fn wsl_hermes_install_line_does_not_depend_on_outer_pipefail() {
-            let line = build_wsl_tool_action_line("Ubuntu", HERMES_INSTALL_UNIX, None, None)
+            let command = hermes_wsl_lifecycle_command(HERMES_INSTALL_UNIX);
+            let line = build_wsl_tool_action_line("Ubuntu", &command, None, None)
                 .expect("valid WSL command line");
             assert!(line.starts_with("wsl.exe -d Ubuntu -- sh -c "));
             assert!(
-                !line.contains("| bash") && line.contains(" -o $tmp && bash $tmp"),
-                "WSL 子 shell 内不能出现 curl 管道安装器: {line}"
+                line.contains("bash -o pipefail")
+                    && line.contains("| timeout --kill-after=2s 590s bash"),
+                "The WSL command must carry its own shell and deadline"
             );
         }
 
@@ -8161,12 +8546,12 @@ mod tests {
             // 里走 `python3 || python` pip 链。
             let cmd = install_command_for("hermes");
             assert!(
-                cmd.starts_with("bash -c 'tmp=$(mktemp) && curl -fsSL ")
-                    && cmd.contains("install.sh -o $tmp && bash $tmp"),
+                cmd.starts_with("bash -c 'tmp=$(mktemp) || exit;")
+                    && cmd.contains("install.sh -o \"$tmp\" && bash \"$tmp\" --non-interactive"),
                 "should use official installer: {cmd}"
             );
             assert!(
-                !cmd.contains('|') && !cmd.contains("python") && !cmd.contains("pip"),
+                !cmd.contains("| bash") && !cmd.contains("python") && !cmd.contains("pip"),
                 "should not depend on pipefail or system Python/pip: {cmd}"
             );
         }
@@ -8177,7 +8562,7 @@ mod tests {
             // installer。这样 pyenv 的 `python` shim 不会参与错误路径。
             let cmd = static_fallback_command("hermes");
             assert!(
-                cmd.starts_with("hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL "),
+                cmd.starts_with("hermes update || bash -c 'tmp=$(mktemp) || exit;"),
                 "should try CLI update before official installer: {cmd}"
             );
             let fallback = cmd
@@ -8185,7 +8570,7 @@ mod tests {
                 .map(|(_, fallback)| fallback)
                 .expect("update should include installer fallback");
             assert!(
-                !fallback.contains('|') && !cmd.contains("python") && !cmd.contains("pip"),
+                !fallback.contains("| bash") && !cmd.contains("python") && !cmd.contains("pip"),
                 "should not depend on pipefail or system Python/pip: {cmd}"
             );
         }
@@ -8867,5 +9252,109 @@ mod tests {
             assert!(hermes.contains("powershell -NoProfile"));
             assert!(!hermes.contains("pip"));
         }
+    }
+
+    #[test]
+    fn stop_signal_reaches_only_the_running_tool_and_ignores_stale_guards() {
+        assert!(!signal_tool_runs(&["hermes"]));
+        let guard = ToolRunCancelGuard::register(&["hermes"]);
+        assert!(!guard.flag().is_cancelled());
+        assert!(signal_tool_runs(&["hermes"]));
+        assert!(guard.flag().is_cancelled());
+        // Repeating the request must not report a second stop.
+        assert!(!signal_tool_runs(&["hermes"]));
+
+        let retry = ToolRunCancelGuard::register(&["claude"]);
+        drop(guard);
+        assert!(signal_tool_runs(&["claude"]));
+        assert!(retry.flag().is_cancelled());
+        drop(retry);
+        assert!(!signal_tool_runs(&["claude"]));
+    }
+
+    #[test]
+    fn lifecycle_stop_codes_stay_machine_readable() {
+        assert_eq!(CANCELLED, "cancelled");
+        assert_eq!(TOOL_LIFECYCLE_TIMEOUT_ERROR, "tool_lifecycle_timeout");
+        assert_eq!(
+            lifecycle_failure(
+                "fatal: unable to access 'https://github.com/x.git/': Could not resolve host",
+                Some(1)
+            ),
+            "install_failed:network"
+        );
+        assert_eq!(
+            lifecycle_failure("npm ERR! code EACCES", Some(243)),
+            "install_failed:permissions"
+        );
+        assert_eq!(
+            lifecycle_failure("Error: ENOSPC: no space left on device", Some(1)),
+            "install_failed:diskSpace"
+        );
+        assert_eq!(
+            lifecycle_failure("python3: not found", Some(127)),
+            "install_failed:runtime"
+        );
+        assert_eq!(
+            lifecycle_failure(
+                "Error: Another instance is currently performing an update",
+                Some(1)
+            ),
+            "install_failed:updaterBusy"
+        );
+        assert_eq!(
+            lifecycle_failure("brew refused: from untrusted tap synthetic/tap", Some(1)),
+            "install_failed:homebrewTrust"
+        );
+        // Unrecognized output must not reach the renderer verbatim.
+        assert_eq!(
+            lifecycle_failure("synthetic-private-installer-output", Some(1)),
+            "install_failed:install"
+        );
+        assert!(
+            !lifecycle_failure("/Users/synthetic/private/path failed", Some(1))
+                .contains("synthetic/private")
+        );
+    }
+    #[cfg(target_os = "windows")]
+    fn silent_installer_command() -> std::process::Command {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "ping -n 30 127.0.0.1 > nul"]);
+        cmd
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn silent_installer_command() -> std::process::Command {
+        let mut cmd = std::process::Command::new("bash");
+        cmd.args(["-c", "sleep 30"]);
+        cmd
+    }
+
+    #[test]
+    fn stop_request_ends_a_blocked_installer() {
+        let cancel = tool_cancel::CancelFlag::new();
+        let signal = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            signal.cancel();
+        });
+        let started = std::time::Instant::now();
+        let error = lifecycle_output(silent_installer_command(), None, Some(&cancel))
+            .expect_err("a stopped installer must not report success");
+        assert_eq!(error, CANCELLED);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn stalled_installer_reports_its_deadline() {
+        let started = std::time::Instant::now();
+        let error = lifecycle_output(
+            silent_installer_command(),
+            Some(CommandDeadline::new(std::time::Duration::from_millis(400))),
+            None,
+        )
+        .expect_err("a stalled installer must hit its deadline");
+        assert_eq!(error, TOOL_LIFECYCLE_TIMEOUT_ERROR);
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 }

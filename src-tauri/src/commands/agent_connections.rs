@@ -1111,11 +1111,11 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn t3code_connect_refresh_and_disconnect_through_the_public_service(
+    async fn bosagent_and_t3code_connect_refresh_and_disconnect_through_the_public_service(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let _home = IsolatedHome::new()?;
         let state = upgrade_state().await?;
-        for app in ["t3code"] {
+        for app in ["t3code", "bosagent"] {
             assert!(
                 !state
                     .proxy_service
@@ -1131,6 +1131,24 @@ mod tests {
                     .configured
             );
             assert!(state.proxy_service.intent_runtime.connections.active(app));
+            let receipt = state
+                .proxy_service
+                .agent_connections
+                .load(app)?
+                .ok_or(FAILED)?;
+            let port = state.proxy_service.get_status().await?.port;
+            let client = reqwest::Client::builder().no_proxy().build()?;
+            let models = format!("http://127.0.0.1:{port}/connections/{app}/v1/models");
+            assert_eq!(client.get(&models).send().await?.status(), 401);
+            assert_eq!(
+                client
+                    .get(&models)
+                    .bearer_auth(&receipt.token)
+                    .send()
+                    .await?
+                    .status(),
+                200
+            );
             state.proxy_service.sync_shared_agent_catalog(app).await;
             assert!(
                 state
@@ -1141,7 +1159,11 @@ mod tests {
             );
             assert!(state.proxy_service.intent_runtime.connections.active(app));
             let status = state.proxy_service.get_takeover_status().await?;
-            assert!(status.t3code);
+            assert!(match app {
+                "t3code" => status.t3code,
+                "bosagent" => status.bosagent,
+                _ => false,
+            });
             set_native_connection(&state, app.into(), false, None).await?;
             assert!(
                 !state
@@ -1151,6 +1173,15 @@ mod tests {
                     .configured
             );
             assert!(!state.proxy_service.intent_runtime.connections.active(app));
+            assert_eq!(
+                client
+                    .get(&models)
+                    .bearer_auth(&receipt.token)
+                    .send()
+                    .await?
+                    .status(),
+                401
+            );
         }
         state.proxy_service.stop().await?;
         Ok(())

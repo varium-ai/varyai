@@ -42,7 +42,9 @@ pub fn configuration_paths(app: &AppType) -> Result<Vec<PathBuf>, AppError> {
         // TRAE has no file adapter. Profiles save local selection separately
         // from best-effort delivery to an already connected bridge.
         AppType::Trae | AppType::TraeIntl => vec![],
-        AppType::T3Code | AppType::DoubaoWork => return Err(error("nativeLoginOnly")),
+        AppType::BosAgent | AppType::T3Code | AppType::DoubaoWork => {
+            return Err(error("nativeLoginOnly"))
+        }
         AppType::Glm => return Err(error("nativeConfigUnsupported")),
     })
 }

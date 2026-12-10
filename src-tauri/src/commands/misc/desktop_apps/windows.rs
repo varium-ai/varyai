@@ -25,6 +25,18 @@ pub(crate) struct Snapshot {
 
 const WORKBUDDY_AI_EXE: &str = "WorkBuddyAI.exe";
 
+// Electron-builder's one-click installer can use the package name as its directory.
+pub(crate) const T3CODE_WINDOWS_LAYOUTS: &[(&str, &str)] = &[
+    ("T3 Code", "T3 Code.exe"),
+    ("T3 Code (Alpha)", "T3 Code (Alpha).exe"),
+    ("T3 Code (Beta)", "T3 Code (Beta).exe"),
+    ("T3 Code (Nightly)", "T3 Code (Nightly).exe"),
+    ("t3code", "T3 Code.exe"),
+    ("t3code", "T3 Code (Alpha).exe"),
+    ("t3code", "T3 Code (Beta).exe"),
+    ("t3code", "T3 Code (Nightly).exe"),
+];
+
 impl Snapshot {
     fn collect_doubaowork_app_path(&mut self, read: impl FnOnce(&str, &str) -> Option<String>) {
         let Some(raw) = read(
@@ -139,12 +151,8 @@ fn layouts(app: &str) -> &'static [(&'static str, &'static str)] {
             ("ZCode", "Z-Code.exe"),
         ],
         "deepseek-harness" => &[("DeepSeek Harness", "DeepSeek Harness.exe")],
-        "t3code" => &[
-            ("T3 Code", "T3 Code.exe"),
-            ("T3 Code (Alpha)", "T3 Code (Alpha).exe"),
-            ("T3 Code (Beta)", "T3 Code (Beta).exe"),
-            ("t3code", "T3 Code.exe"),
-        ],
+        "bosagent" => crate::services::agent_connections::bosagent::WINDOWS_LAYOUTS,
+        "t3code" => T3CODE_WINDOWS_LAYOUTS,
         _ => &[],
     }
 }
@@ -210,6 +218,25 @@ fn registration_matches(app: &str, name: &str) -> bool {
             ],
         ),
         "qoder" => matches_prefix_family(name, &["qoder cn", "qodercn", "qoder-cn"]),
+        "bosagent" => {
+            let product = name
+                .rsplit_once(' ')
+                .filter(|(_, version)| is_versioned_product_suffix(version))
+                .map_or(name, |(product, _)| product);
+            layouts(app)
+                .iter()
+                .any(|(folder, _)| product.eq_ignore_ascii_case(folder))
+        }
+        "t3code" => {
+            // NSIS uses a display name of the form "<product name> <version>".
+            let product = name
+                .rsplit_once(' ')
+                .filter(|(_, version)| is_versioned_product_suffix(version))
+                .map_or(name, |(product, _)| product);
+            layouts(app)
+                .iter()
+                .any(|(folder, _)| product.eq_ignore_ascii_case(folder))
+        }
         "doubaowork" => matches_prefix_family(
             name.split([':', '：']).next().unwrap_or(name).trim_end(),
             &[
@@ -224,6 +251,14 @@ fn registration_matches(app: &str, name: &str) -> bool {
             .iter()
             .any(|(folder, _)| name.eq_ignore_ascii_case(folder)),
     }
+}
+
+fn is_versioned_product_suffix(version: &str) -> bool {
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    numeric_version(core).is_some()
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
 }
 
 fn numeric_version(value: &str) -> Option<Vec<u32>> {
@@ -297,6 +332,29 @@ fn registered_file(app: &str, record: &Registration) -> Option<PathBuf> {
                     return Some(path);
                 }
             }
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn bosagent_executable(snapshot: &Snapshot) -> Option<PathBuf> {
+    let registered = registered_executables("bosagent", snapshot);
+    let roots = snapshot.roots.iter().chain(snapshot.local.iter());
+    for (folder, executable) in layouts("bosagent") {
+        if let Some(path) = registered.iter().find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(executable))
+        }) {
+            return Some(path.clone());
+        }
+        if let Some(path) = roots
+            .clone()
+            .map(|root| root.join(folder).join(executable))
+            .find(|path| installed_regular_file(path))
+        {
+            return Some(path);
         }
     }
     None
@@ -419,7 +477,14 @@ pub(crate) fn detect(app: &str, snapshot: &Snapshot) -> Option<Installation> {
     }
     if matches!(
         app,
-        "workbuddy" | "workbuddy-ai" | "zcode" | "kimi" | "qoder" | "qwen" | "doubaowork"
+        "workbuddy"
+            | "workbuddy-ai"
+            | "zcode"
+            | "kimi"
+            | "qoder"
+            | "qwen"
+            | "doubaowork"
+            | "bosagent"
     ) {
         if let Some(local) = &snapshot.local {
             for (folder, executable) in layouts(app) {

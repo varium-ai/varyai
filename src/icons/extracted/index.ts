@@ -40,6 +40,7 @@ import _kimi_code from "./kimi-code.png";
 import _qwen_code from "./qwen-code.png";
 import _zcode from "./zcode.png";
 import _t3code from "./t3code.svg";
+import _bosagent from "./bosagent.png";
 import _together from "./provider-together-color.svg?url";
 import _fireworks from "./provider-fireworks-color.svg?url";
 import _ai302 from "./provider-ai302-color.svg?url";
@@ -176,6 +177,7 @@ export const iconUrls: Record<string, string> = {
   "qwen-code": _qwen_code,
   zcode: _zcode,
   t3code: _t3code,
+  bosagent: _bosagent,
 };
 
 export const iconList = [

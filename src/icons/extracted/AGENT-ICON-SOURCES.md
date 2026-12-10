@@ -17,3 +17,5 @@ Client icon names are mapped through `APP_ICON_NAME` in `src/config/appConfig.ts
 
 `t3code.svg` is T3 Code's unmodified official production logo; its pinned source
 and MIT notice are recorded in `third_party/t3code/NOTICE.md`.
+
+`bosagent.png` is the 64 × 64 `icon_32x32@2x.png` extracted with `iconutil` from `Contents/Resources/icon.icns` in BosAgent 0.3.6 for macOS. The international (`dev.bosagent.app.global`) and domestic (`dev.bosagent.app.cn`) bundles contain identical PNGs at that size.

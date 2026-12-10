@@ -877,7 +877,10 @@ impl Request {
     }
 }
 
-pub(super) fn request_kind(headers: &http::HeaderMap, compact: bool) -> Option<&'static str> {
+pub(in crate::proxy) fn request_kind(
+    headers: &http::HeaderMap,
+    compact: bool,
+) -> Option<&'static str> {
     if compact {
         return Some("compact");
     }

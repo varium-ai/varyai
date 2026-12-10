@@ -17,12 +17,14 @@ import tailwindcss from "tailwindcss";
 import { toast } from "sonner";
 import { resolveUsageRange } from "@/lib/usageRange";
 import { SecurityCenterPage } from "@/components/security/SecurityCenterPage";
+import { APP_IDS } from "@/config/appConfig";
 import type { SecurityEvent } from "@/types/securityEvents";
 import type { ToolRiskRuleSeed } from "@/types/toolRisk";
-import type { SecurityRuleItem } from "@/types/security";
+import type { RuleMatchResult, SecurityRuleItem } from "@/types/security";
 
 const extraRules = vi.hoisted(() => ({ items: [] as SecurityRuleItem[] }));
 const updateBuiltinAction = vi.hoisted(() => vi.fn());
+const testRuleMatch = vi.hoisted(() => vi.fn());
 
 const toolRiskFlow = vi.hoisted(() => ({
   useRealPanel: false,
@@ -277,7 +279,7 @@ vi.mock("@/hooks/useToolRisk", () => ({
 
 vi.mock("@/lib/api", () => ({
   securityApi: {
-    testRuleMatch: vi.fn(),
+    testRuleMatch,
   },
 }));
 
@@ -628,6 +630,62 @@ describe("SecurityCenterPage", () => {
       "security.dialogActionAudit",
       "security.dialogActionAllow",
     ]);
+  });
+
+  it.each([...APP_IDS, "omp"])(
+    "defaults a new custom rule to no action and saves it for %s",
+    async (activeApp) => {
+      saveRule.mockClear();
+      render(<SecurityCenterPage activeApp={activeApp} />);
+      fireEvent.click(screen.getByRole("tab", { name: "security.tabRules" }));
+      fireEvent.click(screen.getByRole("button", { name: "security.addRule" }));
+      const dialog = screen.getByRole("dialog");
+      const actionField = within(dialog).getByText(
+        "security.dialogAction",
+      ).parentElement!;
+      expect(within(actionField).getByRole("combobox")).toHaveTextContent(
+        "security.dialogActionAllow",
+      );
+      fireEvent.change(
+        within(dialog).getByPlaceholderText(
+          "security.dialogRuleNamePlaceholder",
+        ),
+        { target: { value: "Synthetic custom rule" } },
+      );
+      fireEvent.change(
+        within(dialog).getByPlaceholderText(
+          "security.dialogKeywordPlaceholder",
+        ),
+        { target: { value: "SYNTHETIC_RULE_VALUE" } },
+      );
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "security.saveRule" }),
+      );
+      expect(saveRule).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "", action: "allow", enabled: true }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
+
+  it("resets a cancelled action choice to no action when adding another rule", () => {
+    render(<SecurityCenterPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "security.tabRules" }));
+    fireEvent.click(screen.getByRole("button", { name: "security.addRule" }));
+    const actionField = screen.getByText(
+      "security.dialogAction",
+    ).parentElement!;
+    fireEvent.click(within(actionField).getByRole("combobox"));
+    fireEvent.click(
+      screen.getByRole("option", { name: "security.dialogActionRedact" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "security.addRule" }));
+    expect(
+      within(
+        screen.getByText("security.dialogAction").parentElement!,
+      ).getByRole("combobox"),
+    ).toHaveTextContent("security.dialogActionAllow");
   });
 
   it("requires confirmation before deleting a custom rule", () => {
@@ -1390,5 +1448,152 @@ describe("generic sk notice actions", () => {
         name: "security.ruleActionRedactRestore",
       }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("DLP rule sandbox", () => {
+  const match: RuleMatchResult = {
+    ruleId: "fixture-rule",
+    ruleName: "Synthetic match",
+    category: "custom",
+    riskLevel: "HIGH",
+    action: "redact",
+    matchedSnippetMasked: "[REDACTED]",
+    location: "text",
+  };
+
+  function openSandbox() {
+    render(<SecurityCenterPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "security.tabRules" }));
+    const textarea = screen.getByPlaceholderText("security.sandboxPlaceholder");
+    const changeInput = (value: string) =>
+      fireEvent.change(textarea, { target: { value } });
+    const run = () =>
+      fireEvent.click(screen.getByRole("button", { name: "security.runTest" }));
+    return { changeInput, run };
+  }
+
+  afterEach(() => {
+    testRuleMatch.mockReset();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  it.each([
+    { results: [match], label: "security.matchedCount" },
+    { results: [], label: "security.cleanPass" },
+  ])(
+    "clears $label after editing and prompts for a new run",
+    async ({ results, label }) => {
+      testRuleMatch.mockResolvedValueOnce(results).mockResolvedValueOnce([]);
+      const { changeInput, run } = openSandbox();
+      changeInput("First sample");
+      run();
+      expect(await screen.findByText(label)).toBeInTheDocument();
+
+      changeInput("Second sample");
+      expect(
+        screen.queryByText("security.testResults"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "security.sandboxRunAgain",
+      );
+      expect(testRuleMatch).toHaveBeenCalledTimes(1);
+
+      run();
+      expect(testRuleMatch).toHaveBeenLastCalledWith("Second sample");
+      expect(await screen.findByText("security.cleanPass")).toBeInTheDocument();
+      expect(
+        screen.queryByText("security.sandboxRunAgain"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["", "Second sample", "First sample"])(
+    "discards a pending result after editing to %j",
+    async (next) => {
+      let complete!: (results: RuleMatchResult[]) => void;
+      testRuleMatch.mockReturnValueOnce(
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+      );
+      const { changeInput, run } = openSandbox();
+      changeInput("First sample");
+      run();
+      changeInput("Intermediate edit");
+      changeInput(next);
+      await act(async () => complete([match]));
+      expect(
+        screen.queryByText("security.testResults"),
+      ).not.toBeInTheDocument();
+      if (next) {
+        expect(
+          screen.getByText("security.sandboxRunAgain"),
+        ).toBeInTheDocument();
+      } else {
+        expect(
+          screen.getByRole("button", { name: "security.runTest" }),
+        ).toBeDisabled();
+        expect(
+          screen.queryByText("security.sandboxRunAgain"),
+        ).not.toBeInTheDocument();
+      }
+    },
+  );
+
+  it("ignores failures from a pending test after editing", async () => {
+    let fail!: (error: Error) => void;
+    testRuleMatch.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    const { changeInput, run } = openSandbox();
+    changeInput("First sample");
+    run();
+    changeInput("Second sample");
+    await act(async () => fail(new Error("Synthetic internal failure")));
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(screen.getByText("security.sandboxRunAgain")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "security.runTest" }),
+    ).toBeEnabled();
+  });
+
+  it("reports a current failure without showing raw error details or an earlier verdict", async () => {
+    testRuleMatch
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("Synthetic internal failure"));
+    const { changeInput, run } = openSandbox();
+    changeInput("First sample");
+    run();
+    expect(await screen.findByText("security.cleanPass")).toBeInTheDocument();
+    run();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("security.sandboxRunFailed"),
+    );
+    expect(screen.queryByText("security.testResults")).not.toBeInTheDocument();
+  });
+
+  it("disables running sandbox test on empty or whitespace input and never shows cleanPass", () => {
+    render(<SecurityCenterPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "security.tabRules" }));
+
+    const runButton = screen.getByRole("button", { name: "security.runTest" });
+    const textarea = screen.getByPlaceholderText("security.sandboxPlaceholder");
+
+    expect(runButton).toBeDisabled();
+    expect(screen.queryByText("security.cleanPass")).not.toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: "   \n\t  " } });
+    expect(runButton).toBeDisabled();
+    expect(screen.queryByText("security.cleanPass")).not.toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: "hello world" } });
+    expect(runButton).toBeEnabled();
+
+    fireEvent.change(textarea, { target: { value: "" } });
+    expect(runButton).toBeDisabled();
+    expect(screen.queryByText("security.cleanPass")).not.toBeInTheDocument();
   });
 });

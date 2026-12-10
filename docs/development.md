@@ -157,6 +157,13 @@ Claude Desktop fixtures use `Library/Application Support` on macOS and separate
 Windows, all under the temporary test home. Linux must assert that Desktop
 projection is rejected while retaining the portable client coverage.
 
+TRAE China and International history discovery and native-turn scanning share
+one log-directory resolver. Windows unit tests resolve roaming data beneath
+`CC_SWITCH_TEST_HOME/AppData/Roaming`; overriding `APPDATA` alone does not redirect
+the Windows known-folder API used by `dirs::data_dir()`. Production builds retain
+the native directory lookup. Keep the disposable-home assertions in both TRAE
+recycle regressions so tests cannot read or modify an installed client's logs.
+
 Gemini and T3 Code publish readable ASCII model aliases. Refreshes retain an
 existing readable alias when its display label changes, and keep historical
 identities addressable so existing model selections and sessions can continue.

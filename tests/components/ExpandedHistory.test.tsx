@@ -10,11 +10,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createInstance } from "i18next";
 import { toast } from "sonner";
+import { emitTauriEvent } from "../msw/tauriMocks";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { I18nextProvider } from "react-i18next";
 import en from "@/i18n/locales/en.json";
 import * as clipboard from "@/lib/clipboard";
 import { proxyApi } from "@/lib/api/proxy";
+import { settingsApi } from "@/lib/api/settings";
 import { MANAGED_APP_IDS, getAppLabel } from "@/config/appConfig";
 import { HistoryAccessPage } from "@/components/sessions/HistoryAccessPage";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
@@ -154,6 +156,29 @@ it("reads a Doubao account transcript only after selecting the account action", 
   expect(account).toHaveBeenCalledWith(selected.reference);
 });
 
+it("explains that a synced Doubao card has no local transcript", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [],
+    complete: false,
+  });
+  const account = vi.spyOn(nativeHistoryApi, "readDoubaoAccount");
+  mount(
+    <HistoryTranscript
+      row={{ ...row("doubaowork"), nativeId: "123" }}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  expect(
+    await screen.findByText("sessionHistory.doubaoNoLocalTranscript"),
+  ).toBeVisible();
+  expect(btn("sessionHistory.doubaoReadAccount")).toBeEnabled();
+  expect(account).not.toHaveBeenCalled();
+});
+
 it.each(["en", "zh", "ja", "zh-TW"])(
   "shows a plain dollar sign for session cost and cache savings in %s",
   async (language) => {
@@ -235,6 +260,30 @@ it("keeps short matches from another Agent when one scan fails", async () => {
   );
   expect(screen.getByRole("checkbox", { name: "gemini" })).not.toBeChecked();
   expect(screen.getByRole("alert")).toBeVisible();
+});
+
+it("selects short native conversations from both TRAE editions in All Agents", async () => {
+  const agents = ["trae", "trae-intl", "codex"] as const;
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [{ ...row(agent), trashable: true }],
+    next: null,
+    partial: false,
+  }));
+  const short = vi
+    .spyOn(historyTrashApi, "short")
+    .mockImplementation(async (_agent, refs) => refs);
+  const move = vi.spyOn(historyTrashApi, "move").mockResolvedValue();
+  browse(agents.map((agent) => access(agent)));
+  await screen.findByRole("heading", { name: /^(trae|trae-intl|codex)$/ });
+  fireEvent.click(btn("sessionHistory.cleanup.start"));
+  fireEvent.click(btn("sessionHistory.cleanup.short"));
+  for (const agent of agents) {
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: agent })).toBeChecked(),
+    );
+    expect(short).toHaveBeenCalledWith(agent, [row(agent).reference]);
+  }
+  expect(move).not.toHaveBeenCalled();
 });
 
 it("starts turn one with the first user even after an assistant greeting", async () => {
@@ -1217,38 +1266,60 @@ it.each(launchers)(
   },
 );
 
-it("shows session-specific cache savings and redactions in the detail summary", async () => {
-  const i18n = createInstance();
-  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
-  mount(
-    <I18nextProvider i18n={i18n}>
-      <HistoryTranscript
-        row={{
-          ...row("codex"),
-          model: "fixture-model",
-          provider: "Example Provider",
-          metrics: {
-            cacheHitRate: 0.625,
-            cacheSavedUsd: "0.12",
-            redactions: 2,
-          },
-        }}
-        stores={[access("codex")]}
-        route={{ model: "short-name" }}
-        trashBusy={false}
-        onTrash={vi.fn()}
-        onRefresh={vi.fn()}
-      />
-    </I18nextProvider>,
-  );
-  const summary = (await screen.findByText(/fixture-model/)).closest(
-    ".history-source",
+it.each(inventory)(
+  "shows session-specific cache savings and redactions for %s",
+  async (agent) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+    mount(
+      <I18nextProvider i18n={i18n}>
+        <HistoryTranscript
+          row={{
+            ...row(agent),
+            model: "fixture-model",
+            provider: "Example Provider",
+            metrics: {
+              cacheHitRate: 0.625,
+              cacheSavedUsd: "0.12",
+              redactions: 2,
+            },
+          }}
+          stores={[access(agent)]}
+          route={{ model: "short-name" }}
+          trashBusy={false}
+          onTrash={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    const summary = (await screen.findByText(/fixture-model/)).closest(
+      ".history-source",
+    )!;
+    expect(summary).toHaveTextContent("fixture-model · Example Provider");
+    expect(summary.textContent?.match(/Example Provider/g)).toHaveLength(1);
+    expect(summary).toHaveTextContent("63% cache hit");
+    expect(summary).toHaveTextContent("≈$0.12 saved");
+    expect(summary).toHaveTextContent("2 redactions");
+  },
+);
+
+it("shows BosAgent's native redaction count on its conversation card", async () => {
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [
+      {
+        ...row("bosagent", "BosAgent redacted fixture"),
+        metrics: { redactions: 1 },
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  browse([access("bosagent")]);
+  const card = (await screen.findByText("BosAgent redacted fixture")).closest(
+    "button",
   )!;
-  expect(summary).toHaveTextContent("fixture-model · Example Provider");
-  expect(summary.textContent?.match(/Example Provider/g)).toHaveLength(1);
-  expect(summary).toHaveTextContent("63% cache hit");
-  expect(summary).toHaveTextContent("≈$0.12 saved");
-  expect(summary).toHaveTextContent("2 redactions");
+  expect(within(card).getByText(/sessionHistory.redactionCount/)).toBeVisible();
+  expect(card.querySelector(".history-redactions")).toBeInTheDocument();
 });
 
 it("identifies the gateway in the detail when the upstream supplier was not recorded", async () => {
@@ -1435,3 +1506,196 @@ it("opens the matching turn even when the search hit is on another transcript pa
   expect(match).toBeVisible();
   await waitFor(() => expect(scroll.mock.contexts).toContain(match));
 });
+
+it.each(["opencode", "grok"] as const)(
+  "selects verified short %s sessions and reports incomplete records in mixed results",
+  async (agent) => {
+    const shortRow = {
+      ...row(agent),
+      title: "Verified short",
+      trashable: true,
+    };
+    const unknown = {
+      ...row(agent),
+      title: "Unknown length",
+      nativeId: "other",
+      reference: { agent, key: "synthetic-other" },
+      trashable: true,
+    };
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [shortRow, unknown],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(historyTrashApi, "short").mockResolvedValue({
+      matches: [shortRow.reference],
+      skippedUnverified: 1,
+    });
+    browse([access(agent)]);
+    await screen.findByRole("heading", { name: "Verified short" });
+    fireEvent.click(btn("sessionHistory.cleanup.start"));
+    fireEvent.click(btn("sessionHistory.cleanup.short"));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", { name: "Verified short" }),
+      ).toBeChecked(),
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Unknown length" }),
+    ).not.toBeChecked();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.cleanup.shortResult",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.cleanup.skippedUnverified",
+    );
+  },
+);
+
+it.each(inventory)(
+  "reports skipped short-scan records for %s without selecting them",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [{ ...row(agent), trashable: true }],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(historyTrashApi, "short").mockResolvedValue({
+      matches: [],
+      skippedUnverified: 1,
+    });
+    browse([access(agent)]);
+    await screen.findByRole("heading", { name: agent });
+    fireEvent.click(btn("sessionHistory.cleanup.start"));
+    fireEvent.click(btn("sessionHistory.cleanup.short"));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "sessionHistory.cleanup.skippedUnverified",
+      ),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.cleanup.noShortMatches",
+    );
+    expect(screen.getByRole("checkbox", { name: agent })).not.toBeChecked();
+  },
+);
+
+it.each(inventory)(
+  "refreshes the native redaction badge after delayed attribution for %s",
+  async (agent) => {
+    let redactions = 0;
+    vi.mocked(nativeHistoryApi.list).mockImplementation(async () => ({
+      rows: [{ ...row(agent), metrics: { redactions } }],
+      next: null,
+      partial: false,
+    }));
+    browse([access(agent)]);
+    await screen.findByRole("heading", { name: agent });
+    expect(screen.queryByText("sessionHistory.redactionCount")).toBeNull();
+    redactions = 2;
+    await act(async () => emitTauriEvent("security-audit-recorded", undefined));
+    expect(
+      await screen.findByText("sessionHistory.redactionCount"),
+    ).toBeVisible();
+  },
+);
+
+it.each(inventory)(
+  "keeps %s user and assistant hyperlinks inline through the native transcript entry point",
+  async (agent) => {
+    const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
+    const text =
+      "Before [linked words](https://example.invalid/guide?q=1#part) after.";
+    const messages = [
+      { role: "user", text, images: 0 },
+      { role: "assistant", text, images: 0 },
+      { role: "user", text: "https://www.baidu.com", images: 0 },
+      { role: "assistant", text: "`https://www.baidu.com`", images: 0 },
+      {
+        role: "assistant",
+        text: "[unsupported](javascript:alert%281%29) [incomplete](https://)",
+        images: 0,
+      },
+      {
+        role: "assistant",
+        text: "[Historical tool result: fixture]\n[literal](https://example.invalid/tool)",
+        images: 0,
+      },
+    ];
+    const native = { ...detail, messages };
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue(native);
+    mount(
+      <HistoryTranscript
+        row={row(agent)}
+        stores={[access(agent)]}
+        term="linked"
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const links = await screen.findAllByRole("link", { name: "linked words" });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.parentElement?.tagName).toBe("P");
+      expect(link.parentElement?.textContent).toBe(
+        "Before linked words after.",
+      );
+      expect(link).toHaveAttribute(
+        "href",
+        "https://example.invalid/guide?q=1#part",
+      );
+      expect(link.querySelector("mark")).toHaveTextContent("linked");
+    }
+    expect(
+      screen.getAllByRole("link", { name: "https://www.baidu.com" }),
+    ).toHaveLength(2);
+    expect(document.querySelector("code a")).toHaveAttribute(
+      "href",
+      "https://www.baidu.com",
+    );
+    expect(screen.queryByRole("link", { name: "unsupported" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "incomplete" })).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(links[0]);
+    fireEvent.click(
+      screen.getAllByRole("link", { name: "https://www.baidu.com" })[0],
+    );
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    expect(open).toHaveBeenNthCalledWith(
+      1,
+      "https://example.invalid/guide?q=1#part",
+    );
+    expect(open).toHaveBeenNthCalledWith(2, "https://www.baidu.com");
+    expect(nativeHistoryApi.read).toHaveBeenCalledWith(row(agent).reference, 0);
+    expect(native.messages).toEqual(messages);
+    expect(
+      screen.getByText(
+        (_, element) =>
+          element?.tagName === "PRE" &&
+          element.textContent ===
+            "[Historical tool result: fixture]\n[literal](https://example.invalid/tool)",
+      ),
+    ).toBeInTheDocument();
+  },
+);
+
+it.each(inventory)(
+  "does not read or render links when %s history access is disabled",
+  (agent) => {
+    mount(
+      <HistoryTranscript
+        row={row(agent)}
+        stores={[access(agent, false)]}
+        trashBusy={false}
+        onTrash={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "sessionHistory.denied",
+    );
+    expect(nativeHistoryApi.read).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).toBeNull();
+  },
+);

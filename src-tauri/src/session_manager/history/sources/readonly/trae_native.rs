@@ -33,13 +33,51 @@ struct Transcript {
 }
 
 fn read(agent: Agent, session: Option<&str>) -> Option<Value> {
-    // Tests inject native payloads, and runtime callers already hold a history grant.
     if cfg!(test) {
-        return None;
+        #[cfg(test)]
+        return fixtures::read(agent, session);
     }
+    // Runtime callers already hold a history grant.
     Client(Edition::parse(agent.gateway_id())?)
         .history(session)
         .ok()
+}
+
+#[cfg(test)]
+pub(in crate::session_manager::history) mod fixtures {
+    use super::*;
+    use std::cell::RefCell;
+
+    type Payloads = HashMap<(Agent, Option<String>), Value>;
+    thread_local! {
+        static PAYLOADS: RefCell<Payloads> = RefCell::default();
+    }
+
+    pub(super) fn read(agent: Agent, session: Option<&str>) -> Option<Value> {
+        PAYLOADS.with_borrow(|values| values.get(&(agent, session.map(str::to_owned))).cloned())
+    }
+
+    pub(in crate::session_manager::history) fn with(
+        agent: Agent,
+        inventory: Value,
+        transcripts: Vec<(String, Value)>,
+        run: impl FnOnce(),
+    ) {
+        struct Reset(Payloads);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                PAYLOADS.with_borrow_mut(|values| *values = std::mem::take(&mut self.0));
+            }
+        }
+        let mut values = Payloads::from([((agent, None), inventory)]);
+        values.extend(
+            transcripts
+                .into_iter()
+                .map(|(id, value)| ((agent, Some(id)), value)),
+        );
+        let _reset = Reset(PAYLOADS.replace(values));
+        run();
+    }
 }
 
 pub(super) fn valid_session(id: &str) -> bool {
@@ -136,7 +174,10 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
     if valid_session(&file.id) {
         if let Some(snapshot) = read(agent, Some(&file.id)) {
             if let Ok(result) = project(file, snapshot) {
-                if !result.0.turns.is_empty() || file.path == Path::new(NATIVE_SOURCE) {
+                if result.0.complete
+                    || !result.0.turns.is_empty()
+                    || file.path == Path::new(NATIVE_SOURCE)
+                {
                     return Ok(result);
                 }
             }

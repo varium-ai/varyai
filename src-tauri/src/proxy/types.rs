@@ -139,6 +139,8 @@ pub struct ProxyTakeoverStatus {
     #[serde(default)]
     pub t3code: bool,
     #[serde(default)]
+    pub bosagent: bool,
+    #[serde(default)]
     pub trae: bool,
     #[serde(default, rename = "trae-intl")]
     pub trae_intl: bool,
@@ -180,6 +182,7 @@ impl ProxyTakeoverStatus {
             || self.qwen
             || self.zcode
             || self.t3code
+            || self.bosagent
             || self.deepseek_harness
             || self.glm
             || self.pi

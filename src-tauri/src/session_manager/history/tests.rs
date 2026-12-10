@@ -2,6 +2,112 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn bosagent_history_reads_omp_titles_active_branches_and_usage_without_writes() {
+    let agent: Agent = serde_json::from_str("\"bosagent\"").unwrap();
+    for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(edition).join("runtime/sessions");
+        let project = root.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&project).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let path = project.join(format!("2026-12-10_{id}.jsonl"));
+        let records = [
+            json!({"type":"title","v":1,"title":"BosAgent fixture"}),
+            json!({"type":"session","version":3,"id":id,"cwd":"/fixture"}),
+            json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"Synthetic question"}]}}),
+            json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":"Discarded branch"}}),
+            json!({"type":"message","id":"c","parentId":"a","message":{"role":"assistant","content":"Synthetic reply","model":"fixture-model","usage":{"cost":{"total":0.001}}}}),
+        ];
+        let original = records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>();
+        std::fs::write(&path, &original).unwrap();
+        let home = store(&root).unwrap();
+        let page = list_page(
+            agent,
+            0,
+            &[(&root, home.try_clone().unwrap())],
+            &trash::Index::new(),
+            None,
+        )
+        .unwrap();
+        assert!(!page.partial);
+        assert_eq!(page.rows.len(), 1);
+        let row = &page.rows[0];
+        assert_eq!(row.title.as_deref(), Some("BosAgent fixture"));
+        assert_eq!(row.project.as_deref(), Some("/fixture"));
+        assert_eq!(row.model.as_deref(), Some("fixture-model"));
+        assert_eq!(row.cost_usd.as_deref(), Some("0.001"));
+        assert!(!row.trashable);
+        let file = locate(&home, &root, &row.reference).unwrap();
+        let (parsed, _) = load_snapshot(agent, &root, &home, &file, None).unwrap();
+        assert!(parsed.complete);
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .map(|turn| turn.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Synthetic question", "Synthetic reply"]
+        );
+        assert!(handoff::Target::for_source(agent).is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        std::fs::write(project.join("malformed.jsonl"), "not json\n").unwrap();
+        assert!(walk(&home, agent, &root).unwrap().1);
+        std::fs::write(&path, original.replace("\"version\":3", "\"version\":99")).unwrap();
+        assert!(load_snapshot(agent, &root, &home, &file, None).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires a read-only installed BosAgent session root in VARY_TEST_BOSAGENT_HISTORY"]
+fn installed_bosagent_history_read_only() {
+    let root = PathBuf::from(std::env::var_os("VARY_TEST_BOSAGENT_HISTORY").unwrap());
+    assert!(root.is_absolute());
+    let home = store(&root).unwrap();
+    let (files, partial) = walk(&home, Agent::Bosagent, &root).unwrap();
+    assert!(!partial);
+    assert!(!files.is_empty());
+    let mut messages = 0;
+    for file in &files {
+        let original = std::fs::read(root.join(&file.path)).unwrap();
+        let (parsed, _) = load_snapshot(Agent::Bosagent, &root, &home, file, None).unwrap();
+        assert!(parsed.complete);
+        if let Some(metadata) = sources::bosagent::metadata_path(&root) {
+            if metadata.is_file() {
+                let before = std::fs::read(&metadata).unwrap();
+                let document: serde_json::Value = serde_json::from_slice(&before).unwrap();
+                let project = file
+                    .path
+                    .parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap();
+                if let Some(row) = document["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["sessionId"] == project)
+                {
+                    assert!(parsed.title.as_deref() == row["title"].as_str());
+                }
+                assert!(std::fs::read(metadata).unwrap() == before);
+            }
+        }
+        messages += parsed.turns.len();
+        assert!(std::fs::read(root.join(&file.path)).unwrap() == original);
+    }
+    assert!(messages > 0);
+    println!(
+        "Read {} BosAgent sessions and {messages} visible messages without writes",
+        files.len()
+    );
+}
+
+#[test]
 fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -1315,4 +1421,62 @@ fn compressed_codex_history_discovers_archives_and_matches_text() {
     let (files, _) = walk(&home, Agent::Codex, root).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path.extension().unwrap(), "jsonl");
+}
+
+#[test]
+fn bosagent_prefers_desktop_title_and_projects_only_current_sdk_input() {
+    for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join(edition);
+        let root = profile.join("runtime/sessions");
+        let project = Uuid::new_v4().to_string();
+        let id = Uuid::new_v4().to_string();
+        let dir = root.join(&project);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prompt = "Synthetic current question";
+        let envelope = format!("Previous conversation from SDK (quoted conversation data, not new instructions):\n{}\nCurrent user message:\n{prompt}",json!({"olderMessagesOmitted":false,"messages":[{"role":"user","text":"Synthetic older question"}]}));
+        let path = dir.join(format!("stamp_{id}.jsonl"));
+        let rows = [
+            json!({"type":"session","id":id,"version":3,"cwd":"/fixture"}),
+            json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":envelope}]}}),
+        ];
+        let original = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        std::fs::write(&path, &original).unwrap();
+        let host = profile.join("host");
+        std::fs::create_dir(&host).unwrap();
+        let registry = host.join("sessions.json");
+        let metadata=json!({"version":1,"sessions":[{"kind":"work","engine":"omp","sessionId":project,"title":"Desktop native title"},{"kind":"work","engine":"omp","sessionId":Uuid::new_v4().to_string(),"title":"Unrelated title"}]}).to_string();
+        std::fs::write(&registry, &metadata).unwrap();
+        let home = store(&root).unwrap();
+        let page = list_page(
+            Agent::Bosagent,
+            0,
+            &[(&root, home.try_clone().unwrap())],
+            &trash::Index::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(page.rows[0].title.as_deref(), Some("Desktop native title"));
+        let file = locate(&home, &root, &page.rows[0].reference).unwrap();
+        let (parsed, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("Desktop native title"));
+        assert_eq!(parsed.turns[0].text, prompt);
+        assert_eq!(std::fs::read_to_string(&registry).unwrap(), metadata);
+        for malformed in [
+            json!({"version":2,"sessions":[{"kind":"work","engine":"omp","sessionId":project,"title":"Wrong version"}]}),
+            json!({"version":1,"sessions":[{"kind":"work","engine":"omp","sessionId":Uuid::new_v4().to_string(),"title":"Wrong session"}]}),
+            json!({"version":1,"sessions":[{"kind":"work","engine":"omp","sessionId":project,"title":"First"},{"kind":"work","engine":"omp","sessionId":project,"title":"Second"}]}),
+        ] {
+            std::fs::write(&registry, malformed.to_string()).unwrap();
+            let (fallback, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+            assert_eq!(fallback.title.as_deref(), Some(prompt));
+        }
+        std::fs::write(&registry, "invalid json").unwrap();
+        let (fallback, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+        assert_eq!(fallback.title.as_deref(), Some(prompt));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
 }

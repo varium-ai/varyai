@@ -47,6 +47,7 @@ export interface ProxyTakeoverStatus {
   glm?: boolean;
 
   t3code?: boolean;
+  bosagent?: boolean;
   claude: boolean;
   "claude-desktop"?: boolean;
   codex: boolean;

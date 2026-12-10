@@ -6386,6 +6386,7 @@ impl ProviderService {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => Ok(String::new()),
         }
@@ -6416,6 +6417,7 @@ impl ProviderService {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => Ok(String::new()),
         }
@@ -7069,7 +7071,7 @@ impl ProviderService {
 
     fn validate_provider_settings(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
         match app_type {
-            AppType::T3Code => {
+            AppType::BosAgent | AppType::T3Code => {
                 return Err(AppError::InvalidInput(
                     "Configure this agent through Agent connections".into(),
                 ))
@@ -7434,6 +7436,7 @@ impl ProviderService {
             | AppType::Glm
             | AppType::Trae
             | AppType::TraeIntl
+            | AppType::BosAgent
             | AppType::T3Code
             | AppType::DoubaoWork => {
                 // These native formats use apiKey and baseUrl directly on the object.

@@ -58,6 +58,11 @@ pub(super) struct Durable {
     id: String,
     targets: Vec<String>,
 }
+
+pub(super) fn continuation_scope(consumer: &str, session: &Session) -> Option<String> {
+    let key = serde_json::to_string(&(consumer, &session.group.id, session.group.alias())).ok()?;
+    Some(continuation::hash("scope", &key))
+}
 impl Durable {
     pub fn persist(&self, bindings: &Bindings) {
         let map = |values: &HashMap<String, usize>| {
@@ -242,11 +247,7 @@ impl Conversations {
         };
         // Keep the scope independent of target ordering, but validate the complete
         // destination set before restoring any individual binding below.
-        let scope = continuation::hash(
-            "scope",
-            &serde_json::to_string(&(consumer, &session.group.id, session.group.alias()))
-                .map_err(|_| "routing_state_unavailable")?,
-        );
+        let scope = continuation_scope(consumer, session).ok_or("routing_state_unavailable")?;
         let mut entries = self.0.lock().map_err(|_| "routing_state_unavailable")?;
         entries
             .retain(|e| e.touched.elapsed() < CONVERSATION_TTL || Arc::strong_count(&e.state) > 1);

@@ -1,4 +1,4 @@
-use super::{core::Pending, ResetCard};
+use super::{core::Pending, Manager, ResetCard};
 use crate::{
     proxy::providers::codex_oauth_auth::CodexOAuthManager,
     services::intent_routing::catalog::ExecutionCredentials,
@@ -26,14 +26,34 @@ pub(super) async fn client(
     }
 }
 async fn request(
-    manager: &CodexOAuthManager,
+    manager: &Manager,
     account: &str,
     context: &ExecutionCredentials,
     pending: Option<&Pending>,
 ) -> Result<serde_json::Value, String> {
     let token = context.token().await.ok_or("quotaPanel.loginRequired")?;
-    let client = client(manager, account).await?;
+    #[cfg(test)]
+    if let Some(origin) = &manager.test_origin {
+        return send_request(
+            &loopback_client()?,
+            &token,
+            &context.workspace,
+            &format!("{origin}/resets"),
+            pending,
+        )
+        .await;
+    }
+    let client = client(&manager.auth, account).await?;
     send_request(&client, &token, &context.workspace, ROOT, pending).await
+}
+
+#[cfg(test)]
+pub(super) fn loopback_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| FAILED.into())
 }
 async fn send_request(
     client: &reqwest::Client,
@@ -120,7 +140,7 @@ fn parse_cards(value: serde_json::Value, now: i64) -> Result<Vec<ResetCard>, Str
     Ok(cards)
 }
 pub(super) async fn cards(
-    manager: &CodexOAuthManager,
+    manager: &Manager,
     account: &str,
     context: &ExecutionCredentials,
 ) -> Result<Vec<ResetCard>, String> {
@@ -130,7 +150,7 @@ pub(super) async fn cards(
     )
 }
 pub(super) async fn consume(
-    manager: &CodexOAuthManager,
+    manager: &Manager,
     account: &str,
     context: &ExecutionCredentials,
     pending: &Pending,

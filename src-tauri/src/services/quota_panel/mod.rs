@@ -102,6 +102,8 @@ pub(crate) struct Manager {
     history: FileStore,
     auth: Arc<CodexOAuthManager>,
     spending: Mutex<()>,
+    #[cfg(test)]
+    test_origin: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +115,23 @@ pub(crate) struct Controls {
     pub pending_credit: Option<String>,
 }
 impl Manager {
+    #[cfg(test)]
+    pub(crate) fn with_test_origin(self: Arc<Self>, origin: String) -> Result<Arc<Self>, String> {
+        let mut manager = Arc::try_unwrap(self).map_err(|_| FAILED)?;
+        manager.test_origin = Some(origin);
+        Ok(Arc::new(manager))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn set_test_policy(
+        self: &Arc<Self>,
+        account: &str,
+        policy: Policy,
+    ) -> Result<(), String> {
+        let identity = self.account_identity(account).await.ok_or(FAILED)?;
+        self.policy(account, &identity, policy).await.map(|_| ())
+    }
+
     pub fn new(path: PathBuf, auth: Arc<CodexOAuthManager>) -> Arc<Self> {
         #[cfg(not(test))]
         let initial = {
@@ -137,6 +156,8 @@ impl Manager {
             },
             auth,
             spending: Mutex::new(()),
+            #[cfg(test)]
+            test_origin: None,
         });
         for (identity, entry) in entries {
             manager.publish(&identity, &entry, None);
@@ -295,7 +316,7 @@ impl Manager {
     pub async fn controls(self: &Arc<Self>, account: &str) -> Result<Controls, String> {
         let context = self.context(account).await?;
         let identity = context.quota_identity().ok_or(FAILED)?;
-        let resets = network::cards(&self.auth, account, &context).await?;
+        let resets = network::cards(self, account, &context).await?;
         let store = self.read().await?;
         let mut entry = store
             .entries
@@ -396,7 +417,7 @@ impl Manager {
         if context.quota_identity().as_deref() != Some(identity) {
             return Err("quotaPanel.accountChanged".into());
         }
-        let cards = network::cards(&self.auth, account, &context).await?;
+        let cards = network::cards(self, account, &context).await?;
         let first = cards.first().ok_or("quotaPanel.noReset")?;
         let credit = if credit.is_empty() { &first.id } else { credit };
         if !cards.iter().any(|c| c.id == credit) {
@@ -418,7 +439,7 @@ impl Manager {
                 )
             })
             .await?;
-        let result = network::consume(&self.auth, account, &context, &pending).await?;
+        let result = network::consume(self, account, &context, &pending).await?;
         // A server-confirmed spend stays successful even when its local receipt cannot be updated.
         let _ = self
             .update(|store| {
@@ -449,6 +470,19 @@ impl Manager {
         context: &ExecutionCredentials,
     ) -> Result<SubscriptionQuota, String> {
         let token = context.token().await.ok_or(FAILED)?;
+        #[cfg(test)]
+        if let Some(origin) = &self.test_origin {
+            return crate::services::subscription::query_codex_quota_at(
+                &network::loopback_client()?,
+                &format!("{origin}/usage"),
+                &token,
+                Some(&context.workspace),
+                "codex",
+                "",
+            )
+            .await
+            .map_err(|_| FAILED.into());
+        }
         let client = network::client(&self.auth, account).await?;
         crate::services::subscription::query_codex_quota_with_client(
             &client,
@@ -470,7 +504,7 @@ impl Manager {
         if now.saturating_sub(entry.last_spent) < 1800 {
             return Ok(());
         }
-        let cards = network::cards(&self.auth, &entry.account, &context).await?;
+        let cards = network::cards(self, &entry.account, &context).await?;
         if !core::expiry_due(&entry.policy, &cards, true, now) {
             return Ok(());
         }

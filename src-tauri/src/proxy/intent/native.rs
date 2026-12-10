@@ -29,11 +29,19 @@ fn canonicalize_model(
     else {
         return Ok(bytes);
     };
+    rewrite_model(bytes, original, canonical)
+}
+
+pub(super) fn rewrite_model(
+    bytes: bytes::Bytes,
+    original: &mut Value,
+    canonical: &str,
+) -> Result<bytes::Bytes, &'static str> {
     if original["model"] == *canonical {
         return Ok(bytes);
     }
     let before = original.clone();
-    original["model"] = Value::String(canonical.clone());
+    original["model"] = Value::String(canonical.to_owned());
     // Edit only the model string; preserve numeric lexemes and all other fields.
     super::super::pi::json::encode_redacted(&bytes, &before, original)
         .map(bytes::Bytes::from)
@@ -226,6 +234,9 @@ impl Native {
         if let Ok(mut slot) = self.codex_config_path.write() {
             *slot = Some(path.to_path_buf());
         }
+    }
+    pub(super) fn codex_config_path(&self) -> Option<std::path::PathBuf> {
+        self.codex_config_path.try_read().ok()?.clone()
     }
     pub(crate) fn configured_codex_model(&self) -> Option<String> {
         let config_path = self.codex_config_path.read().ok()?.clone()?;

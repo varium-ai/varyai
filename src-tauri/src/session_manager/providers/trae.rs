@@ -27,19 +27,37 @@ pub(crate) fn session_turns(edition: Edition) -> Vec<NativeTurn> {
     })
 }
 
+pub(crate) fn logs_dir(edition: Edition) -> Option<PathBuf> {
+    // Windows known-folder APIs ignore APPDATA overrides in disposable test homes.
+    #[cfg(all(test, target_os = "windows"))]
+    let base = std::env::var_os("CC_SWITCH_TEST_HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join("AppData/Roaming"))
+        .or_else(dirs::data_dir)?;
+    #[cfg(not(all(test, target_os = "windows")))]
+    let base = dirs::data_dir()?;
+    Some(
+        base.join(match edition {
+            Edition::China => "Trae CN",
+            Edition::International => "Trae",
+        })
+        .join("logs"),
+    )
+}
+
 fn with_logs<T: Default>(edition: Edition, read: impl FnOnce(&mut TitleLogs, &Path) -> T) -> T {
     static CN: LazyLock<Mutex<TitleLogs>> = LazyLock::new(Mutex::default);
     static INTL: LazyLock<Mutex<TitleLogs>> = LazyLock::new(Mutex::default);
-    let (product, cache) = match edition {
-        Edition::China => ("Trae CN", &CN),
-        Edition::International => ("Trae", &INTL),
+    let cache = match edition {
+        Edition::China => &CN,
+        Edition::International => &INTL,
     };
-    let Some(base) = dirs::data_dir() else {
+    let Some(logs) = logs_dir(edition) else {
         return T::default();
     };
     cache
         .lock()
-        .map(|mut cache| read(&mut cache, &base.join(product).join("logs")))
+        .map(|mut cache| read(&mut cache, &logs))
         .unwrap_or_default()
 }
 

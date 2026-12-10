@@ -414,8 +414,8 @@ pub(crate) async fn codex_provider_models(
         true,
     )
     .await?;
-    if !status.is_some_and(|s| s.status == "updated") {
-        return Err("routingUpstreams.sourceUnavailable".into());
+    if !status.as_ref().is_some_and(|s| s.status == "updated") {
+        return Err(discovery_error_code(status.as_ref().and_then(|s| s.reason)).into());
     }
     crate::services::intent_routing::menu::refresh_after_change(&state.proxy_service).await;
     Ok(provider
@@ -424,6 +424,19 @@ pub(crate) async fn codex_provider_models(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default())
+}
+
+fn discovery_error_code(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("notSignedIn" | "authentication") => "routingUpstreams.modelDiscoveryAuthentication",
+        Some("network") => "routingUpstreams.modelDiscoveryNetwork",
+        Some("timeout") => "routingUpstreams.modelDiscoveryTimeout",
+        Some("forbidden") => "routingUpstreams.modelDiscoveryForbidden",
+        Some("rateLimited") => "routingUpstreams.modelDiscoveryRateLimited",
+        Some("unavailable") => "routingUpstreams.modelDiscoveryUnavailable",
+        Some("invalidResponse") => "routingUpstreams.modelDiscoveryInvalidResponse",
+        _ => "routingUpstreams.sourceUnavailable",
+    }
 }
 
 pub(crate) fn quota_auth_error(
@@ -518,6 +531,30 @@ pub(crate) struct CodexQuotaObservation {
 #[cfg(test)]
 mod account_tests {
     use super::*;
+
+    #[test]
+    fn discovery_errors_only_expose_allowlisted_codes() {
+        for (reason, code) in [
+            ("notSignedIn", "modelDiscoveryAuthentication"),
+            ("authentication", "modelDiscoveryAuthentication"),
+            ("network", "modelDiscoveryNetwork"),
+            ("timeout", "modelDiscoveryTimeout"),
+            ("forbidden", "modelDiscoveryForbidden"),
+            ("rateLimited", "modelDiscoveryRateLimited"),
+            ("unavailable", "modelDiscoveryUnavailable"),
+            ("invalidResponse", "modelDiscoveryInvalidResponse"),
+            ("synthetic-private-detail", "sourceUnavailable"),
+        ] {
+            assert_eq!(
+                discovery_error_code(Some(reason)),
+                format!("routingUpstreams.{code}")
+            );
+        }
+        assert_eq!(
+            discovery_error_code(None),
+            "routingUpstreams.sourceUnavailable"
+        );
+    }
 
     #[test]
     fn forgetting_chatgpt_login_detaches_every_provider_without_selecting_a_replacement(
