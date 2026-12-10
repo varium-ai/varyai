@@ -451,6 +451,7 @@ fn run_lifecycle_process(
     finish_lifecycle_output(&output)
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn bounded_lifecycle_output(
     cmd: std::process::Command,
     timeout: std::time::Duration,

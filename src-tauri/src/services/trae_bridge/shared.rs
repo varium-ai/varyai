@@ -130,7 +130,7 @@ impl Client {
     pub(crate) fn installed(self) -> bool {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            return self.installed_executable().is_ok();
+            self.installed_executable().is_ok()
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
