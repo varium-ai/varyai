@@ -5437,6 +5437,7 @@
       "bridgePending": "等待 {{app}} 連線 · 模型同步或清理尚未完成",
       "bridgeCleanupPending": "已中斷連線 · {{app}} 模型清理待完成",
       "bridgeModelRejected": "{{app}} 模型設定未完成 · 點擊重新接入重試",
+      "bridgeSignInRequired": "{{app}} 尚未登入 · 請先登入後再重新接入",
       "bridgeSelectionPending": "{{app}} 已連線 · 用戶端尚未確認首選模型",
       "auditConnected": "官方對話稽核已接入",
       "auditWaiting": "等待可檢查的官方對話",

@@ -6,6 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 
 const ID: &str = "shared_catalog_connection";
 const MODEL_REJECTED: &str = "agentConnections.nativeModelRejected";
+const SIGN_IN_REQUIRED: &str = "agentConnections.traeSignInRequired";
 static CHINA_OUTBOX: Mutex<()> = Mutex::new(());
 static INTERNATIONAL_OUTBOX: Mutex<()> = Mutex::new(());
 #[derive(Serialize, Deserialize)]
@@ -24,6 +25,8 @@ pub(super) struct Outbox {
     configuration_changed: bool,
     #[serde(default)]
     model_write_failed: bool,
+    #[serde(default)]
+    sign_in_required: bool,
     #[serde(default)]
     replace_pending: bool,
 }
@@ -154,7 +157,9 @@ impl TraeBridge<'_> {
             recovery_pending: outbox
                 .as_ref()
                 .is_some_and(|o| !delivered || o.selection_pending || configuration_changed),
-            recovery_reason: if outbox.as_ref().is_some_and(|o| o.model_write_failed) {
+            recovery_reason: if outbox.as_ref().is_some_and(|o| o.sign_in_required) {
+                Some(RecoveryReason::BridgeSignInRequired)
+            } else if outbox.as_ref().is_some_and(|o| o.model_write_failed) {
                 Some(RecoveryReason::BridgeModelRejected)
             } else if configuration_changed {
                 Some(RecoveryReason::ConfigurationChanged)
@@ -230,6 +235,7 @@ impl TraeBridge<'_> {
             selection_pending: enabled && selected.is_some(),
             configuration_changed: false,
             model_write_failed: false,
+            sign_in_required: false,
             replace_pending,
             model: selected.clone(),
         })?;
@@ -247,6 +253,7 @@ impl TraeBridge<'_> {
         outbox.delivered = false;
         outbox.configuration_changed = false;
         outbox.model_write_failed = false;
+        outbox.sign_in_required = false;
         outbox.replace_pending = true;
         outbox.selection_pending = outbox.model.is_some();
         self.bridge_save(&outbox)
@@ -270,6 +277,14 @@ impl TraeBridge<'_> {
                 };
                 applied.map_err(|error| {
                     if matches!(
+                        error,
+                        crate::error::AppError::Localized {
+                            key: "agents.trae_sign_in_required",
+                            ..
+                        }
+                    ) {
+                        SIGN_IN_REQUIRED.into()
+                    } else if matches!(
                         error,
                         crate::error::AppError::Localized {
                             key: "agents.trae_model_configuration"
@@ -431,6 +446,7 @@ impl TraeBridge<'_> {
             // The client can finish applying a catalog before the delivery receipt is saved.
             outbox.delivered = true;
             outbox.model_write_failed = false;
+            outbox.sign_in_required = false;
             self.commit(&outbox, || self.bridge_save(&outbox))?;
         }
         let unchanged = same_projection && outbox.delivered;
@@ -467,10 +483,12 @@ impl TraeBridge<'_> {
             outbox.delivered = false;
             self.commit(&outbox, || self.bridge_save(&outbox))?;
             if let Err(error) = apply(&provider, outbox.replace_pending) {
+                outbox.sign_in_required = error == SIGN_IN_REQUIRED;
                 outbox.model_write_failed = error == MODEL_REJECTED;
                 self.commit(&outbox, || self.bridge_save(&outbox))?;
                 return Err(error);
             }
+            outbox.sign_in_required = false;
             outbox.model_write_failed = false;
             outbox.replace_pending = false;
             // The catalog is usable even while the preferred model awaits acknowledgement.

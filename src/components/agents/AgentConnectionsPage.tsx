@@ -1029,8 +1029,10 @@ export function AgentConnectionsPage({
                 ? "bridgeSetupRequired"
                 : state.recoveryReason === "bridge_selection_pending"
                   ? "bridgeSelectionPending"
-                  : state.recoveryReason === "bridge_model_rejected"
-                    ? "bridgeModelRejected"
+                  : state.recoveryReason === "bridge_sign_in_required"
+                    ? "bridgeSignInRequired"
+                    : state.recoveryReason === "bridge_model_rejected"
+                      ? "bridgeModelRejected"
                     : state.recoveryReason === "bridge_pending"
                       ? enabled
                         ? "bridgePending"
