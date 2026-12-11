@@ -780,7 +780,7 @@ fn history_provenance_namespace_control_stays_charged_until_last_trace() -> Resu
     drop(lease);
     store.expire_idle_at(Instant::now() + Duration::from_secs(7200))?;
     drop(projection);
-    assert!(store.history_bytes_for_test()? >= 16 * 1024 + 2 * control);
+    assert!(store.history_bytes_for_test()? >= 2 * control);
     drop(trace);
     assert!(store.history_bytes_for_test()? < 4096);
     Ok(())

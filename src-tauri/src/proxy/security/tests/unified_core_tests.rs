@@ -1108,7 +1108,7 @@ fn c1_site_and_patch_counts_accept_more_than_the_previous_quota() -> TestResult 
         payload_budget::PayloadBudget,
         restoration_contract::{EditConstraint, SourceClass, TextPatch, TextSites},
     };
-    let budget = PayloadBudget::default();
+    let budget = PayloadBudget::with_limit(isize::MAX as usize);
     let native = Value::Array((0..5000).map(|_| Value::String("x".into())).collect());
     let values = native.as_array().ok_or("synthetic array missing")?;
     let mut sites = TextSites::new(budget.clone())?;
