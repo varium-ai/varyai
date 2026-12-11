@@ -201,7 +201,15 @@ impl StoreAllocationLedger {
             plaintext: 0,
             metadata: control,
         })?;
-        Ok(Self {
+        #[cfg(test)]
+        test_support::emit_bootstrap(
+            test_support::Phase::BeforeAllocation,
+            AllocationCharge {
+                plaintext: 0,
+                metadata: control,
+            },
+        )?;
+        let ledger = Self {
             state: FallibleShared::new(LedgerState {
                 parent: Some(parent),
                 _parent_control: Some(_control),
@@ -211,7 +219,10 @@ impl StoreAllocationLedger {
                 metadata: AtomicUsize::new(control),
                 unavailable: AtomicBool::new(false),
             })?,
-        })
+        };
+        #[cfg(test)]
+        test_support::emit_bootstrap(test_support::Phase::AfterAllocation, ledger.used())?;
+        Ok(ledger)
     }
     pub(super) fn used(&self) -> AllocationCharge {
         AllocationCharge {

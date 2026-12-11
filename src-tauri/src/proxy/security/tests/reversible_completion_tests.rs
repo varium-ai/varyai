@@ -5378,7 +5378,14 @@ mod token_format_diagnostic_sink_tests {
             let output = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "proxy::security::reversible_completion_tests::token_format_diagnostic_sink_tests::token_format_diagnostic_sink_is_bounded_once_and_observational", "--nocapture"])
                 .env(CHILD, "1").output()?;
-            assert!(output.status.success(), "isolated token-format diagnostic assertions failed; synthetic fixture output suppressed");
+            if !output.status.success() {
+                let checkpoint = String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("synthetic_checkpoint_line="))
+                    .and_then(|line| line.parse::<u32>().ok())
+                    .unwrap_or(0);
+                panic!("isolated diagnostic fixture failed at source line {checkpoint}; payload suppressed");
+            }
             let report = String::from_utf8_lossy(&output.stdout);
             assert!(
                 report.contains("running 1 test") && report.contains("1 passed; 0 failed"),
@@ -5386,6 +5393,11 @@ mod token_format_diagnostic_sink_tests {
             );
             return Ok(());
         }
+        std::panic::set_hook(Box::new(|info| {
+            if let Some(location) = info.location() {
+                eprintln!("synthetic_checkpoint_line={}", location.line());
+            }
+        }));
         log::set_logger(&LOGGER).map_err(|_| "isolated diagnostic logger unavailable")?;
         log::set_max_level(log::LevelFilter::Warn);
         let malformed = [
@@ -5767,7 +5779,7 @@ mod token_format_diagnostic_sink_tests {
             .reserve(budget.limit() - budget.used())
             .map_err(|_| "synthetic allocation reservation unexpectedly refused")?;
         let failure = capacity
-            .process_sse_block(&" ".repeat(1024 * 1024 + 1))
+            .process_sse_block(&event("response.refusal.delta", json!({"delta":"safe"})))
             .err()
             .ok_or("synthetic allocation denial was ignored")?;
         assert!(matches!(

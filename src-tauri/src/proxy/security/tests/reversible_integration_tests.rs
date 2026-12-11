@@ -13426,7 +13426,10 @@ async fn history_forwarding_diagnostic_fixture(
     const FORBIDDEN_DIAGNOSTIC_EXIT: i32 = 86;
     const OBSERVER_SUCCESS_EXIT: i32 = 87;
     if std::env::var_os(CHILD).is_none() {
+        let checkpoint_dir = tempfile::tempdir()?;
+        let checkpoint = checkpoint_dir.path().join("checkpoint");
         let process = tokio::process::Command::new(std::env::current_exe()?)
+            .env("VARYAI_SYNTHETIC_CHECKPOINT_FILE", &checkpoint)
             .args(["--exact", test_name, "--test-threads=1"])
             .env(CHILD, "1")
             .stdout(Stdio::null())
@@ -13713,7 +13716,10 @@ mod legacy_diagnostic_observer {
         if std::env::var_os(child_flag).is_some() {
             return Ok(false);
         }
+        let checkpoint_dir = tempfile::tempdir()?;
+        let checkpoint = checkpoint_dir.path().join("checkpoint");
         let process = tokio::process::Command::new(std::env::current_exe()?)
+            .env("VARYAI_SYNTHETIC_CHECKPOINT_FILE", &checkpoint)
             .args(["--exact", test_name, "--test-threads=1"])
             .env(child_flag, "1")
             .stdout(std::process::Stdio::null())
@@ -13727,6 +13733,16 @@ mod legacy_diagnostic_observer {
             std::time::Duration::from_secs(5),
         )
         .await?;
+        if status.code() != Some(87) {
+            let stage = std::fs::read_to_string(&checkpoint)
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            return Err(format!(
+                "isolated diagnostic fixture failed at checkpoint {stage}; payload suppressed"
+            )
+            .into());
+        }
         verdict(status.code())?;
         Ok(true)
     }
@@ -14045,7 +14061,10 @@ async fn converter_warning_diagnostic_fixture(
     };
     const CHILD: &str = "VARYAI_SYNTHETIC_CONVERTER_DIAGNOSTIC";
     if std::env::var_os(CHILD).is_none() {
+        let checkpoint_dir = tempfile::tempdir()?;
+        let checkpoint = checkpoint_dir.path().join("checkpoint");
         let process = tokio::process::Command::new(std::env::current_exe()?)
+            .env("VARYAI_SYNTHETIC_CHECKPOINT_FILE", &checkpoint)
             .args(["--exact", test_name, "--test-threads=1"])
             .env(CHILD, "1")
             .stdout(Stdio::null())
@@ -14401,6 +14420,14 @@ async fn history_provenance_extended_failure_diagnostics_are_silent() -> TestRes
         CONTROL.load(Ordering::SeqCst),
         "synthetic extended observer must receive its control"
     );
+    std::panic::set_hook(Box::new(|info| {
+        if let (Some(path), Some(location)) = (
+            std::env::var_os("VARYAI_SYNTHETIC_CHECKPOINT_FILE"),
+            info.location(),
+        ) {
+            let _ = std::fs::write(path, location.line().to_string());
+        }
+    }));
     extended_history_failure_diagnostics::run()?;
     if FORBIDDEN.load(Ordering::SeqCst) {
         std::process::exit(86);
@@ -15119,12 +15146,20 @@ mod extended_history_failure_diagnostics {
     pub(super) fn run() -> TestResult {
         // Initialize the process-global OnceLock before any bootstrap denial.
         global_history_allocation()?;
-        bootstrap_failures()?;
-        capture_failures()?;
-        projection_exhaustion()?;
-        mapping_failures()?;
-        trace_growth_failures()?;
-        snapshot_failures()
+        for (stage, operation) in [
+            (1_u32, bootstrap_failures as fn() -> TestResult),
+            (2, capture_failures),
+            (3, projection_exhaustion),
+            (4, mapping_failures),
+            (5, trace_growth_failures),
+            (6, snapshot_failures),
+        ] {
+            if let Some(path) = std::env::var_os("VARYAI_SYNTHETIC_CHECKPOINT_FILE") {
+                std::fs::write(path, stage.to_string())?;
+            }
+            operation()?;
+        }
+        Ok(())
     }
 }
 
