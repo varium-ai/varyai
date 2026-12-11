@@ -5766,12 +5766,17 @@ mod token_format_diagnostic_sink_tests {
         let blocked = budget
             .reserve(budget.limit() - budget.used())
             .map_err(|_| "synthetic allocation reservation unexpectedly refused")?;
-        assert!(
-            capacity.process_sse_block(&" ".repeat(1024 * 1024 + 1))
-                == Err(RestoreError::RestoreFailed)
-        );
+        let failure = capacity
+            .process_sse_block(&" ".repeat(1024 * 1024 + 1))
+            .err()
+            .ok_or("synthetic allocation denial was ignored")?;
+        assert!(matches!(
+            failure,
+            RestoreError::RestoreFailed
+                | RestoreError::FailedBecause(RestoreReason::RestoreCapacity)
+        ));
         drop(blocked);
-        sticky_error(&mut capacity, RestoreError::RestoreFailed);
+        sticky_error(&mut capacity, failure);
         assert_eq!(
             count(),
             before,

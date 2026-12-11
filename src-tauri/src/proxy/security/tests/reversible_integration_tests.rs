@@ -15101,14 +15101,14 @@ mod extended_history_failure_diagnostics {
         }
         drop(recovered);
         fixture.unchanged(baseline)?;
-        // Three retained responses leave insufficient namespace room for a snapshot.
+        // Multiple retained responses must not impose a snapshot quota.
         fixture.publish()?;
         fixture.publish()?;
         let full = fixture.store.history_bytes_for_test()?;
         let mut failed = mapping(&projection)?;
-        assert!(!failed.seal_chat_targets(&outbound) && failed.failed());
+        assert!(failed.seal_chat_targets(&outbound) && !failed.failed());
         for target in [CONTENT, REASONING] {
-            assert!(!failed.validates_target(&fixture.lease, &fixture.binding, &outbound, target));
+            assert!(failed.validates_target(&fixture.lease, &fixture.binding, &outbound, target));
         }
         drop(failed);
         fixture.unchanged(full)?;

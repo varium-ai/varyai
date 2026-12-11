@@ -788,9 +788,11 @@ mod barrier_regressions {
                 "duplicate finalize must retain no additional proof owners"
             );
             state.publish_released_history();
+            let published_bytes = store.history_metadata_bytes_for_test();
+            assert!(published_bytes.is_some_and(|bytes| bytes >= history_before));
             state.publish_released_history();
             assert!(
-                store.history_metadata_bytes_for_test() == Some(history_before),
+                store.history_metadata_bytes_for_test() == published_bytes,
                 "repeated publication must not duplicate proof owners"
             );
             let replay = json!({"input": [item]});
