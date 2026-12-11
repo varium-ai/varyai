@@ -430,7 +430,7 @@ fn run_tool_lifecycle_silently(
 /// network; a first install legitimately takes minutes, so the run gets a hard
 /// deadline. Other CLI lifecycle commands keep their package manager's own
 /// timeout and are only stop-able.
-const HERMES_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const HERMES_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(900);
 /// Codes the renderer distinguishes from a plain installer exit error.
 const TOOL_LIFECYCLE_TIMEOUT_ERROR: &str = "tool_lifecycle_timeout";
 const CANCELLED: &str = "cancelled";

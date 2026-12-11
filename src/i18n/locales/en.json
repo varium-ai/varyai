@@ -5514,6 +5514,7 @@
       "bridgePending": "Waiting for {{app}} connection · delivery or cleanup pending",
       "bridgeCleanupPending": "Disconnected · {{app}} model cleanup pending",
       "bridgeModelRejected": "{{app}} model configuration is incomplete · Reconnect to retry",
+      "bridgeSignInRequired": "{{app}} is not signed in · Sign in before reconnecting",
       "bridgeSelectionPending": "{{app}} connected · the client has yet to confirm the starting model",
       "auditConnected": "Official session inspection active",
       "auditWaiting": "Waiting for an inspectable official session",

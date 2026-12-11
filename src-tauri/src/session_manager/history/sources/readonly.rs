@@ -62,7 +62,7 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
             }
         }
         Agent::ClaudeDesktop => return cowork_home(),
-        Agent::DoubaoWork => return dirs::data_dir().map(|d| d.join("DoubaoWork")),
+        Agent::DoubaoWork => return doubao_home(),
         Agent::Openclaw => {
             return openclaw_home(
                 crate::settings::get_openclaw_override_dir(),
@@ -99,6 +99,22 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
         }
     }
     Some(path)
+}
+
+fn doubao_home() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        // Chromium's "User Data" directory (profiles, the IndexedDB conversation
+        // catalog, and the agent-mode workspace) lives under LOCALAPPDATA on
+        // Windows, not under Roaming APPDATA.
+        dirs::data_local_dir()
+            .map(|d| d.join("DoubaoWork").join("User Data"))
+            .filter(|p| is_local_absolute(p))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        dirs::data_dir().map(|d| d.join("DoubaoWork"))
+    }
 }
 
 fn openclaw_home(

@@ -360,6 +360,7 @@ pub(crate) enum ReloadState {
 pub(crate) enum RecoveryReason {
     BridgePending,
     BridgeSetupRequired,
+    BridgeSignInRequired,
     BridgeModelRejected,
     BridgeSelectionPending,
     ConfigurationChanged,

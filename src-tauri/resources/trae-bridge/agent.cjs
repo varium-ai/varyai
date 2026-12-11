@@ -27,6 +27,7 @@ function safeModelError(message) {
         "model_identity_changed",
         "model_list_unavailable",
         "model_ownership_unavailable",
+        "sign_in_required",
         "starting_model_unavailable",
         "unsupported_ide_version",
       ].includes(message))

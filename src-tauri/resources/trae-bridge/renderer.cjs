@@ -24,6 +24,18 @@ function createBridge(
     Error(
       `model_${operation}_failed${Number.isSafeInteger(code) ? `:${code}` : ""}`,
     );
+  const signedIn = async () => {
+    // Only report a missing account when the client can authoritatively confirm it;
+    // a probe failure must not block a write that the native service could still accept.
+    const ipc = globalThis.vscode?.ipcRenderer;
+    if (!ipc?.invoke) return true;
+    try {
+      const user = await ipc.invoke("vscode:sandbox::main-invoke-getUserInfo");
+      return !!user?.userId;
+    } catch {
+      return true;
+    }
+  };
   const ownedName = async (id, model) => {
     const prefix = `VaryAI/${id}/`;
     if (prefix.length + model.length <= 64) return prefix + model;
@@ -276,6 +288,7 @@ function createBridge(
     );
   }
   async function apply(id, name, config, nativeRows) {
+    if (!(await signedIn())) throw Error("sign_in_required");
     if (!/^[\w-]+$/.test(id) || !Array.isArray(config.models))
       throw Error("invalid_provider");
     const baseUrl = endpoint(config);
@@ -500,6 +513,7 @@ function createBridge(
     }
   }
   async function replace(id, name, config) {
+    if (!(await signedIn())) throw Error("sign_in_required");
     if (
       config !== null &&
       (!/^[\w-]+$/.test(id) ||
