@@ -45,6 +45,18 @@ impl Edition {
         normalized_session_id(Some(&format!("{prefix}{raw}")))
     }
 }
+#[cfg(target_os = "windows")]
+fn regular_installed_file(path: &std::path::Path) -> bool {
+    path.is_file()
+        && !path.is_symlink()
+        && path.canonicalize().is_ok_and(|canonical| {
+            canonical
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .eq_ignore_ascii_case(&path.to_string_lossy())
+        })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Client(pub Edition);
 impl Client {
@@ -87,6 +99,16 @@ impl Client {
     }
     #[cfg(target_os = "windows")]
     pub(crate) fn installed_executable(self) -> Result<PathBuf, AppError> {
+        // The registry records the user's chosen install location, which is
+        // often on a non-system drive. Probe it first, then fall back to the
+        // standard Program Files / LOCALAPPDATA layouts.
+        if let Some(path) = crate::commands::registered_windows_desktop_executables(self.0.app())
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| regular_installed_file(path))
+        {
+            return Ok(path);
+        }
         let (folder, name) = match self.0 {
             Edition::China => ("Trae CN", "Trae CN.exe"),
             Edition::International => ("Trae", "Trae.exe"),
@@ -101,16 +123,7 @@ impl Client {
         roots
             .into_iter()
             .map(|root| root.join(folder).join(name))
-            .find(|path| {
-                path.is_file()
-                    && !path.is_symlink()
-                    && path.canonicalize().is_ok_and(|canonical| {
-                        canonical
-                            .to_string_lossy()
-                            .trim_start_matches(r"\\?\")
-                            .eq_ignore_ascii_case(&path.to_string_lossy())
-                    })
-            })
+            .find(|path| regular_installed_file(path))
             .ok_or_else(unavailable)
     }
     #[cfg(target_os = "macos")]
