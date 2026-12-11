@@ -474,11 +474,10 @@ it.each(["codex", "claude"] as const)(
           name: agent === "codex" ? "Codex" : "Claude Code",
         }),
       );
-      expect(screen.queryByText("early fixture")).toBeNull();
-      fireEvent.click(
-        screen.getByRole("button", { name: "sessionHistory.earlier" }),
-      );
       expect(await screen.findByText("early fixture")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "sessionHistory.earlier" }),
+      ).toBeNull();
       expect(list.mock.calls).toEqual([[agent, 0]]);
       const header = screen.getByRole("button", {
         name: "sessionHistory.continue",

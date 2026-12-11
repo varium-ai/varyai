@@ -167,6 +167,7 @@ function GrantedTranscript({
   const [selectedTerminal, setTerminal] = useState<string>();
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
+  const [desktopRoundLimit, setDesktopRoundLimit] = useState(100);
   const article = useRef<HTMLElement>(null);
   const located = useRef<string | undefined>(undefined);
   const convertedCopy = useMutation({
@@ -220,6 +221,26 @@ function GrantedTranscript({
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
   const query = term?.trim().toLowerCase();
+  useEffect(() => {
+    if (
+      desktopPages &&
+      account.hasNextPage &&
+      !account.isFetching &&
+      !account.isError &&
+      desktopPages.length < 1000 &&
+      (desktopMessages?.filter((message) => message.role === "user").length ??
+        0) < desktopRoundLimit
+    )
+      void account.fetchNextPage();
+  }, [
+    desktopPages,
+    desktopMessages,
+    desktopRoundLimit,
+    account.hasNextPage,
+    account.isFetching,
+    account.isError,
+    account.fetchNextPage,
+  ]);
   useEffect(() => {
     if (
       query &&
@@ -429,7 +450,7 @@ function GrantedTranscript({
   const uncertain = account.data
     ? !desktopComplete
     : first.turnCount === null || detail.hasNextPage || !first.complete;
-  const offset = expanded || query ? 0 : Math.max(0, turns.length - 1);
+  const offset = expanded || query ? 0 : Math.max(0, turns.length - 100);
   const receipt = action.data;
   const receiptInput = action.variables;
   const openFailed = receiptInput?.open && receipt?.opened === false;
@@ -680,6 +701,7 @@ function GrantedTranscript({
             disabled={account.isFetching}
             onClick={() => {
               setExpanded(true);
+              setDesktopRoundLimit((limit) => limit + 100);
               void account.fetchNextPage();
             }}
           >
@@ -695,7 +717,7 @@ function GrantedTranscript({
             {t("sessionHistory.noReadableMessages")}
           </p>
         )}
-        {turns.length > 1 && !query && (
+        {turns.length > 100 && !query && (
           <button
             className="history-more"
             aria-expanded={expanded}
@@ -703,7 +725,7 @@ function GrantedTranscript({
           >
             {expanded
               ? t("sessionHistory.hideEarlier")
-              : t("sessionHistory.earlier", { count: turns.length - 1 })}
+              : t("sessionHistory.earlier", { count: turns.length - 100 })}
           </button>
         )}
         {turns.slice(offset).map((msgs, i) => (

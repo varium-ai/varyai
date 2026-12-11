@@ -27,3 +27,7 @@ The first PR #144 CI run for `2201e03e` failed four renderer cases because headi
 Shared history display refinements add semantic GFM tables and horizontal overflow, full title/model hover text, a stable metrics row, and normal-weight colored cost without an approximate prefix. Missing costs do not render placeholders; independent redaction counts and zero costs remain visible.
 
 Final follow-up checks in the isolated checkout over `2201e03e` passed on macOS arm64: renderer typecheck/build/formatting, production dependency audit, Rust formatting, `cargo check --tests` and strict production Clippy. Local test suites were not executed. Synthetic fixtures were updated; new exact-revision CI remains required. Installed application and native Windows visual acceptance remain unverified.
+
+## One hundred rounds per detail page
+
+Detail pagination now selects 100 user-started rounds and keeps their assistant/tool records through the next user boundary. The initial view shows up to 100 loaded rounds; each load-more request adds another 100. Doubao's bounded vendor pages are aggregated until the requested round target or end of history, retaining cursor and permission checks. Synthetic regressions cover tool-heavy boundaries and 100 initial plus 100 subsequent rounds. Renderer typecheck/build/formatting, Rust formatting, test-fixture compilation and strict production Clippy passed in the isolated checkout over `b751b600`. No local test suites were executed; exact-revision CI remains pending.

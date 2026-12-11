@@ -2,6 +2,29 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn transcript_pages_keep_one_hundred_complete_rounds_including_tool_records() {
+    let mut turns = vec![Turn::text("assistant", "Synthetic greeting", "")];
+    for _ in 0..101 {
+        turns.push(Turn::text("user", "Synthetic question", ""));
+        for _ in 0..45 {
+            turns.push(Turn::text("assistant", "Synthetic tool or reply", ""));
+        }
+    }
+    let end = transcript_page_end(&turns, 0);
+    assert_eq!(end, 1 + 100 * 46);
+    assert_eq!(
+        turns[..end]
+            .iter()
+            .filter(|turn| turn.role == "user")
+            .count(),
+        100
+    );
+    assert_eq!(transcript_page_end(&turns, end), turns.len());
+    assert_eq!(transcript_page_end(&turns, turns.len()), turns.len());
+    assert_eq!(transcript_page_end(&[], 0), 0);
+}
+
+#[test]
 fn codex_completed_assistant_events_recover_text_without_protocol_mirrors() {
     let id = Uuid::new_v4().to_string();
     for modern in [false, true] {

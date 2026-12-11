@@ -379,8 +379,6 @@ it("loads earlier Doubao pages in chronological order without claiming a complet
     />,
   );
   await screen.findByText("Newest desktop reply");
-  expect(screen.getByText("sessionHistory.partialTranscript")).toBeVisible();
-  fireEvent.click(btn("sessionHistory.loadEarlier"));
   await screen.findByText("Earlier desktop question");
   expect(account).toHaveBeenLastCalledWith(selected.reference, "20");
 });
@@ -1729,10 +1727,40 @@ it("renders Doubao Work answer formatting and highlights literal search text wit
   expect(screen.queryByRole("img", { name: "private" })).toBeNull();
 });
 
+it("shows one hundred rounds initially and loads the next hundred on demand", async () => {
+  vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
+    ...detail,
+    next: offset ? null : 200,
+    messages: Array.from({ length: 100 }, (_, i) => [
+      {
+        role: "user" as const,
+        text: `Question ${i + (offset ? 100 : 0)}`,
+        images: 0,
+      },
+      {
+        role: "assistant" as const,
+        text: `Answer ${i + (offset ? 100 : 0)}`,
+        images: 0,
+      },
+    ]).flat(),
+  }));
+  transcript("claude");
+  expect(await screen.findByText("Question 99")).toBeVisible();
+  expect(screen.getByText("Question 0")).toBeVisible();
+  expect(screen.queryByText("Question 100")).toBeNull();
+  fireEvent.click(btn("sessionHistory.more"));
+  expect(await screen.findByText("Question 199")).toBeVisible();
+  expect(screen.getByText("Question 0")).toBeVisible();
+  expect(nativeHistoryApi.read).toHaveBeenLastCalledWith(
+    row("claude").reference,
+    200,
+  );
+});
+
 it("expands the loaded Claude transcript on the first load-more click", async () => {
   vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
     ...detail,
-    next: offset ? null : 40,
+    next: offset ? null : 100,
     messages: (offset ? ["Second", "Third"] : ["First"]).map((text) => ({
       role: "user" as const,
       text,

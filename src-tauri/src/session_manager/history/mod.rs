@@ -683,10 +683,25 @@ fn load_journal(
     Ok((parsed, revision))
 }
 
+const TRANSCRIPT_ROUNDS_PER_PAGE: usize = 100;
+
+fn transcript_page_end(turns: &[Turn], offset: usize) -> usize {
+    let mut rounds = 0;
+    for (index, turn) in turns.iter().enumerate().skip(offset) {
+        if turn.role == "user" {
+            if rounds == TRANSCRIPT_ROUNDS_PER_PAGE {
+                return index;
+            }
+            rounds += 1;
+        }
+    }
+    turns.len()
+}
+
 pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let grant = Grant::acquire(r.agent)?;
     let s = snapshot(&store(&grant.root)?, &grant, &r)?;
-    let end = offset.saturating_add(40);
+    let end = transcript_page_end(&s.parsed.turns, offset);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
     let turn_count = s.parsed.turn_count();
@@ -702,7 +717,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         .turns
         .into_iter()
         .skip(offset)
-        .take(40)
+        .take(end.saturating_sub(offset))
         .map(|t| Message {
             role: t.role,
             text: t.text.chars().take(65536).collect(),
