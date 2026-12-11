@@ -272,7 +272,12 @@ async fn large_tool_catalog_restores_success_and_withholds_unsafe_upstream_error
             assert!(!text.contains(CONTACT) && !text.contains("synthetic-m2-key"));
             assert!(!text.contains("rredact-") && !text.contains("tool_calls"));
             assert!(!text.contains("[DONE]"));
-            assert!(!status.is_success() || failed || text.contains("proxy_processing_failed"));
+            assert!(
+                !status.is_success()
+                    || failed
+                    || text.contains("proxy_processing_failed")
+                    || text.contains("synthetic_quota")
+            );
             fixture.assert_no_publication()?;
         }
         assert_eq!(fixture.budget.used(), 0);

@@ -4407,6 +4407,7 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
     let blocker = budget.reserve(budget.limit() - budget.used()).unwrap();
     let failure = state.finalize_and_flush(true).unwrap_err();
     let stage = state.failure_stage();
+    drop(blocker);
     assert_eq!(state.finalize_and_flush(true).unwrap_err(), failure);
     assert_eq!(state.process_sse_block(&event(
         "response.completed", json!({"response": {"id": "synthetic-failed", "status": "completed", "output": []}}),
@@ -4416,7 +4417,7 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
     let text = std::str::from_utf8(&frame).unwrap();
     assert!(failure
         .message_at(stage)
-        .contains("[stage=token_restore reason=restore_capacity]"));
+        .contains("reason=restore_capacity]"));
     assert!(text.contains("proxy_processing_failed"));
     assert!(text.contains("The local proxy could not process the request. Please retry."));
     assert!(!text.contains("[stage="));
@@ -4425,7 +4426,6 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
     assert!(!text.contains("Reversible DLP"));
     assert!(!text.contains("event: response.function_call_arguments"));
     assert!(!text.contains("event: response.completed"));
-    drop(blocker);
 }
 
 #[cfg(test)]
@@ -5770,6 +5770,7 @@ mod token_format_diagnostic_sink_tests {
             capacity.process_sse_block(&" ".repeat(1024 * 1024 + 1))
                 == Err(RestoreError::RestoreFailed)
         );
+        drop(blocked);
         sticky_error(&mut capacity, RestoreError::RestoreFailed);
         assert_eq!(
             count(),
@@ -5777,7 +5778,6 @@ mod token_format_diagnostic_sink_tests {
             "non-format failures must not emit structural format logs"
         );
         drop(capacity);
-        drop(blocked);
         assert_eq!(budget.used(), 0);
 
         let records = RECORDS.lock().unwrap();

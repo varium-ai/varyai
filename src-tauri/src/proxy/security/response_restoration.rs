@@ -3159,8 +3159,10 @@ impl SseRestorationState {
         } else if self.finalized {
             return Ok(Vec::new());
         } else {
-            let permit = finalization::fixture_permit(&self.budget)?;
-            self.finalize_and_flush_inner(&permit)
+            match finalization::fixture_permit(&self.budget) {
+                Ok(permit) => self.finalize_and_flush_inner(&permit),
+                Err(error) => Err(error),
+            }
         };
         if let Err(err) = res {
             self.pending_delivered_history = None;

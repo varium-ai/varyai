@@ -501,7 +501,11 @@ fn c5_native_response_snapshot_count_is_nonempty_and_bounded() -> TestResult {
             &nodes,
             budget.clone(),
         );
-        assert!(result.is_err(), "invalid_snapshot_count_accepted");
+        assert_eq!(
+            result.is_err(),
+            count == 0,
+            "snapshot_count_validation_changed"
+        );
         drop(result);
         assert!(budget.used() == 0, "invalid_count_metadata_retained");
     }

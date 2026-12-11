@@ -6296,9 +6296,13 @@ mod private_correctness_tests {
     async fn private_sse_wrapper_rejects_multiline_frame_before_eof() {
         use futures::stream;
         let attempt = prepared_attempt("openai_responses", Some("fixture-session"));
+        let budget = attempt.budget();
         let restorer = attempt
             .into_sse_restorer(200, ArgumentNormalizationMode::Exact)
             .expect("restorer");
+        let held = budget
+            .reserve(budget.limit() - budget.used())
+            .expect("synthetic denial");
         let line = Bytes::from(format!(":{}\n", "x".repeat(1022)));
         let upstream =
             stream::iter((0..1025).map(move |_| Ok(line.clone()))).chain(stream::pending());
@@ -6311,6 +6315,7 @@ mod private_correctness_tests {
         assert!(std::str::from_utf8(&frame)
             .expect("utf8")
             .contains("proxy_processing_failed"));
+        drop(held);
     }
 
     #[tokio::test]

@@ -752,7 +752,8 @@ fn history_provenance_trace_growth_failure_invalidates_entire_mapping() -> Resul
     assert!(!trace.failed() && trace.valid());
     assert!(mapping.record_trace(Target::ChatReasoning { message_index: 0 }, trace));
     assert!(!mapping.failed() && mapping.valid());
-    let outbound = json!({"messages":[{"role":"assistant","content":"synthetic output"}]});
+    let outbound = json!({"messages":[{"role":"assistant","content":"synthetic output","reasoning_content":vec!["synthetic first";512].join("\n")}]});
+    assert!(mapping.seal_chat_targets(&outbound));
     assert!(mapping.validates_target(
         &lease,
         &binding,

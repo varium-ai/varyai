@@ -526,7 +526,8 @@ pub(super) struct JsonStringReplacement<'a> {
 // Source identity selects exact targets; dynamic visitation remains budget-owned.
 struct Replacements<'a, 'b> {
     edits: &'a [JsonStringReplacement<'b>],
-    targets: super::payload_metadata::PayloadVec<(usize, usize, bool)>,
+    targets: Option<super::payload_metadata::PayloadVec<(usize, usize, bool)>>,
+    inline: [(usize, usize, bool); 4],
     matched: usize,
 }
 
@@ -542,23 +543,41 @@ impl<'a, 'b> Replacements<'a, 'b> {
         if edits.iter().any(|edit| !edit.target.is_string()) {
             return Err(TokenError::RedactionFailed);
         }
-        let mut targets = super::payload_metadata::PayloadVec::new(budget)?;
-        for (index, edit) in edits.iter().enumerate() {
-            targets.push((std::ptr::from_ref(edit.target) as usize, index, false))?;
+        let mut owner = Self {
+            edits,
+            targets: None,
+            inline: [(0, 0, false); 4],
+            matched: 0,
+        };
+        if edits.len() > owner.inline.len() {
+            let mut targets = super::payload_metadata::PayloadVec::new(budget)?;
+            for (index, edit) in edits.iter().enumerate() {
+                targets.push((std::ptr::from_ref(edit.target) as usize, index, false))?;
+            }
+            targets.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            owner.targets = Some(targets);
+        } else {
+            for (index, edit) in edits.iter().enumerate() {
+                owner.inline[index] = (std::ptr::from_ref(edit.target) as usize, index, false);
+            }
+            owner.inline[..edits.len()].sort_unstable_by_key(|entry| entry.0);
         }
-        targets.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        if targets
-            .as_slice()
+        if owner
+            .entries()
             .windows(2)
             .any(|pair| pair[0].0 == pair[1].0)
         {
             return Err(TokenError::RedactionFailed);
         }
-        Ok(Self {
-            edits,
-            targets,
-            matched: 0,
-        })
+        Ok(owner)
+    }
+
+    fn entries(&self) -> &[(usize, usize, bool)] {
+        self.targets
+            .as_ref()
+            .map_or(&self.inline[..self.edits.len().min(4)], |targets| {
+                targets.as_slice()
+            })
     }
 
     fn text<'v>(&mut self, value: &'v Value, original: &'v str) -> Result<&'v str, TokenError>
@@ -567,16 +586,16 @@ impl<'a, 'b> Replacements<'a, 'b> {
     {
         let address = std::ptr::from_ref(value) as usize;
         let Ok(index) = self
-            .targets
-            .as_slice()
+            .entries()
             .binary_search_by_key(&address, |entry| entry.0)
         else {
             return Ok(original);
         };
-        let (_, edit, seen) = self
-            .targets
-            .get_mut(index)
-            .ok_or(TokenError::RedactionFailed)?;
+        let entry = match self.targets.as_mut() {
+            Some(targets) => targets.get_mut(index),
+            None => self.inline.get_mut(index),
+        };
+        let (_, edit, seen) = entry.ok_or(TokenError::RedactionFailed)?;
         if *seen {
             return Err(TokenError::RedactionFailed);
         }
@@ -821,9 +840,19 @@ impl PayloadJson {
         };
         size.value(value, 0, &mut replacements)?;
         replacements.complete()?;
-        drop(replacements);
+        for entry in &mut replacements.inline {
+            entry.2 = false;
+        }
+        if let Some(targets) = &mut replacements.targets {
+            for index in 0..targets.len() {
+                if let Some(entry) = targets.get_mut(index) {
+                    entry.2 = false;
+                }
+            }
+        }
+        replacements.matched = 0;
         // Preflight validated every target and the complete final-tree charge.
-        // No dynamic lookup table or candidate allocation precedes this point.
+        // The validated lookup remains charged while the candidate is built.
         let mut owner = Self {
             value: Value::Null,
             reservation: budget.reserve(size.bytes)?,
@@ -831,7 +860,6 @@ impl PayloadJson {
         };
         #[cfg(test)]
         owner.observe(test_support::Phase::BeforeBuild)?;
-        let mut replacements = Replacements::with_budget(edits, owner.budget.clone())?;
         owner.value = owner.rebuild(value, &mut replacements)?;
         replacements.complete()?;
         #[cfg(test)]

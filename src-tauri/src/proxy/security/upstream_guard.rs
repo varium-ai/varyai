@@ -301,8 +301,8 @@ fn read_decoded_with_limit(
     error_limit: Option<usize>,
 ) -> Result<PayloadBuffer, DlpForwardError> {
     let limit = error_limit.unwrap_or(isize::MAX as usize);
-    let mut output =
-        PayloadBuffer::new(budget.clone(), limit).map_err(DlpForwardError::from_token_error)?;
+    let mut output = PayloadBuffer::with_capacity(limit.min(8192), budget.clone(), limit)
+        .map_err(DlpForwardError::from_token_error)?;
     let mut scratch = [0u8; 8192];
     loop {
         // One stack byte past the cap distinguishes exact-cap EOF from overrun.
@@ -468,8 +468,8 @@ async fn guard_response(
 
     let error_limit = force_buffered.then_some(isize::MAX as usize);
     let limit = error_limit.unwrap_or(isize::MAX as usize);
-    let mut body =
-        PayloadBuffer::new(budget.clone(), limit).map_err(DlpForwardError::from_token_error)?;
+    let mut body = PayloadBuffer::with_capacity(limit.min(8192), budget.clone(), limit)
+        .map_err(DlpForwardError::from_token_error)?;
     let mut stream = Box::pin(response.bytes_stream());
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| DlpForwardError::RestoreFailed)?;
