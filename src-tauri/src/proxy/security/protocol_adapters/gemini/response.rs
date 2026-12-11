@@ -56,7 +56,6 @@ pub(in crate::proxy::security) fn stage_json<'native>(
         let index = candidate
             .get("index")
             .and_then(Value::as_u64)
-            .filter(|index| *index < 128)
             .ok_or(RestoreError::RestoreFailed)?;
         if candidates[..position]
             .iter()
@@ -77,7 +76,7 @@ pub(in crate::proxy::security) fn stage_json<'native>(
             .get("parts")
             .and_then(Value::as_array)
             .ok_or(RestoreError::RestoreFailed)?;
-        let mut remaining_work = 4 * 1024 * 1024;
+        let mut remaining_work = isize::MAX as usize;
         for part in parts {
             if !part.is_object()
                 || part.get("text").is_some_and(|text| !text.is_string())
@@ -263,7 +262,7 @@ pub(in crate::proxy::security) fn finalize_sse(
     let mut frames = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut snapshots = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut nodes = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
-    let mut remaining_work = 4 * 1024 * 1024;
+    let mut remaining_work = isize::MAX as usize;
     for (frame_index, (raw, source)) in parsed.as_slice().iter().enumerate() {
         let source = source.as_value();
         let mut sites = TextSites::new(budget.clone()).map_err(RestoreError::contract)?;
@@ -271,7 +270,7 @@ pub(in crate::proxy::security) fn finalize_sse(
         if let Some(candidates) = source.get("candidates") {
             let candidates = candidates
                 .as_array()
-                .filter(|items| !items.is_empty() && items.len() <= 128)
+                .filter(|items| !items.is_empty())
                 .ok_or(RestoreError::RestoreFailed)?;
             for candidate in candidates {
                 snapshots
@@ -331,9 +330,6 @@ pub(in crate::proxy::security) fn finalize_sse(
             }
         }
         for (index, policy) in policies.as_slice().iter().enumerate() {
-            if nodes.len() >= 128 {
-                return Err(RestoreError::capacity(TokenError::CapacityExceeded));
-            }
             let site = sites.site(index).ok_or(RestoreError::RestoreFailed)?;
             nodes
                 .push((site.native(), *policy))

@@ -483,7 +483,7 @@ async fn scripted_upstream(
                 ReplyMode::GzipAtLimit | ReplyMode::GzipOversized => {
                     let mut wire = exact_json_wire().as_bytes().to_vec();
                     wire.resize(
-                        super::http_restoration::ENTITY_LIMIT
+                        (8 * 1024 * 1024)
                             + usize::from(matches!(script.mode, ReplyMode::GzipOversized)),
                         b' ',
                     );

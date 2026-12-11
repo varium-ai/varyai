@@ -127,6 +127,8 @@ impl<T> Drop for FallibleShared<T> {
     }
 }
 struct LedgerState {
+    parent: Option<StoreAllocationLedger>,
+    _parent_control: Option<AllocationReservation>,
     plaintext_limit: usize,
     metadata_limit: usize,
     plaintext: AtomicUsize,
@@ -173,6 +175,8 @@ impl StoreAllocationLedger {
         // Establish the complete bootstrap charge before allocating its backing.
         let ledger = Self {
             state: FallibleShared::new(LedgerState {
+                parent: None,
+                _parent_control: None,
                 plaintext_limit: plaintext,
                 metadata_limit: metadata,
                 plaintext: AtomicUsize::new(0),
@@ -183,6 +187,31 @@ impl StoreAllocationLedger {
         #[cfg(test)]
         test_support::emit_bootstrap(test_support::Phase::AfterAllocation, charge)?;
         Ok(ledger)
+    }
+    pub(super) fn child(
+        parent: Self,
+        plaintext: usize,
+        metadata: usize,
+    ) -> Result<Self, TokenError> {
+        let control = Self::control_bytes()?;
+        if control > metadata {
+            return Err(TokenError::CapacityExceeded);
+        }
+        let _control = parent.reserve(AllocationCharge {
+            plaintext: 0,
+            metadata: control,
+        })?;
+        Ok(Self {
+            state: FallibleShared::new(LedgerState {
+                parent: Some(parent),
+                _parent_control: Some(_control),
+                plaintext_limit: plaintext,
+                metadata_limit: metadata,
+                plaintext: AtomicUsize::new(0),
+                metadata: AtomicUsize::new(control),
+                unavailable: AtomicBool::new(false),
+            })?,
+        })
     }
     pub(super) fn used(&self) -> AllocationCharge {
         AllocationCharge {
@@ -197,6 +226,14 @@ impl StoreAllocationLedger {
         if self.state.unavailable.load(Ordering::Relaxed) {
             return Err(TokenError::Unavailable);
         }
+        // Keep the ancestor reservation live until both local planes succeed.
+        // On failure its guard rolls back the complete ancestor chain.
+        let mut parent = self
+            .state
+            .parent
+            .as_ref()
+            .map(|parent| parent.reserve(charge))
+            .transpose()?;
         Self::add(
             &self.state.plaintext,
             charge.plaintext,
@@ -209,6 +246,14 @@ impl StoreAllocationLedger {
         ) {
             self.subtract(&self.state.plaintext, charge.plaintext);
             return Err(error);
+        }
+        if let Some(parent) = &mut parent {
+            // The returned guard owns the whole chain; do not release ancestors
+            // when this staging guard drops or SharedAllocation transfers it.
+            parent.charge = AllocationCharge {
+                plaintext: 0,
+                metadata: 0,
+            };
         }
         Ok(AllocationReservation {
             ledger: self.clone(),
@@ -235,6 +280,9 @@ impl StoreAllocationLedger {
     fn release(&self, charge: AllocationCharge) {
         self.subtract(&self.state.metadata, charge.metadata);
         self.subtract(&self.state.plaintext, charge.plaintext);
+        if let Some(parent) = &self.state.parent {
+            parent.release(charge);
+        }
     }
 }
 

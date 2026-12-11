@@ -41,8 +41,6 @@ use super::{
     },
 };
 
-const NATIVE_DRIVER_ENTITY_LIMIT: usize = 1024 * 1024;
-
 /// Consumed by one HTTP completion attempt; not an adapter-facing capability.
 /// Deliberately no Clone, Debug, serialization, finish method, or proof issuer.
 pub(super) struct NativeCompletionDriver {
@@ -149,7 +147,7 @@ async fn collect_native_entity<S>(
 where
     S: Stream<Item = Result<Bytes, io::Error>>,
 {
-    let mut bytes = PayloadBuffer::new(budget.clone(), NATIVE_DRIVER_ENTITY_LIMIT)
+    let mut bytes = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
         .map_err(RestoreError::scan_error)?;
     futures::pin_mut!(source);
     while let Some(chunk) = source.next().await {
@@ -233,7 +231,7 @@ mod tests {
                 "https://synthetic.invalid/v1/chat/completions",
                 Some("synthetic-async-driver-principal"),
             )?;
-            let budget = PayloadBudget::with_limit(4 * NATIVE_DRIVER_ENTITY_LIMIT);
+            let budget = PayloadBudget::with_limit(32 * 1024 * 1024);
             let attempt = AttemptProvenance::new(&budget)?;
             assert_eq!(store.stats()?.entries, 0);
             Ok(Self {
@@ -1374,7 +1372,7 @@ mod tests {
         let fixture = Fixture::new()?;
         let client_value = chat_json();
         // One oversized transport item; the future must not ask for its EOF/tail.
-        let oversized = Bytes::from(vec![b' '; NATIVE_DRIVER_ENTITY_LIMIT + 1]);
+        let oversized = Bytes::from(vec![b' '; fixture.budget.limit() + 1]);
         let baseline = fixture.budget.used();
         let (source, probe) = ScriptedStream::new([Step::Chunk(oversized.clone()), Step::Eof]);
         rejected(
@@ -2097,7 +2095,7 @@ mod tests {
                     &fixture.lease,
                     proof,
                     &fixture.attempt,
-                    NATIVE_DRIVER_ENTITY_LIMIT,
+                    isize::MAX as usize,
                 )
             })?,
             "NATIVE_SHARED_AN_SSE_START_INPUT_SEALED_REQUIRED",
@@ -2228,7 +2226,7 @@ mod tests {
                     &fixture.lease,
                     proof,
                     &fixture.attempt,
-                    NATIVE_DRIVER_ENTITY_LIMIT,
+                    isize::MAX as usize,
                 )
             })?,
             "NATIVE_SHARED_AN_SSE_UNCOMPOSED_PUBLICATION_ACCEPTED",
@@ -2263,7 +2261,7 @@ mod tests {
                         &fixture.lease,
                         proof,
                         &fixture.attempt,
-                        NATIVE_DRIVER_ENTITY_LIMIT,
+                        isize::MAX as usize,
                     )
                 })?,
                 "NATIVE_SHARED_AN_SSE_FINALIZED_DELIVERY_REQUIRED",
@@ -2354,11 +2352,7 @@ mod tests {
                         &fixture.lease,
                         proof,
                         &fixture.attempt,
-                        if mode == 3 {
-                            1
-                        } else {
-                            NATIVE_DRIVER_ENTITY_LIMIT
-                        },
+                        if mode == 3 { 1 } else { isize::MAX as usize },
                     )
                 })?,
                 "NATIVE_SHARED_AN_SSE_FOREIGN_FINALIZATION_ACCEPTED",
@@ -2501,7 +2495,7 @@ mod tests {
                     &fixture.lease,
                     proof,
                     &fixture.attempt,
-                    NATIVE_DRIVER_ENTITY_LIMIT,
+                    isize::MAX as usize,
                 );
                 drop((saturation, buffer_hook, metadata_hook));
                 result
@@ -2541,7 +2535,7 @@ mod tests {
                     &fixture.lease,
                     proof,
                     &fixture.attempt,
-                    NATIVE_DRIVER_ENTITY_LIMIT,
+                    isize::MAX as usize,
                 )
             })?,
             "NATIVE_SHARED_AN_SSE_CONTINUATION_CONTROL_REQUIRED",
@@ -2591,7 +2585,7 @@ mod tests {
                         &fixture.lease,
                         proof,
                         &fixture.attempt,
-                        NATIVE_DRIVER_ENTITY_LIMIT,
+                        isize::MAX as usize,
                     )
                 })?,
                 "NATIVE_SHARED_AN_SSE_COMPLETE_CALL_FINALIZATION_REQUIRED",
@@ -2740,7 +2734,7 @@ mod tests {
                     &fixture.lease,
                     proof,
                     &fixture.attempt,
-                    NATIVE_DRIVER_ENTITY_LIMIT,
+                    isize::MAX as usize,
                 )
             })
         };
@@ -2815,7 +2809,7 @@ mod tests {
                             &fixture.lease,
                             donor,
                             &fixture.attempt,
-                            NATIVE_DRIVER_ENTITY_LIMIT,
+                            isize::MAX as usize,
                         )
                     })?,
                     "NATIVE_SHARED_AN_SSE_REVIEW_MALFORMED_PUBLICATION_ACCEPTED",
@@ -2860,7 +2854,7 @@ mod tests {
             "https://synthetic.invalid/v1/messages",
             Some("synthetic-an-shared-principal"),
         )?;
-        let budget = PayloadBudget::with_limit(4 * NATIVE_DRIVER_ENTITY_LIMIT);
+        let budget = PayloadBudget::with_limit(32 * 1024 * 1024);
         let attempt = AttemptProvenance::new(&budget)?;
         Ok(Fixture {
             store,
@@ -3180,7 +3174,7 @@ mod tests {
                     proof,
                     &fixture.attempt,
                     Bytes::from(wire.clone()),
-                    NATIVE_DRIVER_ENTITY_LIMIT,
+                    isize::MAX as usize,
                 ),
                 "NATIVE_SHARED_AN_JSON_SEALED_DELIVERY_REQUIRED",
             )?;
@@ -3641,7 +3635,7 @@ mod tests {
             proof,
             &fixture.attempt,
             Bytes::from(raw),
-            NATIVE_DRIVER_ENTITY_LIMIT
+            isize::MAX as usize
         )
         .is_err());
         drop(saturation);
@@ -3707,11 +3701,7 @@ mod tests {
                         &fixture.attempt
                     },
                     Bytes::from(wire),
-                    if mode == 2 {
-                        1
-                    } else {
-                        NATIVE_DRIVER_ENTITY_LIMIT
-                    }
+                    if mode == 2 { 1 } else { isize::MAX as usize }
                 )
                 .is_err(),
                 "NATIVE_SHARED_AN_JSON_INVALID_FINALIZATION_ACCEPTED"
@@ -3745,7 +3735,7 @@ mod tests {
             "https://synthetic.invalid/v1beta/models/synthetic:generateContent",
             Some("synthetic-ge-shared-principal"),
         )?;
-        let budget = PayloadBudget::with_limit(4 * NATIVE_DRIVER_ENTITY_LIMIT);
+        let budget = PayloadBudget::with_limit(32 * 1024 * 1024);
         let attempt = AttemptProvenance::new(&budget)?;
         Ok(Fixture {
             store,
@@ -4190,7 +4180,7 @@ mod tests {
                     proof,
                     &fixture.attempt,
                     Bytes::from(wire.clone()),
-                    NATIVE_DRIVER_ENTITY_LIMIT,
+                    isize::MAX as usize,
                 ),
                 "NATIVE_SHARED_GE_JSON_SEALED_DELIVERY_REQUIRED",
             )?;
@@ -4423,11 +4413,7 @@ mod tests {
                         &fixture.attempt
                     },
                     Bytes::from(serde_json::to_vec(original)?),
-                    if mode == 3 {
-                        1
-                    } else {
-                        NATIVE_DRIVER_ENTITY_LIMIT
-                    },
+                    if mode == 3 { 1 } else { isize::MAX as usize },
                 )
                 .is_err(),
                 "NATIVE_SHARED_GE_JSON_INVALID_FINALIZATION_ACCEPTED mode={mode}"
@@ -5099,7 +5085,7 @@ mod tests {
                         &fixture.lease,
                         proof,
                         &fixture.attempt,
-                        NATIVE_DRIVER_ENTITY_LIMIT,
+                        isize::MAX as usize,
                     )
                 })?,
                 "NATIVE_SHARED_GE_SSE_FINALIZED_DELIVERY_REQUIRED",
@@ -5242,11 +5228,7 @@ mod tests {
                         &fixture.lease,
                         proof,
                         &fixture.attempt,
-                        if mode == 3 {
-                            1
-                        } else {
-                            NATIVE_DRIVER_ENTITY_LIMIT
-                        },
+                        if mode == 3 { 1 } else { isize::MAX as usize },
                     )
                 })?,
                 "NATIVE_SHARED_GE_SSE_INVALID_FINALIZATION_ACCEPTED",
@@ -5455,7 +5437,7 @@ mod tests {
                                 proof,
                                 &fixture.attempt,
                                 Bytes::from(wire),
-                                NATIVE_DRIVER_ENTITY_LIMIT,
+                                isize::MAX as usize,
                             ),
                             "NATIVE_SHARED_FINALIZATION_JSON_UNAVAILABLE_ACTIVATED",
                         );
@@ -5483,7 +5465,7 @@ mod tests {
                             proof,
                             &fixture.attempt,
                             Bytes::from(wire),
-                            NATIVE_DRIVER_ENTITY_LIMIT,
+                            isize::MAX as usize,
                         ),
                         "NATIVE_SHARED_FINALIZATION_JSON_DELIVERY_REQUIRED",
                     )?;
@@ -5609,7 +5591,7 @@ mod tests {
                                 &fixture.lease,
                                 proof,
                                 &fixture.attempt,
-                                NATIVE_DRIVER_ENTITY_LIMIT,
+                                isize::MAX as usize,
                             )
                         })?,
                         "NATIVE_SHARED_FINALIZATION_AN_SSE_DELIVERY_REQUIRED",
@@ -5622,7 +5604,7 @@ mod tests {
                                 &fixture.lease,
                                 proof,
                                 &fixture.attempt,
-                                NATIVE_DRIVER_ENTITY_LIMIT,
+                                isize::MAX as usize,
                             )
                         })?,
                         "NATIVE_SHARED_FINALIZATION_GE_SSE_DELIVERY_REQUIRED",

@@ -14,7 +14,6 @@ use std::fmt;
 use std::io::{self, Write};
 
 const MAX_DEPTH: usize = 64;
-const MAX_NODES: usize = isize::MAX as usize;
 const NODE_BYTES: usize = 128;
 // For locked indexmap 2.13: bucket storage plus rounded hash indices/control
 // bytes, even for small maps. Never clone the source's potentially sparse table.
@@ -406,7 +405,7 @@ impl<'a> OutboundTail<'a> {
         depth: usize,
         nodes: &mut usize,
     ) -> Result<bool, TokenError> {
-        if depth > MAX_DEPTH || *nodes >= MAX_NODES {
+        if depth > MAX_DEPTH {
             return Err(TokenError::CapacityExceeded);
         }
         *nodes += 1;
@@ -524,30 +523,41 @@ pub(super) struct JsonStringReplacement<'a> {
     pub text: &'a str,
 }
 
-const MAX_REPLACEMENTS: usize = 4096;
-const MAX_REPLACEMENT_COMPARISONS: usize = 4 * 1024 * 1024;
-
-// Fixed stack state: membership/duplicate checks allocate no uncharged index.
+// Source identity selects exact targets; dynamic visitation remains budget-owned.
 struct Replacements<'a, 'b> {
     edits: &'a [JsonStringReplacement<'b>],
-    seen: [u64; MAX_REPLACEMENTS / 64],
+    targets: super::payload_metadata::PayloadVec<(usize, usize, bool)>,
     matched: usize,
-    comparisons: usize,
 }
 
 impl<'a, 'b> Replacements<'a, 'b> {
     fn new(edits: &'a [JsonStringReplacement<'b>]) -> Result<Self, TokenError> {
-        if edits.len() > MAX_REPLACEMENTS {
-            return Err(TokenError::CapacityExceeded);
-        }
+        Self::with_budget(edits, PayloadBudget::default())
+    }
+
+    fn with_budget(
+        edits: &'a [JsonStringReplacement<'b>],
+        budget: PayloadBudget,
+    ) -> Result<Self, TokenError> {
         if edits.iter().any(|edit| !edit.target.is_string()) {
+            return Err(TokenError::RedactionFailed);
+        }
+        let mut targets = super::payload_metadata::PayloadVec::new(budget)?;
+        for (index, edit) in edits.iter().enumerate() {
+            targets.push((std::ptr::from_ref(edit.target) as usize, index, false))?;
+        }
+        targets.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if targets
+            .as_slice()
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0)
+        {
             return Err(TokenError::RedactionFailed);
         }
         Ok(Self {
             edits,
-            seen: [0; MAX_REPLACEMENTS / 64],
+            targets,
             matched: 0,
-            comparisons: 0,
         })
     }
 
@@ -555,24 +565,24 @@ impl<'a, 'b> Replacements<'a, 'b> {
     where
         'b: 'v,
     {
-        self.comparisons = self
-            .comparisons
-            .checked_add(self.edits.len())
-            .filter(|work| *work <= MAX_REPLACEMENT_COMPARISONS)
-            .ok_or(TokenError::CapacityExceeded)?;
-        let mut replacement = None;
-        for (index, edit) in self.edits.iter().enumerate() {
-            if std::ptr::eq(edit.target, value) {
-                let mask = 1u64 << (index % 64);
-                if replacement.is_some() || self.seen[index / 64] & mask != 0 {
-                    return Err(TokenError::RedactionFailed);
-                }
-                self.seen[index / 64] |= mask;
-                self.matched += 1;
-                replacement = Some(edit.text);
-            }
+        let address = std::ptr::from_ref(value) as usize;
+        let Ok(index) = self
+            .targets
+            .as_slice()
+            .binary_search_by_key(&address, |entry| entry.0)
+        else {
+            return Ok(original);
+        };
+        let (_, edit, seen) = self
+            .targets
+            .get_mut(index)
+            .ok_or(TokenError::RedactionFailed)?;
+        if *seen {
+            return Err(TokenError::RedactionFailed);
         }
-        Ok(replacement.unwrap_or(original))
+        *seen = true;
+        self.matched += 1;
+        Ok(self.edits[*edit].text)
     }
 
     fn complete(&self) -> Result<(), TokenError> {
@@ -605,7 +615,7 @@ impl Size {
         depth: usize,
         replacements: &mut Replacements<'_, '_>,
     ) -> Result<(), TokenError> {
-        if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
+        if depth > MAX_DEPTH {
             return Err(TokenError::CapacityExceeded);
         }
         self.nodes += 1;
@@ -689,7 +699,7 @@ impl PayloadJson {
             if tail.native_messages && tail.patch.is_none() {
                 return state.value(tail.source, depth, &mut Replacements::new(&[])?);
             }
-            if depth > MAX_DEPTH || state.nodes >= MAX_NODES {
+            if depth > MAX_DEPTH {
                 return Err(TokenError::CapacityExceeded);
             }
             match tail.source {
@@ -803,7 +813,7 @@ impl PayloadJson {
         budget: PayloadBudget,
         local_limit: usize,
     ) -> Result<Self, TokenError> {
-        let mut replacements = Replacements::new(edits)?;
+        let mut replacements = Replacements::with_budget(edits, budget.clone())?;
         let mut size = Size {
             bytes: 0,
             nodes: 0,
@@ -811,6 +821,7 @@ impl PayloadJson {
         };
         size.value(value, 0, &mut replacements)?;
         replacements.complete()?;
+        drop(replacements);
         // Preflight validated every target and the complete final-tree charge.
         // No dynamic lookup table or candidate allocation precedes this point.
         let mut owner = Self {
@@ -820,7 +831,7 @@ impl PayloadJson {
         };
         #[cfg(test)]
         owner.observe(test_support::Phase::BeforeBuild)?;
-        let mut replacements = Replacements::new(edits)?;
+        let mut replacements = Replacements::with_budget(edits, owner.budget.clone())?;
         owner.value = owner.rebuild(value, &mut replacements)?;
         replacements.complete()?;
         #[cfg(test)]
@@ -889,7 +900,7 @@ impl PayloadJson {
                     return state.value(item.value, depth, &mut Replacements::new(&[])?);
                 }
             }
-            if depth > MAX_DEPTH || state.nodes >= MAX_NODES {
+            if depth > MAX_DEPTH {
                 return Err(TokenError::CapacityExceeded);
             }
             state.nodes += 1;
@@ -1557,9 +1568,6 @@ fn decoded_charges(encoded: &str, local_limit: usize) -> Result<(usize, usize), 
     // limit: the peak check below (retained + scratch against `local_limit`)
     // is the real memory bound, so the document ceiling only rejects documents
     // no capture buffer could have delivered anyway.
-    if encoded.len() > 8 * 1024 * 1024 {
-        return Err(TokenError::CapacityExceeded);
-    }
     let (mut nodes, mut entries, mut depth) = (0usize, 0usize, 0usize);
     let (mut quoted, mut escaped, mut primitive) = (false, false, false);
     for byte in encoded.bytes() {
@@ -1604,7 +1612,7 @@ fn decoded_charges(encoded: &str, local_limit: usize) -> Result<(usize, usize), 
             }
             _ => {}
         }
-        if nodes > MAX_NODES || entries > MAX_NODES {
+        if nodes > isize::MAX as usize || entries > isize::MAX as usize {
             return Err(TokenError::CapacityExceeded);
         }
     }

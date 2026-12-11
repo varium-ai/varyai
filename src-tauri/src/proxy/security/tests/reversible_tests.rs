@@ -124,6 +124,31 @@ fn fragment(raw: &str) -> TokenFragment<'_> {
 }
 
 #[test]
+fn default_store_exceeds_former_namespace_and_mapping_quotas() -> Result<(), TokenError> {
+    let store = DlpTokenStore::new();
+    let mut leases = Vec::new();
+    for index in 0..257 {
+        leases.push(store.admit("codex", Some(&format!("synthetic-session-{index}")), 1)?);
+    }
+    assert_eq!(store.stats()?.namespaces, 257);
+    let values: Vec<_> = (0..4097)
+        .map(|index| format!("synthetic-value-{index}"))
+        .collect();
+    let fragments: Vec<_> = values.iter().map(|value| fragment(value)).collect();
+    let tokens = leases[0].prepare(&fragments, &[], |tokens| Ok(tokens.to_vec()))?;
+    assert_eq!(tokens.len(), 4097);
+    assert_eq!(store.stats()?.entries, 4097);
+    for (token, value) in tokens.iter().zip(&values) {
+        assert_eq!(leases[0].resolve(token)?, value.as_str());
+        assert!(matches!(
+            leases[1].resolve(token),
+            Err(TokenError::ContextUnavailable)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn mappings_reuse_the_first_category_but_not_another_requests_authority() -> Result<(), TokenError>
 {
     let store = DlpTokenStore::new();
@@ -640,7 +665,7 @@ fn review_token_scanner_rejects_reference_overflow_before_later_malformed_input(
     let overflow = format!("{boundary}{token} rredact-cn_phone-invalid");
     assert_eq!(
         scan_token_references(&overflow).err(),
-        Some(TokenError::CapacityExceeded)
+        Some(TokenError::ContextUnavailable)
     );
     Ok(())
 }
@@ -698,7 +723,7 @@ fn reference_visitor_preserves_fixed_malformed_errors_and_stops_at_4097() -> Res
         assert_eq!(count, 0);
     }
     let token = make_token(&test_key(), "synthetic-visitor", TokenCategory::Custom)?;
-    for (n, expected) in [(4096, None), (4097, Some(TokenError::CapacityExceeded))] {
+    for (n, expected) in [(4096, None), (4097, None)] {
         let text = token.repeat(n);
         let mut count = 0;
         assert_eq!(
@@ -709,7 +734,7 @@ fn reference_visitor_preserves_fixed_malformed_errors_and_stops_at_4097() -> Res
             .err(),
             expected
         );
-        assert_eq!(count, 4096);
+        assert_eq!(count, n);
     }
     Ok(())
 }

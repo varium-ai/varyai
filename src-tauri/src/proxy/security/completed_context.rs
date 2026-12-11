@@ -10,12 +10,8 @@ use super::{
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-pub(super) const MAX_CONTEXT_ENTRIES_PER_NAMESPACE: usize = 1024;
-pub(super) const MAX_GLOBAL_CONTEXT_ENTRIES: usize = 16384;
-pub(super) const MAX_CALLS_PER_CONTEXT: usize = 128;
 pub(super) const CONTEXT_ENTRY_METADATA: usize = 512;
 pub(super) const CALL_ENTRY_METADATA: usize = 256;
-pub(super) const MAX_DELIVERED_CALL_SNAPSHOTS: usize = 4;
 pub(super) const OPAQUE_ENTRY_METADATA: usize = 128;
 
 // No Debug/Serialize: bindings and witnesses are private memory-only capabilities.
@@ -108,18 +104,38 @@ pub(super) struct CompletedContextHandle {
 }
 
 /// Exact delivered variants share the original call identity and immutable completion.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub(super) struct CompletedCallEntry {
     pub(super) call_digest: [u8; 32],
     pub(super) snapshot_digest: [u8; 32],
-    pub(super) delivered_digests: [[u8; 32]; MAX_DELIVERED_CALL_SNAPSHOTS],
-    pub(super) delivered_len: usize,
+    pub(super) delivered_digests: Option<SharedAllocation<StoreVec<[u8; 32]>>>,
 }
+
+impl PartialEq for CompletedCallEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.call_digest == other.call_digest
+            && self.snapshot_digest == other.snapshot_digest
+            && match (&self.delivered_digests, &other.delivered_digests) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a
+                    .get()
+                    .ok()
+                    .zip(b.get().ok())
+                    .is_some_and(|(a, b)| a.as_slice() == b.as_slice()),
+                _ => false,
+            }
+    }
+}
+impl Eq for CompletedCallEntry {}
 
 impl CompletedCallEntry {
     pub(super) fn contains_snapshot(&self, digest: &[u8; 32]) -> bool {
         self.snapshot_digest == *digest
-            || self.delivered_digests[..self.delivered_len].contains(digest)
+            || self.delivered_digests.as_ref().is_some_and(|values| {
+                values
+                    .get()
+                    .is_ok_and(|values| values.as_slice().contains(digest))
+            })
     }
 }
 
@@ -421,7 +437,7 @@ pub(super) fn native_delivered_evidence(
         Protocol::Responses => return Err(TokenError::ContextUnavailable),
     };
     let items = delivered.as_array().ok_or(TokenError::ContextUnavailable)?;
-    if items.is_empty() || items.len() > MAX_CALLS_PER_CONTEXT {
+    if items.is_empty() {
         return Err(TokenError::CapacityExceeded);
     }
     // Count every serialized native item before the MAC pass. The bracket and
@@ -538,10 +554,7 @@ pub(super) fn native_replay_evidence(
     if items.is_empty() {
         return Err(TokenError::ContextUnavailable);
     }
-    if items.len() > MAX_CALLS_PER_CONTEXT {
-        return Err(TokenError::CapacityExceeded);
-    }
-    let mut remaining = 4 * 1024 * 1024;
+    let mut remaining = isize::MAX as usize;
     inspect(delivered, 0, &mut remaining)?;
     native_delivered_evidence(
         store_key,

@@ -1550,7 +1550,7 @@ fn reversible_completion_tool_owners_enforce_limits_and_release_on_cancel_or_fai
         tools.observe(&json!([call(index)]), &budget).unwrap();
     }
     assert!(tools.finish(true, &budget).is_ok());
-    assert!(tools.observe(&json!([call(128)]), &budget).is_err());
+    assert!(tools.observe(&json!([call(128)]), &budget).is_ok());
     assert!(budget.used() > 0);
     drop(tools);
     assert_eq!(budget.used(), 0);
@@ -1569,7 +1569,7 @@ fn reversible_completion_tool_owners_enforce_limits_and_release_on_cancel_or_fai
     assert!(tools.finish(true, &budget).is_ok());
     assert!(tools
         .observe(&json!([{"index":0,"function":{"arguments":" "}}]), &budget)
-        .is_err());
+        .is_ok());
     drop(tools);
     assert_eq!(budget.used(), 0);
     let mut tools = AnthropicTools::new(budget.clone()).unwrap();
@@ -5728,7 +5728,7 @@ mod token_format_diagnostic_sink_tests {
             drop(state);
             assert_eq!(budget.used(), 0);
         }
-        // JSON validation, independent completion evidence and frame limits still fail closed.
+        // JSON validation, independent completion evidence and allocation failures still fail closed.
         let (mut invalid_json, _, budget) = state();
         let before = count();
         invalid_json.process_sse_block(&completed(json!([{
@@ -5758,6 +5758,9 @@ mod token_format_diagnostic_sink_tests {
         }
         let (mut capacity, _, budget) = state();
         let before = count();
+        let blocked = budget
+            .reserve(budget.limit() - budget.used())
+            .map_err(|_| "synthetic allocation reservation unexpectedly refused")?;
         assert!(
             capacity.process_sse_block(&" ".repeat(1024 * 1024 + 1))
                 == Err(RestoreError::RestoreFailed)
@@ -5769,6 +5772,7 @@ mod token_format_diagnostic_sink_tests {
             "non-format failures must not emit structural format logs"
         );
         drop(capacity);
+        drop(blocked);
         assert_eq!(budget.used(), 0);
 
         let records = RECORDS.lock().unwrap();

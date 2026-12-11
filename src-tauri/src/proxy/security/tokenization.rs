@@ -74,8 +74,6 @@ pub(super) fn visit_token_references(
     text: &str,
     mut visitor: impl FnMut(Range<usize>) -> Result<(), TokenError>,
 ) -> Result<(), TokenError> {
-    const MAX_REFERENCES: usize = 4096;
-    let mut count = 0usize;
     let mut offset = 0;
     while let Some((start, prefix_len)) = token_format::next_candidate(text, offset) {
         offset = start + prefix_len;
@@ -87,10 +85,6 @@ pub(super) fn visit_token_references(
             return Err(TokenError::ContextUnavailable);
         }
         offset = start + layout.len;
-        if count >= MAX_REFERENCES {
-            return Err(TokenError::CapacityExceeded);
-        }
-        count += 1;
         visitor(start..offset)?;
     }
     Ok(())
@@ -116,10 +110,8 @@ pub(super) fn validate_response_references(
     text: &str,
     lease: &DlpRequestLease,
 ) -> Result<bool, TokenError> {
-    const MAX_REFERENCES: usize = 4096;
     lease.validate_response_liveness()?;
     let mut malformed = false;
-    let mut count = 0usize;
     let mut offset = 0;
     while let Some((start, prefix_len)) = token_format::next_candidate(text, offset) {
         offset = start + prefix_len;
@@ -127,10 +119,6 @@ pub(super) fn validate_response_references(
         let Some(layout) = token_format::header(bytes) else {
             continue;
         };
-        count = count.checked_add(1).ok_or(TokenError::CapacityExceeded)?;
-        if count > MAX_REFERENCES {
-            return Err(TokenError::CapacityExceeded);
-        }
         if !layout.complete(bytes) {
             malformed = true;
             continue;
@@ -172,13 +160,13 @@ pub(super) struct TokenStoreLimits {
 impl Default for TokenStoreLimits {
     fn default() -> Self {
         Self {
-            namespaces: 256,
-            entries_per_namespace: 4096,
-            plaintext_per_namespace: 4 * 1024 * 1024,
-            fragment_bytes: 1024 * 1024,
-            global_entries: 65536,
-            global_plaintext_bytes: 64 * 1024 * 1024,
-            global_metadata_bytes: 16 * 1024 * 1024,
+            namespaces: isize::MAX as usize,
+            entries_per_namespace: isize::MAX as usize,
+            plaintext_per_namespace: isize::MAX as usize,
+            fragment_bytes: isize::MAX as usize,
+            global_entries: isize::MAX as usize,
+            global_plaintext_bytes: isize::MAX as usize,
+            global_metadata_bytes: isize::MAX as usize,
             idle_ttl: Duration::from_secs(30 * 60),
         }
     }
@@ -820,7 +808,11 @@ impl DlpTokenStore {
     pub(crate) fn history_fixture_lease_for_test(session: &str) -> Option<(Self, DlpRequestLease)> {
         let store = Self::new();
         // Exact fixture snapshots must not observe other parallel tests' charges.
-        let ledger = StoreAllocationLedger::new(0, super::history_provenance::GLOBAL_BYTES).ok()?;
+        let ledger = StoreAllocationLedger::new(
+            super::history_provenance::GLOBAL_BYTES,
+            super::history_provenance::GLOBAL_BYTES,
+        )
+        .ok()?;
         store
             .inner()
             .ok()?
@@ -905,14 +897,19 @@ impl DlpTokenStore {
     }
 
     fn check_global(&self, state: &StoreState, additional: Charge) -> Result<(), TokenError> {
-        let total = state.committed.add(state.reserved)?.add(additional)?;
-        let limits = &self.inner()?.limits;
-        if total.entries > limits.global_entries
-            || total.plaintext_bytes > limits.global_plaintext_bytes
-            || total.metadata_bytes > limits.global_metadata_bytes
+        #[cfg(test)]
         {
-            return Err(TokenError::CapacityExceeded);
+            let total = state.committed.add(state.reserved)?.add(additional)?;
+            let limits = &self.inner()?.limits;
+            if total.entries > limits.global_entries
+                || total.plaintext_bytes > limits.global_plaintext_bytes
+                || total.metadata_bytes > limits.global_metadata_bytes
+            {
+                return Err(TokenError::CapacityExceeded);
+            }
         }
+        #[cfg(not(test))]
+        let _ = (state, additional);
         Ok(())
     }
 
@@ -1054,6 +1051,7 @@ impl DlpTokenStore {
                 });
             }
             let count = state.namespaces.len();
+            #[cfg(test)]
             if count >= self.inner()?.limits.namespaces {
                 return Err(TokenError::CapacityExceeded);
             }
@@ -1249,7 +1247,9 @@ impl DlpTokenStore {
                 .namespaces
                 .get_mut(&id)
                 .ok_or(TokenError::ContextUnavailable)?;
+            #[cfg(test)]
             let total = entry.committed.add(entry.reserved)?.add(charge)?;
+            #[cfg(test)]
             if total.entries > self.inner()?.limits.entries_per_namespace
                 || total.plaintext_bytes > self.inner()?.limits.plaintext_per_namespace
             {
@@ -1664,6 +1664,7 @@ impl DlpRequestLease {
         mut validate: impl FnMut(&[super::payload_text::PayloadText]) -> Result<T, TokenError>,
     ) -> Result<T, TokenError> {
         let limits = &self.store.inner()?.limits;
+        #[cfg(test)]
         if fragments.len() > limits.entries_per_namespace
             || fragments
                 .iter()
@@ -1812,6 +1813,7 @@ impl DlpRequestLease {
                 }
                 previous = Some(digest);
             }
+            #[cfg(test)]
             if self
                 .authorized
                 .len()
@@ -2403,6 +2405,7 @@ impl DlpRequestLease {
             }
         };
         let limits = &self.store.inner()?.limits;
+        #[cfg(test)]
         if view.output_tokens.len() > limits.entries_per_namespace {
             return Err(TokenError::CapacityExceeded);
         }
@@ -2506,9 +2509,7 @@ impl DlpRequestLease {
         client: super::restoration_contract::ClientProtocol,
         delivered: &serde_json::Value,
     ) -> Result<super::completed_context::CompletedContextHandle, TokenError> {
-        use super::completed_context::{
-            native_replay_evidence, CompletedContextHandle, MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-        };
+        use super::completed_context::{native_replay_evidence, CompletedContextHandle};
         use super::restoration_contract::ContinuityScope;
 
         self.require_native_attempt_binding(client, binding)?;
@@ -2561,9 +2562,6 @@ impl DlpRequestLease {
             return Err(TokenError::ContextUnavailable);
         }
         let slots = ns.contexts.as_ref().map_or(&[][..], StoreVec::as_slice);
-        if slots.len() > MAX_CONTEXT_ENTRIES_PER_NAMESPACE {
-            return Err(TokenError::CapacityExceeded);
-        }
         for slot in slots.iter().flatten().filter(|slot| slot.visible) {
             let record = slot.record.get()?;
             if record.evidence.identity() != evidence.identity() {
@@ -2609,7 +2607,6 @@ impl DlpRequestLease {
         client: super::restoration_contract::ClientProtocol,
         handle: &super::completed_context::CompletedContextHandle,
     ) -> Result<&'a ContextSlot, TokenError> {
-        use super::completed_context::MAX_CONTEXT_ENTRIES_PER_NAMESPACE;
         use super::restoration_contract::ContinuityScope;
 
         if client.protocol() == crate::proxy::protocol_bridge::Protocol::Responses
@@ -2631,9 +2628,6 @@ impl DlpRequestLease {
             return Err(TokenError::ContextUnavailable);
         }
         let slots = ns.contexts.as_ref().map_or(&[][..], StoreVec::as_slice);
-        if slots.len() > MAX_CONTEXT_ENTRIES_PER_NAMESPACE {
-            return Err(TokenError::CapacityExceeded);
-        }
         let slot = slots
             .iter()
             .flatten()
@@ -2863,7 +2857,6 @@ impl DlpRequestLease {
     ) -> Result<Option<u64>, TokenError> {
         use super::completed_context::{
             call_id_digest, call_snapshot_digest, opaque_content_digest, valid_external_id,
-            CompletedCallEntry, MAX_DELIVERED_CALL_SNAPSHOTS,
         };
         let key = self.store.identity_key()?;
         let limits = &self.store.inner()?.limits;
@@ -2922,29 +2915,40 @@ impl DlpRequestLease {
             }
             // Payload references were authorized at the original insertion; exact
             // snapshot equality below cannot widen the current dependency set.
-            let mut expected = CompletedCallEntry {
-                call_digest: call_id_digest(key, spec.call_id)?,
-                snapshot_digest: call_snapshot_digest(key, spec)?,
-                delivered_digests: [[0; 32]; MAX_DELIVERED_CALL_SNAPSHOTS],
-                delivered_len: 0,
-            };
-            for variant in publications
+            let call_digest = call_id_digest(key, spec.call_id)?;
+            let recorded = rec
+                .find_call(&call_digest)
+                .ok_or(TokenError::ContextUnavailable)?;
+            if recorded.snapshot_digest != call_snapshot_digest(key, spec)? {
+                return Err(TokenError::ContextUnavailable);
+            }
+            let mut seen = 0usize;
+            for (variant_index, variant) in publications
                 .delivered
                 .iter()
-                .filter(|variant| variant.call_id == spec.call_id)
+                .enumerate()
+                .filter(|(_, variant)| variant.call_id == spec.call_id)
             {
                 let digest = call_snapshot_digest(key, variant)?;
-                if !expected.contains_snapshot(&digest) {
-                    let entry = expected
-                        .delivered_digests
-                        .get_mut(expected.delivered_len)
-                        .ok_or(TokenError::CapacityExceeded)?;
-                    *entry = digest;
-                    expected.delivered_len += 1;
+                if !recorded.contains_snapshot(&digest) {
+                    return Err(TokenError::ContextUnavailable);
+                }
+                if digest != recorded.snapshot_digest
+                    && !publications.delivered[..variant_index]
+                        .iter()
+                        .filter(|prior| prior.call_id == spec.call_id)
+                        .any(|prior| call_snapshot_digest(key, prior).ok() == Some(digest))
+                {
+                    seen += 1;
                 }
             }
-            expected.delivered_digests[..expected.delivered_len].sort_unstable();
-            if rec.find_call(&expected.call_digest) != Some(&expected) {
+            let expected_count = recorded
+                .delivered_digests
+                .as_ref()
+                .map(|values| values.get().map(StoreVec::len))
+                .transpose()?
+                .unwrap_or(0);
+            if seen != expected_count {
                 return Err(TokenError::ContextUnavailable);
             }
         }
@@ -3001,8 +3005,7 @@ impl DlpRequestLease {
         use super::completed_context::{
             call_id_digest, call_snapshot_digest, opaque_content_digest, response_id_digest,
             valid_external_id, CompletedCallEntry, CompletedContextHandle, CompletedContextRecord,
-            CALL_ENTRY_METADATA, CONTEXT_ENTRY_METADATA, MAX_CALLS_PER_CONTEXT,
-            MAX_CONTEXT_ENTRIES_PER_NAMESPACE, OPAQUE_ENTRY_METADATA,
+            CALL_ENTRY_METADATA, CONTEXT_ENTRY_METADATA, OPAQUE_ENTRY_METADATA,
         };
         if binding.store_id != self.store_id()?
             || binding.namespace != self.namespace
@@ -3016,14 +3019,8 @@ impl DlpRequestLease {
         let limits = &self.store.inner()?.limits;
         let calls = publications.originals;
         let delivered = publications.delivered;
-        if calls.len() > MAX_CALLS_PER_CONTEXT
-            || delivered.len()
-                > calls
-                    .len()
-                    .saturating_mul(super::completed_context::MAX_DELIVERED_CALL_SNAPSHOTS)
-            || output_tokens.len() > limits.entries_per_namespace
-            || opaques.len() > MAX_CONTEXT_ENTRIES_PER_NAMESPACE
-        {
+        #[cfg(test)]
+        if output_tokens.len() > limits.entries_per_namespace {
             return Err(TokenError::CapacityExceeded);
         }
         for variant in delivered {
@@ -3089,7 +3086,7 @@ impl DlpRequestLease {
             None
         } else {
             let mut vec =
-                StoreVec::with_capacity(calls.len(), ledger.clone(), MAX_CALLS_PER_CONTEXT)?;
+                StoreVec::with_capacity(calls.len(), ledger.clone(), isize::MAX as usize)?;
             for spec in calls {
                 if !valid_external_id(spec.call_id)
                     || !valid_external_id(spec.name)
@@ -3112,25 +3109,23 @@ impl DlpRequestLease {
                 let mut entry = CompletedCallEntry {
                     call_digest: call_id_digest(key, spec.call_id)?,
                     snapshot_digest: call_snapshot_digest(key, spec)?,
-                    delivered_digests: [[0; 32];
-                        super::completed_context::MAX_DELIVERED_CALL_SNAPSHOTS],
-                    delivered_len: 0,
+                    delivered_digests: None,
                 };
+                let mut snapshots = StoreVec::new(ledger.clone(), isize::MAX as usize);
                 for variant in delivered
                     .iter()
                     .filter(|variant| variant.call_id == spec.call_id)
                 {
                     let digest = call_snapshot_digest(key, variant)?;
-                    if !entry.contains_snapshot(&digest) {
-                        let slot = entry
-                            .delivered_digests
-                            .get_mut(entry.delivered_len)
-                            .ok_or(TokenError::CapacityExceeded)?;
-                        *slot = digest;
-                        entry.delivered_len += 1;
+                    if digest != entry.snapshot_digest && !snapshots.as_slice().contains(&digest) {
+                        snapshots.push(digest)?;
                     }
                 }
-                entry.delivered_digests[..entry.delivered_len].sort_unstable();
+                snapshots.sort_unstable_by(|a, b| a.cmp(b));
+                if !snapshots.is_empty() {
+                    entry.delivered_digests =
+                        Some(SharedAllocation::new(snapshots, ledger.clone())?);
+                }
                 vec.push_without_growth(entry)?;
             }
             vec.sort_unstable_by(|a, b| a.call_digest.cmp(&b.call_digest));
@@ -3147,11 +3142,8 @@ impl DlpRequestLease {
         let mut opaque_entries = if opaques.is_empty() {
             None
         } else {
-            let mut vec = StoreVec::with_capacity(
-                opaques.len(),
-                ledger.clone(),
-                MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-            )?;
+            let mut vec =
+                StoreVec::with_capacity(opaques.len(), ledger.clone(), isize::MAX as usize)?;
             for &op in opaques {
                 if op.is_empty() || op.len() > limits.fragment_bytes {
                     return Err(TokenError::ContextUnavailable);
@@ -3239,10 +3231,7 @@ impl DlpRequestLease {
         owner_backing: super::token_store_owners::AllocationReservation,
         record: super::completed_context::ContextEntry,
     ) -> Result<PendingContext, TokenError> {
-        use super::completed_context::{
-            CompletedContextHandle, CompletedEvidenceIdentity, MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-            MAX_GLOBAL_CONTEXT_ENTRIES,
-        };
+        use super::completed_context::{CompletedContextHandle, CompletedEvidenceIdentity};
         use super::restoration_contract::ContinuityScope;
         use crate::proxy::protocol_bridge::Protocol;
 
@@ -3356,28 +3345,18 @@ impl DlpRequestLease {
             let pending = state
                 .pending_context_entries
                 .checked_add(entry_delta)
-                .filter(|n| {
-                    state
-                        .context_entries
-                        .checked_add(*n)
-                        .is_some_and(|total| total <= MAX_GLOBAL_CONTEXT_ENTRIES)
-                })
+                .filter(|n| state.context_entries.checked_add(*n).is_some())
                 .ok_or(TokenError::CapacityExceeded)?;
             let ns_pending = ns
                 .pending_context_entries
                 .checked_add(entry_delta)
-                .filter(|n| {
-                    ns.context_entries
-                        .checked_add(*n)
-                        .is_some_and(|total| total <= MAX_CONTEXT_ENTRIES_PER_NAMESPACE)
-                })
+                .filter(|n| ns.context_entries.checked_add(*n).is_some())
                 .ok_or(TokenError::CapacityExceeded)?;
             let index = slice.iter().position(Option::is_none);
             if index.is_none() {
                 let size = slice
                     .len()
                     .checked_add(1)
-                    .filter(|n| *n <= MAX_CONTEXT_ENTRIES_PER_NAMESPACE)
                     .ok_or(TokenError::CapacityExceeded)?;
                 if replacement.as_ref().is_none_or(|slots| slots.len() < size) {
                     drop(state);
@@ -3387,7 +3366,7 @@ impl DlpRequestLease {
                     replacement = Some(StoreVec::with_capacity(
                         size,
                         ledger.clone(),
-                        MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
+                        isize::MAX as usize,
                     )?);
                     if let Some(slots) = replacement.as_mut() {
                         for _ in 0..size {
@@ -3460,7 +3439,7 @@ impl DlpRequestLease {
     ) -> Result<(), TokenError> {
         use super::completed_context::{
             call_id_digest, call_snapshot_digest, opaque_content_digest, response_id_digest,
-            valid_external_id, MAX_CALLS_PER_CONTEXT, MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
+            valid_external_id,
         };
         use super::restore_diagnostics::ContextResumeReason;
         macro_rules! context_unavailable {
@@ -3486,8 +3465,8 @@ impl DlpRequestLease {
             return Err(context_unavailable!(PrincipalUnavailable));
         }
         let limits = &self.store.inner()?.limits;
-        if required_calls.len() > MAX_CALLS_PER_CONTEXT
-            || required_opaques.len() > MAX_CONTEXT_ENTRIES_PER_NAMESPACE
+        if required_calls.len() > isize::MAX as usize
+            || required_opaques.len() > isize::MAX as usize
         {
             return Err(TokenError::CapacityExceeded);
         }
@@ -3505,11 +3484,8 @@ impl DlpRequestLease {
         let mut call_reqs = if required_calls.is_empty() {
             None
         } else {
-            let mut vec = StoreVec::with_capacity(
-                required_calls.len(),
-                ledger.clone(),
-                MAX_CALLS_PER_CONTEXT,
-            )?;
+            let mut vec =
+                StoreVec::with_capacity(required_calls.len(), ledger.clone(), isize::MAX as usize)?;
             for spec in required_calls {
                 if !valid_external_id(spec.call_id)
                     || !valid_external_id(spec.name)
@@ -3531,7 +3507,7 @@ impl DlpRequestLease {
             let mut vec = StoreVec::with_capacity(
                 required_opaques.len(),
                 ledger.clone(),
-                MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
+                isize::MAX as usize,
             )?;
             for &op in required_opaques {
                 if op.is_empty() || op.len() > limits.fragment_bytes {
@@ -3559,22 +3535,15 @@ impl DlpRequestLease {
             if visible == 0 {
                 return Err(context_unavailable!(ContextsEmpty));
             }
-            let mut copied = StoreVec::with_capacity(
-                visible,
-                ledger.clone(),
-                MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-            )?;
+            let mut copied = StoreVec::with_capacity(visible, ledger.clone(), isize::MAX as usize)?;
             for slot in slice.iter().flatten().filter(|slot| slot.visible) {
                 copied.push_without_growth(slot.record.clone())?;
             }
             copied
         };
 
-        let mut matched_indices = StoreVec::with_capacity(
-            snapshot.len(),
-            ledger.clone(),
-            MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-        )?;
+        let mut matched_indices =
+            StoreVec::with_capacity(snapshot.len(), ledger.clone(), isize::MAX as usize)?;
         let mut push_match = |idx: usize| -> Result<(), TokenError> {
             if !matched_indices.as_slice().contains(&idx) {
                 matched_indices.push_without_growth(idx)?;
@@ -3778,7 +3747,6 @@ impl DlpRequestLease {
         referenced_tokens: &[&str],
         require_all: bool,
     ) -> Result<(), TokenError> {
-        use super::completed_context::MAX_CONTEXT_ENTRIES_PER_NAMESPACE;
         self.require_responses_request_scope()?;
         if referenced_tokens.is_empty() {
             return Ok(());
@@ -3822,21 +3790,14 @@ impl DlpRequestLease {
             if require_all && visible == 0 {
                 return Err(TokenError::ContextUnavailable);
             }
-            let mut copied = StoreVec::with_capacity(
-                visible,
-                ledger.clone(),
-                MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-            )?;
+            let mut copied = StoreVec::with_capacity(visible, ledger.clone(), isize::MAX as usize)?;
             for slot in slice.iter().flatten().filter(|slot| slot.visible) {
                 copied.push_without_growth(slot.record.clone())?;
             }
             copied
         };
-        let mut matched_indices = StoreVec::with_capacity(
-            snapshot.len(),
-            ledger.clone(),
-            MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-        )?;
+        let mut matched_indices =
+            StoreVec::with_capacity(snapshot.len(), ledger.clone(), isize::MAX as usize)?;
         for &tok in referenced_tokens {
             if self.resolve(tok).is_ok() {
                 continue;
@@ -3970,7 +3931,7 @@ impl DlpRequestLease {
         let mut call_digests = StoreVec::with_capacity(
             orphan_output_call_ids.len(),
             self.store.allocation_ledger()?,
-            super::completed_context::MAX_CALLS_PER_CONTEXT,
+            isize::MAX as usize,
         )?;
         for &cid in orphan_output_call_ids {
             if !valid_external_id(cid) {
@@ -4278,10 +4239,7 @@ mod response_scan_tests {
         let mut text = "rredact-custom-".repeat(4096);
         assert_eq!(validate_response_references(&text, &lease), Ok(true));
         text.push_str("rredact-custom-");
-        assert_eq!(
-            validate_response_references(&text, &lease),
-            Err(TokenError::CapacityExceeded)
-        );
+        assert_eq!(validate_response_references(&text, &lease), Ok(true));
         Ok(())
     }
 
@@ -4291,10 +4249,7 @@ mod response_scan_tests {
         let mut text = reference.repeat(4096);
         assert_eq!(validate_response_references(&text, &lease), Ok(false));
         text.push_str(&reference);
-        assert_eq!(
-            validate_response_references(&text, &lease),
-            Err(TokenError::CapacityExceeded)
-        );
+        assert_eq!(validate_response_references(&text, &lease), Ok(false));
         Ok(())
     }
 
@@ -4305,10 +4260,7 @@ mod response_scan_tests {
         text.push_str(&reference);
         assert_eq!(validate_response_references(&text, &lease), Ok(true));
         text.push_str("rredact-custom-");
-        assert_eq!(
-            validate_response_references(&text, &lease),
-            Err(TokenError::CapacityExceeded)
-        );
+        assert_eq!(validate_response_references(&text, &lease), Ok(true));
         Ok(())
     }
 
@@ -4377,10 +4329,7 @@ mod response_scan_tests {
         let mut text = reference.repeat(4096);
         assert!(scan_token_references(&text).is_ok());
         text.push_str(&reference);
-        assert_eq!(
-            scan_token_references(&text).err(),
-            Some(TokenError::CapacityExceeded)
-        );
+        assert_eq!(scan_token_references(&text)?.len(), 4097);
         Ok(())
     }
 

@@ -99,7 +99,7 @@ pub(in crate::proxy::security) fn stage_json<'native>(
         .ok_or(RestoreError::RestoreFailed)?;
     let mut sites = TextSites::new(budget.clone()).map_err(RestoreError::contract)?;
     let mut policies = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
-    let mut remaining_work = 4 * 1024 * 1024;
+    let mut remaining_work = isize::MAX as usize;
     for block in content {
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
@@ -187,7 +187,7 @@ fn observe_sse_fragment<'native>(
     groups: &mut PayloadVec<SseGroup<'native>>,
     budget: &PayloadBudget,
 ) -> Result<(), RestoreError> {
-    if index >= 128 || !node.is_string() {
+    if !node.is_string() {
         return Err(RestoreError::RestoreFailed);
     }
     let source = if carrier.policy() == TextPolicy::ToolArguments {
@@ -210,9 +210,6 @@ fn observe_sse_fragment<'native>(
     {
         Some(position) => position,
         None => {
-            if groups.len() >= 128 {
-                return Err(RestoreError::capacity(TokenError::CapacityExceeded));
-            }
             let position = groups.len();
             groups
                 .push(SseGroup {
@@ -368,7 +365,7 @@ pub(in crate::proxy::security) fn finalize_sse(
     let mut snapshots = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut groups: PayloadVec<SseGroup<'_>> =
         PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
-    let mut remaining_work = 4 * 1024 * 1024;
+    let mut remaining_work = isize::MAX as usize;
     for (frame_index, (raw, source)) in parsed.as_slice().iter().enumerate() {
         let mut sites = TextSites::new(budget.clone()).map_err(RestoreError::contract)?;
         if let Some(source) = source {
@@ -394,7 +391,6 @@ pub(in crate::proxy::security) fn finalize_sse(
                         let index = source
                             .get("index")
                             .and_then(Value::as_u64)
-                            .filter(|index| *index < 128)
                             .ok_or(RestoreError::RestoreFailed)?;
                         let input = source
                             .pointer("/content_block/input")
@@ -438,7 +434,6 @@ pub(in crate::proxy::security) fn finalize_sse(
                 let index = source
                     .get("index")
                     .and_then(Value::as_u64)
-                    .filter(|index| *index < 128)
                     .ok_or(RestoreError::RestoreFailed)?;
                 observe_sse_fragment(
                     index,
