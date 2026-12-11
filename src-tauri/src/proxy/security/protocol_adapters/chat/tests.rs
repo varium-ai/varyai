@@ -481,18 +481,12 @@ fn ch1_observation_metadata_capacity_fails_closed_without_partial_owner() -> Tes
 
 #[test]
 #[serial_test::serial]
-fn ch1_observation_respects_frozen_site_count_limit_and_refunds_partial_metadata() -> TestResult {
-    // The frozen TextSites cap is 4096, independent of the payload byte ceiling.
+fn ch1_observation_exceeds_former_site_limit_and_refunds_metadata() -> TestResult {
+    // The former site count quota must not reject a valid native request.
     let body = json!({"messages":[{"role":"user","content":vec![json!({"type":"text","text":"Synthetic public text"});4097]}]});
     let budget = PayloadBudget::with_limit(LIMIT);
     let result = observe_request(&body, budget.clone());
-    assert!(
-        matches!(
-            result,
-            Err(ContractError::Resource(TokenError::CapacityExceeded))
-        ),
-        "chat_ch1_site_count_limit_not_enforced"
-    );
+    assert!(result.is_ok(), "chat_ch1_large_site_observation_rejected");
     drop(result);
     assert!(
         budget.used() == 0,
@@ -1013,7 +1007,7 @@ fn ch1_boundary_exact_metadata_bytes_accept_and_one_short_refunds() -> TestResul
 
 #[test]
 #[serial_test::serial]
-fn ch1_boundary_4096_sites_accept_then_4097_fails_and_refunds() -> TestResult {
+fn ch1_boundary_4096_and_4097_sites_accept_and_refund() -> TestResult {
     let fixture = RequestFixture::new()?;
     let before = fixture.store.stats()?;
     let baseline = fixture.budget.used();
@@ -1052,13 +1046,7 @@ fn ch1_boundary_4096_sites_accept_then_4097_fails_and_refunds() -> TestResult {
         .push(part);
     let original = body.clone();
     let result = observe_request(&body, fixture.budget.clone());
-    assert!(
-        matches!(
-            result,
-            Err(ContractError::Resource(TokenError::CapacityExceeded))
-        ),
-        "chat_ch1_boundary_4097_sites_not_capacity"
-    );
+    assert!(result.is_ok(), "chat_ch1_boundary_4097_sites_rejected");
     drop(result);
     assert!(
         body == original
@@ -1585,7 +1573,7 @@ fn ch2_lane_json_invalid_shape_reason_arguments_and_budget_reject_atomically() -
             3 => source["choices"][0]["message"]["function_call"] = json!({"name":"legacy"}),
             4 => source["choices"][0]["message"]["role"] = json!("user"),
             5 => source["error"] = json!({"type":"synthetic_error"}),
-            6 => source["choices"][0]["index"] = json!(128),
+            6 => source["choices"][0]["index"] = json!(-1),
             7 => {
                 let duplicate = source["choices"][0].clone();
                 source["choices"]

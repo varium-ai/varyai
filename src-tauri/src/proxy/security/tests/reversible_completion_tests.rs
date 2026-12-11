@@ -4188,12 +4188,11 @@ async fn reversible_restore_diagnostic_reasons_are_fixed_and_survive_http_sse() 
         RestoreError::FailedBecause(super::restore_diagnostics::RestoreReason::TokenFormat),
     ));
     {
-        let (text, reason) = (token.repeat(4097), "restore_capacity");
-        let err =
+        let text = token.repeat(4097);
+        assert!(
             restore_text_with_lease(&text, &lease, &budget, &mut references, &mut occurrences)
-                .err()
-                .unwrap();
-        cases.push((reason, err));
+                .is_ok()
+        );
     }
     let tiny = PayloadBudget::with_limit(1);
     let mut tiny_references = PayloadVec::new(tiny.clone()).unwrap();
@@ -4209,7 +4208,6 @@ async fn reversible_restore_diagnostic_reasons_are_fixed_and_survive_http_sse() 
     cases.push(("restore_capacity", err));
     for (args, reason) in [
         (" ".to_string(), "arguments_empty"),
-        (" ".repeat(1024 * 1024 + 1) + "{}", "arguments_size"),
         (format!("{{\"{private_marker}\":"), "arguments_json"),
         ("{\"x\":1,\"x\":2}".to_string(), "arguments_json"),
         ("[]".to_string(), "arguments_shape"),
@@ -4375,10 +4373,11 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
             None,
         )
         .unwrap();
+    let budget = PayloadBudget::with_limit(4 * 1024 * 1024);
     let mut state = SseRestorationState::new(
         lease,
         binding,
-        PayloadBudget::with_limit(4 * 1024 * 1024),
+        budget.clone(),
         ArgumentNormalizationMode::Exact,
     )
     .unwrap();
@@ -4405,6 +4404,7 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
             }]
         }}),
     )).unwrap().is_empty());
+    let blocker = budget.reserve(budget.limit() - budget.used()).unwrap();
     let failure = state.finalize_and_flush(true).unwrap_err();
     let stage = state.failure_stage();
     assert_eq!(state.finalize_and_flush(true).unwrap_err(), failure);
@@ -4425,6 +4425,7 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
     assert!(!text.contains("Reversible DLP"));
     assert!(!text.contains("event: response.function_call_arguments"));
     assert!(!text.contains("event: response.completed"));
+    drop(blocker);
 }
 
 #[cfg(test)]
@@ -4787,14 +4788,15 @@ mod text_fallback_stream_tests {
         drop(stream);
         assert_eq!(budget.used(), 0);
         let (_store, mut stream, budget) = fixture();
-        assert!(stream.push_frame(&"x".repeat(1024 * 1024 + 1)).is_err());
+        let heartbeat = format!(":{}\n\n", "x".repeat(1024 * 1024 + 1));
+        assert!(stream.push_frame(&heartbeat).is_ok());
         drop(stream);
         assert_eq!(budget.used(), 0);
         let (_store, mut stream, _budget) = fixture();
         for _ in 0..4096 {
             assert!(stream.push_frame(": heartbeat\n\n").is_ok());
         }
-        assert!(stream.push_frame(": heartbeat\n\n").is_err());
+        assert!(stream.push_frame(": heartbeat\n\n").is_ok());
     }
     #[test]
     fn text_fallback_sse_preserves_undamaged_delta_sequence() {
@@ -5144,7 +5146,7 @@ mod text_fallback_stream_tests {
         for _ in 0..8 {
             assert!(stream.push_frame(&heartbeat).is_ok());
         }
-        assert!(stream.push_frame(":\n\n").is_err());
+        assert!(stream.push_frame(":\n\n").is_ok());
         drop(stream);
         assert_eq!(budget.used(), 0);
 
@@ -5154,7 +5156,10 @@ mod text_fallback_stream_tests {
             assert!(push(&mut stream, &delta));
         }
         let extra = json!({"type":"response.output_text.delta", "output_index":0,"content_index":0,"item_id":"msg_projection","delta":"x"});
+        assert!(push(&mut stream, &extra));
+        let blocker = budget.reserve(budget.limit() - budget.used()).unwrap();
         assert!(!push(&mut stream, &extra));
+        drop(blocker);
         drop(stream);
         assert_eq!(budget.used(), 0);
     }

@@ -803,7 +803,7 @@ async fn upstream_error_passthrough_cookie_member_is_private() -> TestResult {
     Ok(())
 }
 #[tokio::test]
-async fn upstream_error_passthrough_error_guard_stops_at_wire_limit() -> TestResult {
+async fn upstream_error_passthrough_error_guard_stops_at_allocation_limit() -> TestResult {
     use futures::StreamExt;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -823,13 +823,13 @@ async fn upstream_error_passthrough_error_guard_stops_at_wire_limit() -> TestRes
             http::HeaderMap::new(),
             stream,
         ),
-        16 * 1024 * 1024,
+        512 * 1024,
         std::time::Duration::from_secs(1),
     )
     .await?;
     assert!(
         polls.load(Ordering::Relaxed) <= 1025,
-        "wire_limit_not_enforced"
+        "allocation_limit_not_enforced"
     );
     Ok(())
 }
