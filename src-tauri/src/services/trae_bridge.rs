@@ -64,6 +64,11 @@ fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppE
 fn socket_response(command: &Value, value: Value) -> Result<Value, AppError> {
     if value.get("error").is_some() {
         if matches!(command["op"].as_str(), Some("apply" | "replace" | "remove")) {
+            log::warn!(
+                "trae bridge op={} rejected: {:?}",
+                command["op"].as_str().unwrap_or_default(),
+                value["error"]
+            );
             if value["error"] == "model_recovery_unavailable" {
                 return Err(AppError::localized(
                     "agents.trae_recovery_unavailable",
