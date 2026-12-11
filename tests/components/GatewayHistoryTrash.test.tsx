@@ -414,9 +414,14 @@ it.each([
     ]);
     await screen.findByRole("heading", { name: entry.title });
     if (agent === "workbuddy-ai") {
-      fireEvent.keyDown(button(en.sessionHistory.cleanup.more), {
-        key: "Enter",
-      });
+      fireEvent.keyDown(
+        await screen.findByRole("button", {
+          name: en.sessionHistory.cleanup.more,
+        }),
+        {
+          key: "Enter",
+        },
+      );
       fireEvent.click(
         await screen.findByRole("menuitem", {
           name: en.sessionHistory.cleanup.hideOne,

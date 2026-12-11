@@ -1,4 +1,5 @@
 import Markdown, { type ExtraProps } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api/settings";
@@ -104,10 +105,16 @@ export function HistoryMarkdown({
   return (
     <div className="history-markdown">
       <Markdown
+        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         skipHtml
         disallowedElements={["img"]}
         unwrapDisallowed
         components={{
+          table: ({ children }) => (
+            <div className="history-table-scroll" tabIndex={0}>
+              <table>{children}</table>
+            </div>
+          ),
           a: ({ href, title, children }) => {
             const url = externalUrl(href);
             if (!url) return <>{children}</>;

@@ -559,10 +559,18 @@ impl Runtime {
     }
     pub(crate) async fn flush_continuations(&self) {
         let traces = self.traces.clone();
-        if !matches!(
-            tokio::task::spawn_blocking(move || traces.flush_daily_counters()).await,
-            Ok(Ok(()))
-        ) {
+        let flushed = if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            matches!(
+                runtime
+                    .spawn_blocking(move || traces.flush_daily_counters())
+                    .await,
+                Ok(Ok(()))
+            )
+        } else {
+            // Native profile switching can flush through a synchronous executor.
+            traces.flush_daily_counters().is_ok()
+        };
+        if !flushed {
             log::warn!("[Routing] daily_counter_flush_unavailable");
         }
         let store = self

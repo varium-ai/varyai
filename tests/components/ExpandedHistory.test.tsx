@@ -411,10 +411,76 @@ it.each(["en", "zh", "ja", "zh-TW"])(
       </I18nextProvider>,
     );
     const card = await screen.findByRole("button", { name: /Priced session/ });
-    expect(within(card).getByText("≈$0.123456")).toBeVisible();
+    expect(within(card).getByText("$0.123456")).toBeVisible();
     expect(await screen.findByText(/≈\$0\.08 saved/)).toBeVisible();
   },
 );
+it.each(inventory)(
+  "keeps %s cost and redaction metrics in a separate stable row",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        {
+          ...row(agent, "Metric layout fixture"),
+          costUsd: "0.000023",
+          metrics: { redactions: 2 },
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    browse([access(agent)]);
+    const card = await screen.findByRole("button", {
+      name: /Metric layout fixture/,
+    });
+    const model = card.querySelector(".history-card-model");
+    expect(card.querySelector("strong")).toHaveAttribute(
+      "title",
+      "Metric layout fixture",
+    );
+    expect(model).toHaveAttribute("title", model?.textContent);
+    const metrics = card.querySelector(".history-card-metrics");
+    expect(model).not.toContainElement(metrics as HTMLElement);
+    expect(metrics?.firstElementChild).toHaveClass("history-card-cost");
+    expect(metrics?.lastElementChild).toHaveClass("history-redactions");
+    expect(metrics?.firstElementChild).toHaveTextContent("0.000023");
+    expect(metrics?.lastElementChild).toHaveTextContent(
+      "sessionHistory.redactionCount",
+    );
+  },
+);
+
+it("omits missing card metrics while retaining an independently available redaction count", async () => {
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [
+      row("codex", "No metrics"),
+      {
+        ...row("codex", "Redactions only"),
+        reference: { agent: "codex", key: "redactions-only" },
+        metrics: { redactions: 1 },
+      },
+      {
+        ...row("codex", "Zero cost"),
+        reference: { agent: "codex", key: "zero-cost" },
+        costUsd: "0",
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  browse([access("codex")]);
+  const empty = await screen.findByRole("button", { name: /No metrics/ });
+  expect(empty.querySelector(".history-card-metrics")).toBeNull();
+  const masked = screen.getByRole("button", { name: /Redactions only/ });
+  expect(masked.querySelector(".history-card-cost")).toBeNull();
+  expect(masked.querySelector(".history-redactions")).not.toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: /Zero cost/ })
+      .querySelector(".history-card-cost"),
+  ).toHaveTextContent("0.00");
+});
+
 it.each(["workbuddy", "workbuddy-ai"] as const)(
   "shows native credits for %s and prefers an attributable USD amount",
   async (agent) => {
@@ -1357,7 +1423,10 @@ it("offers only backend-approved single-row cleanup and hides opaque native IDs 
   expect(
     screen.getByRole("button", { name: "sessionHistory.cleanup.start" }),
   ).toBeVisible();
-  fireEvent.keyDown(btn("sessionHistory.cleanup.more"), { key: "Enter" });
+  fireEvent.keyDown(
+    await screen.findByRole("button", { name: "sessionHistory.cleanup.more" }),
+    { key: "Enter" },
+  );
   expect(
     await screen.findByRole("menuitem", { name: "sessionHistory.refresh" }),
   ).toBeVisible();

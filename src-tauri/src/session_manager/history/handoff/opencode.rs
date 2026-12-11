@@ -960,7 +960,7 @@ mod tests {
             });
             let modules = prefix.join("node_modules");
             let dir = if local { modules.join(".bin") } else { prefix };
-            let native = modules.join("opencode-ai/bin/opencode.exe");
+            let native = modules.join("opencode-ai").join("bin").join("opencode.exe");
             fs::create_dir_all(native.parent().unwrap()).unwrap();
             fs::write(&native, []).unwrap();
             // Prefer the current native entry even if an old JS entry remains.
@@ -981,7 +981,12 @@ mod tests {
             windows_executable(&shim, || None).unwrap_err(),
             CLI_UNSUPPORTED
         );
-        let js = tmp.path().join("node_modules/opencode-ai/bin/opencode");
+        let js = tmp
+            .path()
+            .join("node_modules")
+            .join("opencode-ai")
+            .join("bin")
+            .join("opencode");
         fs::create_dir_all(js.parent().unwrap()).unwrap();
         fs::write(&js, []).unwrap();
         assert_eq!(

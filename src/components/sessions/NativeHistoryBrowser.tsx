@@ -10,6 +10,7 @@ import {
   Trash2,
   LockKeyhole,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cleanupEffect, cleanupLabel } from "./historyCleanup";
@@ -101,31 +102,35 @@ function HistoryCardMetadata({
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
-    : (credits ?? "—");
+    : credits;
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
         <HistoryHighlight text={label} term={term} />
       </span>
-      <span className="history-card-metrics">
-        {!!redactions && (
-          <span className="history-redactions">
-            {t("sessionHistory.redactionCount", { count: redactions })}
-          </span>
-        )}
-        <span
-          className="history-card-cost"
-          data-priced={priced || !!credits}
-          title={
-            priced
-              ? t("sessionHistory.costRecorded", { amount: costUsd })
-              : (credits ?? t("sessionHistory.costUnknown"))
-          }
-        >
-          {priced && amount >= 0.000001 ? "≈" : ""}
-          {cost}
+      {(!!redactions || cost != null) && (
+        <span className="history-card-metrics">
+          {cost != null && (
+            <span
+              className="history-card-cost"
+              data-priced={priced || !!credits}
+              title={
+                priced
+                  ? t("sessionHistory.costRecorded", { amount: costUsd })
+                  : (credits ?? t("sessionHistory.costUnknown"))
+              }
+            >
+              {cost}
+            </span>
+          )}
+          {!!redactions && (
+            <span className="history-redactions">
+              <ShieldCheck size={12} aria-hidden />
+              {t("sessionHistory.redactionCount", { count: redactions })}
+            </span>
+          )}
         </span>
-      </span>
+      )}
     </span>
   );
 }
@@ -989,7 +994,7 @@ function HistoryBrowserContent({
                         title={source}
                       />
                       <span className="sr-only">{source}</span>
-                      <strong>
+                      <strong title={historyTitle(t, r)}>
                         <HistoryHighlight
                           text={historyTitle(t, r)}
                           term={term}

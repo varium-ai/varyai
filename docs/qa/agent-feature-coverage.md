@@ -7242,3 +7242,17 @@ Before implementation: the shared history matrix above covers every CLI/desktop/
 Final reasoning-fix test compilation was blocked by four concurrent E0425 errors in session history redaction tests (`request_turn_for_agent` missing). Earlier fixtures compiled successfully; final whole-tree compilation acceptance remains incomplete. Production Clippy passed with the final production changes.
 
 Final shared history UI static verification: working-tree changes over `438755c07`, macOS arm64, Node 24.11.0 and pnpm 10.12.3. Renderer typecheck, production renderer build and formatting for the changed UI files passed. Added inventory-driven regression cases for user/assistant presentation, collapsed tool records and keeping title/source outside content scrolling; these were not executed per user instruction. The selection-copy wrapper now participates in the constrained flex height chain, and message rows cannot shrink to erase scroll overflow. The UI inspection host was unavailable, so native wheel/trackpad scrolling and final visual acceptance remain unverified. These results do not validate unrelated backend changes or represent remote CI acceptance for this uncommitted UI work.
+
+### Markdown tables in native transcripts
+
+Before implementation: all Agents and CLI/desktop/edition variants in the shared history presentation matrix use `HistoryMarkdown` on macOS and Windows. Enable GitHub-flavored Markdown table parsing through the shared renderer, with semantic headers, safe existing external links, search highlights and horizontal table scrolling within the body. Native text/adapters, grants and DLP authority retain their existing behavior. Preserve literal pipes inside fenced code. Verify synthetic table/link/highlight fixtures by compilation and renderer static checks; local tests are not executed per user instruction. Native per-Agent visual acceptance remains pending.
+
+### Missing conversation cost display
+
+Before implementation: every Agent in the shared history matrix uses `HistoryCardMetadata` for native and gateway cards on macOS and Windows. Missing or invalid USD/credit amounts omit the cost and its placeholder; valid zero and nonzero amounts remain visible, and independent redaction counts remain visible. Native billing adapters and unknown-cost semantics remain unchanged. Verify renderer types/build/formatting; local regression execution and native UI acceptance remain pending.
+
+### Stable history card metrics
+
+Before implementation: the shared native/gateway card renderer covers every Agent and edition listed in the history matrix on macOS and Windows. Use separate title/time, Agent/model and metrics rows. Keep cost at the metrics row start and the independent redaction count at its end, even when one is missing; hide unavailable metrics. Preserve native billing precision, real zero costs, credit precedence and all accessible values. Static renderer checks are required; native per-Agent visual acceptance and executed regressions remain pending.
+
+History card titles and model labels expose their full text on hover. Recorded cost uses normal weight and the theme link color, without an approximate prefix. Existing original decimal precision remains authoritative.

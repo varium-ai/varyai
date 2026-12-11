@@ -231,10 +231,7 @@ it("labels an unnamed conversation in the list and detail but preserves its nati
       screen.getByRole("button", { name: /sessionHistory.untitled/ }),
     );
     expect(card.getByText(/sessionHistory.modelUnknown/)).toBeVisible();
-    expect(card.getByText("—")).toHaveAttribute(
-      "title",
-      "sessionHistory.costUnknown",
-    );
+    expect(card.queryByText("—")).toBeNull();
     expect(card.queryByText("sessionHistory.costUnknown")).toBeNull();
     expect(screen.queryByText(`cd /fixture && codex resume ${id}`)).toBeNull();
     fireEvent.click(
@@ -564,7 +561,7 @@ it.each(["codex", "claude"] as const)(
       );
       await screen.findByRole("heading", { name: "Second conversation" });
       fireEvent.click(
-        screen.getByRole("button", { name: "sessionHistory.continue" }),
+        await screen.findByRole("button", { name: "sessionHistory.continue" }),
       );
       fireEvent.click(
         await screen.findByRole("button", {

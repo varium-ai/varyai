@@ -802,10 +802,11 @@ fn remaining_native_adapters_correlate_headerless_redactions() {
         Agent::DoubaoWork,
     ] {
         let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
         let root = if agent == Agent::Zcode {
-            temp.path().join("v2")
+            base.join("v2")
         } else {
-            temp.path().join("native")
+            base.join("native")
         };
         fs::create_dir_all(&root).unwrap();
         let write = |relative: &str, records: Vec<Value>| {
@@ -932,7 +933,7 @@ fn remaining_native_adapters_correlate_headerless_redactions() {
                     [now.timestamp_millis()],
                 )
                 .unwrap();
-                let path = temp.path().join("cli/db/db.sqlite");
+                let path = base.join("cli/db/db.sqlite");
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 let db = rusqlite::Connection::open(path).unwrap();
                 db.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,time_deleted INTEGER,revert TEXT); INSERT INTO session VALUES('sess_current',NULL,NULL); CREATE TABLE message(id,session_id,sequence,time_created,data); CREATE TABLE part(id,message_id,session_id,sequence,time_created,data);").unwrap();
@@ -996,7 +997,7 @@ fn remaining_native_adapters_correlate_headerless_redactions() {
                 std::slice::from_ref(finding),
                 &mut candidates,
             )
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{agent:?}: {error}"));
             candidates
         };
         let result = check(&finding);
