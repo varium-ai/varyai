@@ -811,10 +811,11 @@ export function CodexProviderFields({
                     loginWay === "browser" && browser
                       ? browser.flow?.url
                       : auth.deviceCode?.verification_uri;
-                  if (value)
-                    void copyText(value).catch(() =>
-                      setLoginActionError("nativeSubscription.copyFailed"),
-                    );
+                  if (!value) return Promise.reject(new Error("unavailable"));
+                  return copyText(value).catch((cause) => {
+                    setLoginActionError("nativeSubscription.copyFailed");
+                    throw cause;
+                  });
                 }}
                 onDevice={() =>
                   void beginLogin(loginWay === "browser" ? "device" : "browser")

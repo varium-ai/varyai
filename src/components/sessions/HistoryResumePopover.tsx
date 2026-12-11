@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { CopyButton } from "@/components/ui/copy-button";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronDown, LoaderCircle, Play } from "lucide-react";
 import {
@@ -109,6 +110,15 @@ export function HistoryResumePopover({
   const [open, setOpen] = useState(false);
   const [handoff, setHandoff] = useState<string | null>(null);
   const [pending, setPending] = useState<ResumeAction | null>(null);
+  const [handoffCopied, setHandoffCopied] = useState(0);
+  useEffect(() => {
+    setHandoffCopied(0);
+  }, [confirmationKey, command]);
+  useEffect(() => {
+    if (!handoffCopied) return;
+    const timer = setTimeout(() => setHandoffCopied(0), 2000);
+    return () => clearTimeout(timer);
+  }, [handoffCopied]);
   async function run(action: ResumeAction) {
     if (disabled || pending) return;
     if (action === "handoffTerminal" || action === "handoffCopy") {
@@ -150,7 +160,11 @@ export function HistoryResumePopover({
     >
       <PopoverTrigger asChild>
         <button className="history-primary" disabled={disabled}>
-          <Play size={13} fill="currentColor" />
+          {handoffCopied ? (
+            <Check size={14} className="text-[var(--success)]" aria-hidden />
+          ) : (
+            <Play size={13} fill="currentColor" />
+          )}
           {t("sessionHistory.continue")}
           <ChevronDown size={12} />
         </button>
@@ -205,22 +219,24 @@ export function HistoryResumePopover({
                     })}
                   </button>
                 )}
-                <button
-                  type="button"
+                <CopyButton
                   className="history-control history-copy-command"
+                  copyKey={confirmationKey}
                   disabled={pending !== null}
-                  aria-busy={pending === "handoffCopy"}
-                  onClick={() => run("handoffCopy")}
+                  onCopy={async () => {
+                    setPending("handoffCopy");
+                    try {
+                      await onAction("handoffCopy");
+                      setHandoffCopied((sequence) => sequence + 1);
+                      setHandoff(null);
+                      setOpen(false);
+                    } finally {
+                      setPending(null);
+                    }
+                  }}
                 >
-                  {pending === "handoffCopy" && (
-                    <LoaderCircle
-                      size={14}
-                      className="motion-safe:animate-spin"
-                      aria-hidden
-                    />
-                  )}
                   {t("sessionHistory.methods.convertCopy")}
-                </button>
+                </CopyButton>
               </>
             )}
             <button
@@ -304,7 +320,9 @@ export function HistoryResumePopover({
                     disabled={!canResume || copyPending}
                     data-copied={copied}
                     aria-live="polite"
-                    onClick={() => onAction("copy")}
+                    onClick={() => {
+                      void Promise.resolve(onAction("copy")).catch(() => {});
+                    }}
                   >
                     {copied && <Check size={14} aria-hidden />}
                     {t(

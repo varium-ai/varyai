@@ -1353,6 +1353,7 @@ fn ch2_lane_json_restoration_run(kind: usize) -> TestResult {
     let staged = result.map_err(|_| "chat_ch2_json_stage_rejected")?;
     let expected = match kind {
         1 => 2,
+        2 => 3,
         3 => 3,
         4 => 2,
         _ => 1,
@@ -1374,9 +1375,9 @@ fn ch2_lane_json_restoration_run(kind: usize) -> TestResult {
             "chat_ch2_json_refusal_not_restored"
         ),
         2 => assert!(
-            message["reasoning"].as_str() == Some(fixture.reference.as_str())
-                && message["reasoning_content"].as_str() == Some(fixture.reference.as_str()),
-            "chat_ch2_json_reasoning_policy_erased"
+            message["reasoning"].as_str() == Some(TEXT)
+                && message["reasoning_content"].as_str() == Some(TEXT),
+            "chat_ch2_json_readable_reasoning_not_restored"
         ),
         3 => assert!(
             message["content"][0]["text"].as_str() == Some(TEXT)
@@ -1853,6 +1854,53 @@ fn ch2_lane_sse_chunks(chunks: &[Value]) -> TestResult<String> {
 }
 
 #[test]
+fn readable_reasoning_restores_every_sse_split_and_preserves_unknown_literals() -> TestResult {
+    use crate::proxy::security::native_test_support::{record_delivery, NativeFixture, TEXT};
+    for field in ["reasoning", "reasoning_content"] {
+        let fixture = NativeFixture::new(true)?;
+        for split in 0..=fixture.reference.len() {
+            let (left, right) = fixture.reference.split_at(split);
+            let mut first = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"Synthetic visible answer"},"finish_reason":null}]});
+            first["choices"][0]["delta"][field] = json!(left);
+            let mut last = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+            last["choices"][0]["delta"][field] = json!(right);
+            let wire = ch2_lane_sse_chunks(&[first, last])?;
+            let chunks = futures::executor::block_on(record_delivery(
+                ch2_lane_finalize_sse(&fixture, &wire)?.into_delivery_stream(),
+            ))?;
+            let mut reasoning = String::new();
+            for chunk in chunks {
+                for data in std::str::from_utf8(&chunk)?
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .filter(|data| *data != "[DONE]")
+                {
+                    let frame: Value = serde_json::from_str(data)?;
+                    if let Some(text) = frame["choices"][0]["delta"][field].as_str() {
+                        reasoning.push_str(text);
+                    }
+                }
+            }
+            assert_eq!(reasoning, TEXT);
+        }
+        let unknown = "rredact-cn_phone-00000000000000000000-ai";
+        let mut source = ch2_lane_source(&fixture.reference, 0);
+        source["choices"][0]["message"][field] = json!(unknown);
+        let staged = super::response::stage_json(
+            &source,
+            &fixture.lease,
+            &fixture.binding,
+            fixture.budget.clone(),
+            &fixture.attempt,
+        )
+        .map_err(|_| "unknown reasoning literal rejected")?;
+        assert_eq!(staged.as_value()["choices"][0]["message"][field], unknown);
+        assert_eq!(staged.restored_occurrences(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn ch2_lane_sse_interleaved_choices_calls_and_typed_fields_are_isolated() -> TestResult {
     use crate::proxy::security::native_test_support::{record_delivery, NativeFixture, TEXT};
     let fixture = NativeFixture::new(true)?;
@@ -1945,8 +1993,8 @@ fn ch2_lane_sse_interleaved_choices_calls_and_typed_fields_are_isolated() -> Tes
     assert!(
         content == TEXT
             && refusal == TEXT
-            && reasoning == fixture.reference
-            && reasoning_content == fixture.reference
+            && reasoning == TEXT
+            && reasoning_content == TEXT
             && decoded["value"].as_str() == Some(TEXT)
             && other == "synthetic-other-tail"
             && fixture.counts()? == (1, 0, 0),

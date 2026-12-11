@@ -496,6 +496,21 @@ impl ProxyService {
                 }
             }
         }
+        for edition in super::trae_bridge::shared::Edition::ALL {
+            if db.get_bool_flag(edition.consent_key()).unwrap_or(false) {
+                let _ = agent_connections
+                    .bridge_for(edition)
+                    .restore_admission(|receipt| match receipt {
+                        Some(receipt) => intent_runtime.connections.install(receipt),
+                        None => {
+                            intent_runtime
+                                .connections
+                                .revoke(edition.app(), "trae_admission_unavailable");
+                            Ok(())
+                        }
+                    });
+            }
+        }
         let intent_client = Arc::new(super::intent_routing::client::Manager::new(
             intent_config,
             intent_receipt,
@@ -2067,6 +2082,27 @@ impl ProxyService {
             return;
         }
         let running = self.is_running().await && !suspend && !self.catalog_sync.clients_paused();
+        if running {
+            let runtime = self.intent_runtime.clone();
+            let manager = self.agent_connections.clone();
+            let catalog_sync = self.catalog_sync.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                manager
+                    .bridge_for(edition)
+                    .restore_admission(|receipt| match receipt {
+                        Some(receipt) if !catalog_sync.clients_paused() => {
+                            runtime.connections.install(receipt)
+                        }
+                        _ => {
+                            runtime
+                                .connections
+                                .revoke(edition.app(), "trae_admission_unavailable");
+                            Ok(())
+                        }
+                    })
+            })
+            .await;
+        }
         let menu = running
             .then(|| self.intent_runtime.global_snapshot().ok().flatten())
             .flatten();
@@ -2082,7 +2118,7 @@ impl ProxyService {
         let manager = self.agent_connections.clone();
         let runtime = self.intent_runtime.clone();
         let catalog_sync = self.catalog_sync.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let synced = tokio::task::spawn_blocking(move || {
             manager.bridge_for(edition).bridge_sync(
                 menu.as_deref(),
                 &format!("http://127.0.0.1:{port}"),
@@ -2101,6 +2137,12 @@ impl ProxyService {
             )
         })
         .await;
+        if !matches!(synced, Ok(Ok(()))) {
+            log::warn!(
+                "[AgentConnections] TRAE catalog delivery pending: agent={}",
+                edition.app()
+            );
+        }
     }
 
     pub async fn set_takeover_for_app(&self, app_type: &str, enabled: bool) -> Result<(), String> {

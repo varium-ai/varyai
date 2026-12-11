@@ -463,6 +463,7 @@ impl DlpForwardError {
             TokenError::ContextUnavailable => Self::ContextUnavailable,
             TokenError::CapacityExceeded => Self::CapacityExceeded,
             TokenError::TokenCollision => Self::TokenCollision,
+            TokenError::LiteralCollision => Self::RedactionFailed,
             TokenError::RedactionFailed => Self::RedactionFailed,
         }
     }
@@ -498,9 +499,8 @@ impl DlpForwardError {
             | Self::RestoreUnsupportedFor(_)
             | Self::RedactionFailed
             | Self::Blocked => StatusCode::BAD_REQUEST,
-            Self::Unavailable | Self::CapacityExceeded | Self::TokenCollision => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::TokenCollision => StatusCode::BAD_REQUEST,
+            Self::Unavailable | Self::CapacityExceeded => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -514,7 +514,8 @@ impl DlpForwardError {
             | Self::RestoreUnsupportedFor(_)
             | Self::RedactionFailed
             | Self::Blocked => "invalid_request_error",
-            Self::Unavailable | Self::CapacityExceeded | Self::TokenCollision => "server_error",
+            Self::TokenCollision => "invalid_request_error",
+            Self::Unavailable | Self::CapacityExceeded => "server_error",
         }
     }
 
@@ -627,7 +628,11 @@ impl DlpForwardError {
                 self.code(),
                 crate::proxy::error_i18n::dlp_routed_message("dlp_capacity_exceeded"),
             ),
-            Self::Unavailable | Self::TokenCollision => (
+            Self::TokenCollision => (
+                self.code(),
+                crate::proxy::error_i18n::dlp_routed_message("dlp_token_collision"),
+            ),
+            Self::Unavailable => (
                 "dlp_unavailable",
                 crate::proxy::error_i18n::dlp_routed_message("dlp_unavailable"),
             ),
@@ -1685,10 +1690,12 @@ fn admit_http_request_for_actor(
         ) {
             Ok(mut state) => {
                 if matches!(audit_session, Ok(None)) {
-                    state.history_turn = crate::session_manager::history::redactions::request_turn(
-                        body,
-                        &super::extractor::CurrentTurn::for_agent(body, app_type.as_str()),
-                    );
+                    state.history_turn =
+                        crate::session_manager::history::redactions::request_turn_for_agent(
+                            body,
+                            &super::extractor::CurrentTurn::for_agent(body, app_type.as_str()),
+                            app_type.as_str(),
+                        );
                 }
                 std::sync::Arc::new(state)
             }
@@ -6347,7 +6354,7 @@ mod private_http_exit_tests {
                     "dlp_capacity_exceeded",
                 ),
                 (DlpForwardError::Unavailable, 503, "dlp_unavailable"),
-                (DlpForwardError::TokenCollision, 503, "dlp_unavailable"),
+                (DlpForwardError::TokenCollision, 400, "dlp_token_collision"),
             ] {
                 let response = cause.into_routed_app_response(&app);
                 assert_eq!(response.status().as_u16(), status);

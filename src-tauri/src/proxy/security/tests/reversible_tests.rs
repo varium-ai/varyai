@@ -105,6 +105,7 @@ fn core_errors_expose_fixed_codes_only() {
         (TokenError::ContextUnavailable, "dlp_context_unavailable"),
         (TokenError::CapacityExceeded, "dlp_capacity_exceeded"),
         (TokenError::TokenCollision, "dlp_token_collision"),
+        (TokenError::LiteralCollision, "dlp_literal_collision"),
         (TokenError::RedactionFailed, "dlp_redaction_failed"),
     ] {
         assert_eq!(error.code(), code);
@@ -334,7 +335,7 @@ fn literal_reference_collisions_fail_without_committing_anything() -> Result<(),
     let before = store.stats()?;
     assert!(matches!(
         lease.prepare(&[fragment("fixture")], &[literal.as_str()], |_| Ok(())),
-        Err(TokenError::TokenCollision)
+        Err(TokenError::LiteralCollision)
     ));
     assert_eq!(store.stats()?, before);
     Ok(())

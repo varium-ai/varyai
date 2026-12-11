@@ -1,3 +1,4 @@
+mod codex_events;
 mod compression;
 mod desktop;
 pub(crate) mod doubao_account;
@@ -88,6 +89,7 @@ pub struct Row {
     updated: u64,
     archived: bool,
     trashable: bool,
+    cleanup_effect: trash::Effect,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub model_gateway: Option<&'static str>,
@@ -112,7 +114,7 @@ pub struct Page {
     next: Option<usize>,
     partial: bool,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Message {
     role: String,
     text: String,
@@ -531,6 +533,14 @@ fn display_row(
     {
         native_usage = estimated;
     }
+    if agent == Agent::Openclaw {
+        if let Some((cost, tokens)) =
+            sources::readonly::openclaw_card_usage(root, home, f, metadata_budget)
+        {
+            cost_usd = cost;
+            native_usage = tokens;
+        }
+    }
     let mut provider = None;
     let mut provider_alias = None;
     let mut response_id = None;
@@ -571,6 +581,7 @@ fn display_row(
         updated: f.modified,
         archived: f.archived,
         trashable: trash::eligible(agent, f),
+        cleanup_effect: trash::effect(agent, root, f),
     })
 }
 

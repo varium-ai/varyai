@@ -53,6 +53,8 @@ describe("Conversation history read access", () => {
   it.each([
     ["pi", "Pi"],
     ["doubaowork", "豆包工作"],
+    ["hermes", "Hermes"],
+    ["openclaw", "OpenClaw"],
   ] as const)(
     "grants %s and displays its local records in that filter",
     async (id, label) => {

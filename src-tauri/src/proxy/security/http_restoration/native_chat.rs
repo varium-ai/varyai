@@ -264,10 +264,12 @@ fn admit_with_ingress(
         if matches!(audit_session, Ok(None))
             || (audit_session.is_ok() && matches!(app, AppType::Pi))
         {
-            audit.history_turn = crate::session_manager::history::redactions::request_turn(
-                body,
-                &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
-            );
+            audit.history_turn =
+                crate::session_manager::history::redactions::request_turn_for_agent(
+                    body,
+                    &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
+                    app.as_str(),
+                );
         }
         let audit_state = Arc::new(audit);
         let initial_audit = Arc::new(

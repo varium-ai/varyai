@@ -64,6 +64,7 @@
   "dlp_policy_conflict": "Local security rules conflict for this request. Review the rules in Security Center before resending.",
   "dlp_redaction_failed": "The local proxy could not safely redact the request. Review Security Center and remove sensitive text from the message or tool results before resending.",
   "dlp_capacity_exceeded": "Local security processing reached its capacity limit. Shorten the conversation or tool output before retrying.",
+  "dlp_token_collision": "Local redaction references conflict. This request was not sent. Start a new conversation without copying old redaction placeholders, or review the redaction rules in Security Center.",
   "dlp_unavailable": "Local security processing is temporarily unavailable. Retry later.",
   "dlp_blocked": "A local security rule blocked this request. Review Security Center and remove the sensitive content before resending."
 }

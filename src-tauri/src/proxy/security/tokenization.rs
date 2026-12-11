@@ -35,6 +35,7 @@ pub(super) enum TokenError {
     ContextUnavailable,
     CapacityExceeded,
     TokenCollision,
+    LiteralCollision,
     RedactionFailed,
 }
 
@@ -45,6 +46,7 @@ impl TokenError {
             Self::ContextUnavailable => "dlp_context_unavailable",
             Self::CapacityExceeded => "dlp_capacity_exceeded",
             Self::TokenCollision => "dlp_token_collision",
+            Self::LiteralCollision => "dlp_literal_collision",
             Self::RedactionFailed => "dlp_redaction_failed",
         }
     }
@@ -1737,6 +1739,7 @@ impl DlpRequestLease {
                     budget.clone(),
                 )?;
             let mut new_bytes = 0usize;
+            let mut literal_collision = false;
             for (index, ((fragment, digest), existing)) in fragments
                 .iter()
                 .zip(digests.as_slice())
@@ -1745,6 +1748,7 @@ impl DlpRequestLease {
             {
                 let token = if let Some(existing) = existing {
                     if existing.get()?.raw.as_str() != fragment.raw {
+                        log::warn!("[DLP] token_collision category=stored_plaintext_mismatch");
                         return Err(TokenError::TokenCollision);
                     }
                     super::payload_text::PayloadText::try_from_str(
@@ -1762,6 +1766,7 @@ impl DlpRequestLease {
                         .ok_or(TokenError::Unavailable)?;
                     if prior != index {
                         if fragments[prior].raw != fragment.raw {
+                            log::warn!("[DLP] token_collision category=staged_plaintext_mismatch");
                             return Err(TokenError::TokenCollision);
                         }
                         super::payload_text::PayloadText::try_from_str(
@@ -1788,9 +1793,15 @@ impl DlpRequestLease {
                     }
                 };
                 if literal_tokens.contains(&token.as_str()) {
-                    return Err(TokenError::TokenCollision);
+                    literal_collision = true;
                 }
                 tokens.push(token)?;
+            }
+            // Check every digest/plaintext pair first: a literal alias must not
+            // hide an independent real collision later in the same request.
+            if literal_collision {
+                log::warn!("[DLP] token_collision category=request_literal_alias");
+                return Err(TokenError::LiteralCollision);
             }
             let mut new_authority = 0usize;
             let mut previous = None;

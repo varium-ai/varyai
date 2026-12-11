@@ -64,6 +64,128 @@ fn custom_runtime(pattern: &str, action: AuditAction) -> TestResult<SecurityRunt
 }
 
 #[test]
+fn literal_alias_masks_all_registered_agents_and_native_protocols_without_restoration_authority(
+) -> TestResult {
+    use crate::session_manager::access::Agent;
+    for agent in Agent::ALL {
+        for protocol in [Protocol::Chat, Protocol::Anthropic, Protocol::Gemini] {
+            let key = [7; 32];
+            let store = DlpTokenStore::with_test_key(key);
+            let client = ClientProtocol::new(protocol);
+            let mut lease = store.admit_scoped_published_policy(
+                ContinuityScope::Native {
+                    client,
+                    ingress: IngressNamespace::Direct,
+                },
+                agent.gateway_id(),
+                Some("synthetic-literal-alias"),
+                1,
+            )?;
+            let literal = super::tokenization::make_token(&key, CONTACT, TokenCategory::Phone)?;
+            let body = if protocol == Protocol::Gemini {
+                json!({"contents":[
+                    {"role":"model","parts":[{"text":literal}]},
+                    {"role":"user","parts":[{"text":CONTACT}]}
+                ],"extension":{"keep":[7,true,null]}})
+            } else {
+                json!({"messages":[
+                    {"role":"assistant","content":literal},
+                    {"role":"user","content":CONTACT}
+                ],"extension":{"keep":[7,true,null]}})
+            };
+            let original = body.clone();
+            let budget = PayloadBudget::default();
+            let observed = match protocol {
+                Protocol::Chat => {
+                    super::protocol_adapters::chat::request::observe_request(&body, budget)?
+                }
+                Protocol::Anthropic => {
+                    super::protocol_adapters::anthropic::observe_request(&body, budget)?
+                }
+                Protocol::Gemini => {
+                    super::protocol_adapters::gemini::request::observe_admitted_request(
+                        &body, budget,
+                    )
+                    .map_err(|_| "gemini_observation_failed")?
+                }
+                _ => unreachable!("fixed protocol fixture"),
+            };
+            let prepared = prepare_observed_request(
+                &mut lease,
+                &observed,
+                &SecurityRuntimeConfig::default(),
+                RESTORE_RULES,
+                &[],
+                |candidate, encoded, proof| {
+                    if protocol == Protocol::Gemini {
+                        assert_eq!(candidate["contents"][1]["parts"][0]["text"], "[REDACTED]");
+                        assert_eq!(candidate["contents"][0], original["contents"][0]);
+                    } else {
+                        assert_eq!(candidate["messages"][1]["content"], "[REDACTED]");
+                        assert_eq!(candidate["messages"][0], original["messages"][0]);
+                    }
+                    assert_eq!(candidate["extension"], original["extension"]);
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(encoded).ok().as_ref(),
+                        Some(candidate)
+                    );
+                    assert!(proof.is_empty());
+                    Ok(())
+                },
+            )
+            .map_err(|_| "native_literal_alias_mask_failed")?;
+            assert_eq!(prepared.reversible_occurrences, 0);
+            assert!(lease.is_empty());
+            assert_eq!(store.stats()?.entries, 0);
+            assert_eq!(body, original);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_alias_responses_preparation_preserves_request_for_every_agent() -> TestResult {
+    for agent in crate::session_manager::access::Agent::ALL {
+        let key = [7; 32];
+        let store = DlpTokenStore::with_test_key(key);
+        let mut lease = store.admit(agent.gateway_id(), Some("synthetic-responses-alias"), 1)?;
+        let literal = super::tokenization::make_token(&key, CONTACT, TokenCategory::Phone)?;
+        let body = json!({"model":"synthetic-model","input":[
+            {"role":"assistant","content":literal},
+            {"role":"user","content":CONTACT}
+        ],"extension":{"keep":[7,true,null]}});
+        let original = body.clone();
+        let prepared = prepare_codex_request_with_budget(
+            &mut lease,
+            &body,
+            &SecurityRuntimeConfig::default(),
+            RESTORE_RULES,
+            &[],
+            PayloadBudget::default(),
+            |candidate, encoded, proof| {
+                assert_eq!(candidate["input"][1]["content"], "[REDACTED]");
+                assert_eq!(candidate["input"][0], original["input"][0]);
+                assert_eq!(candidate["model"], original["model"]);
+                assert_eq!(candidate["extension"], original["extension"]);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(encoded).ok().as_ref(),
+                    Some(candidate)
+                );
+                assert!(proof.is_empty());
+                Ok(())
+            },
+        )
+        .map_err(|_| "responses_literal_alias_mask_failed")?;
+        assert_eq!(prepared.reversible_occurrences, 0);
+        assert_eq!(prepared.irreversible_occurrences, 1);
+        assert!(lease.is_empty());
+        assert_eq!(store.stats()?.entries, 0);
+        assert_eq!(body, original);
+    }
+    Ok(())
+}
+
+#[test]
 fn c5_request_observation_owns_budgeted_borrowed_metadata_without_authority() -> TestResult {
     let body = json!({"messages":[
         {"role":"assistant", "tool_calls":[{"id":"synthetic-call", "type":"function",

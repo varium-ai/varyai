@@ -83,8 +83,10 @@ fn observe_message<'native>(
     }
     for (field, policy) in [
         ("refusal", TextPolicy::Refusal),
-        ("reasoning", TextPolicy::Reasoning),
-        ("reasoning_content", TextPolicy::Reasoning),
+        // Readable Chat reasoning is unsigned client-visible text. Restore its
+        // authorized references before the client persists or replays it.
+        ("reasoning", TextPolicy::Output),
+        ("reasoning_content", TextPolicy::Output),
     ] {
         if let Some(text) = message.get(field) {
             observe_text(text, policy, sites, policies)?;
@@ -316,8 +318,8 @@ pub(in crate::proxy::security) fn finalize_sse(
                 for (field, policy) in [
                     ("content", TextPolicy::Output),
                     ("refusal", TextPolicy::Refusal),
-                    ("reasoning", TextPolicy::Reasoning),
-                    ("reasoning_content", TextPolicy::Reasoning),
+                    ("reasoning", TextPolicy::Output),
+                    ("reasoning_content", TextPolicy::Output),
                 ] {
                     if let Some(node) = delta.get(field) {
                         observe_fragment(

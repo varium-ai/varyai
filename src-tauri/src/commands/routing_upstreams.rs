@@ -159,9 +159,10 @@ pub(crate) async fn preview_provider_import(
     state: State<'_, AppState>,
     copilot: State<'_, crate::commands::CopilotAuthState>,
     magpie_path: Option<String>,
+    cc_switch_path: Option<String>,
 ) -> Result<Vec<crate::services::provider_import::Source>, String> {
     let db = state.db.clone();
-    let paths = crate::services::provider_import::ImportPaths::local(magpie_path);
+    let paths = crate::services::provider_import::ImportPaths::local(magpie_path, cc_switch_path);
     let copilot = copilot.0.read().await;
     crate::services::provider_import::preview_with_managers(
         db,
@@ -178,9 +179,10 @@ pub(crate) async fn import_provider_sources(
     copilot: State<'_, crate::commands::CopilotAuthState>,
     picks: Vec<crate::services::provider_import::Pick>,
     magpie_path: Option<String>,
+    cc_switch_path: Option<String>,
 ) -> Result<crate::services::provider_import::ImportResult, String> {
     let db = state.db.clone();
-    let paths = crate::services::provider_import::ImportPaths::local(magpie_path);
+    let paths = crate::services::provider_import::ImportPaths::local(magpie_path, cc_switch_path);
     let copilot = copilot.0.read().await;
     let result = crate::services::provider_import::import_with_managers(
         db,

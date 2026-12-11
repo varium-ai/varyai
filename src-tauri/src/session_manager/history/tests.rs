@@ -2,6 +2,153 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn codex_completed_assistant_events_recover_text_without_protocol_mirrors() {
+    let id = Uuid::new_v4().to_string();
+    for modern in [false, true] {
+        for export in [None, Some(false), Some(true)] {
+            let answer = if modern {
+                json!({"type":"item_completed","item":{"type":"AgentMessage","id":"answer","content":[{"type":"Text","text":"Synthetic answer"}]}})
+            } else {
+                json!({"type":"agent_message","message":"Synthetic answer"})
+            };
+            let rows = [
+                json!({"type":"session_meta","payload":{"id":id}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic question"}]}}),
+                json!({"timestamp":"2026-12-11T01:00:00Z","type":"event_msg","payload":answer}),
+            ].iter().map(|row| format!("{row}\n")).collect::<String>();
+            let parsed =
+                native::decode_with_export(Agent::Codex, &id, rows.as_bytes(), true, export)
+                    .unwrap();
+            assert_eq!(
+                parsed
+                    .turns
+                    .iter()
+                    .map(|turn| (turn.role.as_str(), turn.text.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("user", "Synthetic question"),
+                    ("assistant", "Synthetic answer")
+                ]
+            );
+            assert!(
+                !parsed.complete,
+                "event recovery must not authorize handoff or export"
+            );
+        }
+    }
+}
+
+#[test]
+fn codex_assistant_event_mirrors_are_deduplicated_in_both_orders() {
+    let id = Uuid::new_v4().to_string();
+    for modern in [false, true] {
+        for event_first in [false, true] {
+            for export in [None, Some(false), Some(true)] {
+                let event = json!({"type":"event_msg","payload":if modern {
+                    json!({"type":"item_completed","item":{"type":"AgentMessage","id":"answer","content":[{"type":"Text","text":"Synthetic answer"}]}})
+                } else {json!({"type":"agent_message","message":"Synthetic answer"})}});
+                let response = json!({"type":"response_item","payload":{"type":"message","id":"answer","role":"assistant","content":[{"type":"output_text","text":"Synthetic answer"}]}});
+                let mut rows = vec![json!({"type":"session_meta","payload":{"id":id}})];
+                rows.extend(if event_first {
+                    [event, response]
+                } else {
+                    [response, event]
+                });
+                let rows = rows
+                    .iter()
+                    .map(|row| format!("{row}\n"))
+                    .collect::<String>();
+                let parsed =
+                    native::decode_with_export(Agent::Codex, &id, rows.as_bytes(), true, export)
+                        .unwrap();
+                assert_eq!(parsed.turns.len(), 1);
+                assert_eq!(parsed.turns[0].text, "Synthetic answer");
+                assert!(parsed.complete);
+            }
+        }
+    }
+}
+
+#[test]
+fn codex_event_identity_preserves_repeated_answers_and_rollback() {
+    let id = Uuid::new_v4().to_string();
+    let mut rows = vec![json!({"type":"session_meta","payload":{"id":id}})];
+    for n in 0..2 {
+        rows.push(json!({"type":"response_item","payload":{"type":"message","role":"user","content":"Synthetic question"}}));
+        if n == 0 {
+            rows.push(json!({"type":"response_item","payload":{"type":"message","id":"other-answer","role":"assistant","content":"Same answer"}}));
+        }
+        rows.push(json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":format!("answer-{n}"),"content":[{"type":"Text","text":"Same answer"}]}}}));
+    }
+    let decode = |rows: &[serde_json::Value]| {
+        let bytes = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        native::decode(Agent::Codex, &id, bytes.as_bytes(), true).unwrap()
+    };
+    assert_eq!(
+        decode(&rows).turns.len(),
+        5,
+        "different IDs must survive identical text"
+    );
+    rows.push(json!({"type":"event_msg","payload":{"type":"thread_rolled_back"}}));
+    rows.push(
+        json!({"type":"event_msg","payload":{"type":"agent_message","message":"Retained answer"}}),
+    );
+    let parsed = decode(&rows);
+    assert_eq!(parsed.turns.len(), 1);
+    assert_eq!(parsed.turns[0].text, "Retained answer");
+    assert!(!parsed.complete);
+}
+
+#[test]
+fn codex_event_reader_ignores_reasoning_tools_and_arbitrary_fields() {
+    let id = Uuid::new_v4().to_string();
+    let rows = [
+        json!({"type":"session_meta","payload":{"id":id}}),
+        json!({"type":"event_msg","payload":{"type":"agent_reasoning","message":"Hidden reasoning"}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","content":[{"type":"Text","text":"Hidden tool"}]}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a","content":[{"type":"Unknown","text":"Hidden unknown"},{"type":"Text","text":"Visible answer"}],"metadata":{"text":"Hidden metadata"}}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"bad","content":{}}}}),
+    ].iter().map(|row| format!("{row}\n")).collect::<String>();
+    let parsed = native::decode(Agent::Codex, &id, rows.as_bytes(), true).unwrap();
+    assert_eq!(parsed.turns.len(), 1);
+    assert_eq!(parsed.turns[0].text, "Visible answer");
+    assert!(!parsed.complete);
+}
+
+#[test]
+fn codex_legacy_event_deduplication_is_scoped_to_each_user_message() {
+    let id = Uuid::new_v4().to_string();
+    let mut rows = vec![json!({"type":"session_meta","payload":{"id":id}})];
+    for n in 0..2 {
+        rows.push(json!({"type":"response_item","payload":{"type":"message","role":"user","content":"Synthetic question"}}));
+        rows.push(
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":"Same answer"}}),
+        );
+        if n == 0 {
+            rows.push(json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"Same answer"}}));
+        }
+    }
+    let bytes = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    let parsed = native::decode(Agent::Codex, &id, bytes.as_bytes(), true).unwrap();
+    assert_eq!(parsed.turns.len(), 4);
+    assert_eq!(
+        parsed
+            .turns
+            .iter()
+            .filter(|turn| turn.role == "assistant")
+            .count(),
+        2
+    );
+    assert!(!parsed.complete);
+}
+
+#[test]
 fn bosagent_history_reads_omp_titles_active_branches_and_usage_without_writes() {
     let agent: Agent = serde_json::from_str("\"bosagent\"").unwrap();
     for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {

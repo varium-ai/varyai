@@ -5,6 +5,22 @@ plugin at commit `3bce283df43c3ce733e457daa16a69ac38bbb5fd` to React/Tauri.
 Attribution is in `third_party/routing-reference/LICENSE`. Vary's branding and existing
 application navigation remain in place.
 
+## Request and retry counting
+
+
+Overview totals and group request counts use the local calendar day of request receipt, rather than process lifetime or database lifetime. A bounded private `routing-history/daily-counters.json` aggregate restores counts across normal application restarts. Stopping the gateway preserves these totals while clearing live traffic. Cross-midnight retries and terminal failures remain attributed to their request receipt date. The UI labels the scope explicitly in all runtime languages.
+
+A background worker persists aggregate snapshots independently of live/history row limits. Request forwarding never waits for disk I/O, and persistence failures do not interrupt model traffic. Normal shutdown flushes queued snapshots. Abrupt termination and storage failures may lose pending updates. Earlier process-only overview totals and undated lifetime group totals cannot establish exact historical daily counts and are not backfilled into today's aggregate.
+
+
+Routing counters count gateway requests, not user messages. A new request sent by an Agent, including an automatic retry, receives a separate trace and contributes to the request count. A failed trace contributes once to the failed gateway request count. One user message can therefore produce several failed gateway records before a later request succeeds.
+
+Within one gateway request, recorded `attempt` steps describe upstream tries. The retried/switched counter increments once when that request reaches a second upstream attempt, even when the later attempt uses the same supplier. It counts affected requests, not additional attempts. Route steps preserve the actual outcomes; neither the notice nor a changed label alters retry policy, forwarding or accounting.
+
+The routing overview displays this explanation beside its counters, and the group request column includes the gateway-count definition. The usage summary and request ledger explain their broader record basis: gateway records include Agent automatic retries, while native session imports use their original source records and existing deduplication. These totals must not be described as user-message counts.
+
+The exposed records do not carry a reliable cross-Agent user-message or retry-parent identity. Session IDs correlate conversations rather than individual messages. Similar text, timestamps, models or session membership must not be used to merge requests or invent retry counts. A future message-grouped view requires explicit native identities and separately verified adapters.
+
 ## Window styling
 
 The Agent and routing workspaces share the reference implementation's window palette, 13px native
@@ -50,7 +66,7 @@ navigation, and reduced-motion settings suppress control and stage movement.
   is idle. Different models or sessions can share a
   source card while their active requests keep separate animations. The header
   shows a live overview when multiple routes are displayed. Its footer retains
-  request, fallback and Agent error counts as read-only summaries. Decision
+  gateway-request, retried/switched-request and failed-gateway-request counts as read-only summaries. Decision
   details, replay, request history, purpose/metric filters, session grouping and
   the accounts-and-keys panel are absent from this workspace. Legacy request-list
   preferences do not affect the live overview, and the page does not fetch history.

@@ -23,6 +23,46 @@ use bytes::Bytes;
 use serde_json::Value;
 use std::sync::Arc;
 
+/// Explicit native route identity and wire protocol, captured before credentials
+/// or private session headers are removed. Unregistered clients remain unknown.
+pub(crate) fn native_metadata(
+    app: &crate::app_config::AppType,
+    protocol: crate::proxy::protocol_bridge::Protocol,
+    headers: &http::HeaderMap,
+    body: &Value,
+) -> Option<ResponseMetadata> {
+    if !crate::services::tool_risk::runtime::collection_enabled() {
+        return None;
+    }
+    let client = match app {
+        crate::app_config::AppType::Kimi => "kimi",
+        crate::app_config::AppType::Qwen => "qwen",
+        crate::app_config::AppType::ZCode => "zcode",
+        crate::app_config::AppType::DeepSeekHarness => "deepseek-harness",
+        crate::app_config::AppType::Qoder => "qoder",
+        crate::app_config::AppType::Hermes => "hermes",
+        _ => return None,
+    };
+    let protocol = match protocol {
+        crate::proxy::protocol_bridge::Protocol::Anthropic => super::parsers::PROTOCOL_ANTHROPIC,
+        crate::proxy::protocol_bridge::Protocol::Chat => super::parsers::PROTOCOL_OPENAI_CHAT,
+        crate::proxy::protocol_bridge::Protocol::Responses => {
+            super::parsers::PROTOCOL_OPENAI_RESPONSES
+        }
+        crate::proxy::protocol_bridge::Protocol::Gemini => super::parsers::PROTOCOL_GEMINI,
+    };
+    Some(
+        metadata(
+            protocol,
+            client,
+            Transport::Json,
+            OutputQuality::Native,
+            collect_tool_schemas(body, client),
+        )
+        .with_session(crate::proxy::security::audit_session_id(app, headers, body)),
+    )
+}
+
 pub fn metadata(
     protocol: &'static str,
     client: &'static str,

@@ -24,6 +24,20 @@ This degradation is limited to missing recovery context. Supported ordinary text
 
 Non-blocking internal processing failures use HTTP 500 with `server_error` / `proxy_processing_failed` and the fixed message `The local proxy could not process the request. Please retry.` Codex SSE failures retain the `response.failed` envelope with the same generic projection and neutral `resp_proxy_failed` ID. Explicit policy blocks retain HTTP 400, `dlp_blocked`, and `Request blocked by local security policy.` Internal codes, checkpoints, stages, and reasons are diagnostic-only and are not projected to the Agent.
 
+## Readable Chat reasoning delivery
+
+Chat response `reasoning` and `reasoning_content` string fields use the same exact authorized-reference restoration policy as visible output. This applies to complete JSON and choice-local SSE streams, including markers split across deltas. Restore before publishing the exact delivered assistant snapshot so a CLI does not persist local tokens in readable reasoning and replay them into later tool turns. Original upstream completion evidence, final serialization, native delivery publication and provider/session binding gates remain required.
+
+Unknown references stay literal and confer no authority. Opaque structured reasoning is not edited, and signed/immutable Anthropic or Gemini reasoning retains its separate handling. This change does not claim that all reasoning formats are editable, nor that old literal placeholders can acquire authority by appearance. Existing literal-collision masking remains a protective fallback for an already contaminated transcript or missing proof, rather than the normal continuation path.
+
+## Request-literal aliases during redaction
+
+A well-formed historical placeholder is ordinary text unless the current lease independently authorizes it. If preparing current plaintext would issue the same exact reference as an unknown literal already present in the request, the token store returns `LiteralCollision` before publishing any mapping or authority. This is distinct from a truncated digest mapping to different plaintext; all plaintext/digest pairs are checked before reporting a literal alias so one cannot hide the other.
+
+Only the shared logical-field transaction handles this alias by rebuilding the request with every current `Restore` span changed to irreversible `Redact`. It preserves the historical literal, re-runs overlap and historical-policy checks, and runs the original final serialization and residual-text validator. The retry issues no new restoration tokens. Existing independently authorized dependencies remain subject to policy-conflict checks. Explicit blocks, signed/immutable fields, budgets, genuine digest collisions and failed final validation remain refusals. Successful fallback therefore sends masks rather than sensitive plaintext, and the affected values are not automatically restored in the response.
+
+Fixed diagnostic categories distinguish `stored_plaintext_mismatch`, `staged_plaintext_mismatch` and `request_literal_alias`; the fallback logs `irreversible_mask_retry`. These records contain no plaintext, placeholder, digest or session identity. Routed genuine collisions now return HTTP 400 with `dlp_token_collision` and localized advice instead of the temporary-service HTTP 503. Existing generic direct-route client error projections are retained.
+
 ## Direct native routes
 
 The unified native restoration path handles only these direct native routes: Codex `/chat/completions` as `openai_chat`, Claude and Claude Desktop `/v1/messages` as `anthropic`, and Gemini `:generateContent` or `:streamGenerateContent?alt=sse` as `gemini_native`. Routes outside it keep whatever behavior they already had. In particular, the existing Codex Responses facade and gateway Responses recovery continue to restore their own supported text; neither they nor any other route gain authority from this path.

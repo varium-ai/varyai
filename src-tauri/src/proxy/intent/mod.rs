@@ -558,6 +558,13 @@ impl Runtime {
         }
     }
     pub(crate) async fn flush_continuations(&self) {
+        let traces = self.traces.clone();
+        if !matches!(
+            tokio::task::spawn_blocking(move || traces.flush_daily_counters()).await,
+            Ok(Ok(()))
+        ) {
+            log::warn!("[Routing] daily_counter_flush_unavailable");
+        }
         let store = self
             .continuations
             .read()
@@ -2501,6 +2508,7 @@ async fn execute(
         count_tokens,
         desktop_purpose == Some(super::connections::desktop::Purpose::Probe),
     ) {
+        trace.count_group(&session.group.id);
         record_group_request_async(state.db.clone(), session.group.id.clone());
     }
     let streaming = !count_tokens

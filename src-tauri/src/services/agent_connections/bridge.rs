@@ -18,6 +18,8 @@ pub(super) struct Outbox {
     provider: Option<Provider>,
     delivered: bool,
     #[serde(default)]
+    admission_acknowledged: Option<bool>,
+    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     selection_pending: bool,
@@ -113,6 +115,64 @@ impl TraeBridge<'_> {
     }
     pub(crate) fn bridge_enabled(&self) -> bool {
         self.bridge_load().ok().flatten().is_some_and(|o| o.enabled)
+    }
+    pub(crate) fn restore_admission(
+        &self,
+        publish: impl Fn(Option<&Receipt>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _guard = self.lock_outbox()?;
+        match self.bridge_load() {
+            Ok(outbox) => {
+                let receipt = outbox
+                    .as_ref()
+                    .and_then(|outbox| self.admission_receipt(outbox));
+                publish(receipt.as_ref())
+            }
+            Err(error) => {
+                publish(None)?;
+                Err(error)
+            }
+        }
+    }
+    fn admission_receipt(&self, outbox: &Outbox) -> Option<Receipt> {
+        if !outbox.enabled
+            || !outbox.admission_acknowledged.unwrap_or(outbox.delivered)
+            || outbox.configuration_changed
+            || outbox.replace_pending
+            || outbox.token.is_empty()
+        {
+            return None;
+        }
+        let provider = outbox.provider.as_ref()?;
+        let config = &provider.settings_config;
+        let base = url::Url::parse(config["baseUrl"].as_str()?).ok()?;
+        if provider.id != ID
+            || config["apiKey"].as_str() != Some(outbox.token.as_str())
+            || config["protocol"] != "openai"
+            || base.scheme() != "http"
+            || base.host_str() != Some("127.0.0.1")
+            || base.port().is_none_or(|port| port == 0)
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+            || base.path() != format!("/connections/{}/v1", self.edition.app())
+        {
+            return None;
+        }
+        let model = config["models"].as_array()?.first()?["model"]
+            .as_str()
+            .filter(|model| !model.is_empty())?;
+        Some(Receipt {
+            app: self.edition.app().into(),
+            token: outbox.token.clone(),
+            model: model.into(),
+            model_map: Default::default(),
+            visible_models: None,
+            files: vec![],
+            suspended: false,
+            applied_at_ms: None,
+        })
     }
     pub(crate) fn prepare(&self) -> Result<(), String> {
         if self.bridge_load()?.is_some_and(|outbox| outbox.enabled) {
@@ -220,6 +280,12 @@ impl TraeBridge<'_> {
             && old
                 .as_ref()
                 .is_none_or(|outbox| !outbox.enabled || outbox.replace_pending);
+        let admission_acknowledged = enabled
+            && !replace_pending
+            && old.as_ref().is_some_and(|outbox| {
+                !outbox.configuration_changed
+                    && outbox.admission_acknowledged.unwrap_or(outbox.delivered)
+            });
         self.bridge_save(&Outbox {
             enabled,
             revision: Some(uuid::Uuid::new_v4().simple().to_string()),
@@ -232,6 +298,7 @@ impl TraeBridge<'_> {
             }),
             provider: old.and_then(|o| o.provider),
             delivered,
+            admission_acknowledged: Some(admission_acknowledged),
             selection_pending: enabled && selected.is_some(),
             configuration_changed: false,
             model_write_failed: false,
@@ -251,6 +318,7 @@ impl TraeBridge<'_> {
         let mut outbox = self.bridge_load()?.ok_or(CONFLICT)?;
         outbox.revision = Some(uuid::Uuid::new_v4().simple().to_string());
         outbox.delivered = false;
+        outbox.admission_acknowledged = Some(false);
         outbox.configuration_changed = false;
         outbox.model_write_failed = false;
         outbox.sign_in_required = false;
@@ -369,6 +437,7 @@ impl TraeBridge<'_> {
         let catalog = menu.map(models).unwrap_or_default();
         if !outbox.enabled || suspend || catalog.is_empty() {
             outbox.delivered = false;
+            outbox.admission_acknowledged = Some(false);
             outbox.selection_pending = outbox.enabled && outbox.model.is_some();
             self.commit(&outbox, || {
                 publish(None)?;
@@ -383,6 +452,13 @@ impl TraeBridge<'_> {
                 Ok(())
             })?;
             return Ok(None);
+        }
+        // An acknowledged credential remains valid while an offline client waits
+        // for a new catalog. The runtime catalog still authorizes every model.
+        let restored = self.admission_receipt(&outbox);
+        if let Some(receipt) = &restored {
+            self.commit(&outbox, || publish(Some(receipt)))?;
+            outbox.admission_acknowledged = Some(true);
         }
         if outbox
             .model
@@ -445,6 +521,7 @@ impl TraeBridge<'_> {
         {
             // The client can finish applying a catalog before the delivery receipt is saved.
             outbox.delivered = true;
+            outbox.admission_acknowledged = Some(true);
             outbox.model_write_failed = false;
             outbox.sign_in_required = false;
             self.commit(&outbox, || self.bridge_save(&outbox))?;
@@ -462,6 +539,7 @@ impl TraeBridge<'_> {
                 Some(false) => {
                     let changed = !outbox.configuration_changed;
                     outbox.configuration_changed = true;
+                    outbox.admission_acknowledged = Some(false);
                     self.commit(&outbox, || {
                         publish(None)?;
                         if changed {
@@ -493,6 +571,7 @@ impl TraeBridge<'_> {
             outbox.replace_pending = false;
             // The catalog is usable even while the preferred model awaits acknowledgement.
             outbox.delivered = true;
+            outbox.admission_acknowledged = Some(true);
             self.commit(&outbox, || self.bridge_save(&outbox))?;
         }
         // A verified catalog can route while native windows restore their selections.
@@ -520,6 +599,172 @@ impl TraeBridge<'_> {
 mod tests {
     use super::*;
     use crate::{proxy::connections::Connections, services::trae_bridge::shared::Edition};
+
+    #[test]
+    fn acknowledged_trae_admission_survives_offline_catalog_changes_and_restart(
+    ) -> Result<(), String> {
+        let directory = tempfile::tempdir().map_err(|_| FAILED)?;
+        let owner = Manager {
+            root: directory.path().into(),
+        };
+        let mut menu = super::super::tests::fixture_menu();
+        let connections = Connections::default();
+        for edition in Edition::ALL {
+            let bridge = owner.bridge_for(edition);
+            let publish = |receipt: Option<&Receipt>| match receipt {
+                Some(receipt) => connections.install(receipt),
+                None => {
+                    connections.revoke(edition.app(), "synthetic_test");
+                    Ok(())
+                }
+            };
+            bridge.bridge_select(true)?;
+            bridge.deliver(
+                Some(&menu),
+                "http://127.0.0.1:8123",
+                false,
+                |_, _| Ok(()),
+                || Ok(()),
+                || Ok(()),
+                |_| false,
+                |_| Ok(()),
+                |_| None,
+                publish,
+            )?;
+            connections.revoke(edition.app(), "synthetic_restart");
+            bridge.restore_admission(publish)?;
+            assert!(connections.active(edition.app()));
+            for model in menu.models.values_mut() {
+                model.label.push_str(" changed");
+            }
+            connections.revoke(edition.app(), "synthetic_restart");
+            assert!(bridge
+                .deliver(
+                    Some(&menu),
+                    "http://127.0.0.1:8123",
+                    false,
+                    |_, _| {
+                        assert!(connections.active(edition.app()));
+                        Err(FAILED.into())
+                    },
+                    || Ok(()),
+                    || Ok(()),
+                    |_| false,
+                    |_| panic!("offline selection"),
+                    |_| None,
+                    publish
+                )
+                .is_err());
+            assert!(connections.active(edition.app()));
+            assert!(!bridge.bridge_load()?.ok_or(FAILED)?.delivered);
+            connections.revoke(edition.app(), "synthetic_restart");
+            owner.bridge_for(edition).restore_admission(publish)?;
+            assert!(connections.active(edition.app()));
+            assert!(bridge
+                .deliver(
+                    Some(&menu),
+                    "http://127.0.0.1:8123",
+                    true,
+                    |_, _| panic!("suspended delivery"),
+                    || Ok(()),
+                    || Ok(()),
+                    |_| false,
+                    |_| panic!("suspended selection"),
+                    |_| None,
+                    publish,
+                )?
+                .is_none());
+            bridge.restore_admission(publish)?;
+            assert!(!connections.active(edition.app()));
+            bridge.bridge_retry()?;
+            bridge.restore_admission(publish)?;
+            assert!(!connections.active(edition.app()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn trae_admission_requires_acknowledgement_and_valid_owned_configuration() -> Result<(), String>
+    {
+        let directory = tempfile::tempdir().map_err(|_| FAILED)?;
+        let owner = Manager {
+            root: directory.path().into(),
+        };
+        let menu = super::super::tests::fixture_menu();
+        let connections = Connections::default();
+        for edition in Edition::ALL {
+            let bridge = owner.bridge_for(edition);
+            let publish = |receipt: Option<&Receipt>| match receipt {
+                Some(receipt) => connections.install(receipt),
+                None => {
+                    connections.revoke(edition.app(), "synthetic_test");
+                    Ok(())
+                }
+            };
+            bridge.bridge_select(true)?;
+            bridge.restore_admission(publish)?;
+            assert!(!connections.active(edition.app()));
+            bridge.bridge_sync_with(
+                Some(&menu),
+                "http://127.0.0.1:8123",
+                false,
+                |_| Ok(()),
+                || Ok(()),
+                |_| Ok(()),
+                |_| None,
+            )?;
+            let baseline =
+                serde_json::to_value(bridge.bridge_load()?.ok_or(FAILED)?).map_err(|_| FAILED)?;
+            let mut legacy = baseline.clone();
+            legacy
+                .as_object_mut()
+                .ok_or(FAILED)?
+                .remove("admission_acknowledged");
+            std::fs::write(
+                bridge.bridge_path(),
+                serde_json::to_vec(&legacy).map_err(|_| FAILED)?,
+            )
+            .map_err(|_| FAILED)?;
+            bridge.restore_admission(publish)?;
+            assert!(connections.active(edition.app()));
+            connections.revoke(edition.app(), "synthetic_reset");
+            for (field, value) in [
+                ("enabled", serde_json::json!(false)),
+                ("configuration_changed", serde_json::json!(true)),
+                ("replace_pending", serde_json::json!(true)),
+                ("admission_acknowledged", serde_json::json!(false)),
+            ] {
+                let mut invalid = baseline.clone();
+                invalid[field] = value;
+                std::fs::write(
+                    bridge.bridge_path(),
+                    serde_json::to_vec(&invalid).map_err(|_| FAILED)?,
+                )
+                .map_err(|_| FAILED)?;
+                bridge.restore_admission(publish)?;
+                assert!(!connections.active(edition.app()));
+            }
+            for (field, value) in [
+                ("apiKey", "synthetic-other"),
+                ("baseUrl", "https://example.invalid/v1"),
+                ("protocol", "unsupported"),
+            ] {
+                let mut invalid = baseline.clone();
+                invalid["provider"]["settingsConfig"][field] = value.into();
+                std::fs::write(
+                    bridge.bridge_path(),
+                    serde_json::to_vec(&invalid).map_err(|_| FAILED)?,
+                )
+                .map_err(|_| FAILED)?;
+                bridge.restore_admission(publish)?;
+                assert!(!connections.active(edition.app()));
+            }
+            std::fs::write(bridge.bridge_path(), b"{").map_err(|_| FAILED)?;
+            assert!(bridge.restore_admission(publish).is_err());
+            assert!(!connections.active(edition.app()));
+        }
+        Ok(())
+    }
 
     #[test]
     fn undelivered_connection_requires_setup_before_any_provider_write() -> Result<(), String> {

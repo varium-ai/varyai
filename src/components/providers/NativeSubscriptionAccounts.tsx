@@ -1,3 +1,4 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import { isWorkBuddySubscription } from "@/config/subscriptionProviders";
 import { useEffect, useRef, useState } from "react";
 import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
@@ -5,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Copy, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -385,19 +386,17 @@ export function NativeSubscriptionAccounts({
                   className="w-full font-mono text-[13px]"
                   onFocus={(event) => event.target.select()}
                 />
-                <Button
-                  type="button"
-                  variant="ghost"
+                <CopyButton
+                  copyKey={flow.url}
+                  className="inline-flex items-center gap-2 rounded-md px-4 py-2 text-sm hover:bg-accent"
                   aria-label={t("common.copy")}
-                  onClick={() =>
-                    void copyText(flow.url!).catch(() =>
-                      toast.error(t("nativeSubscription.copyFailed")),
-                    )
+                  onCopy={() => copyText(flow.url!)}
+                  onCopyError={() =>
+                    toast.error(t("nativeSubscription.copyFailed"))
                   }
                 >
-                  <Copy size={14} />
                   {t("common.copy")}
-                </Button>
+                </CopyButton>
                 <Button
                   type="button"
                   variant="ghost"

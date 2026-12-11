@@ -2,7 +2,7 @@
 use super::{Agent, Row};
 use crate::database::Database;
 use crate::proxy::intent::trace::{public_model, HistoryObservation, Store};
-use crate::services::usage_stats::{effective_usage_log_filter, find_model_pricing_row};
+use crate::services::usage_stats::effective_usage_log_filter;
 use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -255,7 +255,6 @@ fn lookup(
     let mut model_alias = None;
     let mut provider = None;
     let mut sum: Option<Decimal> = None;
-    let mut zero_rates = HashMap::new();
     let mut missing = false;
     let mut total_input = 0_u64;
     let mut total_hits = 0_u64;
@@ -317,10 +316,7 @@ fn lookup(
         let amount = record.get::<_, String>(1)?.parse::<Decimal>().ok();
         let priced = match amount {
             Some(v) if v > Decimal::ZERO => Some(v),
-            Some(v)
-                if v.is_zero()
-                    && record.get::<_, Option<String>>(12)?.as_deref() == Some("codex_session") =>
-            {
+            Some(v) if v.is_zero() => {
                 let name = record
                     .get::<_, Option<String>>(2)?
                     .filter(|s| !s.is_empty())
@@ -336,6 +332,17 @@ fn lookup(
                     .entry(name.clone())
                     .or_insert_with(|| history_pricing(conn, &name))
                     .as_ref()
+                    .filter(|pricing| {
+                        tokens.has_billable_tokens()
+                            || [
+                                pricing.input_cost_per_million,
+                                pricing.output_cost_per_million,
+                                pricing.cache_read_cost_per_million,
+                                pricing.cache_creation_cost_per_million,
+                            ]
+                            .iter()
+                            .all(Decimal::is_zero)
+                    })
                     .zip(
                         record
                             .get::<_, String>(6)?
@@ -347,22 +354,6 @@ fn lookup(
                         crate::proxy::usage::CostCalculator::calculate(&tokens, p, multiplier)
                             .total_cost
                     })
-            }
-            Some(v) if v.is_zero() => {
-                let name: Option<String> = record.get(2)?;
-                name.filter(|n| !n.is_empty())
-                    .filter(|n| {
-                        *zero_rates.entry(n.clone()).or_insert_with(|| {
-                            find_model_pricing_row(conn, n).ok().flatten().is_some_and(
-                                |(a, b, c, d)| {
-                                    [a, b, c, d]
-                                        .iter()
-                                        .all(|s| s.parse::<Decimal>() == Ok(Decimal::ZERO))
-                                },
-                            )
-                        })
-                    })
-                    .map(|_| Decimal::ZERO)
             }
             _ => None,
         };
@@ -714,6 +705,29 @@ pub(crate) fn gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn zero_ledger_costs_recover_known_prices_for_every_agent_without_guessing_variants() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute("INSERT INTO model_pricing(model_id,display_name,input_cost_per_million,output_cost_per_million,cache_read_cost_per_million,cache_creation_cost_per_million) VALUES('fixture-recovery','Fixture','1','2','0.5','3')", []).unwrap();
+        for agent in Agent::ALL {
+            conn.execute("DELETE FROM proxy_request_logs", []).unwrap();
+            conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,pricing_model,input_tokens,output_tokens,cache_read_tokens,cost_multiplier,latency_ms,status_code,created_at,input_token_semantics) VALUES('fixture','fixture',?1,'session','response-model','fixture-recovery',100,10,20,'2',0,200,1,2)", [agent.gateway_id()]).unwrap();
+            let row = lookup(&conn, agent, "key", Some("session"), &[], true).unwrap();
+            assert_eq!(row.cost.as_deref(), Some("0.00026"), "{agent:?}");
+            conn.execute(
+                "UPDATE proxy_request_logs SET pricing_model='unpriced-fixture-fp8'",
+                [],
+            )
+            .unwrap();
+            assert!(lookup(&conn, agent, "key", Some("session"), &[], true)
+                .unwrap()
+                .cost
+                .is_none());
+        }
+        assert!(history_pricing(&conn, "zai-org/GLM-5.2-FP8").is_none());
+    }
+
     #[test]
     fn history_model_labels_use_retained_codex_ownership_and_exact_fallbacks() {
         use crate::services::usage_model_labels::UsageModelLabel;

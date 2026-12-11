@@ -1,3 +1,4 @@
+import { RequestCountingNotice } from "@/components/routing/RequestCountingNotice";
 // Layout and interactions adapted from the reference implementation's routing plugin (MIT).
 // See third_party/routing-reference/LICENSE. The stage consumes recorded gateway decisions.
 import { Eye, EyeOff, Plus } from "lucide-react";
@@ -91,7 +92,7 @@ export function RoutingPage({
   }
   const running = trace.data?.running === true;
   const rows: Row[] = running ? (trace.data?.requests ?? []) : [];
-  const counters = (running ? trace.data?.counters : undefined) ?? {
+  const counters = trace.data?.counters ?? {
     requests: rows.length,
     rerouted: rows.filter(rerouted).length,
     errors: rows.filter((row) => row.state === "failed").length,
@@ -249,12 +250,13 @@ export function RoutingPage({
           </div>
         </div>
       </section>
+      <RequestCountingNotice />
       <div className="rt-groups">
         <IntentRoutingPanel
           createRequest={createRequest}
           showCreateButton={false}
           maskAccounts={masked}
-          requestCounts={trace.data?.groupRequestCounts}
+          requestCounts={trace.data?.groupRequestCounts ?? {}}
           toolbarActions={
             <Button
               variant="ghost"

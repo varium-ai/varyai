@@ -2,6 +2,80 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn explicit_cc_switch_path_does_not_replace_magpie_or_fall_back_to_the_installed_database() {
+    let magpie = PathBuf::from("synthetic-magpie/providers.json");
+    let missing = PathBuf::from("synthetic-missing/cc-switch.db");
+    let paths = ImportPaths::local(
+        Some(magpie.to_string_lossy().into_owned()),
+        Some(missing.to_string_lossy().into_owned()),
+    );
+    assert_eq!(paths.cc_switch, missing);
+    assert_eq!(paths.provider_backup, magpie);
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly supplied read-only CC Switch source database"]
+async fn installed_cc_switch_source_preview_read_only() -> Result<(), Box<dyn std::error::Error>> {
+    let source =
+        std::env::var_os("VARYAI_TEST_CC_SWITCH_SOURCE").ok_or("explicit source required")?;
+    let (directory, mut paths) = fixture()?;
+    paths.cc_switch = PathBuf::from(source);
+    let original = std::fs::read(&paths.cc_switch)?;
+    let db = std::sync::Arc::new(Database::memory()?);
+    let manager = std::sync::Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            directory.path().join("synthetic-accounts"),
+        ),
+    );
+    let sources = preview_with_accounts(db.clone(), manager, paths.clone()).await?;
+    let source = sources
+        .iter()
+        .find(|s| s.id == "cc-switch")
+        .ok_or("source missing")?;
+    assert!(
+        source.error.is_none(),
+        "CC Switch source read failed; private details withheld"
+    );
+    assert_eq!(std::fs::read(&paths.cc_switch)?, original);
+    println!("Read-only CC Switch preview: detected={}, excluded_gateway={}, available={}, unavailable={}", source.detected_count, source.excluded_gateway_count, source.items.iter().filter(|item| item.skip.is_none()).count(), source.items.iter().filter(|item| item.skip.is_some()).count());
+    let picks = source
+        .items
+        .iter()
+        .filter(|item| item.skip.is_none())
+        .map(|item| Pick {
+            source: "cc-switch".into(),
+            reference: item.reference.clone(),
+            fingerprint: item.fingerprint.clone(),
+            mode: ImportMode::Add,
+            name: None,
+        })
+        .collect();
+    let result = import(&db, &paths, picks)?;
+    println!(
+        "Isolated CC Switch import: added={}, skipped={}",
+        result.added, result.skipped
+    );
+    let connection = rusqlite::Connection::open_with_flags(
+        &paths.cc_switch,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    connection.busy_timeout(std::time::Duration::from_secs(2))?;
+    let source_db = Database {
+        conn: std::sync::Mutex::new(connection),
+        extension_conn: None,
+        routing_generation: std::sync::atomic::AtomicU64::new(0),
+    };
+    let export = directory.path().join("private-source-export.sql");
+    source_db.export_sql(&export)?;
+    println!(
+        "Isolated CC Switch SQL export: succeeded, bytes={}",
+        std::fs::metadata(export)?.len()
+    );
+    assert_eq!(std::fs::read(&paths.cc_switch)?, original);
+    Ok(())
+}
+
+#[test]
 fn magpie_key_model_scopes_keep_each_keys_own_allowlist() -> Result<(), Box<dyn std::error::Error>>
 {
     let (_dir, paths) = fixture()?;
@@ -1104,6 +1178,8 @@ fn provider_import_custom_gateway_ports_are_blocked_across_sources_and_on_confir
     let sources = preview(&db, &paths)?;
     for source in &sources[..4] {
         assert!(source.error.is_none());
+        assert_eq!(source.detected_count, 1);
+        assert_eq!(source.excluded_gateway_count, 1);
         assert!(
             source.items.is_empty(),
             "gateway excluded from {}",
@@ -1111,6 +1187,8 @@ fn provider_import_custom_gateway_ports_are_blocked_across_sources_and_on_confir
         );
     }
     assert_eq!(sources[4].items.len(), 1);
+    assert_eq!(sources[4].detected_count, 2);
+    assert_eq!(sources[4].excluded_gateway_count, 1);
     let local = &sources[4].items[0];
     assert_eq!(local.reference, "1/local-model");
     assert!(local.skip.is_none());

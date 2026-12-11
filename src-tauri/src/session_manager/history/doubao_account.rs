@@ -1,155 +1,159 @@
-//! Explicit account reads use the official CLI and its signed-in account.
+//! Paginated desktop history. Credentials remain inside the signed-in client.
 use super::*;
 use serde::Deserialize;
-use std::process::Stdio;
-use tokio::{io::AsyncReadExt, process::Command};
+use serde_json::{json, Value};
 
 const ACCOUNT_ERROR: &str = "sessionHistory.doubaoAccountUnavailable";
+const SCRIPT: &str = include_str!("../../../resources/doubao-history.js");
 
-async fn json_output(exe: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let mut child = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| ACCOUNT_ERROR)?;
-    let pipe = child.stdout.take().ok_or(ACCOUNT_ERROR)?;
-    let mut bytes = Vec::new();
-    pipe.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|_| ACCOUNT_ERROR)?;
-    if bytes.len() > MAX_BYTES {
-        return Err("sessionHistory.limit");
-    }
-    if !child.wait().await.map_err(|_| ACCOUNT_ERROR)?.success() {
+#[derive(Deserialize, Serialize)]
+pub struct DesktopPage {
+    messages: Vec<Message>,
+    next: Option<String>,
+    complete: bool,
+    preserved: bool,
+}
+
+#[derive(Deserialize)]
+struct NativePage {
+    outcome: String,
+    #[serde(default)]
+    messages: Vec<Message>,
+    next: Option<String>,
+    #[serde(default)]
+    complete: bool,
+    #[serde(default)]
+    preserved: bool,
+}
+
+fn cursor_valid(cursor: &str) -> bool {
+    !cursor.is_empty()
+        && cursor.len() <= 16
+        && cursor.bytes().all(|byte| byte.is_ascii_digit())
+        && cursor
+            .parse::<u64>()
+            .is_ok_and(|value| value <= 9_007_199_254_740_991)
+}
+
+fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
+    let page: NativePage = serde_json::from_value(value).map_err(|_| ACCOUNT_ERROR)?;
+    if page.outcome != "ok"
+        || page.messages.len() > 20
+        || page.next.as_deref().is_some_and(|next| {
+            !cursor_valid(next)
+                || cursor
+                    .is_some_and(|cursor| next.parse::<u64>().ok() >= cursor.parse::<u64>().ok())
+        })
+        || (page.complete && (page.next.is_some() || !page.preserved))
+        || page.messages.iter().any(|message| {
+            !matches!(message.role.as_str(), "user" | "assistant")
+                || message.text.len() > 128 * 1024
+                || message.images > 1000
+        })
+        || page
+            .messages
+            .iter()
+            .map(|message| message.text.len())
+            .sum::<usize>()
+            > 192 * 1024
+    {
         return Err(ACCOUNT_ERROR);
     }
-    Ok(bytes)
+    Ok(DesktopPage {
+        messages: page.messages,
+        next: page.next,
+        complete: page.complete,
+        preserved: page.preserved,
+    })
 }
 
-#[derive(Deserialize)]
-struct AccountList {
-    ok: bool,
-    result: List,
-}
-#[derive(Deserialize)]
-struct List {
-    sessions: Vec<Session>,
-}
-#[derive(Deserialize)]
-struct Session {
-    session_id: String,
-}
-
-#[derive(Deserialize)]
-struct Pair {
-    query: String,
-    response: String,
-}
-
-fn messages(bytes: &[u8]) -> Result<Vec<Message>> {
-    let pairs: Vec<Pair> = serde_json::from_slice(bytes).map_err(|_| ACCOUNT_ERROR)?;
-    if pairs.len() > 60_000 {
-        return Err("sessionHistory.limit");
-    }
-    let mut messages = Vec::new();
-    for pair in pairs {
-        for (role, text) in [("user", pair.query), ("assistant", pair.response)] {
-            if !text.trim().is_empty() {
-                messages.push(Message {
-                    role: role.into(),
-                    text,
-                    images: 0,
-                });
-            }
-        }
-    }
-    if messages.is_empty() {
-        Err("sessionHistory.noReadableMessages")
-    } else {
-        Ok(messages)
-    }
-}
-
-async fn export(exe: &Path, id: &str) -> Result<Vec<Message>> {
-    let list: AccountList =
-        serde_json::from_slice(&json_output(exe, &["--list", "--all", "--json"]).await?)
-            .map_err(|_| ACCOUNT_ERROR)?;
-    if !list.ok || !list.result.sessions.iter().any(|s| s.session_id == id) {
-        return Err(ACCOUNT_ERROR);
-    }
-    messages(&json_output(exe, &["--export", id]).await?)
-}
-
-pub(crate) async fn read(reference: Reference) -> Result<Vec<Message>> {
+pub(crate) async fn read(
+    reference: Reference,
+    cursor: Option<String>,
+    db: std::sync::Arc<crate::database::Database>,
+) -> Result<DesktopPage> {
     if reference.agent != Agent::DoubaoWork {
         return Err(STALE);
     }
-    let (grant, id, exe) = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-        let grant = Grant::acquire(Agent::DoubaoWork)?;
-        let file = locate(&store(&grant.root)?, &grant.root, &reference)?;
-        if file.id.is_empty() || file.id.len() > 32 || !file.id.bytes().all(|b| b.is_ascii_digit())
+    if cursor
+        .as_deref()
+        .is_some_and(|cursor| !cursor_valid(cursor))
+    {
+        return Err(STALE);
+    }
+    if !db
+        .get_bool_flag(crate::services::doubao_work::CONSENT_KEY)
+        .unwrap_or(false)
+    {
+        return Err(ACCOUNT_ERROR);
+    }
+    let (grant, id, owner, reference) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+            let grant = Grant::acquire(Agent::DoubaoWork)?;
+            let home = store(&grant.root)?;
+            let file = locate(&home, &grant.root, &reference)?;
+            if file.id.is_empty()
+                || file.id.len() > 32
+                || !file.id.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return Err(STALE);
+            }
+            let owner = sources::readonly::doubao_account_owner(&home, &file)?;
+            grant.finish(|| trash::ensure_visible(&grant, &file.id))?;
+            Ok((grant, file.id, owner, reference))
+        })
+        .await
+        .map_err(|_| FAILED)??;
+    let endpoint = crate::services::doubao_work::discover()
+        .await
+        .ok_or(ACCOUNT_ERROR)?;
+    let input = json!({"conversationId":id,"expectedAccountId":owner,"cursor":cursor});
+    let value = tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        crate::services::doubao_checkin::evaluate_script(&endpoint, SCRIPT, input),
+    )
+    .await
+    .map_err(|_| ACCOUNT_ERROR)?
+    .map_err(|_| ACCOUNT_ERROR)?;
+    let page = project(value, cursor.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !db
+            .get_bool_flag(crate::services::doubao_work::CONSENT_KEY)
+            .unwrap_or(false)
         {
-            return Err(STALE);
+            return Err(ACCOUNT_ERROR);
         }
-        grant.finish(|| trash::ensure_visible(&grant, &file.id))?;
-        let exe = crate::commands::session_cli("doubao").map_err(|_| ACCOUNT_ERROR)?;
-        Ok((grant, file.id, exe))
+        grant.finish(|| {
+            trash::ensure_visible(&grant, &id)?;
+            let home = store(&grant.root)?;
+            let file = locate(&home, &grant.root, &reference)?;
+            if sources::readonly::doubao_account_owner(&home, &file)? != owner {
+                return Err(ACCOUNT_ERROR);
+            }
+            Ok(page)
+        })
     })
     .await
-    .map_err(|_| FAILED)??;
-    let result = tokio::time::timeout(std::time::Duration::from_secs(30), export(&exe, &id))
-        .await
-        .map_err(|_| ACCOUNT_ERROR)??;
-    grant.finish(|| {
-        trash::ensure_visible(&grant, &id)?;
-        Ok(result)
-    })
+    .map_err(|_| FAILED)?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn doubao_only_exports_ids_present_in_the_signed_in_account() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let cli = dir.path().join("doubao");
-        std::fs::write(
-            &cli,
-            r#"#!/bin/sh
-case "$*" in
-    "--list --all --json") echo '{"ok":true,"result":{"sessions":[{"session_id":"123"}]}}' ;;
-    "--export 123") echo '[{"query":"Fixture","response":"Answer"}]' ;;
-    "--export "*) touch "$0.unexpected"; exit 1 ;;
-    *) exit 1 ;;
-esac
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(export(&cli, "123").await.unwrap()[1].text, "Answer");
-        assert!(export(&cli, "234").await.is_err());
-        assert!(!dir.path().join("doubao.unexpected").exists());
-    }
     #[test]
-    fn doubao_export_preserves_questions_and_visible_replies() {
-        let rows=messages(br#"[{"query":"Suggested prompt","response":"First answer"},{"query":"Follow-up","response":""}]"#).unwrap();
-        assert_eq!(
-            rows.iter()
-                .map(|m| (m.role.as_str(), m.text.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("user", "Suggested prompt"),
-                ("assistant", "First answer"),
-                ("user", "Follow-up")
-            ]
-        );
-        assert!(messages(br#"[{"title":"Only a title"}]"#).is_err());
-        assert!(messages(b"[]").is_err());
+    fn desktop_pages_preserve_text_and_validate_pagination_and_projection() {
+        let page = project(json!({"outcome":"ok","messages":[{"role":"user","text":"Synthetic question","images":0},{"role":"assistant","text":"Synthetic answer","images":0}],"next":null,"complete":true,"preserved":true}),None).unwrap();
+        assert_eq!(page.messages[1].text, "Synthetic answer");
+        assert!(page.complete);
+        for invalid in [
+            json!({"outcome":"unavailable"}),
+            json!({"outcome":"ok","messages":[],"next":"20","complete":true,"preserved":true}),
+            json!({"outcome":"ok","messages":[],"next":"20","complete":false,"preserved":true}),
+            json!({"outcome":"ok","messages":[{"role":"tool","text":"Synthetic","images":0}],"next":null,"complete":true,"preserved":true}),
+        ] {
+            assert!(project(invalid, Some("20")).is_err());
+        }
+        assert!(!cursor_valid("9007199254740992"));
+        assert!(!cursor_valid("-1"));
     }
 }

@@ -1627,3 +1627,39 @@ fn trace_persists_classification_result_and_reads_legacy_history_without_it(
     assert_eq!(legacy.classification_result, None);
     Ok(())
 }
+
+#[test]
+fn daily_counter_metadata_survives_restart_without_live_rows(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("history");
+    let store = Arc::new(Store::with_history(root.clone())?);
+    for agent in crate::session_manager::access::Agent::ALL {
+        let request = store.begin(
+            agent.gateway_id(),
+            "fixture",
+            "Fixture",
+            "ordered",
+            Instant::now(),
+        );
+        request.count_group("synthetic-group");
+        request.count_group("synthetic-group");
+        request.step(Kind::Attempt, None, None);
+        request.step(Kind::Attempt, None, None);
+        request.step(Kind::Attempt, None, None);
+        request.finish(503, State::Failed);
+        request.finish(503, State::Failed);
+    }
+    store.flush_daily_counters()?;
+    let saved = store.counters();
+    let reopened = Store::with_history(root)?;
+    assert!(reopened.snapshot().is_empty());
+    assert_eq!(reopened.counters().requests, saved.requests);
+    assert_eq!(reopened.counters().rerouted, saved.rerouted);
+    assert_eq!(reopened.counters().errors, saved.errors);
+    assert_eq!(
+        reopened.daily_group_counts().get("synthetic-group"),
+        Some(&saved.requests)
+    );
+    Ok(())
+}

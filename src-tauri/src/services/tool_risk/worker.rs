@@ -269,6 +269,11 @@ async fn flush(db: &Arc<Database>, buffer: &mut Vec<ToolRiskEventInput>, generat
 }
 
 #[cfg(test)]
+pub(crate) async fn flush_for_test(db: &Arc<Database>, mut events: Vec<ToolRiskEventInput>) {
+    flush(db, &mut events, super::runtime::collection_generation()).await;
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::proxy::tool_observation::types::*;

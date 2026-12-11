@@ -1,0 +1,19 @@
+.copy-feedback[data-copied="true"] .copy-feedback-check {
+  color: var(--success);
+  animation: copy-feedback-confirm 200ms ease-out;
+}
+@keyframes copy-feedback-confirm {
+  from {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .copy-feedback[data-copied="true"] .copy-feedback-check {
+    animation: none;
+  }
+}

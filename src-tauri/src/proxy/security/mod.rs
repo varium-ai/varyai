@@ -275,7 +275,11 @@ fn inspect_as(
         && attribution.is_ok()
         && (matches!(attribution, Ok(None)) || actor == "pi")
     {
-        crate::session_manager::history::redactions::request_turn(body, &current_turn)
+        crate::session_manager::history::redactions::request_turn_for_agent(
+            body,
+            &current_turn,
+            actor,
+        )
     } else {
         None
     };

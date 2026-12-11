@@ -63,6 +63,14 @@ export function ProviderKeysField({
     sequence: number;
   } | null>(null);
   const copySequence = useRef(0);
+  const copyGeneration = useRef(0);
+  useEffect(() => {
+    copyGeneration.current += 1;
+    setCopied(null);
+    return () => {
+      copyGeneration.current += 1;
+    };
+  }, [draft.id, draft.revision]);
   useEffect(() => {
     if (!copied) return;
     const timeout = window.setTimeout(() => setCopied(null), 2000);
@@ -199,6 +207,7 @@ export function ProviderKeysField({
     setModelPicker(null);
   }
   async function copy(keyId: string) {
+    const generation = copyGeneration.current;
     setCopying(true);
     setError(false);
     setCopied(null);
@@ -207,12 +216,13 @@ export function ProviderKeysField({
         keys.find((key) => key.id === keyId)?.key ||
         (await routingUpstreamsApi.revealKey(draft.id, draft.revision, keyId));
       await copyText(value);
+      if (generation !== copyGeneration.current) return;
       copySequence.current += 1;
       setCopied({ keyId, sequence: copySequence.current });
     } catch {
-      setError(true);
+      if (generation === copyGeneration.current) setError(true);
     } finally {
-      setCopying(false);
+      if (generation === copyGeneration.current) setCopying(false);
     }
   }
   if (!draft.revision)

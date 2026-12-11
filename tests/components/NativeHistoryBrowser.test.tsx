@@ -222,9 +222,11 @@ it("labels an unnamed conversation in the list and detail but preserves its nati
     expect(
       await screen.findByRole("button", { name: /sessionHistory.untitled/ }),
     ).toBeVisible();
-    expect(
-      await screen.findByRole("heading", { name: "sessionHistory.untitled" }),
-    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "sessionHistory.untitled" }),
+      ).toBeVisible(),
+    );
     const card = within(
       screen.getByRole("button", { name: /sessionHistory.untitled/ }),
     );
@@ -690,7 +692,7 @@ it.each([
     expect(copyButton).toHaveAttribute("data-copied", "true");
     expect(copyButton.firstChild).toHaveClass("lucide-check");
     expect(copyButton.firstChild).toHaveAttribute("aria-hidden", "true");
-    renderAct(() => vi.advanceTimersByTime(2900));
+    renderAct(() => vi.advanceTimersByTime(1900));
     expect(copyButton).toHaveAccessibleName("sessionHistory.copied");
     await renderAct(async () => {
       await vi.advanceTimersByTimeAsync(110);

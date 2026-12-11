@@ -526,6 +526,14 @@ pub(crate) async fn rpc(
 }
 
 async fn evaluate(endpoint: &str, input: Value) -> Result<Value, ()> {
+    evaluate_script(endpoint, SCRIPT, input).await
+}
+
+pub(crate) async fn evaluate_script(
+    endpoint: &str,
+    script: &str,
+    input: Value,
+) -> Result<Value, ()> {
     let (mut socket, _) = tokio_tungstenite::connect_async(endpoint)
         .await
         .map_err(|_| ())?;
@@ -557,7 +565,7 @@ async fn evaluate(endpoint: &str, input: Value) -> Result<Value, ()> {
     )
     .await?;
     let session = attached["sessionId"].as_str().ok_or(())?;
-    let result = rpc(&mut socket,&mut next,Some(session),"Runtime.evaluate",json!({"expression":format!("({SCRIPT})(/* VARYAI_CHECKIN_INPUT */{input})"),"awaitPromise":true,"returnByValue":true})).await;
+    let result = rpc(&mut socket,&mut next,Some(session),"Runtime.evaluate",json!({"expression":format!("({script})(/* VARYAI_CHECKIN_INPUT */{input})"),"awaitPromise":true,"returnByValue":true})).await;
     let _ = rpc(
         &mut socket,
         &mut next,

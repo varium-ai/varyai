@@ -8,6 +8,75 @@ fn fixture(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
 }
 
 #[test]
+fn openclaw_cards_read_reported_costs_and_native_tokens_without_changing_the_journal() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = "agents/main/sessions/fixture.jsonl";
+    let rows = [
+        json!({"type":"session","id":"fixture"}),
+        json!({"type":"message","id":"user","message":{"role":"user","usage":{"cost":{"total":9}}}}),
+        json!({"type":"message","id":"reply","message":{"role":"assistant","model":"fixture-model","usage":{"input":8,"output":3,"cacheRead":2,"cacheWrite":1,"cost":{"total":0.0012}}}}),
+    ];
+    let text = rows
+        .iter()
+        .chain(std::iter::once(&rows[2]))
+        .map(|r| format!("{r}\n"))
+        .collect::<String>();
+    fixture(root, path, &text);
+    let page = list_page(
+        Agent::Openclaw,
+        0,
+        &[(root, store(root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows[0].cost_usd.as_deref(), Some("0.0012"));
+    assert_eq!(page.rows[0].native_usage["fixture-model"].input_tokens, 8);
+    assert_eq!(
+        page.rows[0].native_usage["fixture-model"].cache_read_tokens,
+        2
+    );
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), text);
+    let (files, _) = entries(Agent::Openclaw, root, &store(root).unwrap()).unwrap();
+    let file = &files[0];
+    let home = store(root).unwrap();
+    let mut budget = 1;
+    assert!(openclaw_card_usage(root, &home, file, &mut budget).is_none());
+    for invalid in [
+        text.replace("\"id\":\"fixture\"", "\"id\":\"another\""),
+        format!("{text}{{\"type\":\"session\",\"id\":\"another\"}}\n"),
+        format!("{text}{{\"type\":\"message\",\"sessionId\":\"another\"}}\n"),
+        format!("{text}malformed\n"),
+    ] {
+        fixture(root, path, invalid);
+        let mut budget = MAX_BYTES;
+        assert!(openclaw_card_usage(root, &home, file, &mut budget).is_none());
+    }
+    fixture(root, path, &text);
+    use std::io::Write;
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(text.as_bytes()).unwrap();
+    let compressed = gzip.finish().unwrap();
+    fs::remove_file(root.join(path)).unwrap();
+    fixture(root, &format!("{path}.gz"), &compressed);
+    let page = list_page(
+        Agent::Openclaw,
+        0,
+        &[(root, store(root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows[0].cost_usd.as_deref(), Some("0.0012"));
+    assert_eq!(
+        fs::read(root.join(format!("{path}.gz"))).unwrap(),
+        compressed
+    );
+}
+
+#[test]
 fn native_files_validate_identity_and_never_follow_sibling_paths() {
     let cases = [
         (Agent::Openclaw, "agents/main/sessions/one.jsonl",
@@ -270,7 +339,7 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
             load(a, &root, &home, row, None).unwrap().0.turns[0].text,
             "Buddy text"
         );
-        assert!(!recycle_eligible(
+        assert!(recycle_eligible(
             a,
             &rows.iter().find(|r| r.id == "two").unwrap().path
         ));
@@ -751,6 +820,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 updated: 0,
                 archived: false,
                 trashable: false,
+                cleanup_effect: trash::Effect::Unsupported,
                 model: None,
                 model_alias: recorded.and_then(crate::services::usage_model_labels::history_alias),
                 provider: None,
@@ -1468,6 +1538,78 @@ fn kimi_main_wire_and_qwen_linear_chat_exclude_internal_and_sibling_content() {
 }
 
 #[test]
+fn qwen_preview_direct_journals_discover_and_follow_active_content_branch() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let home = store(root.path()).unwrap();
+    let path = "projects/p/preview.jsonl";
+    let rows = [
+        json!({"type":"workspace-directories","directories":["/fixture"]}),
+        json!({"type":"runtime-config","model":"configured-model"}),
+        json!({"type":"worktree-state","worktreeSession":null}),
+        json!({"type":"user","uuid":"u","parentUuid":null,"cwd":"/fixture","message":{"role":"user","content":"Synthetic visible question"}}),
+        json!({"type":"attachment","uuid":"meta","parentUuid":"u","attachment":{"text":"Synthetic internal attachment"}}),
+        json!({"type":"assistant","uuid":"a","parentUuid":"meta","message":{"id":"reply","role":"assistant","model":"reported-model","content":[{"type":"thinking","thinking":"Synthetic private reasoning"},{"type":"text","text":"Synthetic visible answer"}],"usage":{"input_tokens":8,"output_tokens":3,"cache_read_input_tokens":2}}}),
+        json!({"type":"user","uuid":"other","parentUuid":null,"message":{"role":"user","content":"Synthetic inactive branch"}}),
+        json!({"type":"active-leaf","leafUuid":"a","explicit":true}),
+        json!({"type":"last-prompt","lastPrompt":"Synthetic internal prompt"}),
+    ];
+    let journal = rows
+        .into_iter()
+        .map(|mut row| {
+            row["sessionId"] = json!("preview");
+            format!("{row}\n")
+        })
+        .collect::<String>();
+    fixture(root.path(), path, &journal);
+    fixture(root.path(), "projects/p/chats/legacy.jsonl", json!({"type":"user","sessionId":"legacy","uuid":"legacy-user","parentUuid":null,"message":{"parts":[{"text":"Legacy question"}]}}).to_string());
+    let (entries, partial) = entries(Agent::Qwen, root.path(), &home).unwrap();
+    assert!(!partial);
+    assert_eq!(entries.len(), 2);
+    let file = entries.iter().find(|file| file.id == "preview").unwrap();
+    assert_eq!(file.model.as_deref(), Some("reported-model"));
+    let (parsed, _) = load(Agent::Qwen, root.path(), &home, file, None).unwrap();
+    assert_eq!(parsed.cwd.as_deref(), Some("/fixture"));
+    assert_eq!(
+        parsed
+            .turns
+            .iter()
+            .map(|turn| turn.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Synthetic visible question", "Synthetic visible answer"]
+    );
+    assert_eq!(parsed.native_prompt_count, Some(1));
+    let mut budget = MAX_BYTES;
+    assert_eq!(
+        files::prompt_title(Agent::Qwen, &home, file, &mut budget).as_deref(),
+        Some("Synthetic visible question")
+    );
+    let mut budget = MAX_BYTES;
+    let usage = standard_usage::card_usage(Agent::Qwen, &home, file, &mut budget).unwrap();
+    assert_eq!(usage["reported-model"].input_tokens, 8);
+    assert_eq!(usage["reported-model"].output_tokens, 3);
+    assert_eq!(fs::read_to_string(root.path().join(path)).unwrap(), journal);
+    assert!(!matches_path(
+        Agent::Qwen,
+        Path::new("projects/p/unrelated/preview.jsonl")
+    ));
+}
+
+#[test]
+fn qwen_direct_journal_rejects_mismatched_session_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let home = store(root.path()).unwrap();
+    fixture(
+        root.path(),
+        "projects/p/preview.jsonl",
+        "{\"type\":\"runtime-config\",\"sessionId\":\"other\"}\n",
+    );
+    let (entries, partial) = entries(Agent::Qwen, root.path(), &home).unwrap();
+    assert!(entries.is_empty());
+    assert!(partial);
+}
+
+#[test]
 fn qwen_bookkeeping_preserves_visible_turns_and_keeps_rewinds_private() {
     use serde_json::json;
     let root = tempfile::tempdir().unwrap();
@@ -2091,7 +2233,7 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
         (3, "assistant", "Answer"),
         (5, "user", "After reset"),
     ] {
-        let event = json!({"type":"message","id":format!("e{seq}"),"message":{"role":role,"content":[{"type":"text","text":content}]}}).to_string();
+        let event = json!({"type":"message","id":format!("e{seq}"),"message":{"role":role,"content":[{"type":"text","text":content}],"model":"fixture-model","usage":{"input":8,"output":3,"cost":{"total":0.0012}}}}).to_string();
         let packed = (seq == 3).then(|| zstd::encode_all(event.as_bytes(), 1).unwrap());
         db.execute(
             "INSERT INTO transcript_events VALUES('live',?1,?2,?3,1700000000000)",
@@ -2110,6 +2252,11 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "live");
     assert_eq!(rows[0].model.as_deref(), Some("Test model"));
+    let mut budget = MAX_BYTES;
+    let (cost, usage) = openclaw_card_usage(&root, &home, &rows[0], &mut budget).unwrap();
+    assert_eq!(cost.as_deref(), Some("0.0012"));
+    assert_eq!(usage["fixture-model"].input_tokens, 8);
+    assert!(budget < MAX_BYTES);
     let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
     assert_eq!(
         parsed
@@ -2154,6 +2301,8 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
     )
     .unwrap();
     assert!(load(Agent::Openclaw, &root, &home, &rows[0], None).is_err());
+    let mut budget = MAX_BYTES;
+    assert!(openclaw_card_usage(&root, &home, &rows[0], &mut budget).is_none());
 }
 
 #[test]
@@ -2470,6 +2619,8 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
     );
     let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
     assert!(detail.turns.is_empty() && !detail.complete);
+    assert_eq!(detail.turn_count(), None);
+    assert_eq!(doubao_account_owner(&home, row).unwrap(), "fixture");
 
     fixture(root.path(), "Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_run/system/trajectory.jsonl",
         "{\"role\":\"user\",\"content\":\"Continued from a local folder\"}\n{\"role\":\"assistant\",\"content\":\"New reply\"}\n");

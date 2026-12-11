@@ -16,6 +16,8 @@ pub(super) struct Manifest {
     pub paths: Vec<PathBuf>,
     #[serde(default)]
     pub catalogs: Vec<catalog::Catalog>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbuddy: Option<workbuddy::Native>,
 }
 
 fn directory(parent: &Dir, name: &Path, create: bool) -> Result<Dir> {
@@ -90,7 +92,10 @@ pub(super) fn remove_bin(home: &Dir, key: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn parent(home: &Dir, path: &Path) -> Result<(Dir, String)> {
+pub(in crate::session_manager::history) fn parent(
+    home: &Dir,
+    path: &Path,
+) -> Result<(Dir, String)> {
     parent_dir(home, path, false)
 }
 
@@ -106,7 +111,7 @@ fn parent_dir(home: &Dir, path: &Path, create: bool) -> Result<(Dir, String)> {
     Ok((dir, name.into()))
 }
 
-pub(super) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
+pub(in crate::session_manager::history) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
     match dir.symlink_metadata(path) {
         Ok(m) if m.is_file() || m.is_dir() => Ok(true),
         Ok(_) => Err(STALE),
@@ -150,7 +155,17 @@ pub(super) fn plan(
     let mut paths = Vec::new();
     let mut ids = Vec::new();
     let mut archive = None;
-    if agent == Agent::ClaudeDesktop {
+    let mut workbuddy = None;
+    if agent == Agent::Hermes && super::effect(agent, root, f) != super::Effect::NativeRecycle {
+        return Err(STALE);
+    }
+    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+        let native = super::workbuddy::capture(root, &f.id)?;
+        native.run(agent, root, "probe", false)?;
+        workbuddy = Some(native);
+    } else if agent == Agent::Opencode {
+        paths = sources::opencode::recycle_paths(root, home, f)?;
+    } else if agent == Agent::ClaudeDesktop {
         let (owned, card) = claude_desktop::artifacts(home, f)?;
         paths = owned;
         archive = card.map(archive::Archive::Claude);
@@ -283,6 +298,7 @@ pub(super) fn plan(
     }
     Ok(Manifest {
         archive,
+        workbuddy,
         task_scope: if agent == Agent::Zcode {
             zcode::scope(root, &f.id)?
         } else {

@@ -53,7 +53,7 @@ export function HistoryScrollPane({
       updateScrolled();
       markScrollActive();
     };
-    // The stacked layout scrolls the columns, while the desktop layout scrolls the detail pane.
+    // The stacked layout can also scroll its containing columns.
     pane.addEventListener("scroll", onPaneScroll);
     columns.addEventListener("scroll", updateScrolled);
     pane.scrollTop = 0;
@@ -83,7 +83,7 @@ export function HistoryScrollPane({
   return (
     <section
       ref={paneRef}
-      className={`history-${kind}`}
+      className={`history-${kind}-content history-scroll-content`}
       aria-label={t(
         kind === "detail" ? "sessionHistory.details" : "workspaceNav.sessions",
       )}

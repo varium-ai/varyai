@@ -184,7 +184,7 @@ fn header(agent: Agent, path: &Path, v: &Value) -> Result<Summary> {
 fn identity(agent: Agent, path: &Path, buf: &[u8], whole: bool) -> Result<Summary> {
     if matches!(
         agent,
-        Agent::ClaudeDesktop | Agent::Qoder | Agent::Workbuddy | Agent::WorkbuddyAi
+        Agent::ClaudeDesktop | Agent::Qoder | Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Qwen
     ) {
         // The first line can be an unlabelled file snapshot. The following header
         // records may supply the project's directory or the user's preferred title.
@@ -694,6 +694,18 @@ fn kimi_wire(parsed: &mut native::Parsed, buf: &[u8], whole: bool) -> Result<()>
 // Qwen resumes from the last conversation record and follows its parent links.
 // Side-channel snapshots have their own chains and never select the active leaf.
 fn qwen_branch(parsed: &mut native::Parsed, buf: &[u8], whole: bool, id: &str) -> Result<()> {
+    // Qwen 1.x journals use content blocks and explicit active-leaf records.
+    // Older releases retain parts-based records in the chats directory.
+    let content_journal = records(buf, whole).any(|record| {
+        record.is_ok_and(|v| {
+            matches!(field(&v, "type"), Some("user" | "assistant"))
+                && v["message"].get("content").is_some()
+                && v["message"].get("parts").is_none()
+        })
+    });
+    if content_journal {
+        return claude_branch(Agent::Qwen, parsed, buf, whole, id);
+    }
     if !whole_journal(buf, whole) {
         return Ok(());
     }
@@ -848,7 +860,7 @@ pub(super) fn claude_branch(
         if v["isSidechain"] == true {
             continue;
         }
-        if agent == Agent::Qoder && field(&v, "type") == Some("active-leaf") {
+        if matches!(agent, Agent::Qoder | Agent::Qwen) && field(&v, "type") == Some("active-leaf") {
             if let Some(id) = field(&v, "leafUuid") {
                 leaf = Some(id.to_owned());
             }
@@ -893,6 +905,9 @@ pub(super) fn claude_branch(
     let mut prompts = 0;
     for v in branch.iter().rev() {
         if v["isMeta"] == true || v["isCompactSummary"] == true {
+            continue;
+        }
+        if agent == Agent::Qwen && (!v["agentId"].is_null() || !v["backgroundTurn"].is_null()) {
             continue;
         }
         let role = field(v, "type");

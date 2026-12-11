@@ -888,6 +888,7 @@ impl Database {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn routing_group_request_counts(
         &self,
     ) -> Result<std::collections::BTreeMap<String, u64>, String> {

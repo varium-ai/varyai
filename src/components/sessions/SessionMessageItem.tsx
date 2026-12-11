@@ -1,5 +1,7 @@
+import { CopyButton } from "@/components/ui/copy-button";
+import { SelectionCopyMenu } from "./SelectionCopyMenu";
 import { memo, useState } from "react";
-import { ChevronDown, ChevronUp, Copy } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -24,7 +26,7 @@ interface SessionMessageItemProps {
   message: SessionMessage;
   isActive: boolean;
   searchQuery?: string;
-  onCopy: (content: string) => void;
+  onCopy: (content: string) => void | Promise<unknown>;
 }
 
 export const SessionMessageItem = memo(function SessionMessageItem({
@@ -64,10 +66,15 @@ export const SessionMessageItem = memo(function SessionMessageItem({
           <Button
             variant="ghost"
             size="icon"
-            className="absolute top-2 right-2 size-6 opacity-0 group-hover:opacity-100 transition-opacity"
-            onClick={() => onCopy(message.content)}
+            className="absolute top-2 right-2 size-6 opacity-0 group-hover:opacity-100 data-[copied=true]:opacity-100 transition-opacity"
+            asChild
           >
-            <Copy className="size-3" />
+            <CopyButton
+              copyKey={message.content}
+              aria-label={t("sessionManager.copyMessage")}
+              iconSize={12}
+              onCopy={() => onCopy(message.content)}
+            />
           </Button>
         </TooltipTrigger>
         <TooltipContent>
@@ -86,11 +93,13 @@ export const SessionMessageItem = memo(function SessionMessageItem({
           </span>
         )}
       </div>
-      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm leading-relaxed min-w-0">
-        {searchQuery
-          ? highlightText(displayContent, searchQuery)
-          : displayContent}
-      </div>
+      <SelectionCopyMenu>
+        <div className="select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm leading-relaxed min-w-0">
+          {searchQuery
+            ? highlightText(displayContent, searchQuery)
+            : displayContent}
+        </div>
+      </SelectionCopyMenu>
       {isLong && !hasSearchMatch && (
         <button
           type="button"

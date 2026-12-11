@@ -108,6 +108,7 @@ export type HistoryRoute = {
   metrics?: HistoryMetrics;
 };
 export type HistoryRow = {
+  cleanupEffect?: HistoryCleanupEffect;
   modelGateway?: string | null;
   provider?: string | null;
   metrics?: HistoryMetrics;
@@ -153,9 +154,15 @@ export const nativeHistoryApi = {
       "list_native_history",
       search ? { agent, offset, search } : { agent, offset },
     ),
-  readDoubaoAccount: (reference: HistoryRef) =>
-    invoke<HistoryDetail["messages"]>("read_doubao_account_history", {
+  readDoubaoAccount: (reference: HistoryRef, cursor: string | null = null) =>
+    invoke<{
+      messages: HistoryDetail["messages"];
+      next: string | null;
+      complete: boolean;
+      preserved?: boolean;
+    }>("read_doubao_account_history", {
       reference,
+      cursor,
     }),
   read: (reference: HistoryRef, offset: number) =>
     invoke<HistoryDetail>("read_native_history", { reference, offset }),
@@ -205,11 +212,17 @@ async function continueHistory(action: {
 }
 
 export type HistoryTrashEntry = {
+  cleanupEffect?: HistoryCleanupEffect;
   reference: HistoryRef;
   title: string | null;
   project: string | null;
   deletedAt: number;
 };
+export type HistoryCleanupEffect =
+  | "nativeRecycle"
+  | "nativeArchive"
+  | "varyOnly"
+  | "unsupported";
 export const historyTrashApi = {
   list: (agent: HistoryAgent) =>
     invoke<{

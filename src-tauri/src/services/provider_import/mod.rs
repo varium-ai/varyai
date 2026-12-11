@@ -42,7 +42,7 @@ pub(crate) struct ImportPaths {
     subscription_store: PathBuf,
 }
 impl ImportPaths {
-    pub(crate) fn local(source_path: Option<String>) -> Self {
+    pub(crate) fn local(source_path: Option<String>, cc_switch_path: Option<String>) -> Self {
         let home = crate::config::get_home_dir();
         let mut paths = Self::at(&home);
         paths.subscription_store = crate::services::native_subscription::store_path();
@@ -65,7 +65,11 @@ impl ImportPaths {
                 paths.provider_backup.set_file_name("providers.json");
             }
         }
-        if !paths.cc_switch.exists() && paths.cc_switch.with_file_name("config.json").exists() {
+        if let Some(path) = cc_switch_path {
+            paths.cc_switch = PathBuf::from(path);
+        } else if !paths.cc_switch.exists()
+            && paths.cc_switch.with_file_name("config.json").exists()
+        {
             paths.cc_switch = paths.cc_switch.with_file_name("config.json");
         }
         if !paths.opencode.exists() && paths.opencode.with_extension("jsonc").exists() {
@@ -100,6 +104,8 @@ pub(crate) struct Source {
     pub path: String,
     pub found: bool,
     pub error: Option<String>,
+    pub detected_count: usize,
+    pub excluded_gateway_count: usize,
     pub items: Vec<Item>,
 }
 #[derive(Serialize)]
@@ -456,6 +462,8 @@ fn scan(
                 path: paths.display(path),
                 found,
                 error: None,
+                detected_count: 0,
+                excluded_gateway_count: 0,
                 items: vec![],
             };
             let mut candidates = match result {
@@ -465,7 +473,9 @@ fn scan(
                     vec![]
                 }
             };
+            public.detected_count = candidates.len();
             candidates.retain(|candidate| !gateways.excludes(candidate));
+            public.excluded_gateway_count = public.detected_count - candidates.len();
             for candidate in &mut candidates {
                 if candidate.skip.is_none() && candidate.record.validate().is_err() {
                     candidate.skip = Some("unsupported".into());

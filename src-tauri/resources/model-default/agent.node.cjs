@@ -5,7 +5,14 @@ const { PassThrough } = require("node:stream");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
-const { isTarget, Pipe, apply, spawnDesktop } = require("./agent.cjs");
+const {
+  isTarget,
+  Pipe,
+  apply,
+  spawnDesktop,
+  BrowserPipe,
+  nativeBrowserEndpoint,
+} = require("./agent.cjs");
 
 for (const name of ["WorkBuddy.exe", "WorkBuddyAI.exe", "Qoder CN.exe"]) {
   test(`${name} launches in desktop mode using the verified image and private pipes`, () => {
@@ -33,6 +40,70 @@ for (const name of ["WorkBuddy.exe", "WorkBuddyAI.exe", "Qoder CN.exe"]) {
     }
   });
 }
+
+test("native lifecycle debugging arguments survive the model-control launch", () => {
+  const args = [
+    "--remote-debugging-port=0",
+    "--remote-debugging-address=127.0.0.1",
+  ];
+  spawnDesktop(
+    "synthetic-image",
+    {},
+    (_exe, actual) => {
+      assert.deepEqual(actual, args);
+    },
+    args,
+  );
+});
+
+test("native browser connection accepts only bounded loopback discovery", () => {
+  assert.equal(
+    nativeBrowserEndpoint("12345\n/devtools/browser/synthetic-id\n"),
+    "ws://127.0.0.1:12345/devtools/browser/synthetic-id",
+  );
+  for (const value of [
+    "0\n/devtools/browser/a",
+    "70000\n/devtools/browser/a",
+    "123\nws://remote/a",
+    "123\n/devtools/browser/../a",
+  ])
+    assert.equal(nativeBrowserEndpoint(value), null);
+});
+
+test("native browser transport correlates replies and preserves session routing", async () => {
+  const listeners = new Map();
+  let command;
+  const socket = {
+    readyState: 1,
+    addEventListener: (name, callback) => listeners.set(name, callback),
+    send: (text) => {
+      command = JSON.parse(text);
+    },
+    close() {
+      this.readyState = 3;
+    },
+  };
+  const pipe = new BrowserPipe(socket);
+  const pending = pipe.call(
+    "Runtime.evaluate",
+    { expression: "synthetic" },
+    "selected-session",
+  );
+  assert.equal(command.sessionId, "selected-session");
+  listeners.get("message")({
+    data: JSON.stringify({ id: 999, result: { ignored: true } }),
+  });
+  listeners.get("message")({
+    data: JSON.stringify({
+      id: command.id,
+      result: { result: { value: true } },
+    }),
+  });
+  assert.deepEqual(await pending, { result: { value: true } });
+  const failure = pipe.call("Target.getTargets");
+  listeners.get("close")();
+  await assert.rejects(failure, /model_default_unavailable/);
+});
 
 test("WorkBuddy readiness waits for the native existing-session model write and readback", async () => {
   const values = new Map();

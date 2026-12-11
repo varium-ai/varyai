@@ -52,10 +52,34 @@ fn unwrap_user_input(text: &str) -> &str {
     text
 }
 
+#[cfg(test)]
 fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
+    native_content_key(value, gemini, "")
+}
+
+fn native_prompt<'a>(text: &'a str, actor: &str) -> &'a str {
+    if matches!(actor, "workbuddy" | "workbuddy-ai") {
+        let mut rest = text.trim();
+        while rest.starts_with("<system-reminder>") || rest.starts_with("<system-reminder ") {
+            let Some((_, remaining)) = rest.split_once("</system-reminder>") else {
+                return text;
+            };
+            rest = remaining.trim_start();
+        }
+        if let Some(inner) = rest.strip_prefix("<user_query>") {
+            if let Some(prompt) = inner.trim_end().strip_suffix("</user_query>") {
+                return prompt.trim();
+            }
+        }
+        return text;
+    }
+    text
+}
+
+fn native_content_key(value: &Value, gemini: bool, actor: &str) -> Option<ContentFingerprint> {
     if let Some(text) = value.as_str() {
         return message_key(super::sources::bosagent::current_input(unwrap_user_input(
-            without_native_reminder(text),
+            without_native_reminder(native_prompt(text, actor)),
         )));
     }
     let mut parts = value
@@ -67,6 +91,13 @@ fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
         })
         .filter_map(|part| part["text"].as_str())
         .filter(|text| !is_system_reminder(text) && (!gemini || !is_gemini_context(text)))
+        .filter(|text| {
+            let text = text.trim();
+            !(actor == "qwen"
+                && text.starts_with("<qwen:user-prompt-submit-context>")
+                && text.ends_with("</qwen:user-prompt-submit-context>"))
+        })
+        .map(|text| native_prompt(text, actor))
         .map(without_native_reminder)
         .map(unwrap_user_input)
         .map(super::sources::bosagent::current_input);
@@ -119,26 +150,37 @@ pub(super) fn is_gemini_context(text: &str) -> bool {
     .any(|(open, close)| text.starts_with(open) && text.ends_with(close))
 }
 
-pub(crate) fn request_turn(
+#[cfg(test)]
+fn request_turn(
     body: &Value,
     turn: &crate::proxy::security::extractor::CurrentTurn,
+) -> Option<ContentFingerprint> {
+    request_turn_for_agent(body, turn, "")
+}
+
+pub(crate) fn request_turn_for_agent(
+    body: &Value,
+    turn: &crate::proxy::security::extractor::CurrentTurn,
+    actor: &str,
 ) -> Option<ContentFingerprint> {
     for name in ["contents", "messages", "input"] {
         let Some(items) = body[name].as_array() else {
             continue;
         };
         if let Some(msg) = turn.index(name).and_then(|index| items.get(index)) {
-            return content_key(
+            return native_content_key(
                 msg.get("parts").or_else(|| msg.get("content"))?,
                 name == "contents",
+                actor,
             );
         }
     }
-    content_key(
+    native_content_key(
         body.pointer("/chat_context/text")
             .or_else(|| body.get("input"))
             .or_else(|| body.get("prompt"))?,
         false,
+        actor,
     )
 }
 
@@ -302,7 +344,9 @@ fn match_turns(
     candidates: &mut Candidates,
 ) {
     // A shared index or a later assistant write cannot date an undated user turn.
-    let journal = file.path.extension().is_some_and(|ext| ext == "jsonl");
+    let journal = super::compression::logical(&file.path)
+        .extension()
+        .is_some_and(|ext| ext == "jsonl");
     for (index, turn) in turns.iter().enumerate().filter(|(_, t)| t.role == "user") {
         let mut key = None;
         for (i, finding) in findings.iter().enumerate() {

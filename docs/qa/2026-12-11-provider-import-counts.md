@@ -1,0 +1,11 @@
+# Provider import discovery feedback
+
+The source tab previously counted only selectable entries. Already-added API providers and unavailable subscription/configuration rows therefore produced a zero badge even when the source was read successfully. Generated gateway configurations were safely removed from the private candidate list but no exclusion count was returned, so a source containing only gateway routes appeared empty.
+
+The reader identifies CC Switch by its configuration database path. This describes storage provenance, not the original writer or current request handler. A saved record may point to Vary AI, Magpie or another gateway. The screenshot alone does not establish which application originally saved those records.
+
+Source badges now show detected records. A separate summary reports selectable, already-added and unavailable entries, and a gateway exclusion notice reports configurations excluded before import. CC Switch has an explicit source-provenance explanation. Generated gateways remain excluded from confirmation to prevent forwarding loops; OAuth and unresolved credential requirements are unchanged. All four runtime languages are updated. No external application configuration or credential is modified.
+
+Read-only inspection found that the current Claude source targets the local Vary connection and all four Codex provider tables target the local Magpie gateway. CC Switch also contained real API configurations, including endpoint/key pairs already stored in Vary. These observations establish that zero selectable entries is not equivalent to zero detected configurations, but they do not recreate the exact earlier screenshot state. No real keys or private endpoints were printed or added to fixtures.
+
+Verification: macOS 15.3.1 arm64, Rust 1.98.1, Node 24.11.0 and pnpm 10.12.3, working tree over `438755c07`. TypeScript, renderer build, frontend formatting and test-file formatting passed. In the isolated checkout `/tmp/vary-provider-import-count-check`, the changed backend and existing fixtures compiled with `cargo check --tests`; strict Clippy passed. These checks do not validate concurrent unrelated working-tree changes. Added renderer/backend regressions were not executed per the user's instruction to stop local tests. Native UI, Windows and remote CI remain pending.

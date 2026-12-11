@@ -143,6 +143,61 @@
 }
 .history-projects {
   padding: 12px 9px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.history-projects > :not(.history-project-content) {
+  flex-shrink: 0;
+}
+.history-fixed-pane {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.history-fixed-pane
+  > :not(.history-scroll-content, .history-article, .history-transcript-root) {
+  flex-shrink: 0;
+}
+.history-project-content,
+.history-scroll-content {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.history-scroll-content {
+  padding-right: 2px;
+}
+.history-detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-bottom: 18px;
+}
+.history-detail-content > * {
+  flex-shrink: 0;
+}
+.history-scroll-content {
+  scrollbar-width: none;
+}
+.history-transcript-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.history-detail .history-article {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.history-article > :not(.history-scroll-content) {
+  flex-shrink: 0;
 }
 .history-kicker {
   display: flex;
@@ -320,27 +375,27 @@
   background: var(--mp-card);
   scrollbar-width: none;
 }
-.history-detail[data-scrolling="true"] {
+.history-scroll-content[data-scrolling="true"] {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--mp-fg) 26%, transparent) transparent;
 }
-.history-detail::-webkit-scrollbar {
+.history-scroll-content::-webkit-scrollbar {
   display: block;
   width: 6px;
   height: 6px;
 }
-.history-detail::-webkit-scrollbar-track {
+.history-scroll-content::-webkit-scrollbar-track {
   background: transparent;
 }
-.history-detail::-webkit-scrollbar-thumb {
+.history-scroll-content::-webkit-scrollbar-thumb {
   border-radius: 9999px;
   background: transparent;
   transition: background-color 180ms ease;
 }
-.history-detail[data-scrolling="true"]::-webkit-scrollbar-thumb {
+.history-scroll-content[data-scrolling="true"]::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--mp-fg) 26%, transparent);
 }
-.history-detail[data-scrolling="true"]::-webkit-scrollbar-thumb:hover {
+.history-scroll-content[data-scrolling="true"]::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--mp-fg) 42%, transparent);
 }
 .history-detail-back {
@@ -364,6 +419,10 @@
   flex-direction: column;
   gap: 10px;
 }
+.history-transcript-skeleton {
+  min-height: 0;
+  overflow: hidden;
+}
 .history-detail-title {
   display: flex;
   align-items: flex-start;
@@ -378,6 +437,59 @@
 }
 .history-detail-title p {
   overflow-wrap: anywhere;
+}
+.history-skeleton-layout {
+  display: grid;
+  gap: 18px;
+  padding-block: 2px;
+}
+.history-skeleton-bar {
+  display: block;
+  width: 100%;
+  height: 10px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--mp-muted) 13%, var(--mp-card));
+  animation: history-skeleton-pulse 1.8s ease-in-out infinite;
+}
+.history-skeleton-source {
+  height: 34px;
+  opacity: 0.6;
+}
+.history-skeleton-message {
+  display: grid;
+  gap: 12px;
+  padding: 14px 12px 18px;
+}
+.history-skeleton-question {
+  background: var(--history-pane);
+  border-radius: 16px;
+  width: 82%;
+  justify-self: end;
+}
+.history-skeleton-label {
+  width: 78px;
+  height: 8px;
+  margin-bottom: 4px;
+}
+.history-skeleton-short {
+  width: 54%;
+}
+.history-skeleton-medium {
+  width: 82%;
+}
+.history-skeleton-paragraph {
+  margin-top: 12px;
+  width: 92%;
+}
+@keyframes history-skeleton-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .history-skeleton-bar {
+    animation: none;
+  }
 }
 .history-source {
   display: flex;
@@ -404,11 +516,28 @@
   font-size: 12px;
   padding: 6px;
 }
+.history-source,
+.history-message,
+.history-steps pre {
+  -webkit-user-select: text;
+  user-select: text;
+}
 .history-message {
-  padding: 10px 12px;
-  border-radius: 8px;
   min-width: 0;
   overflow-wrap: anywhere;
+  line-height: 1.75;
+}
+.history-message-row {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.history-user-row {
+  align-items: flex-end;
+  padding-top: 8px;
+}
+.history-answer-row {
+  padding-block: 4px;
 }
 .history-message small {
   display: block;
@@ -420,13 +549,18 @@
   white-space: pre-wrap;
 }
 .history-user {
-  background: var(--history-selected);
+  background: var(--history-pane);
+  border: 1px solid color-mix(in srgb, var(--mp-line) 70%, transparent);
+  border-radius: 16px;
+  padding: 12px 16px;
+  max-width: 86%;
 }
 .history-user small {
-  color: var(--mp-link);
+  margin: 8px 0 0;
 }
 .history-answer {
-  border: 1px solid var(--mp-line);
+  padding: 0 2px;
+  width: 100%;
 }
 .history-message pre,
 .history-steps pre,
@@ -439,10 +573,7 @@
   font: 12px/1.6 var(--code-font);
 }
 .history-steps {
-  background: var(--history-pane);
-  border: 1px solid var(--mp-line);
-  border-radius: 7px;
-  padding: 6px 10px;
+  padding: 2px;
 }
 .history-steps summary {
   display: flex;
@@ -456,7 +587,7 @@
 .history-steps summary::-webkit-details-marker {
   display: none;
 }
-.history-steps[open] svg {
+.history-steps[open] .history-steps-chevron {
   transform: rotate(180deg);
 }
 .history-steps pre {
@@ -549,9 +680,11 @@
   .history-projects,
   .history-list {
     max-height: 28vh;
+    height: 28vh;
   }
   .history-detail {
-    overflow: visible;
+    height: 70vh;
+    overflow: hidden;
   }
   .history-toolbar {
     flex-wrap: wrap;
@@ -807,6 +940,7 @@
   list-style: none;
 }
 .history-trash-view li {
+  flex-wrap: wrap;
   min-width: 0;
   padding: 14px 16px;
   border: 1px solid var(--mp-line);
@@ -815,10 +949,23 @@
   font-family: "Noto Sans SC Variable", var(--mp-font);
   letter-spacing: 0;
 }
-.history-trash-view li > div {
+.history-trash-content {
+  flex: 1 1 280px;
   display: grid;
   min-width: 0;
   gap: 6px;
+}
+.history-trash-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+.history-trash-actions .history-control {
+  flex: none;
 }
 .history-trash-view li h3 {
   color: var(--mp-fg);
