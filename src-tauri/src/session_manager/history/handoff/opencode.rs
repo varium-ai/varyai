@@ -470,7 +470,7 @@ fn windows_executable(
         } else {
             dir.join("node_modules")
         };
-        let bin = modules.join("opencode-ai/bin");
+        let bin = modules.join("opencode-ai").join("bin");
         let native = bin.join("opencode.exe");
         if native.is_file() {
             return Ok(Command::new(native));
