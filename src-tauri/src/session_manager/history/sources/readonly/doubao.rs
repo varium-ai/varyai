@@ -3,6 +3,20 @@ use super::*;
 mod catalog;
 mod store;
 
+pub(super) fn account_owner(home: &Dir, file: &FileEntry) -> Result<String> {
+    let Some(Component::Normal(name)) = file.path.components().next() else {
+        return Err(STALE);
+    };
+    if !name.to_str().is_some_and(profile) {
+        return Err(STALE);
+    }
+    let mut budget = MAX_DISCOVERY_BYTES;
+    catalog::read(home, Path::new(name), &mut budget)?
+        .and_then(|catalog| catalog.owner)
+        .filter(|owner| !owner.is_empty())
+        .ok_or("sessionHistory.doubaoAccountUnavailable")
+}
+
 fn layout(filename: &str) -> [&str; 9] {
     [
         ".doubaowork",
@@ -252,7 +266,6 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
 pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
     if catalog_path(&file.path) {
         let mut parsed = native::Parsed::empty(false, None);
-        parsed.native_prompt_count = Some(0);
         (parsed.title, parsed.cwd) = file.summary.clone().unwrap_or_default();
         let revision = digest(
             &serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, file.modified))

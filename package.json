@@ -25,6 +25,8 @@
     "test:pi-session": "node --test src-tauri/resources/pi-session-id.node.cjs",
     "test:workbuddy-checkin-auth": "node --test src-tauri/resources/workbuddy-checkin-auth.node.cjs",
     "test:doubao-checkin": "node --test src-tauri/resources/doubao-checkin.node.cjs",
+    "test:workbuddy-history": "node --test src-tauri/resources/workbuddy-history.node.cjs",
+    "test:doubao-history": "node --test src-tauri/resources/doubao-history.node.cjs",
     "test:agent-rewards": "node --test src-tauri/resources/agent-rewards.node.cjs",
     "test:qoder-codec": "node --test scripts/tests/qoder-codec.node.cjs",
     "test:unit:watch": "vitest watch"
@@ -99,6 +101,7 @@
     "react-i18next": "^16.0.0",
     "react-markdown": "^10.1.0",
     "recharts": "^3.5.1",
+    "remark-gfm": "^4.0.1",
     "smol-toml": "^1.9.1",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.3.1",

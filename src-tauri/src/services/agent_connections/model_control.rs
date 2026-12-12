@@ -262,6 +262,7 @@ impl Manager {
             .arg(dir.join("agent.cjs"))
             .arg(executable)
             .arg(&dir)
+            .args(super::desktop::launch_arguments(app))
             .env_remove("NODE_OPTIONS")
             .env_remove("ELECTRON_RUN_AS_NODE")
             .stdin(std::process::Stdio::null())

@@ -1,3 +1,4 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import { OptionSelect } from "@/components/ui/option-select";
 import { useEffect, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -588,18 +589,17 @@ export function GatewayKeysPanel({
               </code>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      void run(async () => {
+                  <Button asChild type="button" size="sm" variant="outline">
+                    <CopyButton
+                      copyKey={secret}
+                      onCopy={async () => {
                         await navigator.clipboard.writeText(secret);
                         toast.success(t("gatewayKeys.copied"));
-                      })
-                    }
-                  >
-                    {t("common.copy")}
+                      }}
+                      onCopyError={() => toast.error(t("gatewayKeys.failed"))}
+                    >
+                      {t("common.copy")}
+                    </CopyButton>
                   </Button>
                   <Button
                     type="button"

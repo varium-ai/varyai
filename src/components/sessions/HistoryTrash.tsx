@@ -11,6 +11,7 @@ import {
 } from "@/lib/sessions/gatewayTrash";
 import { useTranslation } from "react-i18next";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { cleanupLabel } from "./historyCleanup";
 import { formatRelativeTime } from "./utils";
 import {
   historyTrashApi,
@@ -164,6 +165,16 @@ export function HistoryTrashView({
   const { t, i18n } = useTranslation();
   const [now, setNow] = useState(Date.now);
   const [selection, setSelection] = useState<BinEntry[]>([]);
+  const varyOnly = selection.filter(
+    (e) =>
+      e.kind === "native" && (e.cleanupEffect ?? "varyOnly") === "varyOnly",
+  ).length;
+  const gatewayOnly = selection.filter((e) => e.kind === "gateway").length;
+  const purgeLabel = t(
+    varyOnly + gatewayOnly === selection.length
+      ? "sessionHistory.cleanup.clearVary"
+      : "sessionHistory.cleanup.purge",
+  );
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
@@ -187,8 +198,25 @@ export function HistoryTrashView({
           </div>
           <button
             className="history-control"
-            disabled={busy || loading || !!error || !entries.length}
-            onClick={() => setSelection([...entries])}
+            disabled={
+              busy ||
+              loading ||
+              !!error ||
+              !entries.some(
+                (entry) =>
+                  entry.kind === "gateway" ||
+                  entry.cleanupEffect !== "unsupported",
+              )
+            }
+            onClick={() =>
+              setSelection(
+                entries.filter(
+                  (entry) =>
+                    entry.kind === "gateway" ||
+                    entry.cleanupEffect !== "unsupported",
+                ),
+              )
+            }
           >
             {t("sessionHistory.cleanup.emptyBin")}
           </button>
@@ -204,7 +232,7 @@ export function HistoryTrashView({
         <ul>
           {entries.map((e) => (
             <li key={e.kind + "/" + historyKey(e.reference)}>
-              <div>
+              <div className="history-trash-content">
                 <small className="history-trash-meta">
                   <span
                     className={
@@ -243,25 +271,47 @@ export function HistoryTrashView({
                       })
                     : (e.title ?? t("sessionHistory.untitled"))}
                 </h3>
+                <p>
+                  {t(
+                    e.kind === "gateway"
+                      ? "sessionHistory.cleanup.gatewayOnly"
+                      : cleanupLabel(e.cleanupEffect ?? "varyOnly"),
+                  )}
+                </p>
               </div>
-              <button
-                className="history-control"
-                disabled={busy}
-                onClick={() => onRestore(e)}
-              >
-                {t(
-                  e.kind === "gateway"
-                    ? "sessionHistory.cleanup.restoreGateway"
-                    : "sessionHistory.cleanup.restore",
-                )}
-              </button>
-              <button
-                className="history-control history-trash-danger"
-                disabled={busy}
-                onClick={() => setSelection([e])}
-              >
-                {t("sessionHistory.cleanup.purge")}
-              </button>
+              <div className="history-trash-actions">
+                <button
+                  className="history-control"
+                  disabled={busy}
+                  onClick={() => onRestore(e)}
+                >
+                  {t(
+                    e.kind === "gateway"
+                      ? "sessionHistory.cleanup.restoreGateway"
+                      : "sessionHistory.cleanup.restore",
+                  )}
+                </button>
+                <button
+                  className="history-control history-trash-danger"
+                  title={
+                    e.kind === "native" && e.cleanupEffect === "unsupported"
+                      ? t("sessionHistory.workbuddyLegacyTrash")
+                      : undefined
+                  }
+                  disabled={
+                    busy ||
+                    (e.kind === "native" && e.cleanupEffect === "unsupported")
+                  }
+                  onClick={() => setSelection([e])}
+                >
+                  {t(
+                    e.kind === "gateway" ||
+                      (e.cleanupEffect ?? "varyOnly") === "varyOnly"
+                      ? "sessionHistory.cleanup.clearVary"
+                      : "sessionHistory.cleanup.purge",
+                  )}
+                </button>
+              </div>
             </li>
           ))}
         </ul>
@@ -272,11 +322,23 @@ export function HistoryTrashView({
         )}
         <ConfirmDialog
           isOpen={selection.length > 0}
-          title={t("sessionHistory.cleanup.purge")}
-          message={t("sessionHistory.cleanup.purgeConfirm", {
-            count: selection.length,
-          })}
-          confirmText={t("sessionHistory.cleanup.purge")}
+          title={purgeLabel}
+          message={[
+            t("sessionHistory.cleanup.purgeConfirm", {
+              count: selection.length,
+            }),
+            varyOnly
+              ? t("sessionHistory.cleanup.varyOnlyPurge", { count: varyOnly })
+              : "",
+            gatewayOnly
+              ? t("sessionHistory.cleanup.gatewaySelection", {
+                  count: gatewayOnly,
+                })
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          confirmText={purgeLabel}
           onCancel={() => setSelection([])}
           onConfirm={() => {
             onPurge(selection);

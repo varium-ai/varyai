@@ -1,3 +1,4 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -15,8 +16,6 @@ import {
 import {
   Loader2,
   LogOut,
-  Copy,
-  Check,
   ExternalLink,
   Plus,
   X,
@@ -92,7 +91,6 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
   onFastModeChange,
 }) => {
   const { t } = useTranslation();
-  const [copied, setCopied] = React.useState(false);
 
   const {
     accounts,
@@ -116,14 +114,6 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
     logout,
     refetchStatus,
   } = useCodexOauth();
-
-  const copyUserCode = async () => {
-    if (deviceCode?.user_code) {
-      await copyText(deviceCode.user_code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
 
   const handleAccountSelect = (value: string) => {
     if (value === "__manage_accounts__") {
@@ -598,19 +588,13 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
               <code className="text-2xl font-mono font-bold tracking-wider bg-background px-4 py-2 rounded border">
                 {deviceCode.user_code}
               </code>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                onClick={copyUserCode}
-                title={t("codexOauth.copyCode", "复制代码")}
-              >
-                {copied ? (
-                  <Check className="h-4 w-4 text-green-500" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </Button>
+              <CopyButton
+                copyKey={deviceCode.user_code}
+                className="inline-flex size-9 items-center justify-center rounded-md hover:bg-accent"
+                aria-label={t("subscriptionLogin.copyCode")}
+                iconSize={16}
+                onCopy={() => copyText(deviceCode.user_code)}
+              />
             </div>
           </div>
 

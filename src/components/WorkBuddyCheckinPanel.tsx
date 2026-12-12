@@ -114,6 +114,13 @@ export function WorkBuddyCheckinPanel({
   const busy =
     claim.isPending || auto.isPending || add.isPending || remove.isPending;
   const data = selected?.status ?? status.data?.nativeStatus;
+  const credentialsUnavailable =
+    !!data &&
+    [
+      "credentials_protected",
+      "credentials_unavailable",
+      "sign_in_required",
+    ].includes(data.outcome);
   const canClaim =
     selected &&
     data &&
@@ -322,7 +329,9 @@ export function WorkBuddyCheckinPanel({
                 : ((selected ? data?.autoEnabled : data?.autoConfigured) ??
                   false)
             }
-            disabled={!selected || busy || status.isError}
+            disabled={
+              !selected || busy || status.isError || credentialsUnavailable
+            }
             onCheckedChange={(enabled) => {
               claim.reset();
               if (selected) auto.mutate({ enabled, id: selected.id });

@@ -65,6 +65,7 @@ pub(super) struct Card {
 }
 #[derive(Default)]
 pub(super) struct Catalog {
+    pub(super) owner: Option<String>,
     pub(super) active: HashMap<String, Card>,
     pub(super) archived: HashSet<String>,
     pub(super) complete: bool,
@@ -228,5 +229,6 @@ pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Opt
             .remove(id)
             .or_else(|| refs.get(id).and_then(|pid| project_ids.get(pid)).cloned());
     }
+    result.owner = owner;
     Ok(Some(result))
 }

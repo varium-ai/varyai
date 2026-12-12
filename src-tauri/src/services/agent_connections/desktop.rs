@@ -119,7 +119,7 @@ pub(crate) fn supports_restart(app: &str) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn launch_arguments(app: &str) -> &'static [&'static str] {
-    if app == "doubaowork" {
+    if matches!(app, "doubaowork" | "workbuddy" | "workbuddy-ai") {
         &[
             "--remote-debugging-port=0",
             "--remote-debugging-address=127.0.0.1",
@@ -158,6 +158,23 @@ fn selected_bundle_ids(app: &str) -> Result<&'static [&'static str], String> {
         return Ok(&ids[index..index + 1]);
     }
     Ok(bundle_ids(app))
+}
+
+/// Verify the native debugger belongs to the selected desktop edition.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn running_pid(app: &str) -> Result<Option<u32>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let instances = macos::Native::new(app).instances()?;
+        if instances.len() > 1 {
+            return Err(CHANGED.into());
+        }
+        Ok(instances.first().and_then(|i| u32::try_from(i.pid).ok()))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::running_pid(app)
+    }
 }
 
 /// Resolve the verified running copy, rather than another installation with the same name.
@@ -958,10 +975,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_doubao_restart_adds_its_loopback_audit_launch_arguments() {
+    fn native_history_clients_restart_with_loopback_debugging() {
         for app in crate::app_config::AppType::all() {
             let arguments = launch_arguments(app.as_str());
-            if app.as_str() == "doubaowork" {
+            if matches!(app.as_str(), "doubaowork" | "workbuddy" | "workbuddy-ai") {
                 assert_eq!(
                     arguments,
                     [

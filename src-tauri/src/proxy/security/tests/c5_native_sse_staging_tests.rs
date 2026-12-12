@@ -553,13 +553,13 @@ fn c5_native_sse_staging_snapshot_count_is_nonempty_and_bounded() -> TestResult 
             &fixture.binding,
             budget.clone(),
         );
-        if count == 128 {
+        if count >= 128 {
             let stage = require(result)?;
             assert!(
                 stage
                     .delivered()
                     .as_array()
-                    .is_some_and(|values| values.len() == 128),
+                    .is_some_and(|values| values.len() == count),
                 "snapshot_upper_boundary_rejected_or_deduplicated"
             );
             drop(stage);

@@ -222,17 +222,16 @@ it("labels an unnamed conversation in the list and detail but preserves its nati
     expect(
       await screen.findByRole("button", { name: /sessionHistory.untitled/ }),
     ).toBeVisible();
-    expect(
-      await screen.findByRole("heading", { name: "sessionHistory.untitled" }),
-    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "sessionHistory.untitled" }),
+      ).toBeVisible(),
+    );
     const card = within(
       screen.getByRole("button", { name: /sessionHistory.untitled/ }),
     );
     expect(card.getByText(/sessionHistory.modelUnknown/)).toBeVisible();
-    expect(card.getByText("—")).toHaveAttribute(
-      "title",
-      "sessionHistory.costUnknown",
-    );
+    expect(card.queryByText("—")).toBeNull();
     expect(card.queryByText("sessionHistory.costUnknown")).toBeNull();
     expect(screen.queryByText(`cd /fixture && codex resume ${id}`)).toBeNull();
     fireEvent.click(
@@ -475,11 +474,10 @@ it.each(["codex", "claude"] as const)(
           name: agent === "codex" ? "Codex" : "Claude Code",
         }),
       );
-      expect(screen.queryByText("early fixture")).toBeNull();
-      fireEvent.click(
-        screen.getByRole("button", { name: "sessionHistory.earlier" }),
-      );
       expect(await screen.findByText("early fixture")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "sessionHistory.earlier" }),
+      ).toBeNull();
       expect(list.mock.calls).toEqual([[agent, 0]]);
       const header = screen.getByRole("button", {
         name: "sessionHistory.continue",
@@ -562,7 +560,7 @@ it.each(["codex", "claude"] as const)(
       );
       await screen.findByRole("heading", { name: "Second conversation" });
       fireEvent.click(
-        screen.getByRole("button", { name: "sessionHistory.continue" }),
+        await screen.findByRole("button", { name: "sessionHistory.continue" }),
       );
       fireEvent.click(
         await screen.findByRole("button", {
@@ -690,7 +688,7 @@ it.each([
     expect(copyButton).toHaveAttribute("data-copied", "true");
     expect(copyButton.firstChild).toHaveClass("lucide-check");
     expect(copyButton.firstChild).toHaveAttribute("aria-hidden", "true");
-    renderAct(() => vi.advanceTimersByTime(2900));
+    renderAct(() => vi.advanceTimersByTime(1900));
     expect(copyButton).toHaveAccessibleName("sessionHistory.copied");
     await renderAct(async () => {
       await vi.advanceTimersByTimeAsync(110);

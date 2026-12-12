@@ -3,9 +3,10 @@ mod archive;
 mod catalog;
 mod claude_desktop;
 mod family;
-mod files;
+pub(super) mod files;
 #[cfg(test)]
 mod tests;
+pub(super) mod workbuddy;
 mod zcode;
 use super::*;
 use std::{collections::BTreeMap, fs, io::ErrorKind};
@@ -19,6 +20,7 @@ enum Phase {
     Restored,
     Purged,
     GatewayCutoff,
+    NativeDeleting,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,6 +47,49 @@ pub(crate) struct TrashEntry {
     title: Option<String>,
     project: Option<String>,
     deleted_at: u64,
+    pub(super) cleanup_effect: Effect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Effect {
+    NativeRecycle,
+    NativeArchive,
+    VaryOnly,
+    Unsupported,
+}
+
+pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
+    if !eligible(agent, file) {
+        return Effect::Unsupported;
+    }
+    match agent {
+        Agent::Opencode if file.path.starts_with("storage/session") => Effect::NativeRecycle,
+        Agent::Hermes
+            if file.path.starts_with("sessions")
+                && matches!(root.join("state.db").symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) =>
+        {
+            Effect::NativeRecycle
+        }
+        agent if vary_only(agent) => Effect::VaryOnly,
+        Agent::Zcode => Effect::NativeArchive,
+        Agent::Workbuddy | Agent::WorkbuddyAi => {
+            if workbuddy::capture(root, &file.id).is_ok() {
+                Effect::NativeArchive
+            } else {
+                Effect::Unsupported
+            }
+        }
+        Agent::ClaudeDesktop => {
+            match store(root).and_then(|home| claude_desktop::artifacts(&home, file)) {
+                Ok((_, Some(_))) => Effect::NativeArchive,
+                Ok((_, None)) => Effect::NativeRecycle,
+                Err(_) => Effect::Unsupported,
+            }
+        }
+        Agent::Kimi if !compression::packed(&file.path) => Effect::NativeArchive,
+        _ => Effect::NativeRecycle,
+    }
 }
 
 #[derive(Serialize)]
@@ -188,16 +233,37 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
             if deleted.phase == Phase::GatewayCutoff {
                 continue;
             }
-            let (title, project) = if matches!(deleted.phase, Phase::Restored | Phase::Purged) {
-                (None, None)
-            } else if let Some(hash) = &deleted.manifest {
-                let owner = store(owner_root(&grant, deleted.root_index)?)?;
-                let plan = files::read(&files::bin(&owner, &deleted.key, false)?, hash)?;
-                (plan.title, plan.project)
-            } else {
-                active.insert(id, entries.len());
-                (None, None)
-            };
+            let (title, project, cleanup_effect) =
+                if matches!(deleted.phase, Phase::Restored | Phase::Purged) {
+                    (
+                        None,
+                        None,
+                        if deleted.manifest.is_some() {
+                            Effect::NativeRecycle
+                        } else {
+                            Effect::VaryOnly
+                        },
+                    )
+                } else if let Some(hash) = &deleted.manifest {
+                    let owner = store(owner_root(&grant, deleted.root_index)?)?;
+                    let plan = files::read(&files::bin(&owner, &deleted.key, false)?, hash)?;
+                    let effect = if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+                        && plan.workbuddy.is_none()
+                    {
+                        Effect::Unsupported
+                    } else if plan.archive.is_some()
+                        || plan.workbuddy.is_some()
+                        || agent == Agent::Zcode
+                    {
+                        Effect::NativeArchive
+                    } else {
+                        Effect::NativeRecycle
+                    };
+                    (plan.title, plan.project, effect)
+                } else {
+                    active.insert(id, entries.len());
+                    (None, None, Effect::VaryOnly)
+                };
             entries.push(TrashEntry {
                 reference: Reference {
                     agent,
@@ -206,6 +272,7 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
                 title,
                 project,
                 deleted_at: deleted.deleted_at,
+                cleanup_effect,
             });
         }
     }
@@ -263,10 +330,12 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             let row = display_row(agent, root, &home, file, &mut 0)?;
             let key = digest(Uuid::new_v4().as_bytes());
-            let plan = if vary_only(agent) {
-                None
-            } else {
-                Some(files::plan(&home, root, agent, file, row)?)
+            let plan = match effect(agent, root, file) {
+                Effect::Unsupported => return Err(UNSUPPORTED),
+                Effect::VaryOnly => None,
+                Effect::NativeRecycle | Effect::NativeArchive => {
+                    Some(files::plan(&home, root, agent, file, row)?)
+                }
             };
             let mut manifest = None;
             if let Some(plan) = &plan {
@@ -302,7 +371,9 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             if let Some(plan) = plan {
                 let bin = files::bin(&home, &key, false)?;
-                let result = if let Some(card) = &plan.archive {
+                let result = if let Some(native) = &plan.workbuddy {
+                    native.run(agent, root, "archive", false)
+                } else if let Some(card) = &plan.archive {
                     card.set_archived(&home, &plan.paths[0], true)
                 } else if agent == Agent::Zcode {
                     zcode::archive(&grant.root, &id, &plan.task_scope, true)
@@ -316,7 +387,8 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                 };
                 if let Err(error) = result {
                     // A failed file rollback stays recoverable through its durable receipt.
-                    if bin.entries().map_err(|_| FAILED)?.count() == 1
+                    if plan.workbuddy.is_none()
+                        && bin.entries().map_err(|_| FAILED)?.count() == 1
                         && plan.catalogs.iter().all(|c| c.original(&grant.root))
                         && (agent == Agent::Zcode || files::all_at_source(&home, &plan))
                     {
@@ -383,8 +455,20 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
             if !matches!(phase, Phase::Restored | Phase::Purged) {
                 let bin = files::bin(&home, &reference.key, false)?;
                 let plan = files::read(&bin, &hash)?;
+                if purge
+                    && matches!(grant.agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+                    && plan.workbuddy.is_none()
+                {
+                    return Err("sessionHistory.workbuddyLegacyTrash");
+                }
                 if purge {
-                    if let Some(card) = &plan.archive {
+                    if let Some(native) = &plan.workbuddy {
+                        if phase == Phase::Ready {
+                            record(&mut index, Phase::NativeDeleting)?;
+                        }
+                        native.run(grant.agent, root, "delete", phase == Phase::Purging)?;
+                        record(&mut index, Phase::Purging)?;
+                    } else if let Some(card) = &plan.archive {
                         if phase == Phase::Ready {
                             card.verify_purge(&home, &bin, &plan.paths)?;
                             record(&mut index, Phase::StagingPurge)?;
@@ -426,7 +510,9 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                     }
                     record(&mut index, Phase::Purged)?;
                 } else {
-                    if let Some(card) = &plan.archive {
+                    if let Some(native) = &plan.workbuddy {
+                        native.restore(grant.agent, root)?;
+                    } else if let Some(card) = &plan.archive {
                         card.set_archived(&home, &plan.paths[0], false)?;
                     } else if grant.agent == Agent::Zcode {
                         zcode::archive(&grant.root, &id, &plan.task_scope, false)?;

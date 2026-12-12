@@ -343,6 +343,7 @@ fn decode_records(
     let mut identity = false;
     let mut relocated = None;
     let mut mirrored_users = 0;
+    let mut codex_messages = super::codex_events::Messages::default();
     for (i, record) in records.enumerate() {
         let Some(v) = record? else {
             out.complete = false;
@@ -370,7 +371,10 @@ fn decode_records(
                             out.complete = false;
                         }
                     }
-                    "response_item" => out.response(p, at),
+                    "response_item" => {
+                        codex_messages.response(p);
+                        out.response(p, at);
+                    }
                     "compacted" => {
                         out.countable_history = false;
                         if export_tools.is_some() {
@@ -388,6 +392,7 @@ fn decode_records(
                         }
                     }
                     "event_msg" => {
+                        codex_messages.event(p, at, &mut out);
                         if field(p, "type") == "user_message" {
                             mirrored_users += 1;
                         }
@@ -397,6 +402,7 @@ fn decode_records(
                         if field(p, "type") == "thread_rolled_back" {
                             // An unverified branch must not reintroduce withdrawn messages.
                             out.turns.clear();
+                            codex_messages = super::codex_events::Messages::default();
                             out.countable_history = false;
                             out.complete = false;
                         }
@@ -447,6 +453,7 @@ fn decode_records(
             _ => return Err(UNSUPPORTED),
         }
     }
+    codex_messages.finish(&mut out);
     if mirrored_users > out.turns.iter().filter(|t| t.role == "user").count() {
         out.countable_history = false;
     }

@@ -13,11 +13,7 @@ pub(crate) async fn routing_trace_snapshot(
 ) -> Result<crate::proxy::intent::trace::Snapshot, String> {
     let running = state.proxy_service.is_running().await;
     let store = state.proxy_service.intent_runtime.traces.clone();
-    let counters = if running {
-        store.counters()
-    } else {
-        Default::default()
-    };
+    let counters = store.counters();
     let mut requests = if running {
         store.snapshot()
     } else {
@@ -31,7 +27,7 @@ pub(crate) async fn routing_trace_snapshot(
         store.attach_trae_sessions(&mut requests);
         store.attach_dsh_sessions(&mut requests);
         let requests = store.live_requests(requests, crate::session_manager::named_session_titles);
-        let group_request_counts = db.routing_group_request_counts().ok();
+        let group_request_counts = Some(store.daily_group_counts());
         (requests, store.history_days(), group_request_counts)
     })
     .await;
@@ -480,9 +476,12 @@ pub(crate) async fn list_intent_routing_groups(
     oauth: State<'_, CodexOAuthState>,
 ) -> Result<RoutingCatalog, String> {
     let db = state.db.clone();
+    let traces = state.proxy_service.intent_runtime.traces.clone();
     let (providers, _) = prepare_providers(db.clone(), oauth.0.clone(), false).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        db.intent_routing_catalog_with_providers(Some(providers))
+        let mut catalog = db.intent_routing_catalog_with_providers(Some(providers))?;
+        catalog.request_counts = traces.daily_group_counts();
+        Ok(catalog)
     })
     .await
     .map_err(|_| "intentRouting.failed")?

@@ -90,11 +90,60 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         json!({"type":"session","version":3,"id":"bosagent-example"}),
         json!({"type":"message","id":"u","parentId":null,"timestamp":now,"message":{"role":"user","content":prompt}})
     );
+    let mut native_originals = Vec::new();
+    for (agent, relative, id) in [
+        (Agent::Qwen, ".qwen/projects/p/preview.jsonl", "preview"),
+        (
+            Agent::Workbuddy,
+            ".workbuddy/projects/p/domestic.jsonl",
+            "domestic",
+        ),
+        (
+            Agent::WorkbuddyAi,
+            ".workbuddy-ai/projects/p/international.jsonl",
+            "international",
+        ),
+    ] {
+        // Resolve edition-specific homes through the production registry below.
+        let native = if agent == Agent::Qwen {
+            root.join(relative)
+        } else {
+            agent.home().unwrap().join(format!("projects/p/{id}.jsonl"))
+        };
+        assert!(native.starts_with(root), "{agent:?}");
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        let records = if agent == Agent::Qwen {
+            vec![
+                json!({"type":"workspace-directories"}),
+                json!({"type":"user","uuid":"u","parentUuid":null,"message":{"role":"user","content":prompt}}),
+                json!({"type":"assistant","uuid":"a","parentUuid":"u","message":{"role":"assistant","content":[{"type":"text","text":"Synthetic answer"}]}}),
+                json!({"type":"active-leaf","leafUuid":"a"}),
+            ]
+        } else {
+            vec![
+                json!({"type":"session-meta"}),
+                json!({"type":"message","role":"user","content":format!("<user_query>{prompt}</user_query>")}),
+            ]
+        };
+        let original = records
+            .into_iter()
+            .map(|mut v| {
+                v["sessionId"] = json!(id);
+                v["timestamp"] = json!(now);
+                format!("{v}\n")
+            })
+            .collect::<String>();
+        fs::write(&native, &original).unwrap();
+        native_originals.push((agent, native, original, id));
+    }
     for agent in [
         Agent::Gemini,
         Agent::Omp,
         Agent::DeepseekHarness,
         Agent::Bosagent,
+        Agent::Qwen,
+        Agent::Workbuddy,
+        Agent::WorkbuddyAi,
     ] {
         let native = agent.home().unwrap().canonicalize().unwrap();
         assert!(native.starts_with(root));
@@ -134,6 +183,13 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
                 {"role":"user","content":"<system-reminder>Fixture workspace</system-reminder>"},
                 {"role":"user","content":"<system-reminder>Fixture clock</system-reminder>"}
             ]}),
+            AppType::Qwen => json!({"messages":[{"role":"user","content":[
+                {"type":"text","text":"<qwen:user-prompt-submit-context>Fixture setup</qwen:user-prompt-submit-context>"},
+                {"type":"text","text":input}
+            ]}]}),
+            AppType::WorkBuddy | AppType::WorkBuddyAi => {
+                json!({"messages":[{"role":"user","content":format!("<system-reminder>Fixture setup</system-reminder>\n<user_query>{input}</user_query>")}]})
+            }
             AppType::Codex | AppType::GrokBuild | AppType::T3Code => {
                 json!({"input":[{"role":"user","content":[{"type":"input_text","text":input}]}]})
             }
@@ -160,6 +216,9 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         }
     }
     send(&AppType::Gemini, None, prompt, true);
+    send(&AppType::Qwen, None, prompt, true);
+    send(&AppType::WorkBuddy, None, prompt, true);
+    send(&AppType::WorkBuddyAi, None, prompt, true);
     send(&AppType::DeepSeekHarness, None, prompt, true);
     send(&AppType::BosAgent, None, prompt, true);
     send(&AppType::BosAgent, None, prompt, true);
@@ -184,6 +243,9 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     };
     let deadline = Instant::now() + Duration::from_secs(15);
     while count(&db, Agent::Gemini, "correct") != 1
+        || native_originals
+            .iter()
+            .any(|(agent, _, _, id)| count(&db, *agent, id) != 1)
         || count(&db, Agent::Omp, "omp-example") != 1
         || count(&db, Agent::DeepseekHarness, "session-example") != 1
         || count(&db, Agent::Bosagent, "bosagent-example") != 1
@@ -202,6 +264,24 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     // Exercise the persisted projection with a fresh database connection.
     delayed_writer.join().unwrap();
     let reopened = Database::init_native_at(&database).unwrap();
+    for (agent, path, original, id) in native_originals {
+        assert_eq!(count(&reopened, agent, id), 1, "{agent:?}");
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        let mut rows = super::super::list(agent, 0, None).unwrap().rows;
+        usage::native(
+            &reopened,
+            &crate::proxy::intent::trace::Store::default(),
+            agent,
+            &mut rows,
+            None,
+        );
+        let card = rows.iter().find(|row| row.native_id == id).unwrap();
+        assert_eq!(
+            serde_json::to_value(&card.metrics).unwrap()["redactions"],
+            1,
+            "{agent:?}"
+        );
+    }
     for agent in Agent::ALL {
         if agent != Agent::Omp {
             for id in ["first", "second"] {
@@ -321,6 +401,12 @@ fn replay_native_harness_redaction_capture() {
     );
 }
 
+#[test]
+#[ignore = "requires an isolated Qwen CLI loopback capture"]
+fn replay_native_qwen_redaction_capture() {
+    replay_native_capture(Agent::Qwen, "VARY_TEST_QWEN_REDACTION_CAPTURE", ".qwen");
+}
+
 fn replay_native_capture(agent: Agent, variable: &str, home: &str) {
     let dir = std::path::PathBuf::from(std::env::var_os(variable).unwrap())
         .canonicalize()
@@ -336,7 +422,7 @@ fn replay_native_capture(agent: Agent, variable: &str, home: &str) {
         audit_id: 1,
         agent,
         explicit_id: None,
-        turn: request_turn(&body, &turn).unwrap(),
+        turn: request_turn_for_agent(&body, &turn, agent.gateway_id()).unwrap(),
     };
     let result = security::SecurityAuditEngine::inspect_and_redact_with_runtime(
         &mut body,
@@ -377,7 +463,10 @@ fn an_assistant_write_or_shared_index_does_not_date_an_old_user_prompt() {
     };
     for (path, assistant, expected) in [
         ("session.jsonl", false, true),
+        ("session.jsonl.gz", false, true),
+        ("session.jsonl.zst", false, true),
         ("session.jsonl", true, false),
+        ("session.jsonl.gz", true, false),
         ("shared.db", false, false),
     ] {
         let file = FileEntry {
@@ -581,6 +670,345 @@ fn request_turn_strips_system_reminder_blocks_and_user_input_wrapper() {
     });
     let turn = security::extractor::CurrentTurn::for_agent(&body, "trae");
     assert_eq!(request_turn(&body, &turn), message_key(prompt));
+}
+
+#[test]
+fn native_prompt_wrappers_match_their_visible_turn_without_mutating_payloads() {
+    let prompt = "Synthetic phone 13800138000";
+    let context =
+        "<qwen:user-prompt-submit-context>Fixture setup</qwen:user-prompt-submit-context>";
+    for (actor, content) in [
+        ("qwen", json!([{"type":"text","text":context},{"type":"text","text":prompt}])),
+        ("qwen", json!([{"text":context},{"text":prompt}])),
+        ("workbuddy", json!(format!("<system-reminder>Fixture setup</system-reminder>\n<user_query>\n{prompt}\n</user_query>"))),
+        ("workbuddy-ai", json!([{"type":"text","text":format!("<user_query>{prompt}</user_query>")}])),
+    ] {
+        let body = json!({"messages":[{"role":"user","content":content}]});
+        let before = body.clone();
+        let turn = security::extractor::CurrentTurn::for_agent(&body, actor);
+        assert_eq!(request_turn_for_agent(&body, &turn, actor), message_key(prompt), "{actor}");
+        assert_eq!(body, before);
+        // A different client must not gain another client's normalization rules.
+        assert_ne!(request_turn_for_agent(&body, &turn, "codex"), message_key(prompt));
+    }
+    for text in [
+        format!("{context}\n{prompt}"),
+        format!("<qwen:user-prompt-submit-context>{prompt}"),
+        format!("<user_query>{prompt}</user_query> followed by user text"),
+    ] {
+        let body = json!({"messages":[{"role":"user","content":text}]});
+        let turn = security::extractor::CurrentTurn::new(&body);
+        for actor in ["qwen", "workbuddy", "workbuddy-ai"] {
+            assert_eq!(
+                request_turn_for_agent(&body, &turn, actor),
+                message_key(&text)
+            );
+        }
+    }
+}
+
+#[test]
+fn headerless_native_redaction_adapters_match_only_the_owning_session() {
+    let now = chrono::Utc::now();
+    let prompt = "Synthetic headerless phone 13800138000";
+    let qwen_context =
+        "<qwen:user-prompt-submit-context>Fixture setup</qwen:user-prompt-submit-context>";
+    for (agent, path, records, content) in [
+        (Agent::Qwen, "projects/p/chats/current.jsonl", vec![
+            json!({"type":"user","uuid":"u","parentUuid":null,"message":{"role":"user","parts":[{"text":qwen_context},{"text":prompt}]}}),
+            json!({"type":"assistant","uuid":"a","parentUuid":"u","message":{"role":"model","parts":[{"text":"Synthetic answer"}]}}),
+        ], json!([{"type":"text","text":qwen_context},{"type":"text","text":prompt}])),
+        (Agent::Qwen, "projects/p/current.jsonl", vec![
+            json!({"type":"workspace-directories","directories":["/fixture"]}),
+            json!({"type":"user","uuid":"u","parentUuid":null,"message":{"role":"user","content":prompt}}),
+            json!({"type":"attachment","uuid":"hidden","parentUuid":"u","attachment":{"type":"fixture"}}),
+            json!({"type":"assistant","uuid":"a","parentUuid":"hidden","message":{"role":"assistant","content":[{"type":"text","text":"Synthetic answer"}]}}),
+            json!({"type":"active-leaf","leafUuid":"a"}),
+        ], json!(prompt)),
+        (Agent::Workbuddy, "projects/p/current.jsonl", vec![
+            json!({"type":"session-meta"}),
+            json!({"type":"message","role":"user","content":[{"type":"text","text":format!("<user_query>{prompt}</user_query>")}]}),
+        ], json!(format!("<system-reminder>Fixture setup</system-reminder>\n<user_query>{prompt}</user_query>"))),
+        (Agent::WorkbuddyAi, "projects/p/current.jsonl", vec![
+            json!({"type":"session-meta"}),
+            json!({"type":"message","role":"user","content":format!("<user_query>{prompt}</user_query>")}),
+        ], json!([{"type":"text","text":format!("<user_query>{prompt}</user_query>")} ])),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = records.into_iter().map(|mut row| {
+            row["sessionId"] = json!("current");
+            row["timestamp"] = json!(now.to_rfc3339());
+            format!("{row}\n")
+        }).collect::<String>();
+        fs::write(&path, &original).unwrap();
+        let body = json!({"messages":[{"role":"user","content":content}]});
+        let turn = security::extractor::CurrentTurn::for_agent(&body, agent.gateway_id());
+        let mut finding = Finding {
+            at: now.timestamp_millis(), audit_id: 1, agent, explicit_id: None,
+            turn: request_turn_for_agent(&body, &turn, agent.gateway_id()).unwrap(),
+        };
+        let check = |finding: &Finding| {
+            let mut candidates = Candidates::new(1);
+            scan(agent, root, &store(root).unwrap(), std::slice::from_ref(finding), &mut candidates).unwrap();
+            candidates
+        };
+        let matched = check(&finding);
+        assert_eq!(matched.ids[0].as_deref(), Some("current"), "{agent:?}");
+        assert!(!matched.ambiguous[0]);
+        finding.explicit_id = Some("other".into());
+        assert!(check(&finding).ids[0].is_none());
+        finding.explicit_id = None;
+        finding.at += 120_000;
+        assert!(check(&finding).ids[0].is_none());
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+}
+
+#[test]
+fn remaining_native_adapters_correlate_headerless_redactions() {
+    // A configured OpenCode store must never redirect this fixture outside its disposable home.
+    if std::env::var_os("OPENCODE_DB").is_some() {
+        assert!(Command::new(std::env::current_exe().unwrap())
+            .args([
+                "remaining_native_adapters_correlate_headerless_redactions",
+                "--nocapture"
+            ])
+            .env_remove("OPENCODE_DB")
+            .status()
+            .unwrap()
+            .success());
+        return;
+    }
+    let now = chrono::Utc::now();
+    let stamp = now.to_rfc3339();
+    let prompt = "Synthetic adapter phone 13800138000";
+    let uuid = "00000000-0000-4000-8000-000000000001";
+    for agent in [
+        Agent::Claude,
+        Agent::ClaudeDesktop,
+        Agent::Codex,
+        Agent::Grok,
+        Agent::Opencode,
+        Agent::Hermes,
+        Agent::Openclaw,
+        Agent::Pi,
+        Agent::Qoder,
+        Agent::Kimi,
+        Agent::Zcode,
+        Agent::T3code,
+        Agent::DoubaoWork,
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = if agent == Agent::Zcode {
+            base.join("v2")
+        } else {
+            base.join("native")
+        };
+        fs::create_dir_all(&root).unwrap();
+        let write = |relative: &str, records: Vec<Value>| {
+            let path = root.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                path,
+                records
+                    .into_iter()
+                    .map(|r| format!("{r}\n"))
+                    .collect::<String>(),
+            )
+            .unwrap();
+        };
+        let id = match agent {
+            Agent::Claude | Agent::ClaudeDesktop | Agent::Qoder => {
+                let path = match agent {
+                    Agent::Claude => format!("projects/p/{uuid}.jsonl"),
+                    Agent::ClaudeDesktop => format!("local-agent-mode-sessions/a/b/local_fixture/.claude/projects/p/{uuid}.jsonl"),
+                    _ => format!("projects/p/{uuid}.jsonl"),
+                };
+                write(
+                    &path,
+                    vec![
+                        json!({"type":"user","sessionId":uuid,"uuid":"u","parentUuid":null,"timestamp":stamp,"message":{"role":"user","content":prompt}}),
+                    ],
+                );
+                uuid
+            }
+            Agent::Codex => {
+                write(
+                    &format!("sessions/2026/12/11/rollout-{uuid}.jsonl"),
+                    vec![
+                        json!({"type":"session_meta","payload":{"id":uuid,"source":"cli"}}),
+                        json!({"type":"response_item","timestamp":stamp,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}}),
+                    ],
+                );
+                uuid
+            }
+            Agent::Grok => {
+                let folder = root.join("project").join(uuid);
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(
+                    folder.join("summary.json"),
+                    json!({"info":{"id":uuid,"cwd":"/fixture"}}).to_string(),
+                )
+                .unwrap();
+                write(
+                    &format!("project/{uuid}/updates.jsonl"),
+                    vec![
+                        json!({"method":"session/update","timestamp":now.timestamp(),"params":{"sessionId":uuid,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":prompt}}}}),
+                    ],
+                );
+                uuid
+            }
+            Agent::Pi => {
+                write(
+                    "current.jsonl",
+                    vec![
+                        json!({"type":"session","id":"current","version":3}),
+                        json!({"type":"message","id":"u","parentId":null,"timestamp":stamp,"message":{"role":"user","content":prompt}}),
+                    ],
+                );
+                "current"
+            }
+            Agent::Openclaw | Agent::Hermes => {
+                let path = if agent == Agent::Openclaw {
+                    "agents/main/sessions/current.jsonl"
+                } else {
+                    "sessions/current.jsonl"
+                };
+                write(
+                    path,
+                    vec![
+                        json!({"type":"session","id":"current"}),
+                        if agent == Agent::Openclaw {
+                            json!({"type":"message","timestamp":stamp,"message":{"role":"user","content":prompt}})
+                        } else {
+                            json!({"role":"user","timestamp":stamp,"content":prompt})
+                        },
+                    ],
+                );
+                "current"
+            }
+            Agent::Kimi => {
+                write(
+                    "sessions/p/current/state.json",
+                    vec![json!({"sessionId":"current"})],
+                );
+                write(
+                    "sessions/p/current/agents/main/wire.jsonl",
+                    vec![
+                        json!({"type":"turn.prompt","origin":{"kind":"user"},"time":now.timestamp_millis(),"input":prompt}),
+                    ],
+                );
+                "current"
+            }
+            Agent::DoubaoWork => {
+                let folder = root.join("Default/.doubaowork/agent_mode/workspace/.sessions/123/agents/m_fixture/system");
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join("assignment.md"), format!("# Assignment\n- Agent ID: m_fixture\n- Role: main\n- Assigned by: user\n- Created: {stamp}\n\n> append-only: fixture\n\n## [{stamp}] 需求\n{prompt}\n")).unwrap();
+                "123"
+            }
+            Agent::T3code => {
+                let db = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
+                db.execute_batch("CREATE TABLE projection_threads(thread_id,title,updated_at,deleted_at); CREATE TABLE projection_thread_messages(thread_id,role,text,created_at,message_id);").unwrap();
+                db.execute(
+                    "INSERT INTO projection_threads VALUES('current','Fixture',?1,NULL)",
+                    [&stamp],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO projection_thread_messages VALUES('current','user',?1,?2,'u')",
+                    rusqlite::params![prompt, stamp],
+                )
+                .unwrap();
+                "current"
+            }
+            Agent::Zcode => {
+                let db = rusqlite::Connection::open(root.join("tasks-index.sqlite")).unwrap();
+                db.execute_batch("CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES(1,'local'); CREATE TABLE tasks(task_id,title,host_id,deleted,cli_deleted,updated_at);").unwrap();
+                db.execute(
+                    "INSERT INTO tasks VALUES('sess_current','Fixture',1,0,0,?1)",
+                    [now.timestamp_millis()],
+                )
+                .unwrap();
+                let path = base.join("cli/db/db.sqlite");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let db = rusqlite::Connection::open(path).unwrap();
+                db.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,time_deleted INTEGER,revert TEXT); INSERT INTO session VALUES('sess_current',NULL,NULL); CREATE TABLE message(id,session_id,sequence,time_created,data); CREATE TABLE part(id,message_id,session_id,sequence,time_created,data);").unwrap();
+                db.execute(
+                    "INSERT INTO message VALUES('u','sess_current',1,?1,?2)",
+                    rusqlite::params![now.timestamp_millis(), json!({"role":"user"}).to_string()],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO part VALUES('p','u','sess_current',1,?1,?2)",
+                    rusqlite::params![
+                        now.timestamp_millis(),
+                        json!({"type":"text","text":prompt}).to_string()
+                    ],
+                )
+                .unwrap();
+                "current"
+            }
+            Agent::Opencode => {
+                let db = rusqlite::Connection::open(root.join("opencode.db")).unwrap();
+                db.execute_batch("CREATE TABLE session(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER,revert TEXT); CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT); CREATE TABLE part(id TEXT PRIMARY KEY,message_id TEXT,session_id TEXT,data TEXT);").unwrap();
+                let id = "ses_0123456789abcdefABCDEFGHIJ";
+                db.execute(
+                    "INSERT INTO session VALUES(?1,'Fixture','/fixture',?2,?2,NULL)",
+                    rusqlite::params![id, now.timestamp_millis()],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO message VALUES('u',?1,?2,?3)",
+                    rusqlite::params![
+                        id,
+                        now.timestamp_millis(),
+                        json!({"role":"user"}).to_string()
+                    ],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO part VALUES('p','u',?1,?2)",
+                    rusqlite::params![id, json!({"type":"text","text":prompt}).to_string()],
+                )
+                .unwrap();
+                id
+            }
+            _ => unreachable!(),
+        };
+        let body = json!({"messages":[{"role":"user","content":prompt}]});
+        let turn = security::extractor::CurrentTurn::for_agent(&body, agent.gateway_id());
+        let mut finding = Finding {
+            agent,
+            at: now.timestamp_millis(),
+            audit_id: 1,
+            explicit_id: None,
+            turn: request_turn_for_agent(&body, &turn, agent.gateway_id()).unwrap(),
+        };
+        let check = |finding: &Finding| {
+            let mut candidates = Candidates::new(1);
+            scan(
+                agent,
+                &root,
+                &store(&root).unwrap(),
+                std::slice::from_ref(finding),
+                &mut candidates,
+            )
+            .unwrap_or_else(|error| panic!("{agent:?}: {error}"));
+            candidates
+        };
+        let result = check(&finding);
+        assert_eq!(result.ids[0].as_deref(), Some(id), "{agent:?}");
+        assert!(!result.ambiguous[0], "{agent:?}");
+        finding.explicit_id = Some("different-session".into());
+        assert!(check(&finding).ids[0].is_none(), "{agent:?}");
+        finding.explicit_id = None;
+        finding.at += 120_000;
+        assert!(check(&finding).ids[0].is_none(), "{agent:?}");
+    }
 }
 
 #[test]

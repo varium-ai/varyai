@@ -617,10 +617,6 @@ pub(super) fn json_digest(source: &Value) -> Result<[u8; 32], RestoreError> {
     Ok(writer.0.finalize().into())
 }
 
-/// Same headroom contract as `ENTITY_LIMIT` in the native finalizer: charged
-/// bytes only, sized so a long streamed answer is never truncated by the guard.
-const NATIVE_ENTITY_LIMIT: usize = 8 * 1024 * 1024;
-
 struct NativeVerifierContext {
     pair: ProtocolPair,
     attempt: AttemptProvenance,
@@ -748,7 +744,7 @@ impl NativeJsonEvidence {
         if !completion.permits_completion() {
             return Err(RestoreError::RestoreFailed);
         }
-        let parsed = PayloadJson::try_from_str(raw, budget.clone(), NATIVE_ENTITY_LIMIT)
+        let parsed = PayloadJson::try_from_str(raw, budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::scan_error)?;
         let mut transport = CompletionTransport::default();
         transport.observe_fully_read_json();
@@ -828,7 +824,7 @@ impl NativeJsonVerifier {
             let owned = PayloadJson::try_from_value(
                 source,
                 self.context.budget.clone(),
-                NATIVE_ENTITY_LIMIT,
+                isize::MAX as usize,
             )
             .map_err(RestoreError::scan_error)?;
             let bytes = serialize_native_json(owned.as_value(), &self.context.budget)?;
@@ -973,7 +969,7 @@ impl NativeSseEvidence {
         let raw = CompletionObservation::RawFrame(block);
         self.completion.observe(&raw, budget);
         self.transport.observe(&raw);
-        let mut data = PayloadBuffer::new(budget.clone(), NATIVE_ENTITY_LIMIT)
+        let mut data = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::scan_error)?;
         let mut count = 0usize;
         let mut event_name = None;
@@ -1014,7 +1010,7 @@ impl NativeSseEvidence {
                 self.done = true;
             } else {
                 let parsed =
-                    PayloadJson::try_from_str(encoded, budget.clone(), NATIVE_ENTITY_LIMIT)
+                    PayloadJson::try_from_str(encoded, budget.clone(), isize::MAX as usize)
                         .map_err(RestoreError::scan_error)?;
                 if self.client.protocol() == Protocol::Anthropic
                     && parsed.as_value().get("type").and_then(Value::as_str)
@@ -1203,7 +1199,7 @@ impl VerifiedNativeSse {
         NativeSseEvidence::consume(io::Cursor::new(bytes.as_slice()), attempt, budget, client)?;
         let raw = std::str::from_utf8(bytes.as_slice()).map_err(|_| RestoreError::RestoreFailed)?;
         let mut sources = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
-        let mut data = PayloadBuffer::new(budget.clone(), NATIVE_ENTITY_LIMIT)
+        let mut data = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::capacity)?;
         let mut lines = 0usize;
         for line in raw.lines() {
@@ -1220,7 +1216,7 @@ impl VerifiedNativeSse {
                             .map_err(RestoreError::capacity)?;
                     }
                 }
-                data = PayloadBuffer::new(budget.clone(), NATIVE_ENTITY_LIMIT)
+                data = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
                     .map_err(RestoreError::capacity)?;
                 lines = 0;
             } else if let Some(value) = line
@@ -1290,7 +1286,7 @@ fn consume_native_entity<R: io::Read>(
     // Account for the bounded read scratch as well as all retained entity copies.
     let _scratch_charge = budget.reserve(4096).map_err(RestoreError::scan_error)?;
     let mut scratch = [0u8; 4096];
-    let mut bytes = PayloadBuffer::new(budget.clone(), NATIVE_ENTITY_LIMIT)
+    let mut bytes = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
         .map_err(RestoreError::scan_error)?;
     loop {
         // Interrupted/cancellation is a failure, never a retry or fabricated EOF.
@@ -1315,7 +1311,7 @@ fn serialize_native_json(
             self.0 = self
                 .0
                 .checked_add(bytes.len())
-                .filter(|size| *size <= NATIVE_ENTITY_LIMIT)
+                .filter(|size| *size <= isize::MAX as usize)
                 .ok_or_else(|| io::Error::other("native JSON size limit"))?;
             Ok(bytes.len())
         }
@@ -1338,7 +1334,7 @@ fn serialize_native_json(
     let mut size = SizeWriter(0);
     serde_json::to_writer(&mut size, source).map_err(|_| RestoreError::RestoreFailed)?;
     let mut writer = BufferWriter(
-        PayloadBuffer::with_capacity(size.0, budget.clone(), NATIVE_ENTITY_LIMIT)
+        PayloadBuffer::with_capacity(size.0, budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::scan_error)?,
     );
     serde_json::to_writer(&mut writer, source).map_err(|_| RestoreError::RestoreFailed)?;

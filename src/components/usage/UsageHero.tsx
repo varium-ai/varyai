@@ -1,3 +1,4 @@
+import { RequestCountingNotice } from "@/components/routing/RequestCountingNotice";
 import { useTranslation } from "react-i18next";
 import { useUsageSummaryByApp } from "@/lib/query/usage";
 import { Info, Loader2 } from "lucide-react";
@@ -208,6 +209,7 @@ export function UsageHero({
           </dd>
         </div>
       </dl>
+      <RequestCountingNotice scope="usage" />
     </section>
   );
 }

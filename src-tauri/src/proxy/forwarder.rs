@@ -1489,7 +1489,11 @@ impl RequestForwarder {
         let tool_context =
             super::providers::transform_codex_chat::build_codex_tool_context_from_request(&body);
         let observation_client = if crate::services::tool_risk::runtime::collection_enabled() {
-            if exact {
+            if extensions
+                .get::<super::tool_observation::mount::ClientToolObservation>()
+                .is_some()
+                || exact
+            {
                 extensions
                     .get::<super::tool_observation::mount::ClientToolObservation>()
                     .map(|context| context.0)
@@ -3281,10 +3285,13 @@ impl RequestForwarder {
                 .get::<super::tool_observation::mount::ClientToolObservation>()
                 .is_some())
             && (needs_transform || wire_ready)
-            && matches!(
-                app_type,
-                AppType::Claude | AppType::ClaudeDesktop | AppType::Codex
-            )
+            && (extensions
+                .get::<super::tool_observation::mount::ClientToolObservation>()
+                .is_some()
+                || matches!(
+                    app_type,
+                    AppType::Claude | AppType::ClaudeDesktop | AppType::Codex
+                ))
             && crate::services::tool_risk::runtime::collection_enabled()
         {
             super::tool_observation::mount::collect_tool_schemas(

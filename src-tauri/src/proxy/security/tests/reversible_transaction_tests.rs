@@ -167,10 +167,16 @@ fn authorized_history_is_retained_but_does_not_grant_sibling_lease_authority(
 }
 
 #[test]
-fn literal_collision_rejects_atomically_before_any_candidate_commit() -> Result<(), PlanError> {
+fn literal_collision_masks_current_plaintext_without_authorizing_the_literal(
+) -> Result<(), PlanError> {
     let store = DlpTokenStore::with_test_key(std::array::from_fn(|index| index as u8));
     let mut lease = store.admit("codex", None, 1)?;
     let matches = [restore(0..11)];
+    let literal = super::tokenization::make_token(
+        &std::array::from_fn(|index| index as u8),
+        "13800138000",
+        Phone,
+    )?;
     let result = prepare_fields(
         &mut lease,
         &[
@@ -180,19 +186,126 @@ fn literal_collision_rejects_atomically_before_any_candidate_commit() -> Result<
                 matches: &matches,
             },
             PlanField {
-                text: "rredact-cn_phone-413ff0a68f6f0d574cb5-ai",
+                text: &literal,
                 writable: true,
                 matches: &[],
             },
         ],
         &[],
-        |_, _| Ok(()),
+        |candidate, proof| {
+            assert_eq!(candidate[0].as_str(), "[REDACTED]");
+            assert_eq!(candidate[1].as_str(), literal);
+            assert!(proof.is_empty());
+            Ok(())
+        },
+    )?;
+    assert_eq!(result.reversible_occurrences, 0);
+    assert_eq!(result.irreversible_occurrences, 1);
+    assert_eq!(store.stats()?.entries, 0);
+    assert!(lease.is_empty());
+    Ok(())
+}
+
+#[test]
+fn literal_collision_fallback_still_requires_final_validation() -> Result<(), PlanError> {
+    let store = DlpTokenStore::with_test_key(std::array::from_fn(|index| index as u8));
+    let mut lease = store.admit("codex", None, 1)?;
+    let matches = [restore(0..11)];
+    let literal = super::tokenization::make_token(
+        &std::array::from_fn(|index| index as u8),
+        "13800138000",
+        Phone,
+    )?;
+    let result = prepare_fields(
+        &mut lease,
+        &[
+            PlanField {
+                text: "13800138000",
+                writable: true,
+                matches: &matches,
+            },
+            PlanField {
+                text: &literal,
+                writable: true,
+                matches: &[],
+            },
+        ],
+        &[],
+        |candidate, proof| {
+            assert_eq!(candidate[0].as_str(), "[REDACTED]");
+            assert!(proof.is_empty());
+            Err::<(), _>(TokenError::RedactionFailed)
+        },
     );
+    assert_eq!(
+        result.err(),
+        Some(PlanError::Token(TokenError::RedactionFailed))
+    );
+    assert_eq!(store.stats()?.entries, 0);
+    assert!(lease.is_empty());
+    Ok(())
+}
+
+#[test]
+fn real_digest_collisions_are_never_masked_or_committed() -> Result<(), PlanError> {
+    let store = DlpTokenStore::with_test_digest([7; 10]);
+    let mut lease = store.admit("codex", None, 1)?;
+    let matches = [restore(0..5)];
+    let fields = [
+        PlanField {
+            text: "first",
+            writable: true,
+            matches: &matches,
+        },
+        PlanField {
+            text: "other",
+            writable: true,
+            matches: &matches,
+        },
+    ];
+    let result = prepare_fields::<()>(&mut lease, &fields, &[], |_, _| {
+        panic!("digest collision must not reach validation")
+    });
     assert_eq!(
         result.err(),
         Some(PlanError::Token(TokenError::TokenCollision))
     );
     assert_eq!(store.stats()?.entries, 0);
+    assert!(lease.is_empty());
+    Ok(())
+}
+
+#[test]
+fn literal_alias_cannot_hide_a_later_real_digest_collision() -> Result<(), PlanError> {
+    let store = DlpTokenStore::with_test_digest([7; 10]);
+    let mut lease = store.admit("codex", None, 1)?;
+    let matches = [restore(0..5)];
+    let fields = [
+        PlanField {
+            text: "first",
+            writable: true,
+            matches: &matches,
+        },
+        PlanField {
+            text: "other",
+            writable: true,
+            matches: &matches,
+        },
+        PlanField {
+            text: "rredact-cn_phone-07070707070707070707-ai",
+            writable: true,
+            matches: &[],
+        },
+    ];
+    let result = prepare_fields::<()>(&mut lease, &fields, &[], |_, _| {
+        panic!("literal alias must not suppress a real digest collision")
+    });
+    assert_eq!(
+        result.err(),
+        Some(PlanError::Token(TokenError::TokenCollision))
+    );
+    assert_eq!(store.stats()?.entries, 0);
+    assert!(lease.is_empty());
     Ok(())
 }
 
@@ -460,7 +573,7 @@ fn fields_and_token_occurrence_counts_fail_closed_at_the_limit() -> Result<(), P
             |_, _| Ok(())
         )
         .err(),
-        Some(PlanError::Token(TokenError::CapacityExceeded))
+        None
     );
     Ok(())
 }

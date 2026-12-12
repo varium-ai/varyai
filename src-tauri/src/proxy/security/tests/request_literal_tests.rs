@@ -381,12 +381,14 @@ fn placeholder_passthrough_request_block_budget_and_literal_collision_stay_close
         &fields,
         &[],
         PayloadBudget::default(),
-        |_, _| Ok(()),
+        |candidate, proof| {
+            assert_eq!(candidate[0].as_str(), "[REDACTED]");
+            assert_eq!(candidate[1].as_str(), literal);
+            assert!(proof.is_empty());
+            Ok(())
+        },
     );
-    assert!(
-        matches!(result, Err(PlanError::Token(TokenError::TokenCollision))),
-        "literal_collision_accepted"
-    );
+    assert!(result.is_ok(), "literal_collision_safe_mask_failed");
     assert!(
         collision_store.stats()?.entries == 0,
         "collision_partially_committed"

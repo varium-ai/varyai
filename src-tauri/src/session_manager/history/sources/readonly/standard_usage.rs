@@ -77,8 +77,13 @@ pub(in crate::session_manager::history) fn card_usage(
             if row["isSidechain"] == true || row["isMeta"] == true {
                 continue;
             }
+            if agent == Agent::Qwen
+                && (!row["agentId"].is_null() || !row["backgroundTurn"].is_null())
+            {
+                continue;
+            }
             match agent {
-                Agent::Claude
+                Agent::Claude | Agent::Qwen
                     if row["type"] == "assistant" && row["message"]["usage"].is_object() =>
                 {
                     let message = &row["message"];

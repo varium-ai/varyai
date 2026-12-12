@@ -18,13 +18,111 @@ fn age(path: &Path) {
 }
 
 #[test]
+fn cleanup_effects_distinguish_native_files_from_shared_stores() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut file = FileEntry {
+        id: "synthetic".into(),
+        key: "synthetic".into(),
+        path: "sessions/session_synthetic.json".into(),
+        modified: 0,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    assert_eq!(effect(Agent::Hermes, &root, &file), Effect::NativeRecycle);
+    write(&root, Path::new("state.db"), b"unsupported database");
+    assert_eq!(effect(Agent::Hermes, &root, &file), Effect::VaryOnly);
+    file.path = "state.db".into();
+    assert_eq!(effect(Agent::Hermes, &root, &file), Effect::VaryOnly);
+    file.path = "storage/session/project/ses_synthetic.json".into();
+    file.id = "ses_synthetic".into();
+    assert_eq!(effect(Agent::Opencode, &root, &file), Effect::NativeRecycle);
+    file.path = "opencode.db/session/ses_synthetic".into();
+    assert_eq!(effect(Agent::Opencode, &root, &file), Effect::VaryOnly);
+    for agent in [Agent::DoubaoWork, Agent::T3code, Agent::Bosagent] {
+        assert_eq!(effect(agent, &root, &file), Effect::Unsupported);
+    }
+    for agent in Agent::ALL {
+        let actual = effect(agent, &root, &file);
+        if !eligible(agent, &file) {
+            assert_eq!(actual, Effect::Unsupported);
+        }
+        if matches!(
+            agent,
+            Agent::Openclaw | Agent::Trae | Agent::TraeIntl | Agent::Opencode | Agent::Hermes
+        ) {
+            assert_eq!(actual, Effect::VaryOnly);
+        }
+    }
+}
+
+#[test]
+fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let header = Path::new("storage/session/project/ses_synthetic.json");
+    write(&root, header, br#"{"id":"ses_synthetic","directory":"/fixture","title":"Fixture","time":{"created":1,"updated":2}}"#);
+    write(
+        &root,
+        Path::new("storage/message/ses_synthetic/msg_one.json"),
+        br#"{"id":"msg_one","sessionID":"ses_synthetic","role":"user","time":{"created":1}}"#,
+    );
+    write(&root, Path::new("storage/part/msg_one/prt_one.json"), br#"{"id":"prt_one","messageID":"msg_one","sessionID":"ses_synthetic","type":"text","text":"Synthetic prompt"}"#);
+    write(
+        &root,
+        Path::new("storage/session_diff/ses_synthetic.json"),
+        b"[]",
+    );
+    write(
+        &root,
+        Path::new("storage/session/project/ses_neighbor.json"),
+        br#"{"id":"ses_neighbor"}"#,
+    );
+    age(&root);
+    let file = FileEntry {
+        id: "ses_synthetic".into(),
+        key: "synthetic".into(),
+        path: header.into(),
+        modified: 0,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    let plan = files::plan(
+        &home,
+        &root,
+        Agent::Opencode,
+        &file,
+        display_row(Agent::Opencode, &root, &home, &file, &mut 0).unwrap(),
+    )
+    .unwrap();
+    let bin_dir = tempfile::tempdir_in(&root).unwrap();
+    let bin = store(bin_dir.path()).unwrap();
+    files::transfer(&home, &bin, &plan, false).unwrap();
+    for path in &plan.paths {
+        assert!(!root.join(path).exists());
+    }
+    assert!(root
+        .join("storage/session/project/ses_neighbor.json")
+        .exists());
+    files::transfer(&home, &bin, &plan, true).unwrap();
+    for path in &plan.paths {
+        assert!(root.join(path).exists());
+    }
+    let row = display_row(Agent::Opencode, &root, &home, &file, &mut 0).unwrap();
+    write(&root, Path::new("storage/part/msg_one/prt_one.json"), br#"{"id":"prt_one","messageID":"msg_one","sessionID":"ses_other","type":"text","text":"Synthetic prompt"}"#);
+    age(&root);
+    assert!(files::plan(&home, &root, Agent::Opencode, &file, row).is_err());
+}
+
+#[test]
 fn native_artifacts_and_catalogs_restore_by_identity() {
     for agent in [
         Agent::Pi,
         Agent::Omp,
         Agent::Qoder,
-        Agent::Workbuddy,
-        Agent::WorkbuddyAi,
         Agent::Grok,
         Agent::DeepseekHarness,
         Agent::Qwen,

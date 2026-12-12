@@ -8,6 +8,10 @@ use tauri_plugin_dialog::DialogExt;
 
 const EMPTY: &str = "sessionHistory.exportMenu.empty";
 const EXPORT_FAILED: &str = "sessionHistory.exportMenu.failed";
+const EXPORT_INCOMPLETE: &str = "sessionHistory.exportMenu.incomplete";
+const EXPORT_UNSUPPORTED: &str = "sessionHistory.exportMenu.unsupported";
+const EXPORT_TOO_LARGE: &str = "sessionHistory.exportMenu.tooLarge";
+const EXPORT_REDACTION_FAILED: &str = "sessionHistory.exportMenu.redactionFailed";
 
 // Handoffs from older versions encode historical tool activity as assistant text.
 // Their bodies can be truncated JSON with embedded attachments.
@@ -160,12 +164,19 @@ pub(super) fn markdown(
     policy: &SecurityRuntimeConfig,
 ) -> Result<Document> {
     let home = store(root)?;
-    let (parsed, actual) = load_snapshot(agent, root, &home, file, Some(tools))?;
+    let (parsed, actual) =
+        load_snapshot(agent, root, &home, file, Some(tools)).map_err(|error| {
+            if error == UNSUPPORTED {
+                EXPORT_UNSUPPORTED
+            } else {
+                error
+            }
+        })?;
     if actual != revision {
         return Err(STALE);
     }
     if !parsed.complete {
-        return Err(UNSUPPORTED);
+        return Err(EXPORT_INCOMPLETE);
     }
 
     let project = parsed.cwd.as_deref().filter(|p| !p.is_empty());
@@ -177,7 +188,7 @@ pub(super) fn markdown(
             "user" => "User",
             "tool" => "Historical tool record",
             "thinking" => "Thinking step",
-            _ => return Err(UNSUPPORTED),
+            _ => return Err(EXPORT_UNSUPPORTED),
         };
         let lower = turn.text.to_ascii_lowercase();
         let (mut text, masked) = if turn.role == "thinking" {
@@ -188,7 +199,10 @@ pub(super) fn markdown(
         {
             (String::from("[omitted]"), 0)
         } else {
-            redact_transcript_text(&turn.text, policy).ok_or(UNSUPPORTED)?
+            if turn.text.len() > crate::services::tool_risk::sanitize::MAX_SOURCE_BYTES {
+                return Err(EXPORT_TOO_LARGE);
+            }
+            redact_transcript_text(&turn.text, policy).ok_or(EXPORT_REDACTION_FAILED)?
         };
         redactions += masked;
         if let Some(project) = project {
@@ -208,7 +222,7 @@ pub(super) fn markdown(
         }
         out.push('\n');
         if out.len() > MAX_BYTES {
-            return Err(UNSUPPORTED);
+            return Err(EXPORT_TOO_LARGE);
         }
     }
     if out.is_empty() {

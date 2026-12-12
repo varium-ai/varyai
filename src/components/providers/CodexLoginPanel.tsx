@@ -1,7 +1,8 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import { OptionSelect } from "@/components/ui/option-select";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { Input } from "@/components/ui/input";
 
 type Props = {
@@ -20,14 +21,14 @@ type Props = {
   callbackBlocked?: boolean;
   onCancel: () => void;
   onReopen: () => void;
-  onCopy: () => void;
+  onCopy: () => void | Promise<unknown>;
   onDevice?: () => void;
   onImport?: () => void;
   onProxy?: (proxy: string) => void;
   inheritProxy?: boolean;
   onInheritProxy?: () => void;
   onSubmit?: (url: string) => void;
-  onCodeCopy?: () => void;
+  onCodeCopy?: () => void | Promise<unknown>;
   onRetry?: () => void;
 };
 export function CodexLoginPanel(props: Props) {
@@ -76,13 +77,11 @@ export function CodexLoginPanel(props: Props) {
           <div className="cx-signing-code">
             <code>{props.code}</code>
             {props.onCodeCopy && (
-              <button
-                type="button"
+              <CopyButton
+                copyKey={props.code}
                 aria-label={t("subscriptionLogin.copyCode")}
-                onClick={props.onCodeCopy}
-              >
-                <Copy size={14} />
-              </button>
+                onCopy={props.onCodeCopy}
+              />
             )}
           </div>
         )}
@@ -94,13 +93,11 @@ export function CodexLoginPanel(props: Props) {
               aria-label={t("codexBrowser.authorizationUrl")}
               onFocus={(event) => event.target.select()}
             />
-            <button
-              type="button"
+            <CopyButton
+              copyKey={props.url}
               aria-label={t("common.copy")}
-              onClick={props.onCopy}
-            >
-              <Copy size={14} />
-            </button>
+              onCopy={props.onCopy}
+            />
           </div>
         )}
         <div className="cx-signing-actions">

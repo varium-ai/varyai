@@ -1,10 +1,42 @@
 import Markdown, { type ExtraProps } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { settingsApi } from "@/lib/api/settings";
 import { splitHistoryMatch } from "./HistoryHighlight";
 
 type Element = NonNullable<ExtraProps["node"]>;
+
+interface MarkdownNode {
+  type: string;
+  children?: MarkdownNode[];
+  position?: { start: { offset?: number }; end: { offset?: number } };
+}
+
+// Apply the shared URL boundary pass to GFM bare links while preserving
+// destinations explicitly written as Markdown links or angle-bracket autolinks.
+function literalLinkText() {
+  return (root: MarkdownNode, file: { value: unknown }) => {
+    const source = String(file.value);
+    function visit(node: MarkdownNode) {
+      node.children = node.children?.flatMap((child) => {
+        visit(child);
+        const start = child.position?.start.offset;
+        const end = child.position?.end.offset;
+        if (
+          child.type === "link" &&
+          start !== undefined &&
+          end !== undefined &&
+          /^https?:\/\//i.test(source.slice(start, end))
+        ) {
+          return child.children ?? [];
+        }
+        return [child];
+      });
+    }
+    visit(root);
+  };
+}
 
 function externalUrl(href: string | undefined) {
   if (!href) return;
@@ -104,10 +136,16 @@ export function HistoryMarkdown({
   return (
     <div className="history-markdown">
       <Markdown
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], literalLinkText]}
         skipHtml
         disallowedElements={["img"]}
         unwrapDisallowed
         components={{
+          table: ({ children }) => (
+            <div className="history-table-scroll" tabIndex={0}>
+              <table>{children}</table>
+            </div>
+          ),
           a: ({ href, title, children }) => {
             const url = externalUrl(href);
             if (!url) return <>{children}</>;

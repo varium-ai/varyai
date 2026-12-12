@@ -198,6 +198,11 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
       name: "Move to trash",
     }),
   );
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Confirm",
+    }),
+  );
   await waitFor(() =>
     expect(gatewayTrashApi.move).toHaveBeenCalledWith([first]),
   );
@@ -241,6 +246,11 @@ it("selects gateway-only entries as zero turns without reading native transcript
   fireEvent.click(button("Select <2 turns"));
   await waitFor(() => boxes.forEach((el) => expect(el).toBeChecked()));
   fireEvent.click(button("Move to trash (2)"));
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Confirm",
+    }),
+  );
   await waitFor(() =>
     expect(gatewayTrashApi.move).toHaveBeenCalledWith([first, second]),
   );
@@ -261,13 +271,23 @@ it("surfaces active and stale gateway errors and drops a checked version after a
     { name: "Move to trash" },
   );
   fireEvent.click(remove);
+  fireEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Confirm",
+    }),
+  );
   expect(await screen.findByRole("alert")).toHaveTextContent(
     en.sessionHistory.gatewayActive,
   );
   await waitFor(() => expect(remove).toBeEnabled());
-  fireEvent.click(remove);
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Retry" }),
+  );
   expect(await screen.findByRole("alert")).toHaveTextContent(
     en.sessionHistory.changed,
+  );
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }),
   );
   expect(await bin(0)).toBeVisible();
   fireEvent.click(button("Clean up"));
@@ -289,12 +309,12 @@ it("confirms a permanent deletion before purging a gateway entry", async () => {
   await mount();
   fireEvent.click(await bin(1));
   fireEvent.click(
-    await screen.findByRole("button", { name: "Delete forever" }),
+    await screen.findByRole("button", { name: "Clear VaryAI record" }),
   );
   expect(purge).not.toHaveBeenCalled();
   fireEvent.click(
     within(screen.getByRole("dialog")).getByRole("button", {
-      name: "Delete forever",
+      name: "Clear VaryAI record",
     }),
   );
   await waitFor(() => expect(purge).toHaveBeenCalledWith(first));
@@ -394,12 +414,17 @@ it.each([
     ]);
     await screen.findByRole("heading", { name: entry.title });
     if (agent === "workbuddy-ai") {
-      fireEvent.keyDown(button(en.sessionHistory.cleanup.more), {
-        key: "Enter",
-      });
+      fireEvent.keyDown(
+        await screen.findByRole("button", {
+          name: en.sessionHistory.cleanup.more,
+        }),
+        {
+          key: "Enter",
+        },
+      );
       fireEvent.click(
         await screen.findByRole("menuitem", {
-          name: en.sessionHistory.cleanup.moveOne,
+          name: en.sessionHistory.cleanup.hideOne,
         }),
       );
     } else {
@@ -541,5 +566,46 @@ it.each(["hermes", "openclaw"] as const)(
     expect(boxes[0]).toBeChecked();
     expect(boxes[1]).toBeChecked();
     expect(boxes[2]).not.toBeChecked();
+  },
+);
+
+it.each(["workbuddy", "workbuddy-ai"] as const)(
+  "keeps legacy %s trash restorable and disables unsafe permanent deletion",
+  async (agent) => {
+    await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+    const purge = vi.fn();
+    const restore = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <HistoryTrashView
+          entries={[
+            {
+              kind: "native",
+              reference: { agent, key: "legacy-fixture" },
+              title: "Legacy fixture",
+              project: "/synthetic",
+              deletedAt,
+              cleanupEffect: "unsupported",
+            },
+          ]}
+          busy={false}
+          loading={false}
+          error={null}
+          onBack={vi.fn()}
+          onRestore={restore}
+          onPurge={purge}
+          onRetry={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(button("Delete forever")).toBeDisabled();
+    expect(button("Delete forever")).toHaveAttribute(
+      "title",
+      en.sessionHistory.workbuddyLegacyTrash,
+    );
+    expect(button("Empty trash")).toBeDisabled();
+    fireEvent.click(button("Restore to project"));
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(purge).not.toHaveBeenCalled();
   },
 );

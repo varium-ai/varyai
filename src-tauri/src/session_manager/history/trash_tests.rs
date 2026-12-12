@@ -430,7 +430,7 @@ fn native_recycle_actions_follow_the_source_record() {
     }
     file.path = "workbuddy.db".into();
     for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
-        assert!(!trash::eligible(agent, &file));
+        assert!(trash::eligible(agent, &file));
     }
 }
 
@@ -617,6 +617,115 @@ fn desktop_cleanup_across_granted_profiles() {
         assert!(!path.exists());
     }
     assert!(recycled().is_empty() && list(agent, 0, None).unwrap().rows.is_empty());
+}
+
+#[test]
+fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts() {
+    const FIXTURE: &str = "VARY_WORKBUDDY_NATIVE_TRASH_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap()).args(["--exact", "session_manager::history::trash_tests::workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts"])
+            .env(FIXTURE,&root).env("CC_SWITCH_TEST_HOME",&root).status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let temp = PathBuf::from(root);
+    assert!(temp.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&temp));
+        fs::create_dir_all(root.join("projects/test")).unwrap();
+        let path = root.join("workbuddy.db");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY,user_id TEXT,created_at INTEGER,cwd TEXT,status TEXT,deleted_at INTEGER,transport TEXT,title TEXT,custom_title TEXT); INSERT INTO sessions VALUES('fixture','owner',1000,'/synthetic','active',NULL,'local','Fixture',NULL),('neighbor','owner',2000,'/synthetic','active',NULL,'local','Neighbor',NULL);").unwrap();
+        let journal = root.join("projects/test/fixture.jsonl");
+        fs::write(&journal, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Synthetic prompt\"}}\n").unwrap();
+        idle(&journal);
+        let original = fs::read(&journal).unwrap();
+        crate::session_manager::access::list().unwrap();
+        let reference = list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.native_id == "fixture")
+            .unwrap()
+            .reference;
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = calls.clone();
+        let fake_root = root.clone();
+        let reject = std::rc::Rc::new(std::cell::Cell::new(false));
+        let rejected = reject.clone();
+        trash::workbuddy::with_native(
+            move |input| {
+                assert_eq!(input["edition"], agent.gateway_id());
+                assert_eq!(input["root"], serde_json::json!(fake_root));
+                let operation = input["operation"].as_str().unwrap();
+                recorded.borrow_mut().push(operation.to_owned());
+                if rejected.get() && operation == "delete" {
+                    return Err("sessionHistory.workbuddyNativeUnavailable");
+                }
+                let db = rusqlite::Connection::open(fake_root.join("workbuddy.db")).unwrap();
+                match operation {
+                    "archive" => {
+                        db.execute(
+                            "UPDATE sessions SET status='archived' WHERE id='fixture'",
+                            [],
+                        )
+                        .unwrap();
+                    }
+                    "restore" => {
+                        db.execute("UPDATE sessions SET status='active' WHERE id='fixture'", [])
+                            .unwrap();
+                    }
+                    "delete" => {
+                        db.execute(
+                            "UPDATE sessions SET deleted_at=100000 WHERE id='fixture'",
+                            [],
+                        )
+                        .unwrap();
+                    }
+                    "probe" => {}
+                    _ => panic!("unexpected native operation"),
+                }
+                Ok(serde_json::json!({"outcome":"ok"}))
+            },
+            || {
+                trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+                assert_eq!(fs::read(&journal).unwrap(), original);
+                let entries = || trash::list(agent, str::to_owned).unwrap().entries;
+                let entry = entries().pop().unwrap();
+                assert_eq!(entry.cleanup_effect, trash::Effect::NativeArchive);
+                trash::restore(entry.reference).unwrap();
+                assert_eq!(
+                    db.query_row("SELECT status FROM sessions WHERE id='fixture'", [], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .unwrap(),
+                    "active"
+                );
+                trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+                reject.set(true);
+                let entry = entries().pop().unwrap();
+                assert!(trash::purge(entry.reference).is_err());
+                assert_eq!(entries().len(), 1);
+                reject.set(false);
+                trash::purge(entries().pop().unwrap().reference).unwrap();
+                assert!(entries().is_empty());
+                assert_eq!(db.query_row("SELECT count(*) FROM sessions WHERE id='neighbor' AND status='active' AND deleted_at IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+                assert!(calls.borrow().iter().any(|c| c == "delete"));
+                crate::session_manager::access::update_global(
+                    crate::session_manager::access::GlobalMode::Off,
+                )
+                .unwrap();
+                assert!(trash::move_sessions(agent, vec![reference]).is_err());
+                crate::session_manager::access::update_global(
+                    crate::session_manager::access::GlobalMode::On,
+                )
+                .unwrap();
+            },
+        );
+    }
 }
 
 #[test]
@@ -842,7 +951,7 @@ fn trae_editions_select_confirmed_native_short_sessions_with_disposable_grants()
 }
 
 #[test]
-fn hermes_and_openclaw_short_sessions_recycle_without_native_writes() {
+fn hermes_and_openclaw_cleanup_preserves_effects() {
     const FIXTURE: &str = "VARY_HERMES_OPENCLAW_RECYCLE_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
@@ -868,7 +977,7 @@ fn hermes_and_openclaw_short_sessions_recycle_without_native_writes() {
         }
         let status = child.args([
                 "--exact",
-                "session_manager::history::trash_tests::hermes_and_openclaw_short_sessions_recycle_without_native_writes",
+                "session_manager::history::trash_tests::hermes_and_openclaw_cleanup_preserves_effects",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
@@ -920,6 +1029,7 @@ fn hermes_and_openclaw_short_sessions_recycle_without_native_writes() {
                 (path.join(format!("{id}.jsonl")), data)
             };
             fs::write(&file, &data).unwrap();
+            idle(&file);
             originals.push((file, data));
         }
         super::super::access::list().unwrap();
@@ -953,8 +1063,21 @@ fn hermes_and_openclaw_short_sessions_recycle_without_native_writes() {
             .entries
             .is_empty());
         assert_eq!(rows().len(), 2);
+        let visible_ids = rows()
+            .into_iter()
+            .map(|r| r.native_id)
+            .collect::<HashSet<_>>();
         for (file, data) in originals {
-            assert_eq!(fs::read_to_string(file).unwrap(), data);
+            let should_exist = agent != Agent::Hermes
+                || visible_ids.contains(
+                    serde_json::from_str::<serde_json::Value>(&data).unwrap()["session_id"]
+                        .as_str()
+                        .unwrap(),
+                );
+            assert_eq!(file.exists(), should_exist);
+            if should_exist {
+                assert_eq!(fs::read_to_string(file).unwrap(), data);
+            }
         }
     }
 }
@@ -974,13 +1097,13 @@ fn opencode_cleanup_does_not_depend_on_an_installed_cli() {
 }
 
 #[test]
-fn opencode_short_selection_and_recycle_preserve_every_native_store() {
+fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
     const FIXTURE: &str = "VARY_OPENCODE_RECYCLE_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "session_manager::history::trash_tests::opencode_short_selection_and_recycle_preserve_every_native_store"])
+            .args(["--exact", "session_manager::history::trash_tests::opencode_cleanup_distinguishes_legacy_files_and_databases"])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("XDG_DATA_HOME", root.join("data"))
@@ -1091,12 +1214,27 @@ fn opencode_short_selection_and_recycle_preserve_every_native_store() {
         }
         drop(db);
         let before = snapshot();
+        fn age_tree(path: &Path) {
+            if path.is_dir() {
+                for entry in fs::read_dir(path).unwrap() {
+                    age_tree(&entry.unwrap().path());
+                }
+            }
+            idle(path);
+        }
+        age_tree(&home);
         super::super::access::list().unwrap();
         let rows = || list(Agent::Opencode, 0, None).unwrap().rows;
         let scope = Grant::acquire(Agent::Opencode).unwrap().scope;
         let listed = rows();
         assert_eq!(listed.len(), 3);
         assert!(listed.iter().all(|row| row.trashable));
+        assert!(listed.iter().all(|row| row.cleanup_effect
+            == if layout == "legacy" {
+                trash::Effect::NativeRecycle
+            } else {
+                trash::Effect::VaryOnly
+            }));
         let refs = listed
             .iter()
             .map(|row| row.reference.clone())
@@ -1126,8 +1264,17 @@ fn opencode_short_selection_and_recycle_preserve_every_native_store() {
             .entries
             .pop()
             .unwrap();
+        assert_eq!(
+            entry.cleanup_effect,
+            if layout == "legacy" {
+                trash::Effect::NativeRecycle
+            } else {
+                trash::Effect::VaryOnly
+            }
+        );
         trash::restore(entry.reference).unwrap();
         assert_eq!(rows().len(), 3);
+        age_tree(&home);
         trash::move_sessions(Agent::Opencode, vec![expected.reference.clone()]).unwrap();
         let entry = trash::list(Agent::Opencode, str::to_owned)
             .unwrap()
@@ -1140,7 +1287,19 @@ fn opencode_short_selection_and_recycle_preserve_every_native_store() {
             .unwrap()
             .entries
             .is_empty());
-        assert!(snapshot() == before);
+        if layout == "legacy" {
+            assert!(!home.join("storage/session/project/ses_short.json").exists());
+            assert!(home.join("storage/session/project/ses_long.json").exists());
+            assert!(!home.join("storage/message/ses_short").exists());
+            assert!(!home.join("storage/part/msg_ses_short_0").exists());
+            for (path, bytes) in &before {
+                if !path.to_string_lossy().contains("ses_short") {
+                    assert_eq!(fs::read(home.join(path)).unwrap(), *bytes);
+                }
+            }
+        } else {
+            assert!(snapshot() == before);
+        }
         fs::remove_file(trash::index_path(Agent::Opencode, &scope)).unwrap();
     }
 }

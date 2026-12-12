@@ -10,6 +10,9 @@ import i18n from "i18next";
 import { toast } from "sonner";
 import { ProviderImportDialog } from "@/components/providers/ProviderImportDialog";
 import { providerImportApi } from "@/lib/api/providerImport";
+import { open as chooseFile } from "@tauri-apps/plugin-dialog";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() },
@@ -88,6 +91,83 @@ function mount(onImported = vi.fn()) {
     <ProviderImportDialog open onClose={vi.fn()} onImported={onImported} />,
   );
 }
+it("selects a CC Switch database independently and confirms against the same file", async () => {
+  vi.mocked(chooseFile).mockResolvedValue("/synthetic/cc-switch.db");
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: /CC Switch/ }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "providerImport.chooseFile" }),
+  );
+  await waitFor(() =>
+    expect(providerImportApi.preview).toHaveBeenLastCalledWith(
+      undefined,
+      "/synthetic/cc-switch.db",
+    ),
+  );
+  expect(screen.getByRole("tab", { name: /CC Switch/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "providerFlow.import" }));
+  await waitFor(() =>
+    expect(providerImportApi.import).toHaveBeenCalledWith(
+      expect.any(Array),
+      undefined,
+      "/synthetic/cc-switch.db",
+    ),
+  );
+  expect(chooseFile).toHaveBeenCalledWith(
+    expect.objectContaining({
+      filters: [
+        { name: "CC Switch (.db / config.json)", extensions: ["db", "json"] },
+      ],
+    }),
+  );
+});
+it("keeps Magpie JSON selection separate from the chosen CC Switch database", async () => {
+  vi.mocked(chooseFile)
+    .mockResolvedValueOnce("/synthetic/cc-switch.db")
+    .mockResolvedValueOnce("/synthetic/providers.json");
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: /CC Switch/ }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "providerImport.chooseFile" }),
+  );
+  await waitFor(() =>
+    expect(providerImportApi.preview).toHaveBeenLastCalledWith(
+      undefined,
+      "/synthetic/cc-switch.db",
+    ),
+  );
+  fireEvent.click(screen.getByRole("tab", { name: /Magpie/ }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "providerImport.chooseFile" }),
+  );
+  await waitFor(() =>
+    expect(providerImportApi.preview).toHaveBeenLastCalledWith(
+      "/synthetic/providers.json",
+      "/synthetic/cc-switch.db",
+    ),
+  );
+  expect(screen.getByRole("tab", { name: /Magpie/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+it("cancels CC Switch file selection without changing the source or reloading", async () => {
+  vi.mocked(chooseFile).mockResolvedValue(null);
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: /CC Switch/ }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "providerImport.chooseFile" }),
+  );
+  await waitFor(() => expect(chooseFile).toHaveBeenCalledOnce());
+  expect(providerImportApi.preview).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("tab", { name: /CC Switch/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
 it("warns about missing or unchecked CC Switch models before import", async () => {
   const next = structuredClone(sources);
   Object.assign(next[0].items[0], { missingCatalogModels: 1 });
@@ -209,7 +289,7 @@ it("moves between source tabs in their displayed order with the keyboard", async
   expect(openCode).toHaveAttribute("aria-selected", "true");
   expect(openCode).toHaveFocus();
 });
-it("shows five sources, pickable counts and disabled duplicate/subscription rows", async () => {
+it("shows five sources, discovery counts and disabled duplicate/subscription rows", async () => {
   mount();
   const tabs = await screen.findByRole("tablist");
   expect(within(tabs).getAllByRole("tab")).toHaveLength(5);
@@ -545,4 +625,32 @@ it("warns when CC Switch import auto-filters models absent from the vendor catal
   expect(toast.success).not.toHaveBeenCalled();
   expect(done).toHaveBeenCalled();
   expect(close).toHaveBeenCalled();
+});
+
+it("counts discovered providers separately from selectable and already-added entries", async () => {
+  mount();
+  const tab = await screen.findByRole("tab", { name: /CC Switch/ });
+  expect(within(tab).getByText("4")).toBeVisible();
+  fireEvent.click(tab);
+  expect(screen.getByText("providerImport.sourceSummary")).toBeVisible();
+  expect(screen.getByText("providerImport.ccSwitchScope")).toBeVisible();
+  expect(
+    screen.getByRole("checkbox", { name: "Existing relay" }),
+  ).toBeDisabled();
+});
+it("explains detected gateway configurations without allowing them to be imported", async () => {
+  const next = structuredClone(sources);
+  Object.assign(next[2], { detectedCount: 2, excludedGatewayCount: 2 });
+  vi.mocked(providerImportApi.preview).mockResolvedValue(next as never);
+  mount();
+  const tab = await screen.findByRole("tab", { name: /Codex/ });
+  expect(within(tab).getByText("2")).toBeVisible();
+  fireEvent.click(tab);
+  expect(screen.getByText("providerImport.gatewayExcluded")).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "providerImport.empty" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "providerFlow.import" }),
+  ).toBeDisabled();
 });

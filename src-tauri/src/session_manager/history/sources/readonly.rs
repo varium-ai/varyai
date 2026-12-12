@@ -11,12 +11,22 @@ mod deepseek_usage;
 mod desktop_index;
 pub(in crate::session_manager::history) use desktop_index::is_index as desktop_card_path;
 mod doubao;
+pub(in crate::session_manager::history) fn doubao_account_owner(
+    home: &Dir,
+    file: &FileEntry,
+) -> Result<String> {
+    doubao::account_owner(home, file)
+}
 mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
 pub(in crate::session_manager::history) use files::prompt_title;
-pub(in crate::session_manager::history) use indexes::{hermes_metadata, workbuddy_credits};
+pub(in crate::session_manager::history) use indexes::{
+    hermes_metadata, t3_metadata, workbuddy_credits,
+};
 mod indexes;
+mod openclaw_usage;
 mod standard_usage;
+pub(in crate::session_manager::history) use openclaw_usage::card as openclaw_card_usage;
 pub(in crate::session_manager::history) use standard_usage::card_usage as standard_card_usage;
 mod trae_native;
 pub(in crate::session_manager::history) use trae_native::fill_missing_models;
@@ -214,7 +224,7 @@ fn matches_part(pattern: &str, part: &str) -> bool {
 
 fn matches_path(agent: Agent, path: &Path) -> bool {
     match agent {
-        Agent::Qoder if pattern_matches(&["projects", "*", "*.jsonl"], path) => true,
+        Agent::Qoder | Agent::Qwen if pattern_matches(&["projects", "*", "*.jsonl"], path) => true,
         Agent::DeepseekHarness => {
             pattern_matches(layout(agent), path)
                 && path
@@ -252,11 +262,10 @@ fn pattern_matches(layout: &[&str], path: &Path) -> bool {
 pub(crate) fn recycle_eligible(agent: Agent, path: &Path) -> bool {
     match agent {
         Agent::ClaudeDesktop => desktop_card_path(path) || matches_path(agent, path),
-        Agent::Kimi
-        | Agent::Workbuddy
-        | Agent::WorkbuddyAi
-        | Agent::Qoder
-        | Agent::DeepseekHarness => matches_path(agent, path),
+        Agent::Workbuddy | Agent::WorkbuddyAi => {
+            path == Path::new("workbuddy.db") || matches_path(agent, path)
+        }
+        Agent::Kimi | Agent::Qoder | Agent::DeepseekHarness => matches_path(agent, path),
         _ => false,
     }
 }
@@ -410,7 +419,7 @@ pub(in crate::session_manager::history) fn recent_entries(
         }
         scan.paths = legacy;
     }
-    if agent == Agent::Qoder {
+    if matches!(agent, Agent::Qoder | Agent::Qwen) {
         scan.walk(home, Path::new(""), &["projects", "*", "*.jsonl"])?;
     }
     for path in indexes::paths(agent) {

@@ -92,6 +92,14 @@ The browser login panel retains the authorization URL, with copy and reopen
 controls. If the operating system cannot open the browser, the pending flow
 remains available and the panel explains how to open the URL manually. Login
 failures are reported in the account panel rather than as catalog failures.
+Locally owned browser callbacks (ChatGPT / Codex, ChatGPT API, Gemini CLI and
+Antigravity) also show a centered Vary AI result card. Success is displayed only
+after authorization and local account persistence complete. Failure uses
+**Sign-in didn't finish** with a safe reason; known ChatGPT OAuth errors appear
+as, for example, `ChatGPT sign-in: invalid_grant`. Raw provider error descriptions,
+authorization codes and credentials are never included. Retry from Vary AI.
+Vendor-owned pages and device authorization retain their provider's browser UI.
+
 
 The provider list displays subscription allowance beneath each provider name,
 including the remaining percentage for each reported window. Selected Codex

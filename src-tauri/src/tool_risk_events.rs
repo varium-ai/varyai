@@ -68,6 +68,11 @@ thread_local! {
 }
 
 #[cfg(test)]
+pub(crate) fn take_test_notify_count() -> u32 {
+    TEST_NOTIFY_COUNT.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

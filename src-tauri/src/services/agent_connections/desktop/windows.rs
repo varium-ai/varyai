@@ -63,6 +63,47 @@ fn normalize(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn query_image_with(
+    primary: impl FnOnce() -> Result<String, String>,
+    fallback: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    let image = primary().or_else(|_| fallback())?;
+    let bytes = image.as_bytes();
+    let absolute = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || image.starts_with(r"\\");
+    if image.is_empty() || image.contains('\0') || !absolute {
+        return Err(super::FAILED.into());
+    }
+    Ok(image)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn image_string_range(
+    base: usize,
+    allocated: usize,
+    returned: usize,
+    header: usize,
+    address: usize,
+    length: usize,
+    maximum: usize,
+) -> Option<std::ops::Range<usize>> {
+    let start = address.checked_sub(base)?;
+    let end = start.checked_add(length)?;
+    (returned <= allocated
+        && returned >= header
+        && start >= header
+        && address % std::mem::align_of::<u16>() == 0
+        && length > 0
+        && length % 2 == 0
+        && length <= maximum
+        && end <= returned)
+        .then_some(start..end)
+}
+
 fn app_layouts(app: &str) -> &'static [(&'static str, &'static str)] {
     match app {
         "claude-desktop" => &[("Claude", "Claude.exe")],
@@ -737,6 +778,14 @@ pub(super) fn supported(app: &str) -> bool {
     app == "t3code" || !process_names(app).is_empty()
 }
 #[cfg(target_os = "windows")]
+pub(super) fn running_pid(app: &str) -> Result<Option<u32>, String> {
+    let processes = native::Native::new(app).processes()?;
+    if processes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(main_process(&processes)?.pid))
+}
+#[cfg(target_os = "windows")]
 pub(super) fn running_executable(app: &str) -> Result<Option<std::path::PathBuf>, String> {
     let processes = native::Native::new(app).processes()?;
     if processes.is_empty() {
@@ -823,6 +872,58 @@ pub(super) fn restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_query_recovers_primary_error_31_without_accepting_unverified_names() {
+        for app in crate::app_config::AppType::all().filter(|app| supported(app.as_str())) {
+            let app = app.as_str();
+            let image = r"C:\Program Files\Synthetic\Agent.exe";
+            assert_eq!(
+                query_image_with(|| Ok(image.into()), || panic!("unneeded fallback")).unwrap(),
+                image,
+                "{app}"
+            );
+            assert_eq!(
+                query_image_with(|| Err("synthetic_win32_31".into()), || Ok(image.into())).unwrap(),
+                image,
+                "{app}"
+            );
+            assert!(query_image_with(
+                || Err("synthetic_win32_31".into()),
+                || Err("synthetic_query_failed".into())
+            )
+            .is_err());
+            for invalid in ["Agent.exe", "", "C:\\Synthetic\0Agent.exe"] {
+                assert!(query_image_with(
+                    || Err("synthetic_win32_31".into()),
+                    || Ok(invalid.into())
+                )
+                .is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn native_image_unicode_range_is_bounded_before_dereferencing() {
+        assert_eq!(
+            image_string_range(0x1000, 128, 64, 16, 0x1010, 20, 22),
+            Some(16..36)
+        );
+        for (returned, address, length, maximum) in [
+            (129, 0x1010, 20, 22),
+            (64, 0x1000, 20, 22),
+            (64, 0x1011, 20, 22),
+            (64, 0x1010, 21, 22),
+            (64, 0x1010, 24, 22),
+            (64, 0x1030, 20, 22),
+            (64, 0x1010, 0, 0),
+            (64, usize::MAX - 1, 20, 22),
+        ] {
+            assert!(
+                image_string_range(0x1000, 128, returned, 16, address, length, maximum).is_none()
+            );
+        }
+    }
 
     #[test]
     fn cold_launch_selects_the_registered_desktop_entry() {
@@ -918,6 +1019,10 @@ mod tests {
         let replacement = vec![Process {
             pid: 456,
             created: process().created + 10000,
+            args: super::super::launch_arguments("workbuddy")
+                .iter()
+                .map(|arg| (*arg).into())
+                .collect(),
             ..process()
         }];
         let runtime = Fake::new(vec![old.clone(), old, replacement], Closed::Exited);
@@ -931,6 +1036,10 @@ mod tests {
         let replacement = vec![Process {
             pid: 456,
             created: process().created + 10000,
+            args: super::super::launch_arguments("workbuddy")
+                .iter()
+                .map(|arg| (*arg).into())
+                .collect(),
             ..process()
         }];
         let mut runtime = Fake::new(vec![old.clone(), old, replacement], Closed::Exited);

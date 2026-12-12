@@ -79,7 +79,11 @@ function useSignInActions() {
       value: string | undefined,
       key: "nativeSubscription.copyFailed" | "subscriptionLogin.copyCodeFailed",
     ) => {
-      if (value) void copyText(value).catch(() => toast.error(t(key)));
+      if (!value) return Promise.reject(new Error("unavailable"));
+      return copyText(value).catch((cause) => {
+        toast.error(t(key));
+        throw cause;
+      });
     },
     reopen: (url?: string) => {
       if (url)

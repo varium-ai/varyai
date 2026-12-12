@@ -481,18 +481,12 @@ fn ch1_observation_metadata_capacity_fails_closed_without_partial_owner() -> Tes
 
 #[test]
 #[serial_test::serial]
-fn ch1_observation_respects_frozen_site_count_limit_and_refunds_partial_metadata() -> TestResult {
-    // The frozen TextSites cap is 4096, independent of the payload byte ceiling.
+fn ch1_observation_exceeds_former_site_limit_and_refunds_metadata() -> TestResult {
+    // The former site count quota must not reject a valid native request.
     let body = json!({"messages":[{"role":"user","content":vec![json!({"type":"text","text":"Synthetic public text"});4097]}]});
     let budget = PayloadBudget::with_limit(LIMIT);
     let result = observe_request(&body, budget.clone());
-    assert!(
-        matches!(
-            result,
-            Err(ContractError::Resource(TokenError::CapacityExceeded))
-        ),
-        "chat_ch1_site_count_limit_not_enforced"
-    );
+    assert!(result.is_ok(), "chat_ch1_large_site_observation_rejected");
     drop(result);
     assert!(
         budget.used() == 0,
@@ -1013,7 +1007,7 @@ fn ch1_boundary_exact_metadata_bytes_accept_and_one_short_refunds() -> TestResul
 
 #[test]
 #[serial_test::serial]
-fn ch1_boundary_4096_sites_accept_then_4097_fails_and_refunds() -> TestResult {
+fn ch1_boundary_4096_and_4097_sites_accept_and_refund() -> TestResult {
     let fixture = RequestFixture::new()?;
     let before = fixture.store.stats()?;
     let baseline = fixture.budget.used();
@@ -1052,13 +1046,7 @@ fn ch1_boundary_4096_sites_accept_then_4097_fails_and_refunds() -> TestResult {
         .push(part);
     let original = body.clone();
     let result = observe_request(&body, fixture.budget.clone());
-    assert!(
-        matches!(
-            result,
-            Err(ContractError::Resource(TokenError::CapacityExceeded))
-        ),
-        "chat_ch1_boundary_4097_sites_not_capacity"
-    );
+    assert!(result.is_ok(), "chat_ch1_boundary_4097_sites_rejected");
     drop(result);
     assert!(
         body == original
@@ -1353,6 +1341,7 @@ fn ch2_lane_json_restoration_run(kind: usize) -> TestResult {
     let staged = result.map_err(|_| "chat_ch2_json_stage_rejected")?;
     let expected = match kind {
         1 => 2,
+        2 => 3,
         3 => 3,
         4 => 2,
         _ => 1,
@@ -1374,9 +1363,9 @@ fn ch2_lane_json_restoration_run(kind: usize) -> TestResult {
             "chat_ch2_json_refusal_not_restored"
         ),
         2 => assert!(
-            message["reasoning"].as_str() == Some(fixture.reference.as_str())
-                && message["reasoning_content"].as_str() == Some(fixture.reference.as_str()),
-            "chat_ch2_json_reasoning_policy_erased"
+            message["reasoning"].as_str() == Some(TEXT)
+                && message["reasoning_content"].as_str() == Some(TEXT),
+            "chat_ch2_json_readable_reasoning_not_restored"
         ),
         3 => assert!(
             message["content"][0]["text"].as_str() == Some(TEXT)
@@ -1584,7 +1573,7 @@ fn ch2_lane_json_invalid_shape_reason_arguments_and_budget_reject_atomically() -
             3 => source["choices"][0]["message"]["function_call"] = json!({"name":"legacy"}),
             4 => source["choices"][0]["message"]["role"] = json!("user"),
             5 => source["error"] = json!({"type":"synthetic_error"}),
-            6 => source["choices"][0]["index"] = json!(128),
+            6 => source["choices"][0]["index"] = json!(-1),
             7 => {
                 let duplicate = source["choices"][0].clone();
                 source["choices"]
@@ -1853,6 +1842,53 @@ fn ch2_lane_sse_chunks(chunks: &[Value]) -> TestResult<String> {
 }
 
 #[test]
+fn readable_reasoning_restores_every_sse_split_and_preserves_unknown_literals() -> TestResult {
+    use crate::proxy::security::native_test_support::{record_delivery, NativeFixture, TEXT};
+    for field in ["reasoning", "reasoning_content"] {
+        let fixture = NativeFixture::new(true)?;
+        for split in 0..=fixture.reference.len() {
+            let (left, right) = fixture.reference.split_at(split);
+            let mut first = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":"Synthetic visible answer"},"finish_reason":null}]});
+            first["choices"][0]["delta"][field] = json!(left);
+            let mut last = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+            last["choices"][0]["delta"][field] = json!(right);
+            let wire = ch2_lane_sse_chunks(&[first, last])?;
+            let chunks = futures::executor::block_on(record_delivery(
+                ch2_lane_finalize_sse(&fixture, &wire)?.into_delivery_stream(),
+            ))?;
+            let mut reasoning = String::new();
+            for chunk in chunks {
+                for data in std::str::from_utf8(&chunk)?
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .filter(|data| *data != "[DONE]")
+                {
+                    let frame: Value = serde_json::from_str(data)?;
+                    if let Some(text) = frame["choices"][0]["delta"][field].as_str() {
+                        reasoning.push_str(text);
+                    }
+                }
+            }
+            assert_eq!(reasoning, TEXT);
+        }
+        let unknown = "rredact-cn_phone-00000000000000000000-ai";
+        let mut source = ch2_lane_source(&fixture.reference, 0);
+        source["choices"][0]["message"][field] = json!(unknown);
+        let staged = super::response::stage_json(
+            &source,
+            &fixture.lease,
+            &fixture.binding,
+            fixture.budget.clone(),
+            &fixture.attempt,
+        )
+        .map_err(|_| "unknown reasoning literal rejected")?;
+        assert_eq!(staged.as_value()["choices"][0]["message"][field], unknown);
+        assert_eq!(staged.restored_occurrences(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn ch2_lane_sse_interleaved_choices_calls_and_typed_fields_are_isolated() -> TestResult {
     use crate::proxy::security::native_test_support::{record_delivery, NativeFixture, TEXT};
     let fixture = NativeFixture::new(true)?;
@@ -1945,8 +1981,8 @@ fn ch2_lane_sse_interleaved_choices_calls_and_typed_fields_are_isolated() -> Tes
     assert!(
         content == TEXT
             && refusal == TEXT
-            && reasoning == fixture.reference
-            && reasoning_content == fixture.reference
+            && reasoning == TEXT
+            && reasoning_content == TEXT
             && decoded["value"].as_str() == Some(TEXT)
             && other == "synthetic-other-tail"
             && fixture.counts()? == (1, 0, 0),

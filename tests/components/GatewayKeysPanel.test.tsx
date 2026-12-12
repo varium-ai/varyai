@@ -818,7 +818,16 @@ it.each([false, true])(
         failed ? "gatewayKeys.failed" : "gatewayKeys.copied",
       ),
     );
-    if (failed) expect(toast.success).not.toHaveBeenCalled();
+    if (failed) {
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(
+        within(dialog).getByRole("button", { name: "common.copy" }),
+      ).not.toHaveAttribute("data-copied");
+    } else {
+      expect(
+        within(dialog).getByRole("button", { name: "common.copied" }),
+      ).toHaveAttribute("data-copied", "true");
+    }
     expect(dialog).toBeInTheDocument();
   },
 );
@@ -983,7 +992,9 @@ it("restores the create button when an edited key is revoked and deleted", async
 
   fireEvent.click(screen.getByRole("button", { name: "common.delete" }));
   const dialog = await screen.findByRole("dialog");
-  fireEvent.click(within(dialog).getByRole("button", { name: "common.delete" }));
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "common.delete" }),
+  );
   await waitFor(() =>
     expect(screen.queryByText(policy.name)).not.toBeInTheDocument(),
   );

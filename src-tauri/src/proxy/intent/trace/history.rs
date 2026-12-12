@@ -46,7 +46,7 @@ fn date(value: &str) -> io::Result<NaiveDate> {
     Ok(parsed)
 }
 
-fn private_root(root: &Path) -> io::Result<()> {
+pub(super) fn private_root(root: &Path) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let metadata = fs::symlink_metadata(root)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -60,7 +60,7 @@ fn private_root(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn open(path: &Path, append: bool) -> io::Result<File> {
+pub(super) fn open(path: &Path, append: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(!append).append(append).create(append);
     #[cfg(unix)]

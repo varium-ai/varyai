@@ -2,6 +2,7 @@
 //! headers, upstream errors or caller session identifiers. Observation fails open.
 use serde::{Deserialize, Serialize};
 
+mod daily;
 mod gateway_trash;
 mod history;
 pub(crate) use gateway_trash::{GatewayBin, GatewayRef};
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex, RwLock, Weak,
     },
     time::{Duration, Instant},
@@ -142,9 +143,7 @@ pub(crate) struct Route {
 
 pub(crate) struct Store {
     pub(super) rows: RwLock<VecDeque<Route>>,
-    requests: AtomicU64,
-    rerouted: AtomicU64,
-    errors: AtomicU64,
+    daily: daily::Daily,
     active_keys: RwLock<BTreeMap<String, ActiveKey>>,
     salt: String,
     history: Option<history::History>,
@@ -168,9 +167,7 @@ impl Default for Store {
     fn default() -> Self {
         Self {
             rows: RwLock::default(),
-            requests: AtomicU64::default(),
-            rerouted: AtomicU64::default(),
-            errors: AtomicU64::default(),
+            daily: daily::Daily::default(),
             active_keys: RwLock::default(),
             direct_history: RwLock::default(),
             salt: uuid::Uuid::new_v4().to_string(),
@@ -212,7 +209,12 @@ impl Store {
             })
     }
     pub(crate) fn with_history(root: std::path::PathBuf) -> std::io::Result<Self> {
+        let daily = daily::Daily::new(&root).unwrap_or_else(|_| {
+            log::warn!("[Routing] daily_counter_storage_unavailable");
+            daily::Daily::default()
+        });
         Ok(Self {
+            daily,
             history: Some(history::History::new(root)?),
             ..Self::default()
         })
@@ -404,7 +406,15 @@ impl Store {
         started: Instant,
         kind: Option<&'static str>,
     ) -> Request {
-        self.requests.fetch_add(1, Ordering::Relaxed);
+        let received_at = chrono::Utc::now()
+            - chrono::Duration::milliseconds(
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64
+            );
+        let day = received_at
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d")
+            .to_string();
+        self.daily.record(&day, daily::Event::Request);
         let id = uuid::Uuid::new_v4().to_string();
         if let Ok(mut rows) = self.rows.try_write() {
             rows.push_front(Route {
@@ -447,15 +457,21 @@ impl Store {
             started,
             finished: Arc::new(AtomicBool::new(false)),
             attempts: AtomicU8::default(),
+            day,
+            group_counted: AtomicBool::default(),
         }
     }
 
     pub(crate) fn counters(&self) -> Counters {
-        Counters {
-            requests: self.requests.load(Ordering::Relaxed),
-            rerouted: self.rerouted.load(Ordering::Relaxed),
-            errors: self.errors.load(Ordering::Relaxed),
-        }
+        self.daily.snapshot().0
+    }
+
+    pub(crate) fn daily_group_counts(&self) -> BTreeMap<String, u64> {
+        self.daily.snapshot().1
+    }
+
+    pub(crate) fn flush_daily_counters(&self) -> std::io::Result<()> {
+        self.daily.flush()
     }
 
     pub(crate) fn snapshot(&self) -> Vec<Route> {
@@ -646,9 +662,16 @@ pub(crate) struct Request {
     started: Instant,
     finished: Arc<AtomicBool>,
     attempts: AtomicU8,
+    day: String,
+    group_counted: AtomicBool,
 }
 
 impl Request {
+    pub(crate) fn count_group(&self, id: &str) {
+        if !self.group_counted.swap(true, Ordering::Relaxed) {
+            self.store.daily.record(&self.day, daily::Event::Group(id));
+        }
+    }
     pub(crate) fn classification(&self, outcome: &'static str, result: Option<&'static str>) {
         self.update(|row| {
             row.classification_outcome = Some(outcome.into());
@@ -756,7 +779,7 @@ impl Request {
                     })
                     == Ok(1);
             if was_one {
-                self.store.rerouted.fetch_add(1, Ordering::Relaxed);
+                self.store.daily.record(&self.day, daily::Event::Retry);
             }
         }
         let mut active_key = None;
@@ -840,7 +863,7 @@ impl Request {
             return;
         }
         if state == State::Failed {
-            self.store.errors.fetch_add(1, Ordering::Relaxed);
+            self.store.daily.record(&self.day, daily::Event::Error);
         }
         if let Ok(mut active) = self.store.active_keys.try_write() {
             active.remove(&self.id);
@@ -1037,7 +1060,7 @@ pub(crate) struct Snapshot {
     pub group_request_counts: Option<BTreeMap<String, u64>>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Counters {
     pub requests: u64,

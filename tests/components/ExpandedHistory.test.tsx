@@ -21,6 +21,7 @@ import { MANAGED_APP_IDS, getAppLabel } from "@/config/appConfig";
 import { HistoryAccessPage } from "@/components/sessions/HistoryAccessPage";
 import { NativeHistoryBrowser } from "@/components/sessions/NativeHistoryBrowser";
 import { HistoryTranscript } from "@/components/sessions/HistoryTranscript";
+import { HistoryTrashView } from "@/components/sessions/HistoryTrash";
 import {
   historyAccessApi,
   historyTrashApi,
@@ -92,6 +93,40 @@ function transcript(agent: HistoryAgent) {
   );
 }
 const btn = (name: string) => screen.getByRole("button", { name });
+it.each(inventory)(
+  "keeps %s message layout and scrolling inside the transcript",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        { role: "user", text: "Synthetic question", images: 0 },
+        { role: "assistant", text: "Synthetic answer", images: 0 },
+        {
+          role: "assistant",
+          text: "[Historical tool call: fixture call-id]\nSynthetic tool",
+          images: 0,
+        },
+      ],
+    });
+    transcript(agent);
+    const question = await screen.findByText("Synthetic question");
+    const answer = screen.getByText("Synthetic answer");
+    expect(question.closest(".history-user-row")).not.toBeNull();
+    expect(answer.closest(".history-answer-row")).not.toBeNull();
+    const content = answer.closest(".history-scroll-content");
+    expect(content).not.toBeNull();
+    const root = answer.closest(".history-transcript-root");
+    expect(root).not.toBeNull();
+    expect(root?.querySelector(".history-detail-title")).not.toBeNull();
+    expect(content?.querySelector(".history-detail-title")).toBeNull();
+    expect(root?.querySelector(".history-source")).not.toBeNull();
+    expect(content?.querySelector(".history-source")).toBeNull();
+    const tools = root?.querySelector("details");
+    expect(tools).not.toHaveAttribute("open");
+    expect(tools?.querySelector("summary")).not.toBeNull();
+  },
+);
+
 function inventoryLabel(id: HistoryAgent) {
   if (id === "claude") return "Claude Code";
   if (id === "omp") return "oh-my-pi";
@@ -130,13 +165,141 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
-it("reads a Doubao account transcript only after selecting the account action", async () => {
+it("explains unsupported rows and mixed native/Vary-only cleanup before confirming", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  const agents = ["pi", "opencode", "bosagent"] as const;
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [
+      {
+        ...row(agent),
+        trashable: agent !== "bosagent",
+        cleanupEffect:
+          agent === "pi"
+            ? "nativeRecycle"
+            : agent === "opencode"
+              ? "varyOnly"
+              : "unsupported",
+      },
+    ],
+    next: null,
+    partial: false,
+  }));
+  const move = vi.spyOn(historyTrashApi, "move").mockResolvedValue();
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <NativeHistoryBrowser stores={agents.map((id) => access(id))} />
+    </I18nextProvider>,
+  );
+  await screen.findByRole("button", { name: /bosagent/ });
+  fireEvent.click(btn("Clean up"));
+  const unsupported = screen.getByRole("checkbox", { name: "bosagent" });
+  expect(unsupported).toBeDisabled();
+  expect(unsupported).toHaveAttribute(
+    "title",
+    "Native deletion is not supported for this conversation.",
+  );
+  expect(screen.getByText(/1 conversation cannot be deleted/)).toBeVisible();
+  fireEvent.click(screen.getByRole("checkbox", { name: "pi" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "opencode" }));
+  expect(
+    screen.getByText(/1 selected conversation will only be hidden in VaryAI/),
+  ).toBeVisible();
+  fireEvent.click(btn("Move to trash (2)"));
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    within(dialog).getByText(
+      /1 selected conversation will only be hidden in VaryAI/,
+    ),
+  ).toBeVisible();
+  expect(move).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  await waitFor(() => expect(move).toHaveBeenCalledTimes(2));
+  expect(move).toHaveBeenCalledWith("pi", [row("pi").reference]);
+  expect(move).toHaveBeenCalledWith("opencode", [row("opencode").reference]);
+  expect(move).not.toHaveBeenCalledWith("bosagent", expect.anything());
+});
+
+it("keeps legacy Vary-only trash receipts explicit when emptying mixed trash", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  const purge = vi.fn();
+  const entries = [
+    {
+      kind: "native" as const,
+      reference: row("opencode").reference,
+      title: "Legacy hidden",
+      project: null,
+      deletedAt: 1,
+    },
+    {
+      kind: "native" as const,
+      reference: row("pi").reference,
+      title: "Native recycled",
+      project: null,
+      deletedAt: 2,
+      cleanupEffect: "nativeRecycle" as const,
+    },
+    {
+      kind: "gateway" as const,
+      reference: { agent: "pi" as const, key: "gateway", updated: 1 },
+      deletedAt: 3,
+    },
+  ];
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTrashView
+        entries={entries}
+        busy={false}
+        loading={false}
+        error={null}
+        onBack={vi.fn()}
+        onRestore={vi.fn()}
+        onPurge={purge}
+        onRetry={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  expect(
+    screen.getAllByRole("button", { name: "Clear VaryAI record" }),
+  ).toHaveLength(2);
+  fireEvent.click(btn("Empty trash"));
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    within(dialog).getByText(/native Agent history will remain/),
+  ).toBeVisible();
+  expect(within(dialog).getByText(/VaryAI gateway record/)).toBeVisible();
+  expect(purge).not.toHaveBeenCalled();
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Delete forever" }),
+  );
+  expect(purge).toHaveBeenCalledWith(entries);
+});
+
+it.each(inventory)(
+  "keeps unsupported %s cleanup visible and disabled",
+  async (agent) => {
+    transcript(agent);
+    await screen.findByText("Fixture question");
+    fireEvent.keyDown(btn("sessionHistory.cleanup.more"), { key: "Enter" });
+    const item = await screen.findByRole("menuitem", {
+      name: "sessionHistory.cleanup.unsupported",
+    });
+    expect(item).toHaveAttribute("data-disabled");
+  },
+);
+
+it("automatically reads Doubao desktop text without a CLI action", async () => {
   const account = vi
     .spyOn(nativeHistoryApi, "readDoubaoAccount")
-    .mockResolvedValue([
-      { role: "user", text: "Suggested prompt", images: 0 },
-      { role: "assistant", text: "Account reply", images: 0 },
-    ]);
+    .mockResolvedValue({
+      messages: [
+        { role: "user", text: "Suggested prompt", images: 0 },
+        { role: "assistant", text: "Desktop reply", images: 0 },
+      ],
+      next: null,
+      complete: true,
+    });
   const selected = { ...row("doubaowork"), nativeId: "123" };
   mount(
     <HistoryTranscript
@@ -147,22 +310,18 @@ it("reads a Doubao account transcript only after selecting the account action", 
       onRefresh={vi.fn()}
     />,
   );
-  await screen.findByText("Fixture question");
-  expect(account).not.toHaveBeenCalled();
-  fireEvent.click(btn("sessionHistory.doubaoReadAccount"));
-  await screen.findByText("Account reply");
-  expect(screen.getByText("Suggested prompt")).toBeInTheDocument();
+  await screen.findByText("Desktop reply");
+  expect(account).toHaveBeenCalledWith(selected.reference, null);
   expect(screen.queryByText("Fixture question")).not.toBeInTheDocument();
-  expect(account).toHaveBeenCalledWith(selected.reference);
+  expect(
+    screen.queryByText("sessionHistory.doubaoCopyResume"),
+  ).not.toBeInTheDocument();
 });
 
-it("explains that a synced Doubao card has no local transcript", async () => {
-  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
-    ...detail,
-    messages: [],
-    complete: false,
-  });
-  const account = vi.spyOn(nativeHistoryApi, "readDoubaoAccount");
+it("retains local Doubao text and explains an unavailable desktop connection", async () => {
+  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockRejectedValue(
+    "sessionHistory.doubaoAccountUnavailable",
+  );
   mount(
     <HistoryTranscript
       row={{ ...row("doubaowork"), nativeId: "123" }}
@@ -173,10 +332,55 @@ it("explains that a synced Doubao card has no local transcript", async () => {
     />,
   );
   expect(
-    await screen.findByText("sessionHistory.doubaoNoLocalTranscript"),
+    await screen.findByText("sessionHistory.doubaoAccountUnavailable"),
   ).toBeVisible();
+  expect(screen.getByText("Fixture question")).toBeVisible();
   expect(btn("sessionHistory.doubaoReadAccount")).toBeEnabled();
+});
+
+it("does not read Doubao desktop messages without a local reading grant", async () => {
+  const account = vi.spyOn(nativeHistoryApi, "readDoubaoAccount");
+  mount(
+    <HistoryTranscript
+      row={{ ...row("doubaowork"), nativeId: "123" }}
+      stores={[{ ...access("doubaowork"), granted: false }]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  expect(await screen.findByText("sessionHistory.denied")).toBeVisible();
   expect(account).not.toHaveBeenCalled();
+});
+
+it("loads earlier Doubao pages in chronological order without claiming a complete first page", async () => {
+  const account = vi
+    .spyOn(nativeHistoryApi, "readDoubaoAccount")
+    .mockResolvedValueOnce({
+      messages: [
+        { role: "assistant", text: "Newest desktop reply", images: 0 },
+      ],
+      next: "20",
+      complete: false,
+    })
+    .mockResolvedValueOnce({
+      messages: [{ role: "user", text: "Earlier desktop question", images: 0 }],
+      next: null,
+      complete: true,
+    });
+  const selected = { ...row("doubaowork"), nativeId: "123" };
+  mount(
+    <HistoryTranscript
+      row={selected}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  await screen.findByText("Newest desktop reply");
+  await screen.findByText("Earlier desktop question");
+  expect(account).toHaveBeenLastCalledWith(selected.reference, "20");
 });
 
 it.each(["en", "zh", "ja", "zh-TW"])(
@@ -205,10 +409,76 @@ it.each(["en", "zh", "ja", "zh-TW"])(
       </I18nextProvider>,
     );
     const card = await screen.findByRole("button", { name: /Priced session/ });
-    expect(within(card).getByText("≈$0.123456")).toBeVisible();
+    expect(within(card).getByText("$0.123456")).toBeVisible();
     expect(await screen.findByText(/≈\$0\.08 saved/)).toBeVisible();
   },
 );
+it.each(inventory)(
+  "keeps %s cost and redaction metrics in a separate stable row",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        {
+          ...row(agent, "Metric layout fixture"),
+          costUsd: "0.000023",
+          metrics: { redactions: 2 },
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    browse([access(agent)]);
+    const card = await screen.findByRole("button", {
+      name: /Metric layout fixture/,
+    });
+    const model = card.querySelector(".history-card-model");
+    expect(card.querySelector("strong")).toHaveAttribute(
+      "title",
+      "Metric layout fixture",
+    );
+    expect(model).toHaveAttribute("title", model?.textContent);
+    const metrics = card.querySelector(".history-card-metrics");
+    expect(model).not.toContainElement(metrics as HTMLElement);
+    expect(metrics?.firstElementChild).toHaveClass("history-card-cost");
+    expect(metrics?.lastElementChild).toHaveClass("history-redactions");
+    expect(metrics?.firstElementChild).toHaveTextContent("0.000023");
+    expect(metrics?.lastElementChild).toHaveTextContent(
+      "sessionHistory.redactionCount",
+    );
+  },
+);
+
+it("omits missing card metrics while retaining an independently available redaction count", async () => {
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [
+      row("codex", "No metrics"),
+      {
+        ...row("codex", "Redactions only"),
+        reference: { agent: "codex", key: "redactions-only" },
+        metrics: { redactions: 1 },
+      },
+      {
+        ...row("codex", "Zero cost"),
+        reference: { agent: "codex", key: "zero-cost" },
+        costUsd: "0",
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  browse([access("codex")]);
+  const empty = await screen.findByRole("button", { name: /No metrics/ });
+  expect(empty.querySelector(".history-card-metrics")).toBeNull();
+  const masked = screen.getByRole("button", { name: /Redactions only/ });
+  expect(masked.querySelector(".history-card-cost")).toBeNull();
+  expect(masked.querySelector(".history-redactions")).not.toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: /Zero cost/ })
+      .querySelector(".history-card-cost"),
+  ).toHaveTextContent("0.00");
+});
+
 it.each(["workbuddy", "workbuddy-ai"] as const)(
   "shows native credits for %s and prefers an attributable USD amount",
   async (agent) => {
@@ -696,6 +966,10 @@ it.each(launchers)(
 );
 it.each([
   ["sessionHistory.cliMissing", "sessionHistory.cliMissing"],
+  [
+    "sessionHistory.openCodeLauncherUnsupported",
+    "sessionHistory.openCodeLauncherUnsupported",
+  ],
   ["sessionHistory.PrivateFixture", "sessionHistory.readFailed"],
 ])(
   "notifies once for a rejected operation, without echoing unknown error keys",
@@ -910,7 +1184,9 @@ it("uses the filter logo on native and gateway-only cards for each history agent
   browse(inventory.map((agent) => access(agent)));
   await screen.findByText("Native fixture omp");
   const cards = inventory.map((agent) => {
-    const native = screen
+    const native = within(
+      screen.getByRole("region", { name: "workspaceNav.sessions" }),
+    )
       .getByText(`Native fixture ${agent}`)
       .closest("button")!;
     const gateway = screen
@@ -1048,8 +1324,8 @@ it("exits cleanup when changing Agent and ignores the previous Agent's pending s
     screen.queryByRole("button", { name: "sessionHistory.cleanup.exit" }),
   ).toBeNull();
   expect(
-    screen.queryByRole("button", { name: "sessionHistory.cleanup.start" }),
-  ).toBeNull();
+    screen.getByRole("button", { name: "sessionHistory.cleanup.start" }),
+  ).toBeVisible();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.getByText("sessionHistory.readOnly")).toBeVisible();
   selectAgent(inventoryLabel("kimi"));
@@ -1143,9 +1419,12 @@ it("offers only backend-approved single-row cleanup and hides opaque native IDs 
   await screen.findByRole("heading", { name: "sessionHistory.untitled" });
   expect(screen.queryByText(id)).toBeNull();
   expect(
-    screen.queryByRole("button", { name: "sessionHistory.cleanup.start" }),
-  ).toBeNull();
-  fireEvent.keyDown(btn("sessionHistory.cleanup.more"), { key: "Enter" });
+    screen.getByRole("button", { name: "sessionHistory.cleanup.start" }),
+  ).toBeVisible();
+  fireEvent.keyDown(
+    await screen.findByRole("button", { name: "sessionHistory.cleanup.more" }),
+    { key: "Enter" },
+  );
   expect(
     await screen.findByRole("menuitem", { name: "sessionHistory.refresh" }),
   ).toBeVisible();
@@ -1303,24 +1582,29 @@ it.each(inventory)(
   },
 );
 
-it("shows BosAgent's native redaction count on its conversation card", async () => {
-  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
-    rows: [
-      {
-        ...row("bosagent", "BosAgent redacted fixture"),
-        metrics: { redactions: 1 },
-      },
-    ],
-    next: null,
-    partial: false,
-  });
-  browse([access("bosagent")]);
-  const card = (await screen.findByText("BosAgent redacted fixture")).closest(
-    "button",
-  )!;
-  expect(within(card).getByText(/sessionHistory.redactionCount/)).toBeVisible();
-  expect(card.querySelector(".history-redactions")).toBeInTheDocument();
-});
+it.each(inventory)(
+  "shows %s native redaction count on its conversation card",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        {
+          ...row(agent, "Native redacted fixture"),
+          metrics: { redactions: 1 },
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    browse([access(agent)]);
+    const card = await screen.findByRole("button", {
+      name: /Native redacted fixture/,
+    });
+    expect(
+      within(card).getByText(/sessionHistory.redactionCount/),
+    ).toBeVisible();
+    expect(card.querySelector(".history-redactions")).toBeInTheDocument();
+  },
+);
 
 it("identifies the gateway in the detail when the upstream supplier was not recorded", async () => {
   const i18n = createInstance();
@@ -1443,10 +1727,40 @@ it("renders Doubao Work answer formatting and highlights literal search text wit
   expect(screen.queryByRole("img", { name: "private" })).toBeNull();
 });
 
+it("shows one hundred rounds initially and loads the next hundred on demand", async () => {
+  vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
+    ...detail,
+    next: offset ? null : 200,
+    messages: Array.from({ length: 100 }, (_, i) => [
+      {
+        role: "user" as const,
+        text: `Question ${i + (offset ? 100 : 0)}`,
+        images: 0,
+      },
+      {
+        role: "assistant" as const,
+        text: `Answer ${i + (offset ? 100 : 0)}`,
+        images: 0,
+      },
+    ]).flat(),
+  }));
+  transcript("claude");
+  expect(await screen.findByText("Question 99")).toBeVisible();
+  expect(screen.getByText("Question 0")).toBeVisible();
+  expect(screen.queryByText("Question 100")).toBeNull();
+  fireEvent.click(btn("sessionHistory.more"));
+  expect(await screen.findByText("Question 199")).toBeVisible();
+  expect(screen.getByText("Question 0")).toBeVisible();
+  expect(nativeHistoryApi.read).toHaveBeenLastCalledWith(
+    row("claude").reference,
+    200,
+  );
+});
+
 it("expands the loaded Claude transcript on the first load-more click", async () => {
   vi.mocked(nativeHistoryApi.read).mockImplementation(async (_, offset) => ({
     ...detail,
-    next: offset ? null : 40,
+    next: offset ? null : 100,
     messages: (offset ? ["Second", "Third"] : ["First"]).map((text) => ({
       role: "user" as const,
       text,
@@ -1697,5 +2011,30 @@ it.each(inventory)(
     );
     expect(nativeHistoryApi.read).not.toHaveBeenCalled();
     expect(screen.queryByRole("link")).toBeNull();
+  },
+);
+
+it.each(["hermes", "openclaw"] as const)(
+  "retains configured %s in the history filter without granting local reads",
+  async (agent) => {
+    vi.mocked(proxyApi.getHistoryAgentInstallations).mockResolvedValue({
+      [agent]: true,
+    });
+    vi.spyOn(historyAccessApi, "list").mockResolvedValue([
+      access(agent, false),
+    ]);
+    mount(<HistoryAccessPage />);
+    await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+    fireEvent.click(screen.getByRole("combobox"));
+    const name = inventoryLabel(agent);
+    fireEvent.click(await screen.findByRole("option", { name }));
+    expect(nativeHistoryApi.list).not.toHaveBeenCalled();
+    fireEvent.click(btn("sessionHistory.permissions"));
+    const group = await within(await screen.findByRole("dialog")).findByRole(
+      "group",
+      { name },
+    );
+    expect(within(group).getByRole("switch")).not.toBeChecked();
+    expect(nativeHistoryApi.read).not.toHaveBeenCalled();
   },
 );

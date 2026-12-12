@@ -1967,7 +1967,15 @@ export function IntentRoutingPanel({
                 <tr>
                   {["groupName", "modelCount", "requestCount", "actions"].map(
                     (key) => (
-                      <th key={key} scope="col">
+                      <th
+                        key={key}
+                        scope="col"
+                        title={
+                          key === "requestCount"
+                            ? t("requestCounting.gatewayHint")
+                            : undefined
+                        }
+                      >
                         {t(`routingPage.${key}`)}
                       </th>
                     ),

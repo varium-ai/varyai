@@ -14,6 +14,7 @@ mod completed_context;
 pub(crate) mod completion_evidence;
 pub(crate) mod completion_json;
 mod completion_tools;
+pub(crate) mod doubao_restoration;
 pub mod engine;
 pub mod extractor;
 pub(crate) mod history_provenance;
@@ -275,7 +276,11 @@ fn inspect_as(
         && attribution.is_ok()
         && (matches!(attribution, Ok(None)) || actor == "pi")
     {
-        crate::session_manager::history::redactions::request_turn(body, &current_turn)
+        crate::session_manager::history::redactions::request_turn_for_agent(
+            body,
+            &current_turn,
+            actor,
+        )
     } else {
         None
     };

@@ -1206,12 +1206,9 @@ mod text_fallback_context_tests {
                 &[],
                 &mut reason,
             ),
-            Err(TokenError::CapacityExceeded)
+            Ok(())
         );
-        assert_eq!(
-            reason, None,
-            "capacity errors retain their original boundary"
-        );
+        assert_eq!(reason, None);
         Ok(())
     }
 

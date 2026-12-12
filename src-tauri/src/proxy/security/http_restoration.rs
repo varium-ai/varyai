@@ -49,8 +49,6 @@ mod completion_verifier;
 mod native_chat;
 #[cfg(test)]
 pub(in crate::proxy::security) use native_chat::capture_test_support;
-#[cfg(test)]
-pub(in crate::proxy::security) use native_chat::ENTITY_LIMIT;
 mod native_driver;
 mod one_way;
 pub(crate) use one_way::TransportMask;
@@ -463,6 +461,7 @@ impl DlpForwardError {
             TokenError::ContextUnavailable => Self::ContextUnavailable,
             TokenError::CapacityExceeded => Self::CapacityExceeded,
             TokenError::TokenCollision => Self::TokenCollision,
+            TokenError::LiteralCollision => Self::RedactionFailed,
             TokenError::RedactionFailed => Self::RedactionFailed,
         }
     }
@@ -498,9 +497,8 @@ impl DlpForwardError {
             | Self::RestoreUnsupportedFor(_)
             | Self::RedactionFailed
             | Self::Blocked => StatusCode::BAD_REQUEST,
-            Self::Unavailable | Self::CapacityExceeded | Self::TokenCollision => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::TokenCollision => StatusCode::BAD_REQUEST,
+            Self::Unavailable | Self::CapacityExceeded => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -514,7 +512,8 @@ impl DlpForwardError {
             | Self::RestoreUnsupportedFor(_)
             | Self::RedactionFailed
             | Self::Blocked => "invalid_request_error",
-            Self::Unavailable | Self::CapacityExceeded | Self::TokenCollision => "server_error",
+            Self::TokenCollision => "invalid_request_error",
+            Self::Unavailable | Self::CapacityExceeded => "server_error",
         }
     }
 
@@ -550,7 +549,7 @@ impl DlpForwardError {
             Self::RestoreUnsupportedFor(cause) => cause.client_message(),
             Self::RedactionFailed => "Reversible DLP request preparation failed.",
             Self::Unavailable => "Reversible DLP service is temporarily unavailable.",
-            Self::CapacityExceeded => "Reversible DLP capacity limit exceeded.",
+            Self::CapacityExceeded => "Reversible DLP allocation or representation failed.",
             Self::TokenCollision => "Reversible DLP token digest collision detected.",
             Self::Blocked => "Request blocked by local security policy.",
         }
@@ -627,7 +626,11 @@ impl DlpForwardError {
                 self.code(),
                 crate::proxy::error_i18n::dlp_routed_message("dlp_capacity_exceeded"),
             ),
-            Self::Unavailable | Self::TokenCollision => (
+            Self::TokenCollision => (
+                self.code(),
+                crate::proxy::error_i18n::dlp_routed_message("dlp_token_collision"),
+            ),
+            Self::Unavailable => (
                 "dlp_unavailable",
                 crate::proxy::error_i18n::dlp_routed_message("dlp_unavailable"),
             ),
@@ -914,9 +917,6 @@ fn push_unique_payload_text(
     if list.as_slice().iter().any(|t| t.as_str() == text) {
         return Ok(());
     }
-    if list.len() >= 4096 {
-        return Err(TokenError::CapacityExceeded);
-    }
     let owned = PayloadText::try_from_str(text, budget.clone(), limit)?;
     list.push(owned)
 }
@@ -1039,7 +1039,7 @@ fn extract_request_history(
                             if s.is_empty() {
                                 return Err(TokenError::ContextUnavailable);
                             }
-                            push_unique_payload_text(&mut opaques, s, 1024 * 1024, budget)?;
+                            push_unique_payload_text(&mut opaques, s, isize::MAX as usize, budget)?;
                             Some(s.as_str())
                         }
                         Some(Value::Null) | None => None,
@@ -1049,12 +1049,20 @@ fn extract_request_history(
                         call_id: PayloadText::try_from_str(call_id, budget.clone(), 256)?,
                         item_type: PayloadText::try_from_str("function_call", budget.clone(), 32)?,
                         name: PayloadText::try_from_str(name, budget.clone(), 256)?,
-                        payload: PayloadText::try_from_str(args, budget.clone(), 1024 * 1024)?,
+                        payload: PayloadText::try_from_str(
+                            args,
+                            budget.clone(),
+                            isize::MAX as usize,
+                        )?,
                         reasoning: reasoning
-                            .map(|r| PayloadText::try_from_str(r, budget.clone(), 1024 * 1024))
+                            .map(|r| {
+                                PayloadText::try_from_str(r, budget.clone(), isize::MAX as usize)
+                            })
                             .transpose()?,
                         encrypted_reasoning: enc_reasoning
-                            .map(|e| PayloadText::try_from_str(e, budget.clone(), 1024 * 1024))
+                            .map(|e| {
+                                PayloadText::try_from_str(e, budget.clone(), isize::MAX as usize)
+                            })
                             .transpose()?,
                     })?;
                 }
@@ -1083,7 +1091,7 @@ fn extract_request_history(
                             if s.is_empty() {
                                 return Err(TokenError::ContextUnavailable);
                             }
-                            push_unique_payload_text(&mut opaques, s, 1024 * 1024, budget)?;
+                            push_unique_payload_text(&mut opaques, s, isize::MAX as usize, budget)?;
                             Some(s.as_str())
                         }
                         Some(Value::Null) | None => None,
@@ -1097,12 +1105,20 @@ fn extract_request_history(
                             32,
                         )?,
                         name: PayloadText::try_from_str(name, budget.clone(), 256)?,
-                        payload: PayloadText::try_from_str(input_str, budget.clone(), 1024 * 1024)?,
+                        payload: PayloadText::try_from_str(
+                            input_str,
+                            budget.clone(),
+                            isize::MAX as usize,
+                        )?,
                         reasoning: reasoning
-                            .map(|r| PayloadText::try_from_str(r, budget.clone(), 1024 * 1024))
+                            .map(|r| {
+                                PayloadText::try_from_str(r, budget.clone(), isize::MAX as usize)
+                            })
                             .transpose()?,
                         encrypted_reasoning: enc_reasoning
-                            .map(|e| PayloadText::try_from_str(e, budget.clone(), 1024 * 1024))
+                            .map(|e| {
+                                PayloadText::try_from_str(e, budget.clone(), isize::MAX as usize)
+                            })
                             .transpose()?,
                     })?;
                 }
@@ -1125,7 +1141,12 @@ fn extract_request_history(
                                 if s.is_empty() {
                                     return Err(TokenError::ContextUnavailable);
                                 }
-                                push_unique_payload_text(&mut opaques, s, 1024 * 1024, budget)?;
+                                push_unique_payload_text(
+                                    &mut opaques,
+                                    s,
+                                    isize::MAX as usize,
+                                    budget,
+                                )?;
                             }
                             Value::Null => {}
                             _ => return Err(TokenError::ContextUnavailable),
@@ -1138,7 +1159,7 @@ fn extract_request_history(
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .ok_or(TokenError::ContextUnavailable)?;
-                    push_unique_payload_text(&mut opaques, enc, 1024 * 1024, budget)?;
+                    push_unique_payload_text(&mut opaques, enc, isize::MAX as usize, budget)?;
                 }
                 _ => {}
             }
@@ -1685,10 +1706,12 @@ fn admit_http_request_for_actor(
         ) {
             Ok(mut state) => {
                 if matches!(audit_session, Ok(None)) {
-                    state.history_turn = crate::session_manager::history::redactions::request_turn(
-                        body,
-                        &super::extractor::CurrentTurn::for_agent(body, app_type.as_str()),
-                    );
+                    state.history_turn =
+                        crate::session_manager::history::redactions::request_turn_for_agent(
+                            body,
+                            &super::extractor::CurrentTurn::for_agent(body, app_type.as_str()),
+                            app_type.as_str(),
+                        );
                 }
                 std::sync::Arc::new(state)
             }
@@ -3758,11 +3781,8 @@ impl DlpPreparedAttempt {
         let budget = self.budget.clone();
         let mut stage = RestoreStage::JsonRestore;
         let result = async {
-            let mut input = PayloadBuffer::new(
-                budget.clone(),
-                crate::proxy::hyper_client::MAX_RESPONSE_BODY_BYTES,
-            )
-            .map_err(RestoreError::scan_error)?;
+            let mut input = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
+                .map_err(RestoreError::scan_error)?;
             let mut stream = body.into_data_stream();
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|_| RestoreError::RestoreFailed)?;
@@ -3814,7 +3834,7 @@ impl DlpPreparedAttempt {
                 &self.binding,
                 proof,
                 &budget,
-                crate::proxy::hyper_client::MAX_RESPONSE_BODY_BYTES,
+                isize::MAX as usize,
             )?;
             let output = if changed {
                 encoded
@@ -4012,7 +4032,7 @@ impl UpstreamSseEvidenceTracker {
         let (mut frame_start, mut offset) = (0usize, 0usize);
         for line in raw_sse.split_inclusive('\n') {
             offset += line.len();
-            if offset - frame_start > 1024 * 1024 {
+            if offset - frame_start > isize::MAX as usize {
                 return Err(RestoreError::RestoreFailed);
             }
             if line != "\n" && line != "\r\n" {
@@ -4022,7 +4042,7 @@ impl UpstreamSseEvidenceTracker {
             frame_start = offset;
             observe_original(block)?;
             self.observe(&CompletionObservation::RawFrame(block));
-            let mut data = PayloadBuffer::new(budget.clone(), 1024 * 1024)
+            let mut data = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
                 .map_err(RestoreError::scan_error)?;
             let mut event = None;
             let mut count = 0usize;
@@ -4311,7 +4331,7 @@ where
             yield Err(std::io::Error::other("Response stream failed."));
             return;
         };
-        let mut frame = match PayloadBuffer::new(budget.clone(), 1024 * 1024) {
+        let mut frame = match PayloadBuffer::new(budget.clone(), isize::MAX as usize) {
             Ok(frame) => frame,
             Err(_) => {
                 if let Ok(mut tracker) = evidence.lock() { tracker.abort(); }
@@ -4415,7 +4435,7 @@ where
 {
     Box::pin(async_stream::stream! {
         tokio::pin!(upstream_stream);
-        let mut frame = match PayloadBuffer::new(restorer.payload_budget(), 1024 * 1024) {
+        let mut frame = match PayloadBuffer::new(restorer.payload_budget(), isize::MAX as usize) {
             Ok(buffer) => buffer,
             Err(_) => {
                 yield Ok(responses_adapter::failed_sse_frame_at(RestoreError::RestoreFailed, RestoreStage::SseInit));
@@ -6276,9 +6296,13 @@ mod private_correctness_tests {
     async fn private_sse_wrapper_rejects_multiline_frame_before_eof() {
         use futures::stream;
         let attempt = prepared_attempt("openai_responses", Some("fixture-session"));
+        let budget = attempt.budget();
         let restorer = attempt
             .into_sse_restorer(200, ArgumentNormalizationMode::Exact)
             .expect("restorer");
+        let held = budget
+            .reserve(budget.limit() - budget.used())
+            .expect("synthetic denial");
         let line = Bytes::from(format!(":{}\n", "x".repeat(1022)));
         let upstream =
             stream::iter((0..1025).map(move |_| Ok(line.clone()))).chain(stream::pending());
@@ -6291,6 +6315,7 @@ mod private_correctness_tests {
         assert!(std::str::from_utf8(&frame)
             .expect("utf8")
             .contains("proxy_processing_failed"));
+        drop(held);
     }
 
     #[tokio::test]
@@ -6347,7 +6372,7 @@ mod private_http_exit_tests {
                     "dlp_capacity_exceeded",
                 ),
                 (DlpForwardError::Unavailable, 503, "dlp_unavailable"),
-                (DlpForwardError::TokenCollision, 503, "dlp_unavailable"),
+                (DlpForwardError::TokenCollision, 400, "dlp_token_collision"),
             ] {
                 let response = cause.into_routed_app_response(&app);
                 assert_eq!(response.status().as_u16(), status);
@@ -7121,11 +7146,8 @@ pub(super) async fn prepare_text_projection_http_for_test(
         return Ok(Response::from_parts(parts, Body::from_stream(output)));
     }
 
-    let mut input = PayloadBuffer::new(
-        budget.clone(),
-        crate::proxy::hyper_client::MAX_RESPONSE_BODY_BYTES,
-    )
-    .map_err(capacity_error)?;
+    let mut input =
+        PayloadBuffer::new(budget.clone(), isize::MAX as usize).map_err(capacity_error)?;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| RestoreError::RestoreFailed)?;
         input.append(&chunk).map_err(capacity_error)?;
@@ -7137,7 +7159,7 @@ pub(super) async fn prepare_text_projection_http_for_test(
     let output = responses_adapter::serialize_json_with_budget(
         projected.as_value(),
         &budget,
-        crate::proxy::hyper_client::MAX_RESPONSE_BODY_BYTES,
+        isize::MAX as usize,
     )?;
     let bytes = bytes_with_owner(output, ());
     let length =

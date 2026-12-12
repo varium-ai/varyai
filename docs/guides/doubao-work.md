@@ -18,7 +18,9 @@ A normally launched client may not expose its debugging interface. A waiting-for
 
 The integration uses the client's local Chromium debugging interface to inspect supported message text before the official `/chat/completion` request. Enabled rules can redact, warn, or forward without inspection. Security events use the existing event and notification infrastructure. Session identifiers use the `doubaowork_` prefix.
 
-Redaction changes the transmitted message text, which may also appear redacted in the client's conversation history. Turning inspection off cannot restore messages already sent. Authentication, model options, and unrelated request fields are preserved. This integration does not install a certificate, change the system proxy, or replace client account/model configuration.
+The **Hide and restore locally** rule action replaces supported outgoing text with request-local references. The official request still uses the client's selected account and model. Vary AI buffers the official SSE reply locally until the response ends, joins text fragments by message/block identity, and restores only references authorized by that same request in visible text. Ordinary irreversible redaction remains irreversible. Tool arguments, attachments and opaque metadata are never restored. This buffered adapter delays display until completion; it is not incremental streaming restoration.
+
+Mappings remain in memory and expire with the intercepted request; references from other requests are never resolved. Remote persistent history and background continuation APIs are outside this request-local adapter. Historical references fetched from the service after reconnecting may remain references. Turning inspection off cannot restore earlier messages or the remote history. Authentication, model options, and unrelated request fields are preserved. This integration does not install a certificate, change the system proxy, or replace client account/model configuration.
 
 Coverage is limited to recognized text messages. Attachments and other client APIs are outside this coverage. Token usage and cost are not inferred when the response provides no supported usage fields.
 
@@ -31,6 +33,7 @@ Vary AI does not rewrite this client's persistent account or model files. Reconn
 ## Verify
 
 - Use clearly synthetic text with a configured redaction rule, then review the transmitted text and recorded event.
+- With a reversible rule, verify that the official outbound text contains a reference and the locally delivered visible reply contains the synthetic original. Check fragmented references, cancellation and unsupported responses separately. Native macOS and Windows acceptance must be recorded independently.
 - Change that rule to warning-only and verify forwarding and the warning.
 - Change it to allow and verify that the corresponding security notification is absent.
 - Test a new conversation, an existing inspected conversation, and normal use after disconnecting.
@@ -54,3 +57,15 @@ Automatic check-in defaults to off separately for every account. While VaryAI an
 Account and campaign discovery supports both the legacy and current desktop chunk entry points. Stores and the initialized campaign service are selected by stable module markers and their supported interfaces, rather than minified export names. Ambiguous modules or missing interfaces stop the operation. Message inspection can remain connected even when a newer client changes these SDK interfaces; an inspection connection alone does not establish that account discovery or check-in is available.
 
 Helper tests use synthetic SDK stores and verify account identity, existing check-ins, inactive campaigns, reward validation and account changes during a request. The opt-in native acceptance check reads campaign status without claiming a reward. Reward amounts and day counts come from structured official task data; VaryAI does not infer them from UI text or local record counts.
+
+## Conversation history
+
+Selecting a Doubao Work conversation in Vary AI automatically reads its text through the connected desktop client. No Doubao CLI installation, CLI login or resume command is needed. Keep the desktop chat window open and signed in with the account that owns the selected profile. Enable the existing local connection and conversation-reading settings. Vary AI does not start the client or switch accounts.
+
+The latest native page loads first; **Load earlier messages** fetches previous pages. In-conversation search fetches earlier pages as needed, up to 100 pages per search. Only supported visible text blocks are shown. Thinking, raw tool inputs and attachment contents are not projected as chat text. The partial-history notice remains when pages are missing or message bodies cannot be fully represented. Sidebar metadata alone does not establish a zero-turn conversation.
+
+If the client is disconnected, signed out, using another account or running an unsupported SDK version, existing local task text remains available with a retry notice. The account is checked against the selected profile before and after each native page. Permission revocation, recycled conversations and changed profile ownership invalidate the response.
+
+The native SDK request and Chromium connection use shared code on macOS and Windows, with platform-specific endpoint discovery. The current macOS client has been inspected read-only; native Windows and installed Vary UI acceptance remain pending.
+
+On Windows, an open/restart action can fail before launch if the operating system cannot return an existing process image. Vary AI retries the image query through a bounded native Win32-path query on the same handle, while retaining ownership and installation identity checks. If both queries fail, it stops and records the failing stage. The Windows 0.5.12 diagnostic report and remaining native verification are documented in [the launch investigation](../qa/2026-12-11-doubao-windows-launch.md).

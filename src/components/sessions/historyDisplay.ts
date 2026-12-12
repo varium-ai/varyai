@@ -76,6 +76,7 @@ const historyErrors = new Set([
   "sessionHistory.incomplete",
   "sessionHistory.limit",
   "sessionHistory.openCodeBusy",
+  "sessionHistory.openCodeLauncherUnsupported",
   "sessionHistory.openCodeModelRequired",
   "sessionHistory.originalUnavailable",
   "sessionHistory.projectMissing",
@@ -83,6 +84,8 @@ const historyErrors = new Set([
   "sessionHistory.readOnly",
   "sessionHistory.nativeActive",
   "sessionHistory.nativeUnavailable",
+  "sessionHistory.workbuddyNativeUnavailable",
+  "sessionHistory.workbuddyLegacyTrash",
   "sessionHistory.readFailed",
   "sessionHistory.terminalUnavailable",
 ]);

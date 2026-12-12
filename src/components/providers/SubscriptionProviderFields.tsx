@@ -1,8 +1,9 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import { useCallback, useEffect, useState, useRef } from "react";
 import { subscriptionPlanLabel } from "@/lib/subscriptionPlanLabel";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Copy, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { useManagedAuth } from "./forms/hooks/useManagedAuth";
 import { type RoutingUpstream } from "@/lib/api/routingUpstreams";
 import { copilotGetModelsForAccount } from "@/lib/api/copilot";
@@ -445,18 +446,14 @@ function SubscriptionFields({
               <div className="cx-login">
                 <p>{t("subscriptionProvider.deviceHint")}</p>
                 <code>{auth.deviceCode.user_code}</code>
-                <Button
-                  type="button"
-                  variant="ghost"
+                <CopyButton
+                  copyKey={auth.deviceCode.user_code}
+                  className="inline-flex items-center justify-center rounded-md p-2 hover:bg-accent"
                   aria-label={t("common.copy")}
-                  onClick={() =>
-                    void copyText(auth.deviceCode!.user_code).catch((cause) =>
-                      onError("copy", cause),
-                    )
-                  }
-                >
-                  <Copy size={13} />
-                </Button>
+                  iconSize={13}
+                  onCopy={() => copyText(auth.deviceCode!.user_code)}
+                  onCopyError={(cause) => onError("copy", cause)}
+                />
                 <Button
                   type="button"
                   variant="ghost"

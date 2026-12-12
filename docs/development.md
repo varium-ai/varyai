@@ -44,6 +44,8 @@ Renderer UI text uses the shared `--mp-font` stack: PingFang SC on macOS, Micros
 
 ### One-time operation feedback
 
+Clipboard controls use `src/components/ui/copy-button.tsx` for a green check after the write promise resolves, with a two-second reset from the latest successful copy. Return the clipboard promise from callbacks; a callback that swallows a rejection or returns before writing cannot establish success. Supply a stable source identity so new login attempts, codes, documents or rows clear old feedback. Keep errors sanitized, preserve focus and button styling, respect reduced motion, and retain deferred clipboard writes for WebKit user gestures. Provider duplication is a distinct data action. Existing row-scoped key-copy and resume-command feedback follow the same success/timer contract.
+
 Use the shared Sonner toaster for the result of a user action. Emit one localized toast when the operation finishes, not from a render or mount effect that can replay an old result. Use success for verified completion, info for neutral outcomes, warning for an unverified result and error for a failed operation. Never include raw native errors, credentials or clipboard contents. Keep progress, connection health, field validation, consent and recovery controls in context; do not duplicate a toast as a persistent page message.
 
 ## Native file dialog languages
@@ -91,6 +93,7 @@ pnpm test:trae-bridge
 pnpm test:model-default
 pnpm test:pi-session
 pnpm test:workbuddy-checkin-auth
+pnpm test:workbuddy-history
 pnpm test:doubao-checkin
 pnpm test:agent-rewards
 pnpm test:qoder-codec

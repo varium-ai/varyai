@@ -150,6 +150,33 @@ fn t3_threads(conn: &Connection) -> Result<String> {
     Ok(queries.join(" UNION ALL "))
 }
 
+pub(super) fn t3_audit_scope(conn: &Connection, thread: &str) -> Option<String> {
+    let mut stmt = conn.prepare("SELECT json_extract(payload_json,'$.nativeThreadRef.nativeId') FROM orchestration_v2_projection_provider_threads
+        WHERE thread_id=?1 AND json_valid(payload_json) AND json_extract(payload_json,'$.appThreadId')=?1
+        AND json_extract(payload_json,'$.nativeThreadRef.driver')='codex' AND json_extract(payload_json,'$.nativeThreadRef.strength')='strong'").ok()?;
+    let ids = stmt
+        .query_map([thread], |r| r.get::<_, String>(0))
+        .ok()?
+        .collect::<rusqlite::Result<HashSet<_>>>()
+        .ok()?;
+    if ids.len() != 1 {
+        return None;
+    }
+    crate::session_manager::history::redactions::session_id(Agent::T3code, ids.iter().next()?)
+}
+pub(in crate::session_manager::history) fn t3_metadata<'a>(
+    root: &Path,
+    home: &Dir,
+    rows: impl Iterator<Item = &'a mut Row>,
+) {
+    let Ok(database) = db(root, home, Path::new("statev2.sqlite")) else {
+        return;
+    };
+    for row in rows {
+        row.hermes_audit_scope = t3_audit_scope(&database.conn, &row.native_id);
+    }
+}
+
 pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
     agent: Agent,
     root: &Path,
@@ -378,7 +405,7 @@ pub(super) fn rows(
             .filter_map(|(p, _)| compression::logical(p).file_stem()?.to_str())
             .collect();
         let mut deleted = db.conn.prepare(
-            "SELECT id FROM sessions WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?1))"
+            "SELECT id FROM sessions WHERE deleted_at >= 0 AND id IN (SELECT value FROM json_each(?1))"
         ).map_err(|_| UNSUPPORTED)?;
         let deleted = deleted
             .query_map([serde_json::to_string(&ids).map_err(|_| FAILED)?], |r| {
@@ -464,7 +491,7 @@ pub(super) fn load(
         zcode_transcript::load(root, &db.conn, &file.id, &mut parsed, &mut hash)?;
     }
     if agent == Agent::Openclaw {
-        openclaw_messages(&db.conn, file, &mut parsed, &mut hash)?;
+        openclaw_messages(&db.conn, file, &mut parsed, &mut hash, None, MAX_BYTES)?;
     }
     let hermes_query;
     let query = match agent {
@@ -530,12 +557,49 @@ pub(super) fn load(
     Ok((parsed, format!("{:x}", hash.finalize())))
 }
 
+pub(super) fn openclaw_billing(
+    root: &Path,
+    home: &Dir,
+    file: &FileEntry,
+    budget: &mut usize,
+) -> Result<(Option<String>, usage::NativeUsage)> {
+    let limit = MAX_BYTES.min(*budget);
+    if limit == 0 {
+        return Err("sessionHistory.limit");
+    }
+    *budget -= limit;
+    let database = db(root, home, &file.path)?;
+    database
+        .conn
+        .query_row(
+            &sql(Agent::Openclaw, &database.conn)?,
+            params![file.id, 1],
+            fields,
+        )
+        .optional()
+        .map_err(|_| UNSUPPORTED)?
+        .ok_or(STALE)?;
+    let mut billing = super::openclaw_usage::Billing::default();
+    let remaining = openclaw_messages(
+        &database.conn,
+        file,
+        &mut native::Parsed::empty(false, None),
+        &mut Sha256::new(),
+        Some(&mut billing),
+        limit,
+    )?;
+    *budget += remaining;
+    Ok(billing.finish())
+}
+
 fn openclaw_messages(
     conn: &Connection,
     file: &FileEntry,
     parsed: &mut native::Parsed,
     hash: &mut Sha256,
-) -> Result<()> {
+    mut billing: Option<&mut super::openclaw_usage::Billing>,
+    limit: usize,
+) -> Result<usize> {
     if schema(conn, "session_transcript_index_state")?.contains("needs_rebuild") {
         let current: bool = conn
             .query_row(
@@ -562,7 +626,7 @@ fn openclaw_messages(
     let mut rows = stmt
         .query(params![file.id, MAX_RECORDS + 1])
         .map_err(|_| UNSUPPORTED)?;
-    let mut remaining = MAX_BYTES;
+    let mut remaining = limit;
     let mut positions = HashMap::new();
     let mut first_visible = (0, 0, 0);
     let mut resolved_window = true;
@@ -605,6 +669,11 @@ fn openclaw_messages(
         };
         remaining -= bytes.len();
         let event: Value = serde_json::from_slice(bytes).map_err(|_| UNSUPPORTED)?;
+        if let Some(billing) = billing.as_deref_mut() {
+            if row.get::<_, bool>(3).map_err(|_| UNSUPPORTED)? {
+                billing.observe(&event);
+            }
+        }
         // Only the last active reset defines the client-visible history window.
         let position = (parsed.turns.len(), prompts, invalid_messages);
         if event["type"] == "reset" {
@@ -635,7 +704,7 @@ fn openclaw_messages(
     parsed.native_prompt_count = (resolved_window && invalid_messages == skipped_invalid)
         .then_some(prompts - skipped_prompts);
     parsed.turns.drain(..first_turn);
-    Ok(())
+    Ok(remaining)
 }
 
 fn log_path(path: &Path) -> bool {

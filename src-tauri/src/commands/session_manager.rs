@@ -158,8 +158,10 @@ pub(crate) async fn gateway_history_trash_purge(
 #[tauri::command]
 pub async fn read_doubao_account_history(
     reference: history::Reference,
-) -> history::Result<Vec<history::Message>> {
-    history::doubao_account::read(reference).await
+    cursor: Option<String>,
+    state: tauri::State<'_, crate::store::AppState>,
+) -> history::Result<history::doubao_account::DesktopPage> {
+    history::doubao_account::read(reference, cursor, state.db.clone()).await
 }
 
 #[tauri::command]

@@ -1,0 +1,7 @@
+# Hierarchical allocation reservation compilation repair
+
+A concurrent token-store ledger change introduced parent reservations but omitted the field when reconstructing the final shared-allocation release guard. Adding an empty field would compile while retaining a lifetime bug: SharedAllocation zeroed the local staging charge but dropped the parent guard immediately, releasing ancestor accounting before its last clone was destroyed.
+
+Reservation acquisition now stages the ancestor guard, reserves both local planes and transfers the full chain only after both succeed. Failure drops the staged guard and rolls back the ancestor chain. The existing allocation release guard recursively releases the same charge through immutable parent ledgers, including SharedAllocation final-clone destruction and unwind. This avoids a per-reservation parent Vec and preserves the existing shared wrapper size and exact backing accounting. No plaintext, session identity or credentials enter diagnostics.
+
+Regression fixtures cover child shared-allocation accounting through the final clone and child denial rollback. Tests were not executed per user instruction. `cargo check --tests --manifest-path src-tauri/Cargo.toml`, production strict Clippy, scoped Rust formatting and diff whitespace checks passed on the main working tree over `f0592dbd`, macOS arm64/Rust 1.98.1. This local change belongs to the concurrent hierarchy work and was not included in the isolated PR 145 CI repair commit `b5c43327`; no claim is made that remote CI covers it.
