@@ -18,6 +18,8 @@ pub(super) struct Manifest {
     pub catalogs: Vec<catalog::Catalog>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbuddy: Option<workbuddy::Native>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qoder: Option<super::qoder::Native>,
 }
 
 fn directory(parent: &Dir, name: &Path, create: bool) -> Result<Dir> {
@@ -296,9 +298,17 @@ pub(super) fn plan(
         let (dir, name) = parent(home, path)?;
         check_idle(&dir, Path::new(&name), &mut budget)?;
     }
+    let qoder = if agent == Agent::Qoder {
+        let native = super::qoder::capture(root, &f.id, row.project.as_deref().ok_or(STALE)?)?;
+        native.run("probe", false)?;
+        Some(native)
+    } else {
+        None
+    };
     Ok(Manifest {
         archive,
         workbuddy,
+        qoder,
         task_scope: if agent == Agent::Zcode {
             zcode::scope(root, &f.id)?
         } else {
@@ -326,6 +336,42 @@ pub(super) fn require_staged(bin: &Dir, plan: &Manifest) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn purge_recreated_projection_cache(
+    home: &Dir,
+    bin: &Dir,
+    plan: &Manifest,
+) -> Result<()> {
+    for (i, path) in plan.paths.iter().enumerate() {
+        if path.parent() != Some(Path::new("storages/session_projcache/sessions"))
+            || !path.extension().is_some_and(|ext| ext == "json")
+        {
+            continue;
+        }
+        let (dir, name) = parent(home, path)?;
+        let staged = format!("recreated-{i}");
+        if exists(&dir, Path::new(&name))? {
+            handoff::grok::publish(&dir, &name, bin, &staged)?;
+        }
+        if !exists(bin, Path::new(&staged))? {
+            continue;
+        }
+        let original = format!("item-{i}");
+        let same: Result<bool> = (|| {
+            let left = sources::pi::regular(bin, Path::new(&original))?;
+            let right = sources::pi::regular(bin, Path::new(&staged))?;
+            let (left, left_whole) = compression::prefix(left, Path::new(&original), 1 << 20)?;
+            let (right, right_whole) = compression::prefix(right, Path::new(&staged), 1 << 20)?;
+            Ok(left_whole && right_whole && left == right)
+        })();
+        if same != Ok(true) {
+            handoff::grok::publish(bin, &staged, &dir, &name)?;
+            return Err(STALE);
+        }
+        bin.remove_file(&staged).map_err(|_| FAILED)?;
+    }
+    Ok(())
+}
+
 pub(super) fn transfer(home: &Dir, bin: &Dir, plan: &Manifest, restore: bool) -> Result<()> {
     let mut moves = Vec::new();
     for (i, path) in plan.paths.iter().enumerate() {
@@ -333,6 +379,22 @@ pub(super) fn transfer(home: &Dir, bin: &Dir, plan: &Manifest, restore: bool) ->
         let (dir, name) = parent_dir(home, path, restore && exists(bin, Path::new(&slot))?)?;
         let source = exists(&dir, Path::new(&name))?;
         let stored = exists(bin, Path::new(&slot))?;
+        if restore
+            && source
+            && stored
+            && path.parent() == Some(Path::new("storages/session_projcache/sessions"))
+            && path.extension().is_some_and(|ext| ext == "json")
+        {
+            // A native restart can recreate this derived cache while its session
+            // is recycled. Keep it only when both regular files match exactly.
+            let left = sources::pi::regular(&dir, Path::new(&name))?;
+            let right = sources::pi::regular(bin, Path::new(&slot))?;
+            let (left, left_whole) = compression::prefix(left, path, 1 << 20)?;
+            let (right, right_whole) = compression::prefix(right, Path::new(&slot), 1 << 20)?;
+            if left_whole && right_whole && left == right {
+                continue;
+            }
+        }
         if source == stored {
             return Err(STALE);
         }

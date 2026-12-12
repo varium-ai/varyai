@@ -5068,6 +5068,8 @@
     "templateMemberSelected": "Selected"
   },
   "sessionHistory": {
+    "qoderNativeUnavailable": "Open Qoder China and restart it through Tools / Agents to enable its native connection. Native deletion was not confirmed; the recycle-bin record is kept.",
+    "qoderLegacyTrash": "This older Qoder trash entry only recycled execution files. Restore it and move it to trash again to enable native deletion.",
     "workbuddyNativeUnavailable": "Open the matching WorkBuddy edition, sign in to this conversation’s account, then restart it through Tools / Agents to enable the native connection. Native deletion was not confirmed; the recycle-bin record is kept.",
     "workbuddyLegacyTrash": "This older WorkBuddy recycle-bin entry only moved local files. Restore it first, then move it to trash again to use native deletion.",
     "bodyMatch": "In conversation",

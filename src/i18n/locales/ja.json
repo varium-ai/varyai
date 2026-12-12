@@ -4993,6 +4993,8 @@
     "templateMemberSelected": "選択済み"
   },
   "sessionHistory": {
+    "qoderNativeUnavailable": "Qoder 中国版を開き、ツール / Agent から再起動してネイティブ接続を有効にしてください。削除を確認できないため、ごみ箱の記録を保持します。",
+    "qoderLegacyTrash": "この古い Qoder の記録は実行ファイルのみをごみ箱に移動しました。一度復元してから再度ごみ箱に移動してください。",
     "workbuddyNativeUnavailable": "対応する WorkBuddy を開き、会話の所有アカウントでログインして、ツール / Agent から再起動しネイティブ接続を有効にしてください。削除は未確認のため、ごみ箱の記録は保持されます。",
     "workbuddyLegacyTrash": "この古い WorkBuddy のごみ箱記録はローカルファイルのみを移動しています。一度復元し、再度ごみ箱へ移動するとネイティブ削除を利用できます。",
     "bodyMatch": "本文に一致",

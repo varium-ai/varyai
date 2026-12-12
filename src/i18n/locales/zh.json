@@ -5067,6 +5067,8 @@
     "templateMemberSelected": "已选"
   },
   "sessionHistory": {
+    "qoderNativeUnavailable": "请打开 Qoder 国内版，并从工具 / Agent 重启以启用原生连接。未确认原生删除，回收站记录仍保留。",
+    "qoderLegacyTrash": "这条旧版 Qoder 回收站记录只回收了执行文件。请先还原，再重新移入回收站以启用原生删除。",
     "workbuddyNativeUnavailable": "请打开对应版本的 WorkBuddy 并登录会话所属账号，再从工具 / Agent 重启以启用原生连接。未确认原生删除，回收站记录仍保留。",
     "workbuddyLegacyTrash": "这条旧版 WorkBuddy 回收站记录只移动了本地文件。请先还原，再重新移入回收站以使用原生删除。",
     "bodyMatch": "正文命中",

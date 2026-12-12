@@ -180,6 +180,7 @@ function HistoryBrowserContent({
   const [moveSelection, setMoveSelection] = useState<{
     refs: HistoryRef[];
     gateway: GatewayHistoryRef[];
+    unsupported: number;
   } | null>(null);
   const [bin, setBin] = useState(false);
   const [cleaning, setCleaning] = useState(false);
@@ -532,10 +533,14 @@ function HistoryBrowserContent({
       if (selectionVersion.current === version) setScanning(false);
     }
   }
-  function move(refs: HistoryRef[], gateway: GatewayHistoryRef[] = []) {
+  function move(
+    refs: HistoryRef[],
+    gateway: GatewayHistoryRef[] = [],
+    unsupported = 0,
+  ) {
     if (refs.length || gateway.length) {
       trash.change.reset();
-      setMoveSelection({ refs, gateway });
+      setMoveSelection({ refs, gateway, unsupported });
       return;
     }
     applyMove(refs, gateway);
@@ -555,6 +560,7 @@ function HistoryBrowserContent({
   const retrySelection =
     moveSelection && moveError
       ? {
+          unsupported: moveSelection.unsupported,
           refs: moveSelection.refs.filter((ref) =>
             trashable.some(
               (row) => historyKey(row.reference) === historyKey(ref),
@@ -576,7 +582,11 @@ function HistoryBrowserContent({
         cleanupEffect(r) === "varyOnly",
     ),
   ).length;
-  function cleanupNotice(varyOnly: number, gateway: number) {
+  function cleanupNotice(
+    varyOnly: number,
+    gateway: number,
+    unsupported = unsupportedCount,
+  ) {
     return [
       varyOnly
         ? t("sessionHistory.cleanup.varyOnlySelection", { count: varyOnly })
@@ -584,9 +594,9 @@ function HistoryBrowserContent({
       gateway
         ? t("sessionHistory.cleanup.gatewaySelection", { count: gateway })
         : "",
-      unsupportedCount
+      unsupported
         ? t("sessionHistory.cleanup.unsupportedSelection", {
-            count: unsupportedCount,
+            count: unsupported,
           })
         : "",
     ]
@@ -858,7 +868,9 @@ function HistoryBrowserContent({
                 <button
                   className="history-control history-trash-danger"
                   disabled={busy || scanning || !selectedCount}
-                  onClick={() => move(selected, selectedGateway)}
+                  onClick={() =>
+                    move(selected, selectedGateway, unsupportedCount)
+                  }
                 >
                   {t("sessionHistory.cleanup.moveCount", {
                     number: selectedCount,
@@ -1189,6 +1201,7 @@ function HistoryBrowserContent({
                 cleanupNotice(
                   moveVaryOnly,
                   retrySelection?.gateway.length ?? 0,
+                  retrySelection?.unsupported ?? 0,
                 ),
               ]
                 .filter(Boolean)

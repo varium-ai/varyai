@@ -108,10 +108,10 @@ fn recycle_bin_with_disposable_grants() {
         let state_db = root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME);
         if agent == Agent::Codex {
             let db = rusqlite::Connection::open(&state_db).unwrap();
-            db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE threads(id TEXT, name TEXT, title TEXT, model_provider TEXT, history_mode TEXT)").unwrap();
+            db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE threads(id TEXT, name TEXT, title TEXT, model_provider TEXT, history_mode TEXT, rollout_path TEXT)").unwrap();
             db.execute(
-                "INSERT INTO threads VALUES (?1, NULL, NULL, 'test', 'legacy')",
-                [&id],
+                "INSERT INTO threads VALUES (?1, NULL, NULL, 'test', 'legacy', ?2)",
+                rusqlite::params![id, first.to_string_lossy()],
             )
             .unwrap();
         }

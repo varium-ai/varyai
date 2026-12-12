@@ -347,6 +347,36 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
 }
 
 #[test]
+fn workbuddy_native_archive_state_survives_file_metadata_precedence_in_both_editions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions(id,title,custom_title,deleted_at,status); INSERT INTO sessions VALUES('one','Archived',NULL,-1,'archived'),('neighbor','Neighbor',NULL,-1,'active');").unwrap();
+    fixture(
+        &root,
+        "projects/p/one.jsonl",
+        r#"{"type":"message","sessionId":"one","role":"user","content":"Synthetic archive fixture"}"#,
+    );
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let rows = entries(agent, &root, &home).unwrap().0;
+        assert!(rows.iter().find(|r| r.id == "one").unwrap().archived);
+        assert!(!rows.iter().find(|r| r.id == "neighbor").unwrap().archived);
+    }
+    db.execute("UPDATE sessions SET status='active' WHERE id='one'", [])
+        .unwrap();
+    assert!(
+        !entries(Agent::Workbuddy, &root, &home)
+            .unwrap()
+            .0
+            .iter()
+            .find(|r| r.id == "one")
+            .unwrap()
+            .archived
+    );
+}
+
+#[test]
 fn gemini_short_count_includes_file_only_prompts_and_skips_unreadable_history() {
     use serde_json::json;
     let tmp = tempfile::tempdir().unwrap();

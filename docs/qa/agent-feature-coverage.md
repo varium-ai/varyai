@@ -1,5 +1,26 @@
 # Agent feature coverage
 
+## Native permanent deletion acceptance (2026-12-12)
+
+The [live acceptance matrix](2026-12-12-native-deletion-live-acceptance.md) covers
+all frontend/native Agent identities and edition/platform gaps. The acceptance
+boundary is **Delete forever in VaryAI trash**; recycle/archive/restore are
+preparation checks and must not be reported as completed bidirectional deletion.
+WorkBuddy discovery and current native schema compatibility were corrected for
+both editions on macOS/Windows paths. Native archive-state projection, unrelated
+Codex legacy-journal handling and DeepSeek recreated-cache handling have focused
+regressions. Fresh DeepSeek purge passed restart/search, neighbor and cache
+checks. Codex fresh purge removed its native thread row. Qoder China exposed a
+separate native chat catalog after file purge; its new lifecycle adapter passed
+a fresh development-trash purge, native restart/search and neighbor checks.
+WorkBuddy China, Claude Desktop Cowork, Kimi Desktop, ZCode Desktop and
+Qwen/Gemini CLI also passed their recorded native checks. WorkBuddy and Qoder
+use native logical deletion; neither is claimed as physical database erasure.
+Claude Code and Pi native resume pickers now reject the deleted fixture markers
+while retaining other sessions. Codex native active and archived lists also
+return no target. Grok and other entry points retain explicit verification gaps.
+No all-Agent or cross-platform native acceptance is claimed.
+
 ## Session deletion acceptance rerun (2026-12-11)
 
 The [complete per-Agent deletion results](2026-12-11-session-deletion-acceptance.md)

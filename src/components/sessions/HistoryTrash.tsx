@@ -295,7 +295,11 @@ export function HistoryTrashView({
                   className="history-control history-trash-danger"
                   title={
                     e.kind === "native" && e.cleanupEffect === "unsupported"
-                      ? t("sessionHistory.workbuddyLegacyTrash")
+                      ? t(
+                          e.reference.agent === "qoder"
+                            ? "sessionHistory.qoderLegacyTrash"
+                            : "sessionHistory.workbuddyLegacyTrash",
+                        )
                       : undefined
                   }
                   disabled={

@@ -28,16 +28,16 @@ for (const edition of ["workbuddy", "workbuddy-ai"]) {
       workbuddyDesktop: { configDir: input.root },
       __wbInvoke: async (channel, _context, ...args) => {
         calls.push([channel, ...args]);
-        if (channel === "wb:account:getAccount") return { uid: account };
+        if (channel === "wb:account:profile") return { uid: account };
         if (channel === "wb:conversations:listByIds")
           return exists
             ? [
                 {
                   id: input.id,
-                  userId: input.owner,
-                  createdAt: new Date(1000).toISOString(),
-                  cwd: input.cwd,
-                  status: archived ? "archived" : "active",
+                  createdAt: 1000,
+                  space: { type: "local", cwd: input.cwd },
+                  state: "idle",
+                  lifecycle: archived ? "archived" : "active",
                   transport: "local",
                 },
               ]
@@ -110,6 +110,26 @@ for (const edition of ["workbuddy", "workbuddy-ai"]) {
       {},
       [{ id: "other" }],
       [{ id: "session-fixture", userId: "other", createdAt: 1000 }],
+      [
+        {
+          id: "session-fixture",
+          createdAt: 1000,
+          space: { cwd: "/wrong" },
+          state: "idle",
+          lifecycle: "active",
+          transport: "local",
+        },
+      ],
+      [
+        {
+          id: "session-fixture",
+          createdAt: 1000,
+          space: { cwd: "/synthetic/project" },
+          state: "idle",
+          lifecycle: "unknown",
+          transport: "local",
+        },
+      ],
     ]) {
       const f = fixture();
       const invoke = f.context.__wbInvoke;
@@ -128,6 +148,22 @@ for (const edition of ["workbuddy", "workbuddy-ai"]) {
     f.context.__wbInvoke = async (...args) =>
       args[0] === "wb:conversations:delete" ? undefined : invoke(...args);
     assert.equal((await f.run()).outcome, "unavailable");
+  });
+
+  test(`${edition}: native running state blocks lifecycle mutation`, async () => {
+    const f = fixture();
+    const invoke = f.context.__wbInvoke;
+    f.context.__wbInvoke = async (...args) => {
+      const result = await invoke(...args);
+      return args[0] === "wb:conversations:listByIds"
+        ? result.map((row) => ({ ...row, state: "running" }))
+        : result;
+    };
+    assert.equal((await f.run()).outcome, "active");
+    assert.equal(
+      f.calls.some(([c]) => c.endsWith(":archive")),
+      false,
+    );
   });
 
   test(`${edition}: account switches after mutation and Windows profile mismatches fail`, async () => {

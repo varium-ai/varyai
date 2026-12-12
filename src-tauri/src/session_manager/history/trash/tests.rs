@@ -118,6 +118,222 @@ fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
 }
 
 #[test]
+fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let bin_tmp = tempfile::tempdir().unwrap();
+    let bin = store(bin_tmp.path()).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let path = PathBuf::from(format!("sessions/2026/12/12/rollout-{id}.jsonl"));
+    write(
+        bin_tmp.path(),
+        Path::new("item-0"),
+        format!("{}\n", json!({"type":"session_meta","payload":{"id":id}})).as_bytes(),
+    );
+    let plan = files::Manifest {
+        task_scope: String::new(),
+        archive: None,
+        title: None,
+        project: None,
+        paths: vec![path.clone()],
+        catalogs: vec![],
+        workbuddy: None,
+        qoder: None,
+    };
+    let db = Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME)).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT); CREATE TABLE thread_dynamic_tools(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE); INSERT INTO threads VALUES('neighbor','/synthetic/neighbor');").unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES(?1,?2)",
+        rusqlite::params![id, root.join(&path).to_string_lossy()],
+    )
+    .unwrap();
+    db.execute("INSERT INTO thread_dynamic_tools VALUES(?1)", [&id])
+        .unwrap();
+    super::codex::purge(&root, &bin, &plan).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM thread_dynamic_tools", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    super::codex::purge(&root, &bin, &plan).unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES(?1,'/synthetic/replaced')",
+        [&id],
+    )
+    .unwrap();
+    assert!(super::codex::purge(&root, &bin, &plan).is_err());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn codex_purge_resumes_after_staged_rollout_was_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let bin_tmp = tempfile::tempdir().unwrap();
+    let bin = store(bin_tmp.path()).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let path = PathBuf::from(format!("sessions/rollout-{id}.jsonl"));
+    write(
+        bin_tmp.path(),
+        Path::new("item-0"),
+        format!("{}\n", json!({"type":"session_meta","payload":{"id":id}})).as_bytes(),
+    );
+    let plan = files::Manifest {
+        task_scope: String::new(),
+        archive: None,
+        title: None,
+        project: None,
+        paths: vec![path],
+        catalogs: vec![],
+        workbuddy: None,
+        qoder: None,
+    };
+    super::codex::purge(&root, &bin, &plan).unwrap();
+    bin.remove_file("item-0").unwrap();
+    super::codex::purge(&root, &bin, &plan).unwrap();
+    let db = Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME)).unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES(?1,?2)",
+        rusqlite::params![id, root.join(&plan.paths[0]).to_string_lossy()],
+    )
+    .unwrap();
+    assert!(super::codex::purge(&root, &bin, &plan).is_err());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn deepseek_purge_removes_only_identical_recreated_projection_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let bin_tmp = tempfile::tempdir().unwrap();
+    let bin = store(bin_tmp.path()).unwrap();
+    let cache = PathBuf::from("storages/session_projcache/sessions/session-fixture.json");
+    let plan = files::Manifest {
+        task_scope: String::new(),
+        archive: None,
+        title: None,
+        project: None,
+        paths: vec![cache.clone()],
+        catalogs: vec![],
+        workbuddy: None,
+        qoder: None,
+    };
+    write(&root, &cache, b"{\"version\":1}");
+    write(bin_tmp.path(), Path::new("item-0"), b"{\"version\":1}");
+    files::purge_recreated_projection_cache(&home, &bin, &plan).unwrap();
+    assert!(!root.join(&cache).exists());
+    write(&root, &cache, b"{\"version\":2}");
+    assert!(files::purge_recreated_projection_cache(&home, &bin, &plan).is_err());
+    assert_eq!(fs::read(root.join(&cache)).unwrap(), b"{\"version\":2}");
+    files::purge_recreated_projection_cache(
+        &home,
+        &bin,
+        &files::Manifest {
+            paths: vec![PathBuf::from("unrelated.json")],
+            ..plan
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn identical_deepseek_projection_cache_can_be_restored_after_native_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let bin_tmp = tempfile::tempdir().unwrap();
+    let bin = store(bin_tmp.path()).unwrap();
+    let cache = PathBuf::from("storages/session_projcache/sessions/session-fixture.json");
+    let plan = files::Manifest {
+        task_scope: String::new(),
+        archive: None,
+        title: None,
+        project: None,
+        paths: vec![cache.clone()],
+        catalogs: vec![],
+        workbuddy: None,
+        qoder: None,
+    };
+    write(&root, &cache, b"{\"version\":1,\"record\":{}}\n");
+    write(
+        bin_tmp.path(),
+        Path::new("item-0"),
+        b"{\"version\":1,\"record\":{}}\n",
+    );
+    files::transfer(&home, &bin, &plan, true).unwrap();
+    write(&root, &cache, b"{\"version\":2}");
+    assert!(files::transfer(&home, &bin, &plan, true).is_err());
+    assert_eq!(fs::read(root.join(cache)).unwrap(), b"{\"version\":2}");
+}
+
+#[test]
+fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let old = Uuid::new_v4().to_string();
+    let selected_path = PathBuf::from(format!("sessions/2026/12/12/rollout-{id}.jsonl"));
+    let legacy = PathBuf::from(format!(
+        "sessions/2026/12/04/rollout-{old}_{}.jsonl",
+        Uuid::new_v4()
+    ));
+    for (path, native) in [(&selected_path, &id), (&legacy, &old)] {
+        write(
+            &root,
+            path,
+            format!(
+                "{}\n",
+                json!({"type":"session_meta","payload":{"id":native,"source":"vscode"}})
+            )
+            .as_bytes(),
+        );
+    }
+    let file = FileEntry {
+        id: id.clone(),
+        key: "fixture".into(),
+        path: selected_path.clone(),
+        modified: 0,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    assert_eq!(
+        family::owned(&home, &root, Agent::Codex, &file).unwrap(),
+        vec![(id, selected_path)]
+    );
+    let original = fs::read(root.join(&legacy)).unwrap();
+    assert!(!original.is_empty());
+    let file = FileEntry {
+        id: old,
+        key: "legacy".into(),
+        path: legacy,
+        modified: 0,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    assert!(family::owned(&home, &root, Agent::Codex, &file).is_err());
+}
+
+#[test]
 fn native_artifacts_and_catalogs_restore_by_identity() {
     for agent in [
         Agent::Pi,
@@ -265,13 +481,13 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
             model: None,
         };
         let plan = || {
-            files::plan(
-                &home,
-                &root,
-                agent,
-                &file,
-                display_row(agent, &root, &home, &file, &mut 0).unwrap(),
-            )
+            super::qoder::with_fixture(|| {
+                files::plan(&home, &root, agent, &file, {
+                    let mut row = display_row(agent, &root, &home, &file, &mut 0).unwrap();
+                    row.project = Some("/fixture".into());
+                    row
+                })
+            })
         };
         assert!(
             matches!(plan(), Err("sessionHistory.nativeActive")),

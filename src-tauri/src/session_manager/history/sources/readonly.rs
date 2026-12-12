@@ -459,8 +459,10 @@ pub(in crate::session_manager::history) fn recent_entries(
         for (path, timestamp) in paths {
             match files::summary(agent, home, &path, &mut scan) {
                 Ok(Some(((id, mut title, cwd), mut model))) if valid_id(&id) => {
+                    let mut archived = false;
                     if let Some(&i) = indexed.get(&id) {
                         let index = &mut rows[i];
+                        archived = index.archived;
                         if agent == Agent::Hermes {
                             index.model = model.or(index.model.take());
                             continue;
@@ -470,6 +472,7 @@ pub(in crate::session_manager::history) fn recent_entries(
                     }
                     file_ids.insert(id.clone());
                     let mut row = entry(agent, root, id, path, timestamp);
+                    row.archived = archived;
                     row.model = model;
                     row.summary = Some((title, cwd));
                     rows.push(row);

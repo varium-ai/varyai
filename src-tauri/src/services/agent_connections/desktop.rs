@@ -119,7 +119,7 @@ pub(crate) fn supports_restart(app: &str) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn launch_arguments(app: &str) -> &'static [&'static str] {
-    if matches!(app, "doubaowork" | "workbuddy" | "workbuddy-ai") {
+    if matches!(app, "doubaowork" | "workbuddy" | "workbuddy-ai" | "qoder") {
         &[
             "--remote-debugging-port=0",
             "--remote-debugging-address=127.0.0.1",
@@ -978,7 +978,10 @@ mod tests {
     fn native_history_clients_restart_with_loopback_debugging() {
         for app in crate::app_config::AppType::all() {
             let arguments = launch_arguments(app.as_str());
-            if matches!(app.as_str(), "doubaowork" | "workbuddy" | "workbuddy-ai") {
+            if matches!(
+                app.as_str(),
+                "doubaowork" | "workbuddy" | "workbuddy-ai" | "qoder"
+            ) {
                 assert_eq!(
                     arguments,
                     [

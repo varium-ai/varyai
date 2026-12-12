@@ -165,6 +165,38 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+it("does not include unrelated unsupported rows in a single-conversation cleanup confirmation", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent) => ({
+    rows: [
+      {
+        ...row(agent),
+        trashable: agent === "pi",
+        cleanupEffect: agent === "pi" ? "nativeRecycle" : "unsupported",
+      },
+    ],
+    next: null,
+    partial: false,
+  }));
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <NativeHistoryBrowser stores={[access("pi"), access("bosagent")]} />
+    </I18nextProvider>,
+  );
+  await screen.findByRole("heading", { name: "pi" });
+  fireEvent.keyDown(
+    await screen.findByRole("button", { name: "More conversation actions" }),
+    { key: "Enter" },
+  );
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Move to trash" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    within(dialog).queryByText(/conversation cannot be deleted/),
+  ).toBeNull();
+});
 it("explains unsupported rows and mixed native/Vary-only cleanup before confirming", async () => {
   const i18n = createInstance();
   await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -2038,3 +2070,34 @@ it.each(["hermes", "openclaw"] as const)(
     expect(nativeHistoryApi.read).not.toHaveBeenCalled();
   },
 );
+
+it("explains disabled legacy Qoder trash without showing WorkBuddy instructions", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <HistoryTrashView
+        entries={[
+          {
+            kind: "native",
+            reference: row("qoder").reference,
+            title: "Old Qoder",
+            project: null,
+            deletedAt: 1,
+            cleanupEffect: "unsupported",
+          },
+        ]}
+        busy={false}
+        loading={false}
+        error={null}
+        onBack={vi.fn()}
+        onRestore={vi.fn()}
+        onPurge={vi.fn()}
+        onRetry={vi.fn()}
+      />
+    </I18nextProvider>,
+  );
+  const button = screen.getByRole("button", { name: "Delete forever" });
+  expect(button).toBeDisabled();
+  expect(button).toHaveAttribute("title", en.sessionHistory.qoderLegacyTrash);
+});

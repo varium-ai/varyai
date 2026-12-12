@@ -84,6 +84,8 @@ const historyErrors = new Set([
   "sessionHistory.readOnly",
   "sessionHistory.nativeActive",
   "sessionHistory.nativeUnavailable",
+  "sessionHistory.qoderNativeUnavailable",
+  "sessionHistory.qoderLegacyTrash",
   "sessionHistory.workbuddyNativeUnavailable",
   "sessionHistory.workbuddyLegacyTrash",
   "sessionHistory.readFailed",

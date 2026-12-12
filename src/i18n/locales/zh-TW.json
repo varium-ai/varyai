@@ -4994,6 +4994,8 @@
     "templateMemberSelected": "已選"
   },
   "sessionHistory": {
+    "qoderNativeUnavailable": "請開啟 Qoder 國內版，並從工具 / Agent 重新啟動以啟用原生連線。未確認原生刪除，資源回收筒記錄仍保留。",
+    "qoderLegacyTrash": "這條舊版 Qoder 資源回收筒記錄只回收了執行檔案。請先還原，再重新移入資源回收筒以啟用原生刪除。",
     "workbuddyNativeUnavailable": "請開啟對應版本的 WorkBuddy 並登入對話所屬帳號，再從工具 / Agent 重新啟動以啟用原生連線。未確認原生刪除，回收筒記錄仍保留。",
     "workbuddyLegacyTrash": "這條舊版 WorkBuddy 回收筒記錄僅移動了本機檔案。請先還原，再重新移入回收筒以使用原生刪除。",
     "bodyMatch": "內文符合",

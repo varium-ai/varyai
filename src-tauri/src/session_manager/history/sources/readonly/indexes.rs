@@ -397,6 +397,18 @@ pub(super) fn rows(
     files: &mut Vec<(PathBuf, u64)>,
 ) -> Result<(Vec<FileEntry>, bool)> {
     let db = db(root, home, path)?;
+    let archived = if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+        && schema(&db.conn, "sessions")?.contains("status")
+    {
+        let mut stmt = db.conn.prepare("SELECT id FROM sessions WHERE status='archived' AND (deleted_at IS NULL OR deleted_at<0)").map_err(|_| UNSUPPORTED)?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| UNSUPPORTED)?;
+        ids.collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(|_| UNSUPPORTED)?
+    } else {
+        HashSet::new()
+    };
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && !files.is_empty() {
         // Native deletion can leave the project JSONL in place. Check the discovered IDs
         // against the same snapshot used for titles before opening any such transcripts.
@@ -443,6 +455,7 @@ pub(super) fn rows(
                 .and_then(seconds)
                 .unwrap_or(fallback_time);
             let mut file = entry(agent, root, id, path.to_owned(), time);
+            file.archived = archived.contains(&file.id);
             file.model = model.map(|model| {
                 if agent == Agent::Zcode && model.starts_with("account:") {
                     if let Some((source, wire)) = model.split_once('/') {

@@ -2,8 +2,10 @@
 mod archive;
 mod catalog;
 mod claude_desktop;
+mod codex;
 mod family;
 pub(super) mod files;
+mod qoder;
 #[cfg(test)]
 mod tests;
 pub(super) mod workbuddy;
@@ -247,8 +249,9 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
                 } else if let Some(hash) = &deleted.manifest {
                     let owner = store(owner_root(&grant, deleted.root_index)?)?;
                     let plan = files::read(&files::bin(&owner, &deleted.key, false)?, hash)?;
-                    let effect = if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
-                        && plan.workbuddy.is_none()
+                    let effect = if (agent == Agent::Qoder && plan.qoder.is_none())
+                        || (matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+                            && plan.workbuddy.is_none())
                     {
                         Effect::Unsupported
                     } else if plan.archive.is_some()
@@ -455,6 +458,9 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
             if !matches!(phase, Phase::Restored | Phase::Purged) {
                 let bin = files::bin(&home, &reference.key, false)?;
                 let plan = files::read(&bin, &hash)?;
+                if purge && grant.agent == Agent::Qoder && plan.qoder.is_none() {
+                    return Err("sessionHistory.qoderLegacyTrash");
+                }
                 if purge
                     && matches!(grant.agent, Agent::Workbuddy | Agent::WorkbuddyAi)
                     && plan.workbuddy.is_none()
@@ -499,6 +505,19 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                         record(&mut index, Phase::Purging)?;
                     }
                     // Keep the manifest through interrupted purges so the same action can resume.
+                    if grant.agent == Agent::Qoder {
+                        let native = plan
+                            .qoder
+                            .as_ref()
+                            .ok_or("sessionHistory.qoderLegacyTrash")?;
+                        native.run("delete", phase == Phase::Purging)?;
+                    }
+                    if grant.agent == Agent::Codex {
+                        codex::purge(root, &bin, &plan)?;
+                    }
+                    if grant.agent == Agent::DeepseekHarness {
+                        files::purge_recreated_projection_cache(&home, &bin, &plan)?;
+                    }
                     for i in 0..plan.paths.len() {
                         let slot = format!("item-{i}");
                         match bin.symlink_metadata(&slot) {

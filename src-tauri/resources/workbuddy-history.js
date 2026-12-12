@@ -42,7 +42,7 @@ async function workbuddyHistory(input) {
           value.status === "failed")
       );
     const accountMatches = async () => {
-      const value = await invoke("account:getAccount");
+      const value = await invoke("account:profile");
       return valid(value) && value?.uid === input.owner;
     };
     if (!(await accountMatches())) return unavailable;
@@ -61,10 +61,11 @@ async function workbuddyHistory(input) {
           : Date.parse(row?.createdAt);
       if (
         row?.id !== input.id ||
-        row.userId !== input.owner ||
         created !== input.created ||
-        normalize(row.cwd) !== normalize(input.cwd) ||
-        (row.transport !== undefined && row.transport !== "local")
+        normalize(row.space?.cwd) !== normalize(input.cwd) ||
+        row.transport !== "local" ||
+        !["active", "archived"].includes(row.lifecycle) ||
+        typeof row.state !== "string"
       )
         throw Error("Native identity changed");
       return row;
@@ -78,7 +79,7 @@ async function workbuddyHistory(input) {
         : unavailable;
     if (
       ["working", "running", "planning", "in_progress", "pending"].includes(
-        before.status,
+        before.state,
       )
     )
       return { outcome: "active" };
@@ -102,7 +103,7 @@ async function workbuddyHistory(input) {
     if (input.operation === "delete")
       return !after ? { outcome: "ok", deleted: true } : unavailable;
     const archived = input.operation === "archive";
-    return after && (after.status === "archived") === archived
+    return after && (after.lifecycle === "archived") === archived
       ? { outcome: "ok" }
       : unavailable;
   } catch {

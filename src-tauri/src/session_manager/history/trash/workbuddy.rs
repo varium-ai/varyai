@@ -55,7 +55,7 @@ pub(super) fn capture(root: &Path, id: &str) -> Result<Native> {
     })
 }
 
-fn port_paths(agent: Agent) -> Result<Vec<PathBuf>> {
+fn port_paths(agent: Agent, root: &Path) -> Result<Vec<PathBuf>> {
     let name = match agent {
         Agent::Workbuddy => "WorkBuddy",
         Agent::WorkbuddyAi => "WorkBuddy AI",
@@ -70,15 +70,16 @@ fn port_paths(agent: Agent) -> Result<Vec<PathBuf>> {
         .collect();
     #[cfg(not(any(target_os = "macos", windows)))]
     let bases: Vec<PathBuf> = Vec::new();
-    Ok(bases
-        .into_iter()
-        .flat_map(|base| {
-            [
-                base.join(name).join("DevToolsActivePort"),
-                base.join(name).join("User Data/DevToolsActivePort"),
-            ]
-        })
-        .collect())
+    // Current clients place Electron's session profile beneath the selected
+    // edition's config root, including custom roots on macOS and Windows.
+    let mut paths = vec![root.join("app/session/DevToolsActivePort")];
+    paths.extend(bases.into_iter().flat_map(|base| {
+        [
+            base.join(name).join("DevToolsActivePort"),
+            base.join(name).join("User Data/DevToolsActivePort"),
+        ]
+    }));
+    Ok(paths)
 }
 
 fn parse_endpoint(text: &str) -> Option<String> {
@@ -94,17 +95,17 @@ fn parse_endpoint(text: &str) -> Option<String> {
     .then(|| format!("ws://127.0.0.1:{port}{path}"))
 }
 
-async fn endpoint(agent: Agent) -> Result<String> {
+async fn endpoint(agent: Agent, root: &Path) -> Result<String> {
     #[cfg(any(target_os = "macos", windows))]
     let expected_pid = crate::services::agent_connections::desktop::running_pid(agent.gateway_id())
         .map_err(|_| UNAVAILABLE)?
         .ok_or(UNAVAILABLE)?;
     #[cfg(not(any(target_os = "macos", windows)))]
     let expected_pid: u32 = 0;
-    discover_in(&port_paths(agent)?, expected_pid).await
+    discover_in(&port_paths(agent, root)?, expected_pid).await
 }
 
-async fn discover_in(paths: &[PathBuf], expected_pid: u32) -> Result<String> {
+pub(super) async fn discover_in(paths: &[PathBuf], expected_pid: u32) -> Result<String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -310,7 +311,7 @@ impl Native {
         }
         tauri::async_runtime::block_on(async {
             tokio::time::timeout(Duration::from_secs(25), async {
-                let endpoint = endpoint(agent).await?;
+                let endpoint = endpoint(agent, root).await?;
                 let value = evaluate(&endpoint, &input).await?;
                 match value["outcome"].as_str() {
                     Some("ok") => Ok(()),
@@ -341,6 +342,24 @@ impl Native {
 mod tests {
     use super::*;
     use futures::{SinkExt, StreamExt};
+    #[test]
+    fn discovery_includes_the_selected_editions_native_session_profile() {
+        for (agent, folder) in [
+            (Agent::Workbuddy, ".workbuddy"),
+            (Agent::WorkbuddyAi, ".workbuddy-ai"),
+        ] {
+            let root = PathBuf::from("/synthetic").join(folder);
+            let paths = port_paths(agent, &root).unwrap();
+            assert_eq!(paths[0], root.join("app/session/DevToolsActivePort"));
+            assert!(paths.iter().all(|path| !path.to_string_lossy().contains(
+                if agent == Agent::Workbuddy {
+                    ".workbuddy-ai/"
+                } else {
+                    ".workbuddy/"
+                }
+            )));
+        }
+    }
     #[tokio::test]
     async fn discovery_requires_the_selected_native_process() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
