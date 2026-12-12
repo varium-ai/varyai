@@ -80,6 +80,7 @@ const historyErrors = new Set([
   "sessionHistory.openCodeBusy",
   "sessionHistory.openCodeLauncherUnsupported",
   "sessionHistory.openCodeModelRequired",
+  "sessionHistory.openCodeVersionUnsupported",
   "sessionHistory.originalUnavailable",
   "sessionHistory.projectMissing",
   "sessionHistory.providerChanged",

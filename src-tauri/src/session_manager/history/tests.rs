@@ -1964,3 +1964,70 @@ fn inspect_desktop_history_fallbacks_without_content() {
             .count()
     );
 }
+
+#[test]
+#[ignore = "read-only native continuation audit; requires existing user grants"]
+fn inspect_native_continuation_entrypoints_without_content() {
+    let output = PathBuf::from(std::env::var_os("VARY_CONTINUATION_AUDIT_OUTPUT").unwrap());
+    let mut report = vec![];
+    for agent in Agent::ALL {
+        let mut offset = 0;
+        let mut selected = None;
+        let mut list_error = None;
+        loop {
+            let page = match list(agent, offset, None) {
+                Ok(page) => page,
+                Err(error) => {
+                    list_error = Some(error);
+                    break;
+                }
+            };
+            for row in page.rows {
+                let d = match detail(row.reference.clone(), 0) {
+                    Ok(d) => d,
+                    Err(_) => continue,
+                };
+                if selected.is_none() || (d.original_scope.is_some() && !d.messages.is_empty()) {
+                    let target = handoff::Target::for_source(agent);
+                    let result = target.and_then(|target| {
+                        d.original_scope.as_ref().map(|scope| {
+                            action(Action {
+                                reference: row.reference.clone(),
+                                revision: d
+                                    .continuation_revision
+                                    .clone()
+                                    .unwrap_or_else(|| d.revision.clone()),
+                                target,
+                                target_scope: scope.clone(),
+                                open: false,
+                                desktop: false,
+                                allow_partial: false,
+                                terminal: None,
+                            })
+                        })
+                    });
+                    selected = Some(
+                        json!({"key":row.reference.key,"messages":d.messages.len(),"complete":d.complete,"originalScope":d.original_scope.is_some(),"commandPreview":d.command_preview.is_some(),"desktop":d.desktop_available,"terminals":d.terminals,"targets":d.targets,"originalCommand":result.map(|r|r.map(|receipt|!receipt.command.is_empty()).map_err(str::to_owned)),"unavailable":d.handoff_unavailable}),
+                    );
+                    if d.original_scope.is_some() && !d.messages.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if selected
+                .as_ref()
+                .is_some_and(|s| s["originalScope"] == true)
+                || handoff::Target::for_source(agent).is_none()
+            {
+                break;
+            }
+            match page.next {
+                Some(next) if next > offset => offset = next,
+                _ => break,
+            }
+        }
+        report.push(json!({"agent":agent.gateway_id(),"listedError":list_error,"entry":selected}));
+        crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&report).unwrap())
+            .unwrap();
+    }
+}

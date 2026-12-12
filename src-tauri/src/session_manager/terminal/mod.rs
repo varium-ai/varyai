@@ -1,4 +1,5 @@
 mod availability;
+pub(crate) mod dispatch;
 pub(crate) use availability::installed;
 
 use std::process::Command;
@@ -47,11 +48,12 @@ end tell"#
 }
 
 fn launch_macos_terminal(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    let status = Command::new("osascript")
-        .arg("-e")
-        .arg(macos_terminal_script(&build_shell_command(command, cwd)))
-        .status()
-        .map_err(|e| format!("Failed to launch Terminal: {e}"))?;
+    let status = dispatch::status(
+        Command::new("osascript")
+            .arg("-e")
+            .arg(macos_terminal_script(&build_shell_command(command, cwd))),
+    )
+    .map_err(|e| format!("Failed to launch Terminal: {e}"))?;
 
     if status.success() {
         Ok(())
@@ -96,26 +98,21 @@ fn launch_otty(command: &str, cwd: Option<&str>) -> Result<(), String> {
         "Otty CLI not found. Install Otty to /Applications or ~/Applications.".to_string()
     })?;
 
-    let tab_result = Command::new(&otty_cli)
-        .args(build_otty_tab_args(command, cwd))
-        .output()
-        .map_err(|e| format!("Failed to launch Otty CLI: {e}"))?;
-    if tab_result.status.success() {
+    let tab_result =
+        dispatch::status(Command::new(&otty_cli).args(build_otty_tab_args(command, cwd)))
+            .map_err(|e| format!("Failed to launch Otty CLI: {e}"))?;
+    if tab_result.success() {
         return Ok(());
     }
 
-    let window_result = Command::new(&otty_cli)
-        .args(build_otty_window_args(command, cwd))
-        .output()
-        .map_err(|e| format!("Failed to launch Otty CLI: {e}"))?;
-    if window_result.status.success() {
+    let window_result =
+        dispatch::status(Command::new(&otty_cli).args(build_otty_window_args(command, cwd)))
+            .map_err(|e| format!("Failed to launch Otty CLI: {e}"))?;
+    if window_result.success() {
         return Ok(());
     }
 
-    Err(format!(
-        "Failed to launch Otty: {}",
-        String::from_utf8_lossy(&window_result.stderr).trim()
-    ))
+    Err("Otty launcher rejected the request".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -173,10 +170,7 @@ fn launch_iterm(command: &str, cwd: Option<&str>) -> Result<(), String> {
 end tell"#
     );
 
-    let status = Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .status()
+    let status = dispatch::status(Command::new("osascript").arg("-e").arg(script))
         .map_err(|e| format!("Failed to launch iTerm: {e}"))?;
 
     if status.success() {
@@ -208,9 +202,7 @@ fn launch_ghostty(command: &str, cwd: Option<&str>) -> Result<(), String> {
     args.push("-c".to_string());
     args.push(command.to_string());
 
-    let status = Command::new("open")
-        .args(&args)
-        .status()
+    let status = dispatch::status(Command::new("open").args(&args))
         .map_err(|e| format!("Failed to launch Ghostty: {e}"))?;
 
     if status.success() {
@@ -226,17 +218,18 @@ fn launch_kitty(command: &str, cwd: Option<&str>) -> Result<(), String> {
     // 获取用户默认 shell
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
 
-    let status = Command::new("open")
-        .arg("-na")
-        .arg("kitty")
-        .arg("--args")
-        .arg("-e")
-        .arg(&shell)
-        .arg("-l")
-        .arg("-c")
-        .arg(&full_command)
-        .status()
-        .map_err(|e| format!("Failed to launch Kitty: {e}"))?;
+    let status = dispatch::status(
+        Command::new("open")
+            .arg("-na")
+            .arg("kitty")
+            .arg("--args")
+            .arg("-e")
+            .arg(&shell)
+            .arg("-l")
+            .arg("-c")
+            .arg(&full_command),
+    )
+    .map_err(|e| format!("Failed to launch Kitty: {e}"))?;
 
     if status.success() {
         Ok(())
@@ -250,9 +243,7 @@ fn launch_wezterm(command: &str, cwd: Option<&str>) -> Result<(), String> {
     // To invoke via `open`, we use `open -na "WezTerm" --args start ...`
     let args = build_wezterm_compatible_args("WezTerm", command, cwd);
 
-    let status = Command::new("open")
-        .args(args.iter().map(String::as_str))
-        .status()
+    let status = dispatch::status(Command::new("open").args(args.iter().map(String::as_str)))
         .map_err(|e| format!("Failed to launch WezTerm: {e}"))?;
 
     if status.success() {
@@ -266,9 +257,7 @@ fn launch_kaku(command: &str, cwd: Option<&str>) -> Result<(), String> {
     // Kaku is a WezTerm-derived terminal and keeps a compatible `start` entrypoint.
     let args = build_wezterm_compatible_args("Kaku", command, cwd);
 
-    let status = Command::new("open")
-        .args(args.iter().map(String::as_str))
-        .status()
+    let status = dispatch::status(Command::new("open").args(args.iter().map(String::as_str)))
         .map_err(|e| format!("Failed to launch Kaku: {e}"))?;
 
     if status.success() {
@@ -340,9 +329,7 @@ fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
         .append_pair("path", &script_file.path().to_string_lossy());
     let warp_url = warp_url.to_string();
 
-    let status = Command::new("open")
-        .args(["-a", "Warp", &warp_url])
-        .status()
+    let status = dispatch::status(Command::new("open").args(["-a", "Warp", &warp_url]))
         .map_err(|e| format!("Failed to launch Warp: {e}"))?;
 
     if status.success() {
@@ -369,9 +356,7 @@ fn launch_alacritty(command: &str, cwd: Option<&str>) -> Result<(), String> {
     args.push("-c");
     args.push(&full_command);
 
-    let status = Command::new("open")
-        .args(&args)
-        .status()
+    let status = dispatch::status(Command::new("open").args(&args))
         .map_err(|e| format!("Failed to launch Alacritty: {e}"))?;
 
     if status.success() {
@@ -410,10 +395,7 @@ fn launch_custom(
         .replace("{cwd}", &dir_str);
 
     // Execute via sh -c
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(&final_cmd_line)
-        .status()
+    let status = dispatch::status(Command::new("sh").arg("-c").arg(&final_cmd_line))
         .map_err(|e| format!("Failed to execute custom terminal launcher: {e}"))?;
 
     if status.success() {

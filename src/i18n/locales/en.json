@@ -5287,7 +5287,8 @@
     "bodyNoConversation": "The native records contain only initialization, configuration or local commands, with no conversation text to display.",
     "bodyNotRecorded": "No readable message body is present in the native record. It may not have been saved or synchronized.",
     "bodyNativeDisconnected": "The native history connection is unavailable, and local logs cannot provide the full transcript. Open the matching client edition, check its local connection, then refresh.",
-    "doubaoAccountMismatch": "The signed-in Doubao Work account does not own this conversation. Switch to its original account in Doubao Work, then retry reading the transcript."
+    "doubaoAccountMismatch": "The signed-in Doubao Work account does not own this conversation. Switch to its original account in Doubao Work, then retry reading the transcript.",
+    "continuationUnavailable": "Continuing {{agent}} conversations from Vary AI is not connected yet. Open this conversation in the original client to continue."
   },
   "workspaceNav": {
     "label": "Workspace navigation",

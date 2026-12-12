@@ -100,10 +100,14 @@ pub(super) fn launch(command: &str) -> bool {
         command,
         |url| {
             #[cfg(target_os = "macos")]
-            return std::process::Command::new("/usr/bin/open")
-                .args(["-b", "dev.warp.Warp-Stable", url])
-                .status()
-                .is_ok_and(|s| s.success());
+            return crate::session_manager::terminal::dispatch::status(
+                std::process::Command::new("/usr/bin/open").args([
+                    "-b",
+                    "dev.warp.Warp-Stable",
+                    url,
+                ]),
+            )
+            .is_ok_and(|s| s.success());
             #[cfg(not(target_os = "macos"))]
             tauri_plugin_opener::open_url(url, None::<&str>).is_ok()
         },

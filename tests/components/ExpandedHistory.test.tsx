@@ -1137,6 +1137,10 @@ it.each(launchers)(
 it.each([
   ["sessionHistory.cliMissing", "sessionHistory.cliMissing"],
   [
+    "sessionHistory.openCodeVersionUnsupported",
+    "sessionHistory.openCodeVersionUnsupported",
+  ],
+  [
     "sessionHistory.openCodeLauncherUnsupported",
     "sessionHistory.openCodeLauncherUnsupported",
   ],
@@ -1169,6 +1173,9 @@ it.each(readOnly)(
     expect(
       screen.queryByRole("button", { name: "sessionHistory.continue" }),
     ).toBeNull();
+    expect(
+      screen.getByText("sessionHistory.continuationUnavailable"),
+    ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "sessionHistory.exportMenu.title" }),
     ).toBeNull();

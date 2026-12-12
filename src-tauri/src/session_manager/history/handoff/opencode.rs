@@ -310,6 +310,25 @@ fn next_id(prefix: &str, at: i64, sequence: &mut u64) -> String {
     format!("{prefix}_{sequence:012x}{}", &random[..14])
 }
 
+fn supported_version(output: &str) -> Result<&str> {
+    let version = output
+        .trim()
+        .strip_prefix("opencode ")
+        .unwrap_or(output.trim());
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let mut parts = version.split('.');
+    if !matches!(parts.next(), Some("1" | "2"))
+        || parts
+            .next()
+            .is_none_or(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+        || parts.next().is_none()
+        || version.chars().any(char::is_whitespace)
+    {
+        return Err("sessionHistory.openCodeVersionUnsupported");
+    }
+    Ok(version)
+}
+
 fn export(
     version: &str,
     cwd: &str,
@@ -628,7 +647,7 @@ pub(super) fn write(
     let mut probe = cmd()?;
     probe.arg("--version");
     let version = run(probe, Duration::from_secs(10), false)?;
-    let version = version.trim();
+    let version = supported_version(&version)?;
     let model = if version.starts_with("1.") {
         preferred_model(cwd_path, cmd()?)?
     } else {
@@ -664,6 +683,20 @@ mod tests {
 
     const ID: &str = "ses_0123456789abcdefABCDEFGHIJ";
     const IMAGE: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+    #[test]
+    fn installed_version_banner_selects_the_native_import_schema() {
+        for (banner, expected) in [
+            ("1.19.5\n", "1.19.5"),
+            ("opencode v2.3.2\n", "2.3.2"),
+            ("v2.0.18", "2.0.18"),
+        ] {
+            assert_eq!(supported_version(banner), Ok(expected));
+        }
+        for banner in ["3.0.0", "unknown", "opencode v2.3.2 extra", "2..3"] {
+            assert!(supported_version(banner).is_err());
+        }
+    }
 
     fn fixture(source: Agent, cwd: &str) -> Vec<Turn> {
         let mut user = Turn::text("user", "Fixture prompt", "2026-01-01T00:00:00Z");

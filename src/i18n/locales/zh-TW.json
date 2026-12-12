@@ -5208,7 +5208,8 @@
     "bodyNoConversation": "原生記錄僅包含初始化、設定或本機命令，沒有可顯示的聊天正文。",
     "bodyNotRecorded": "此會話的原生記錄中沒有可讀取的訊息正文，可能尚未儲存或同步。",
     "bodyNativeDisconnected": "原生用戶端歷史連線無法使用，本機日誌無法提供完整正文。請開啟對應版本的用戶端，確認本機連線後重新整理。",
-    "doubaoAccountMismatch": "目前豆包工作登入的帳號與此會話所屬帳號不一致。請在豆包工作切換至原帳號，再重試讀取正文。"
+    "doubaoAccountMismatch": "目前豆包工作登入的帳號與此會話所屬帳號不一致。請在豆包工作切換至原帳號，再重試讀取正文。",
+    "continuationUnavailable": "Vary AI 尚未接通 {{agent}} 的會話繼續入口。請在原用戶端開啟此會話後繼續。"
   },
   "workspaceNav": {
     "label": "工作區導覽",

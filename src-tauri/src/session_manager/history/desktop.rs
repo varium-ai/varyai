@@ -54,10 +54,10 @@ pub(super) fn open(id: &str) -> Result<()> {
     }
     let url = format!("codex://threads/{id}");
     #[cfg(target_os = "macos")]
-    let opened = std::process::Command::new("/usr/bin/open")
-        .args(["-b", "com.openai.codex", &url])
-        .status()
-        .is_ok_and(|s| s.success());
+    let opened = crate::session_manager::terminal::dispatch::status(
+        std::process::Command::new("/usr/bin/open").args(["-b", "com.openai.codex", &url]),
+    )
+    .is_ok_and(|s| s.success());
     #[cfg(not(target_os = "macos"))]
     let opened = tauri_plugin_opener::open_url(&url, None::<&str>).is_ok();
     opened

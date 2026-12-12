@@ -623,6 +623,13 @@ function GrantedTranscript({
       </div>
       <HistorySource row={row} route={route} project={first.project} />
       <HistoryScrollPane sessionKey={row.reference.key}>
+        {!launchable && (
+          <p className="history-notice">
+            {t("sessionHistory.continuationUnavailable", {
+              agent: agentName(t, agent),
+            })}
+          </p>
+        )}
         {receipt &&
           receiptInput &&
           !convertedCopy.isPending &&

@@ -5281,7 +5281,8 @@
     "bodyNoConversation": "原生记录仅包含初始化、配置或本地命令，没有可展示的聊天正文。",
     "bodyNotRecorded": "此会话的原生记录中没有可读取的消息正文，可能尚未保存或未同步。",
     "bodyNativeDisconnected": "原生客户端历史连接不可用，本地日志无法提供完整正文。请打开对应版本的客户端，确认本地连接后刷新重试。",
-    "doubaoAccountMismatch": "当前豆包工作登录的账号与这条会话所属账号不一致。请在豆包工作中切换到原账号，再重试读取正文。"
+    "doubaoAccountMismatch": "当前豆包工作登录的账号与这条会话所属账号不一致。请在豆包工作中切换到原账号，再重试读取正文。",
+    "continuationUnavailable": "Vary AI 尚未接通 {{agent}} 的会话继续入口。请在原客户端打开这条会话后继续。"
   },
   "workspaceNav": {
     "label": "工作区导航",

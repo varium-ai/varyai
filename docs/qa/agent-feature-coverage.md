@@ -1,5 +1,13 @@
 # Agent feature coverage
 
+## Continue conversation audit (2026-12-12)
+
+The [per-Agent continuation matrix](2026-12-12-history-continuation-acceptance.md)
+records every source, desktop/CLI variant and edition before implementation.
+Audit native resume, desktop opening, copied commands, terminal launch and
+explicit cross-Agent creation independently. Missing adapters and platform
+runtime gaps remain visible; shared menu tests do not establish native acceptance.
+
 ## Session list loading skeleton (2026-12-12)
 
 Matrix recorded before implementation against `APP_IDS`, `agent_clients::APPS`,
