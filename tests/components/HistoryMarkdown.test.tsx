@@ -85,6 +85,21 @@ it("links standalone inline-code URLs while preserving code styling and literal 
   expect(container.querySelector("a a, pre a")).toBeNull();
 });
 
+it("preserves explicit URL destinations containing CJK punctuation while bounding bare URLs", () => {
+  render(
+    <HistoryMarkdown text="https://example.invalid/path。next [Explicit](https://example.invalid/path，tail) <https://example.invalid/path，tail>" />,
+  );
+  expect(
+    screen.getByRole("link", { name: "https://example.invalid/path" }),
+  ).toHaveAttribute("href", "https://example.invalid/path");
+  for (const name of ["Explicit", "https://example.invalid/path，tail"]) {
+    expect(screen.getByRole("link", { name })).toHaveAttribute(
+      "href",
+      "https://example.invalid/path%EF%BC%8Ctail",
+    );
+  }
+});
+
 it("keeps formatted link labels in their sentence and highlights only visible text", async () => {
   const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
   const text =

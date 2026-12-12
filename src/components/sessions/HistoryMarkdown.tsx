@@ -7,6 +7,37 @@ import { splitHistoryMatch } from "./HistoryHighlight";
 
 type Element = NonNullable<ExtraProps["node"]>;
 
+interface MarkdownNode {
+  type: string;
+  children?: MarkdownNode[];
+  position?: { start: { offset?: number }; end: { offset?: number } };
+}
+
+// Apply the shared URL boundary pass to GFM bare links while preserving
+// destinations explicitly written as Markdown links or angle-bracket autolinks.
+function literalLinkText() {
+  return (root: MarkdownNode, file: { value: unknown }) => {
+    const source = String(file.value);
+    function visit(node: MarkdownNode) {
+      node.children = node.children?.flatMap((child) => {
+        visit(child);
+        const start = child.position?.start.offset;
+        const end = child.position?.end.offset;
+        if (
+          child.type === "link" &&
+          start !== undefined &&
+          end !== undefined &&
+          /^https?:\/\//i.test(source.slice(start, end))
+        ) {
+          return child.children ?? [];
+        }
+        return [child];
+      });
+    }
+    visit(root);
+  };
+}
+
 function externalUrl(href: string | undefined) {
   if (!href) return;
   try {
@@ -105,7 +136,7 @@ export function HistoryMarkdown({
   return (
     <div className="history-markdown">
       <Markdown
-        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], literalLinkText]}
         skipHtml
         disallowedElements={["img"]}
         unwrapDisallowed
