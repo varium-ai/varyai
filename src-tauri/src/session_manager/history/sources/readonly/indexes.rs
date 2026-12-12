@@ -150,6 +150,33 @@ fn t3_threads(conn: &Connection) -> Result<String> {
     Ok(queries.join(" UNION ALL "))
 }
 
+pub(super) fn t3_audit_scope(conn: &Connection, thread: &str) -> Option<String> {
+    let mut stmt = conn.prepare("SELECT json_extract(payload_json,'$.nativeThreadRef.nativeId') FROM orchestration_v2_projection_provider_threads
+        WHERE thread_id=?1 AND json_valid(payload_json) AND json_extract(payload_json,'$.appThreadId')=?1
+        AND json_extract(payload_json,'$.nativeThreadRef.driver')='codex' AND json_extract(payload_json,'$.nativeThreadRef.strength')='strong'").ok()?;
+    let ids = stmt
+        .query_map([thread], |r| r.get::<_, String>(0))
+        .ok()?
+        .collect::<rusqlite::Result<HashSet<_>>>()
+        .ok()?;
+    if ids.len() != 1 {
+        return None;
+    }
+    crate::session_manager::history::redactions::session_id(Agent::T3code, ids.iter().next()?)
+}
+pub(in crate::session_manager::history) fn t3_metadata<'a>(
+    root: &Path,
+    home: &Dir,
+    rows: impl Iterator<Item = &'a mut Row>,
+) {
+    let Ok(database) = db(root, home, Path::new("statev2.sqlite")) else {
+        return;
+    };
+    for row in rows {
+        row.hermes_audit_scope = t3_audit_scope(&database.conn, &row.native_id);
+    }
+}
+
 pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
     agent: Agent,
     root: &Path,

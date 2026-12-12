@@ -20,7 +20,9 @@ pub(in crate::session_manager::history) fn doubao_account_owner(
 mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
 pub(in crate::session_manager::history) use files::prompt_title;
-pub(in crate::session_manager::history) use indexes::{hermes_metadata, workbuddy_credits};
+pub(in crate::session_manager::history) use indexes::{
+    hermes_metadata, t3_metadata, workbuddy_credits,
+};
 mod indexes;
 mod openclaw_usage;
 mod standard_usage;

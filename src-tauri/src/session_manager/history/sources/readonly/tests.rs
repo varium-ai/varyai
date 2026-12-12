@@ -2650,3 +2650,15 @@ fn installed_doubao_catalog_counts_without_printing_content() {
     );
     assert!(!partial && cloud > 0);
 }
+
+#[test]
+fn t3_native_thread_scope_uses_explicit_codex_binding() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT,payload_json TEXT);").unwrap();
+    conn.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?2)",rusqlite::params!["app-thread",serde_json::json!({"appThreadId":"app-thread","nativeThreadRef":{"driver":"codex","nativeId":"native-thread","strength":"strong"}}).to_string()]).unwrap();
+    assert_eq!(
+        indexes::t3_audit_scope(&conn, "app-thread").as_deref(),
+        Some("t3code_native-thread")
+    );
+    assert!(indexes::t3_audit_scope(&conn, "foreign").is_none());
+}

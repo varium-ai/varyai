@@ -140,6 +140,25 @@ fn validate_security_rule_action(action: &str) -> Result<(), AppError> {
 }
 
 impl Database {
+    /// Link a native ACK to committed audit rows without changing their original session.
+    pub fn link_native_audit_session(
+        &self,
+        request_id: &str,
+        local_session: Option<&str>,
+        app: &str,
+        session: &str,
+    ) -> Result<usize, AppError> {
+        let conn = lock_conn!(self.extension_connection());
+        conn.execute(
+            "INSERT OR IGNORE INTO security_history_redactions (audit_id,app_type,session_id)
+            SELECT id,app_type,?3 FROM security_audit_logs WHERE app_type=?2
+            AND (request_id=?1 OR session_id=?4 OR id IN (SELECT audit_id FROM security_history_redactions WHERE app_type=?2 AND session_id=?4))
+            AND action_taken IN ('redact','redact_restore')",
+            params![request_id, app, session, local_session],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))
+    }
+
     pub fn insert_audit_logs_batch(&self, logs: &[AuditLogEvent]) -> Result<(), AppError> {
         if logs.is_empty() {
             return Ok(());
@@ -897,6 +916,59 @@ fn apply_audit_writes(
 #[cfg(test)]
 mod redact_restore_tests {
     use super::*;
+
+    #[test]
+    fn doubao_ack_links_only_its_request_audits() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let event = |request: &str| AuditLogEvent {
+            timestamp: 1,
+            request_id: Some(request.into()),
+            session_id: Some("doubaowork_local_fixture".into()),
+            app_type: "doubaowork".into(),
+            provider_id: "doubao-official".into(),
+            rule_id: "fixture".into(),
+            rule_name: "fixture".into(),
+            rule_category: "pii".into(),
+            risk_level: "high".into(),
+            action_taken: "redact_restore".into(),
+            matched_snippet_masked: "[redacted]".into(),
+            location: None,
+        };
+        db.insert_audit_logs_batch(&[event("native-a"), event("native-b")])?;
+        assert_eq!(
+            db.link_native_audit_session("native-a", None, "doubaowork", "doubaowork_123")?,
+            1
+        );
+        assert_eq!(
+            db.link_native_audit_session("native-a", None, "doubaowork", "doubaowork_123")?,
+            0
+        );
+        let conn = lock_conn!(db.extension_connection());
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM security_history_redactions h JOIN security_audit_logs a ON a.id=h.audit_id WHERE a.request_id='native-a' AND h.session_id='doubaowork_123'", [], |r| r.get(0)).map_err(|e| AppError::Database(e.to_string()))?;
+        assert_eq!(count, 1);
+        drop(conn);
+        // Aggregation may retain an earlier request ID; its committed local-session
+        // attribution still binds through the verified ACK without duplicating findings.
+        assert_eq!(
+            db.link_native_audit_session(
+                "aggregated",
+                Some("doubaowork_local_fixture"),
+                "doubaowork",
+                "doubaowork_456"
+            )?,
+            2
+        );
+        assert_eq!(
+            db.link_native_audit_session(
+                "unknown",
+                Some("foreign"),
+                "doubaowork",
+                "doubaowork_789"
+            )?,
+            0
+        );
+        Ok(())
+    }
 
     #[test]
     fn redact_restore_round_trips_and_invalid_actions_are_rejected() -> Result<(), AppError> {

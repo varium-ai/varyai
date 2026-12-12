@@ -8,7 +8,7 @@ mod catalog_continuation_tests;
 mod chat_usage;
 #[cfg(test)]
 mod chat_usage_tests;
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod codex_replay;
 mod compaction;
 #[cfg(test)]

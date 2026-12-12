@@ -100,6 +100,32 @@ fn clean_followup_redacts_history_without_reporting_it_as_current_content() {
 }
 
 #[test]
+fn harness_current_runtime_snapshot_preserves_authored_turn_identity() {
+    let body = json!({"messages":[
+        {"role":"user","content":"Synthetic phone 13800138000"},
+        {"role":"user","content":"<system-reminder>Fixture setup</system-reminder>"},
+        {"role":"user","content":"Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nCurrent working directory: \"/synthetic/workspace\".\n\nCurrent DeepSeek Harness Web GUI URL: \"http://127.0.0.1:1\"."},
+        {"role":"user","content":"Time sampled while preparing turn 1, fixture clock"}
+    ]});
+    let turn = super::extractor::CurrentTurn::for_agent(&body, "deepseek-harness");
+    assert!(!turn.is_historical_item("messages", 0));
+    assert_eq!(
+        crate::session_manager::history::redactions::request_turn_for_agent(
+            &body,
+            &turn,
+            "deepseek-harness"
+        ),
+        super::identity::fingerprint("Synthetic phone 13800138000")
+    );
+    let mut unsupported = body.clone();
+    unsupported["messages"][2]["content"] = json!("Current runtime context. Authored user message");
+    assert!(
+        super::extractor::CurrentTurn::for_agent(&unsupported, "deepseek-harness")
+            .is_historical_item("messages", 0)
+    );
+}
+
+#[test]
 fn harness_runtime_notices_keep_only_the_current_prompt_in_scope() {
     use super::extractor::CurrentTurn;
     let body = json!({"messages":[

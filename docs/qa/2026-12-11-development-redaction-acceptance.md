@@ -44,3 +44,35 @@ Computer Use later returned `cgWindowNotFound` repeatedly for both the exact dev
 The missing reversible native request/reply lane is now implemented for recognized visible text; see [the focused verification report](2026-12-11-doubao-local-restoration.md). Replies are locally buffered before restoration. Final Doubao fixture checks passed (43 tests, 3 live checks ignored), but the running development binary has not loaded this change and computer-use still reports `cgWindowNotFound`. Doubao therefore remains **not accepted** for the requested real development prompt/reply and native card. Windows native execution, persistent remote history and background continuation restoration remain open.
 
 Native restart follow-up: the user authorized closing/reopening the relevant apps. Rebuilt/restarted the development Vary app and reopened Doubao Work; both fresh windows still returned `cgWindowNotFound`, including after resetting the computer-use kernel. The rebuilt development app is now running. Restored the official client's existing loopback inspection launch arguments. No new test message/reply or native badge acceptance occurred; see the Doubao verification report for process evidence.
+
+## Continued native acceptance (2026-12-12)
+
+Latest macOS development tree: base `606c13be` plus current working-tree changes. Native test prompt remains the user-authorized prompt; no plaintext or private capture is included here. Success below requires reply, committed `redact_restore`, native ownership and visible card/detail badge. Earlier pending rows above are superseded only for the exact entry points listed here.
+
+| Agent entry point | Latest evidence | Result / closure |
+| --- | --- | --- |
+| Gemini CLI | Audit 185; actual reply and card/detail showed one redaction | Passed; CLI exited |
+| Claude Code CLI | Audit 184; actual reply and card/detail showed one redaction | Passed; CLI exited |
+| Claude Desktop Code | Audit 192; native reply and corresponding Desktop card/detail showed one redaction | Passed; normal Quit, process absent |
+| Qoder China desktop | Audit 187; native reply and card/detail showed one redaction | Passed; normal Quit, process absent |
+| ZCode desktop | Audit 196; native reply and desktop-indexed card/detail showed one redaction | Passed; normal Quit, process absent |
+| ZCode bundled CLI | Audit 186; reply but standalone CLI run absent from desktop tasks index | Partial; desktop pass does not prove standalone CLI indexing |
+| T3 Code desktop | Audit 189; native strong Codex thread reference matches audit session; card/detail showed one redaction after fix | Passed; normal Quit, closure checked separately |
+| BosAgent China desktop | Audit 191; actual reply, native card/detail showed one redaction | Passed; normal Quit, process absent |
+| DeepSeek Harness desktop | Audit 200 main turn matched native journal; card/detail showed one redaction | Passed; normal Quit, process absent |
+| Codex CLI | Audits 199/201; isolated and native-directory CLI returned replies; native-directory card/detail showed one redaction | Passed; CLI exited; temporary connection restored using Vary disconnect/recovery |
+| Doubao Work desktop | Audit 202; full input/assistant quotation restored after Vary/client restart; earlier persisted input still restored more than 30 minutes later | Passed persistent-history smoke; normal Quit |
+| Claude Desktop Cowork / New task | Native local-agent outputs session, reply, committed audit and card/detail one-redaction badge | Passed after separate native test; normal Quit |
+| Codex Desktop | CLI passed; independent desktop app unavailable in discovered installed applications | Unavailable locally / unverified |
+| WorkBuddy International, Qoder International/CLI, OpenClaw, Hermes, OMP | No runnable entry in discovered apps/PATH locations | Unavailable locally / unverified; configured state is not an installation |
+| BosAgent legacy / International | Only China desktop located and tested | Unavailable locally / unverified |
+| Other desktop/CLI variants of previously passed Agents | No additional native conversations in those variants | Remain unverified; previous pass applies only to its named entry |
+| Windows/Linux native variants | This host is macOS arm64 | Not executed |
+
+T3's missing badge was caused by application thread IDs differing from the provider's native thread ID. The adapter reads only a unique native `codex` reference with `strong` identity from the owned thread's native table; foreign/ambiguous mappings are rejected. It preserves audit counting by distinct finding ID.
+
+Harness appends a new runtime-context user message after the authored prompt. Existing logic recognized only reminder/clock notices and fingerprinted the runtime snapshot. The regression failed before adding exact runtime-snapshot prefix/field recognition and passed after the fix. The native main-turn finding is now linked. Title generation is a separate auxiliary request, retained as a separate audit rather than guessed onto the conversation.
+
+Codex initially failed with expired native login, then stale routing identity and obsolete model aliases. An isolated home demonstrated the auth error without modifying the active login. Reconnecting via Vary and using the currently published native model restored real forwarding. The test connection was disconnected with Vary's recovery flow afterward, restoring the original model/configuration. No log-out or login credential change was performed.
+
+Temporary Harness loopback capture rewrote only the local gateway URL and forwarded to the same configured development gateway. The original profile bytes were restored and the temporary servers stopped. Captures remain private temporary files; only shapes and classifications were used for diagnosis.

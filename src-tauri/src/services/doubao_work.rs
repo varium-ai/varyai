@@ -1,4 +1,5 @@
 //! Doubao Work's native Chromium connection, independent of other clients.
+mod durable;
 mod report_transport;
 mod restoration;
 mod tool_reports;
@@ -23,6 +24,13 @@ use tokio_tungstenite::tungstenite::Message;
 pub(crate) const ENABLED_KEY: &str = "doubaowork_audit_enabled";
 pub(crate) const CONSENT_KEY: &str = "doubaowork_local_connection_consent";
 const COMPLETION: &str = "https://www.doubao.com/chat/completion*";
+const HISTORY: &str = "https://www.doubao.com/im/chain/single*";
+fn fetch_patterns() -> Value {
+    json!([{"urlPattern":COMPLETION,"requestStage":"Request"},
+        {"urlPattern":HISTORY,"requestStage":"Response"}])
+}
+const FORWARD_ACK_WAIT: Duration = Duration::from_secs(120);
+const FORWARD_AUTHORITY_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub(crate) struct Manager {
@@ -319,6 +327,196 @@ fn audited_body(
     Ok((body, turn))
 }
 
+type NativeTurn = Arc<crate::proxy::security::doubao_restoration::DoubaoTurn>;
+struct ForwardedTurn {
+    identity: crate::proxy::security::identity::ContentFingerprint,
+    local: crate::proxy::security::identity::ContentFingerprint,
+    messages: crate::proxy::security::identity::ContentFingerprint,
+    server: Option<crate::proxy::security::identity::ContentFingerprint>,
+    source: String,
+    turn: NativeTurn,
+    at: tokio::time::Instant,
+}
+#[derive(Default)]
+struct ForwardedTurns(Vec<ForwardedTurn>);
+fn forwarding_identity(
+    native: &Value,
+) -> Option<crate::proxy::security::identity::ContentFingerprint> {
+    let messages = native["messages"].as_array()?;
+    if messages.is_empty()
+        || messages
+            .iter()
+            .any(|m| m["local_message_id"].as_str().is_none_or(str::is_empty))
+    {
+        return None;
+    }
+    let (envelope, _) = text_envelope(native);
+    let ids: Vec<_> = messages.iter().map(|m| &m["local_message_id"]).collect();
+    let projection =
+        json!({"bot":native["client_meta"]["bot_id"],"messages":ids,"text":envelope["messages"]});
+    crate::proxy::security::identity::fingerprint(&projection.to_string())
+}
+fn identity_of(value: &str) -> Option<crate::proxy::security::identity::ContentFingerprint> {
+    (!value.is_empty() && value.len() <= 256)
+        .then(|| crate::proxy::security::identity::fingerprint(value))
+        .flatten()
+}
+impl ForwardedTurns {
+    fn remember(&mut self, native: &Value, source: &str, turn: NativeTurn) {
+        let Some(identity) = forwarding_identity(native) else {
+            return;
+        };
+        let Some(local) = native["client_meta"]["local_conversation_id"]
+            .as_str()
+            .and_then(identity_of)
+        else {
+            return;
+        };
+        let ids: Vec<_> = native["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| &m["local_message_id"])
+            .collect();
+        let Some(messages) = crate::proxy::security::identity::fingerprint(&json!(ids).to_string())
+        else {
+            return;
+        };
+        self.0
+            .retain(|entry| entry.at.elapsed() <= FORWARD_AUTHORITY_TTL);
+        if self.0.len() >= 64 {
+            self.0.remove(0);
+        }
+        self.0.push(ForwardedTurn {
+            identity,
+            local,
+            messages,
+            server: None,
+            source: source.into(),
+            turn,
+            at: tokio::time::Instant::now(),
+        });
+    }
+    async fn observe_ack(
+        &mut self,
+        body: &str,
+        turn: &NativeTurn,
+        durable: Option<&Arc<durable::Store>>,
+    ) {
+        let normalized = body.replace("\r\n", "\n");
+        for record in normalized.split("\n\n") {
+            if !record
+                .lines()
+                .any(|line| line.trim_end() == "event: SSE_ACK")
+            {
+                continue;
+            }
+            let data = record
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let Ok(ack) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            let Some(local) = ack["ack_client_meta"]["local_conversation_id"]
+                .as_str()
+                .and_then(identity_of)
+            else {
+                continue;
+            };
+            let Some(server) = ack["ack_client_meta"]["conversation_id"]
+                .as_str()
+                .and_then(identity_of)
+            else {
+                continue;
+            };
+            let ids: Vec<_> = ack["query_list"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|q| &q["local_message_id"])
+                .collect();
+            let Some(messages) =
+                crate::proxy::security::identity::fingerprint(&json!(ids).to_string())
+            else {
+                continue;
+            };
+            for entry in &mut self.0 {
+                if Arc::ptr_eq(&entry.turn, turn)
+                    && entry.local == local
+                    && entry.messages == messages
+                    && entry.at.elapsed() <= FORWARD_AUTHORITY_TTL
+                    && entry.server.is_none_or(|known| known == server)
+                {
+                    if entry.server.is_none() {
+                        log::debug!("[DoubaoDlp] stage=ack durable={}", durable.is_some());
+                        if let Some(id) = ack["ack_client_meta"]["conversation_id"].as_str() {
+                            entry.turn.bind_session(id);
+                            if let (Some(store), Ok(mappings)) =
+                                (durable, entry.turn.durable_mappings())
+                            {
+                                let store = store.clone();
+                                let id = id.to_owned();
+                                if !matches!(tokio::task::spawn_blocking(move || store.merge(&id, &mappings)).await, Ok(Ok(()))) {
+                                    log::warn!("[DoubaoDlp] stage=persist category=unavailable");
+                                }
+                            }
+                        }
+                    }
+                    entry.server = Some(server);
+                }
+            }
+        }
+    }
+    fn awaiting_ack(&self, native: &Value, source: &str) -> bool {
+        let Some(identity) = forwarding_identity(native) else {
+            return false;
+        };
+        self.0.iter().any(|entry| {
+            entry.identity == identity
+                && entry.source != source
+                && entry.server.is_none()
+                && entry.at.elapsed() <= FORWARD_AUTHORITY_TTL
+        })
+    }
+    #[cfg(test)]
+    fn history_authorities(
+        &self,
+    ) -> Vec<(
+        crate::proxy::security::identity::ContentFingerprint,
+        NativeTurn,
+    )> {
+        self.0
+            .iter()
+            .filter(|entry| entry.at.elapsed() <= FORWARD_AUTHORITY_TTL)
+            .filter_map(|entry| Some((entry.server?, entry.turn.clone())))
+            .collect()
+    }
+    fn find(&mut self, native: &Value, source: &str) -> Option<NativeTurn> {
+        self.0
+            .retain(|entry| entry.at.elapsed() <= FORWARD_AUTHORITY_TTL);
+        let identity = forwarding_identity(native)?;
+        let local = native["client_meta"]["local_conversation_id"]
+            .as_str()
+            .and_then(identity_of);
+        let server = native["client_meta"]["conversation_id"]
+            .as_str()
+            .and_then(identity_of);
+        let mut matches = self.0.iter().filter(|entry| {
+            entry.identity == identity
+                && entry.source != source
+                && (local == Some(entry.local)
+                    || (local.is_none() && server.is_some() && entry.server == server))
+        });
+        let entry = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(entry.turn.clone())
+    }
+}
+
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 async fn command(
@@ -346,7 +544,8 @@ async fn command(
 struct RestoringResponse {
     session: String,
     request: String,
-    turn: crate::proxy::security::doubao_restoration::DoubaoTurn,
+    turn: Option<NativeTurn>,
+    is_history: bool,
     status: u64,
     headers: Value,
     stream: Option<String>,
@@ -386,17 +585,68 @@ async fn connect(
     .await
     .map_err(|_| ())?
     .map_err(|_| ())?;
+    #[cfg(not(test))]
+    let durable = {
+        let mut account = None;
+        for _ in 0..15 {
+            account = tokio::time::timeout(
+                Duration::from_secs(5),
+                super::doubao_checkin::evaluate_script(
+                    endpoint,
+                    include_str!("../../resources/doubao-checkin.js"),
+                    json!({"mode":"accounts"}),
+                ),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|value| {
+                value["currentAccountId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            });
+            if account.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        if let Some(account) = account {
+            use sha2::{Digest, Sha256};
+            let scope = format!("{:x}", Sha256::digest(account.as_bytes()));
+            let store = tokio::task::spawn_blocking(move || {
+                durable::Store::open(
+                    &crate::config::get_device_config_dir()
+                        .join("native-restoration/doubaowork")
+                        .join(scope),
+                )
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(Arc::new);
+            log::debug!("[DoubaoDlp] stage=durable ready={}", store.is_some());
+            store
+        } else {
+            log::warn!("[DoubaoDlp] stage=durable category=account_unavailable");
+            None
+        }
+    };
+    #[cfg(test)]
+    let directory = tempfile::tempdir().map_err(|_| ())?;
+    #[cfg(test)]
+    let durable = Some(Arc::new(durable::Store::open(directory.path())?));
     let mut next = 0;
-    let mut turns: HashMap<
-        (String, String),
-        (
-            crate::proxy::security::doubao_restoration::DoubaoTurn,
-            tokio::time::Instant,
-        ),
-    > = HashMap::new();
+    let mut turns: HashMap<(String, String), (NativeTurn, tokio::time::Instant)> = HashMap::new();
+    let mut forwarded = ForwardedTurns::default();
+    let mut waiting_forward = Vec::<(String, String, Value, tokio::time::Instant)>::new();
     let mut responses = HashMap::<u64, RestoringResponse>::new();
     let mut sessions = HashSet::<String>::new();
     let mut ready = HashSet::<String>::new();
+    let mut targets = HashSet::<String>::new();
+    let mut attaching = HashMap::<u64, String>::new();
+    let mut listing = None;
+    let mut last_inventory = tokio::time::Instant::now() - Duration::from_secs(5);
     let mut pending = HashMap::<u64, (String, tokio::time::Instant)>::new();
     let setup = command(&mut socket, &mut next, None, "Target.setAutoAttach", json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,"filter":[{"type":"page"},{"exclude":true}]})).await?;
     pending.insert(setup, (String::new(), tokio::time::Instant::now()));
@@ -405,6 +655,21 @@ async fn connect(
         let item = tokio::select! {
             _ = stop.changed() => break Ok(()),
             _ = watchdog.tick() => {
+                if listing.is_none() && last_inventory.elapsed() >= Duration::from_secs(5) {
+                    let id = command(&mut socket, &mut next, None, "Target.getTargets", json!({})).await?;
+                    listing = Some(id);
+                    last_inventory = tokio::time::Instant::now();
+                    pending.insert(id, (String::new(), tokio::time::Instant::now()));
+                }
+                for (session, request, native, at) in std::mem::take(&mut waiting_forward) {
+                    if let Some(turn) = forwarded.find(&native, &session) {
+                        let id = command(&mut socket, &mut next, Some(&session), "Fetch.continueRequest", json!({"requestId":request,"interceptResponse":true})).await?;
+                        turns.insert((session, request), (turn, tokio::time::Instant::now()));
+                        pending.insert(id, (String::new(), tokio::time::Instant::now()));
+                    } else if at.elapsed() > FORWARD_ACK_WAIT {
+                        let _ = command(&mut socket, &mut next, Some(&session), "Fetch.failRequest", json!({"requestId":request,"errorReason":"BlockedByClient"})).await;
+                    } else { waiting_forward.push((session,request,native,at)); }
+                }
                 let expired_turns: Vec<_> = turns.iter().filter(|(_, (_, at))| at.elapsed() > Duration::from_secs(600)).map(|(key, _)| key.clone()).collect();
                 for (session, request) in expired_turns { turns.remove(&(session.clone(), request.clone())); let _ = command(&mut socket, &mut next, Some(&session), "Fetch.failRequest", json!({"requestId":request,"errorReason":"BlockedByClient"})).await; }
                 let expired: Vec<_> = responses.iter().filter(|(_, response)| response.started.elapsed() > Duration::from_secs(600)).map(|(id, _)| *id).collect();
@@ -430,9 +695,72 @@ async fn connect(
             continue;
         };
         if let Some(id) = value["id"].as_u64() {
+            if listing == Some(id) {
+                listing = None;
+                pending.remove(&id);
+                if let Some(inventory) = value
+                    .pointer("/result/targetInfos")
+                    .and_then(Value::as_array)
+                {
+                    for target in inventory {
+                        if target["type"] != "page"
+                            || !target["url"].as_str().is_some_and(|url| {
+                                url.starts_with("doubaowork://")
+                                    || url.starts_with("chrome://doubaowork-")
+                            })
+                        {
+                            continue;
+                        }
+                        let Some(target_id) = target["targetId"].as_str() else {
+                            continue;
+                        };
+                        if targets.contains(target_id)
+                            || attaching.values().any(|id| id == target_id)
+                        {
+                            continue;
+                        }
+                        let id = command(
+                            &mut socket,
+                            &mut next,
+                            None,
+                            "Target.attachToTarget",
+                            json!({"targetId":target_id,"flatten":true}),
+                        )
+                        .await?;
+                        attaching.insert(id, target_id.into());
+                    }
+                }
+                continue;
+            }
+            if let Some(target) = attaching.remove(&id) {
+                if let Some(session) = value.pointer("/result/sessionId").and_then(Value::as_str) {
+                    targets.insert(target);
+                    if sessions.insert(session.into()) {
+                        let id = command(
+                            &mut socket,
+                            &mut next,
+                            Some(session),
+                            "Fetch.enable",
+                            json!({"patterns":fetch_patterns()}),
+                        )
+                        .await?;
+                        pending.insert(id, (session.into(), tokio::time::Instant::now()));
+                        command(
+                            &mut socket,
+                            &mut next,
+                            Some(session),
+                            "Runtime.runIfWaitingForDebugger",
+                            json!({}),
+                        )
+                        .await?;
+                    }
+                }
+                continue;
+            }
             if let Some(mut response) = responses.remove(&id) {
                 let result = &value["result"];
                 if value.get("error").is_some() {
+                    log::debug!("[DoubaoDlp] stage=read failed=true");
                     fail_restoration(&mut socket, &mut next, &response).await;
                     continue;
                 }
@@ -457,12 +785,40 @@ async fn connect(
                         continue;
                     };
                     response.body.extend_from_slice(&bytes);
+                    if let Ok(body) = std::str::from_utf8(&response.body) {
+                        if let Some(turn) = &response.turn {
+                            forwarded.observe_ack(body, turn, durable.as_ref()).await;
+                        }
+                    }
                     if result["eof"] == true {
-                        let restored = std::str::from_utf8(&response.body)
+                        let restored = if response.is_history {
+                            let store = durable.clone();
+                            let raw = response.body.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let body = std::str::from_utf8(&raw).map_err(|_| ())?;
+                                restoration::restore_durable_history(body, store.as_deref())
+                            })
+                            .await
                             .map_err(|_| ())
-                            .and_then(|body| restoration::restore_sse(body, &response.turn));
+                            .and_then(|result| result)
+                        } else {
+                            std::str::from_utf8(&response.body)
+                                .map_err(|_| ())
+                                .and_then(|body| {
+                                    response
+                                        .turn
+                                        .as_ref()
+                                        .ok_or(())
+                                        .and_then(|turn| restoration::restore_sse(body, turn))
+                                })
+                        };
                         match restored {
                             Ok(body) => {
+                                log::debug!(
+                                    "[DoubaoDlp] stage=restore changed={} bytes={}",
+                                    body.as_bytes() != response.body,
+                                    body.len()
+                                );
                                 if let Some(stream) = &response.stream {
                                     let _ = command(
                                         &mut socket,
@@ -527,13 +883,21 @@ async fn connect(
                 let Some(session) = params["sessionId"].as_str() else {
                     continue;
                 };
-                sessions.insert(session.into());
+                if let Some(target) = params
+                    .pointer("/targetInfo/targetId")
+                    .and_then(Value::as_str)
+                {
+                    targets.insert(target.into());
+                }
+                if !sessions.insert(session.into()) {
+                    continue;
+                }
                 let id = command(
                     &mut socket,
                     &mut next,
                     Some(session),
                     "Fetch.enable",
-                    json!({"patterns":[{"urlPattern":COMPLETION,"requestStage":"Request"}]}),
+                    json!({"patterns":fetch_patterns()}),
                 )
                 .await?;
                 pending.insert(id, (session.into(), tokio::time::Instant::now()));
@@ -548,6 +912,9 @@ async fn connect(
             }
             Some("Target.detachedFromTarget") => {
                 if let Some(session) = params["sessionId"].as_str() {
+                    if let Some(target) = params["targetId"].as_str() {
+                        targets.remove(target);
+                    }
                     turns.retain(|(owner, _), _| owner != session);
                     sessions.remove(session);
                     ready.remove(session);
@@ -565,7 +932,23 @@ async fn connect(
                 if params.get("responseStatusCode").is_some()
                     || params.get("responseErrorReason").is_some()
                 {
-                    if let Some((turn, _)) = turns.remove(&key) {
+                    log::debug!(
+                        "[DoubaoDlp] stage=response tracked={} status={}",
+                        turns.contains_key(&key),
+                        params["responseStatusCode"].as_u64().unwrap_or(0)
+                    );
+                    let is_history = params["request"]["url"]
+                        .as_str()
+                        .and_then(|url| url::Url::parse(url).ok())
+                        .is_some_and(|url| {
+                            url.scheme() == "https"
+                                && url.host_str() == Some("www.doubao.com")
+                                && url.path() == "/im/chain/single"
+                        });
+                    let authority = turns.remove(&key).map(|(turn, _)| turn);
+                    if authority.is_some()
+                        || (is_history && durable.is_some() && responses.len() < 64)
+                    {
                         let status = params["responseStatusCode"].as_u64().unwrap_or(0);
                         let headers = params["responseHeaders"].clone();
                         let sse = headers.as_array().is_some_and(|headers| {
@@ -575,7 +958,11 @@ async fn connect(
                                     .is_some_and(|name| name.eq_ignore_ascii_case("content-type"))
                                     && h["value"].as_str().is_some_and(|v| {
                                         v.split(';').next().is_some_and(|mime| {
-                                            mime.trim().eq_ignore_ascii_case("text/event-stream")
+                                            mime.trim().eq_ignore_ascii_case(if !is_history {
+                                                "text/event-stream"
+                                            } else {
+                                                "application/json"
+                                            })
                                         })
                                     })
                             })
@@ -583,7 +970,8 @@ async fn connect(
                         let response = RestoringResponse {
                             session: session.into(),
                             request: request.into(),
-                            turn,
+                            turn: authority,
+                            is_history,
                             status,
                             headers,
                             stream: None,
@@ -644,8 +1032,47 @@ async fn connect(
                         .as_str()
                         .filter(|s| s.len() <= 2_000_000)
                     {
-                        match audited_body(raw) {
+                        let native = serde_json::from_str::<Value>(raw).map_err(|_| ());
+                        let inherited = native
+                            .as_ref()
+                            .ok()
+                            .and_then(|native| forwarded.find(native, session));
+                        if inherited.is_none() {
+                            if let Ok(native) = &native {
+                                if forwarded.awaiting_ack(native, session)
+                                    && waiting_forward.len() < 64
+                                {
+                                    log::debug!("[DoubaoDlp] stage=forward waiting_for_ack=true");
+                                    waiting_forward.push((
+                                        session.into(),
+                                        request.into(),
+                                        native.clone(),
+                                        tokio::time::Instant::now(),
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                        let inspected = if let Some(turn) = inherited {
+                            Ok((raw.to_owned(), Some(turn)))
+                        } else {
+                            audited_body(raw).map(|(body, turn)| {
+                                let turn = turn.map(Arc::new);
+                                if let Some(turn) = &turn {
+                                    if let Ok(native) = serde_json::from_str::<Value>(&body) {
+                                        forwarded.remember(&native, session, turn.clone());
+                                    }
+                                }
+                                (body, turn)
+                            })
+                        };
+                        match inspected {
                             Ok((body, turn)) => {
+                                log::debug!(
+                                    "[DoubaoDlp] stage=request rewritten={} reversible={}",
+                                    body != raw,
+                                    turn.is_some()
+                                );
                                 if body != raw {
                                     continuation["postData"] =
                                         base64::engine::general_purpose::STANDARD
@@ -684,6 +1111,16 @@ async fn connect(
         }
     };
     active.store(false, Ordering::Release);
+    for (session, request, _, _) in waiting_forward {
+        let _ = command(
+            &mut socket,
+            &mut next,
+            Some(&session),
+            "Fetch.failRequest",
+            json!({"requestId":request,"errorReason":"BlockedByClient"}),
+        )
+        .await;
+    }
     for (_, response) in responses {
         fail_restoration(&mut socket, &mut next, &response).await;
     }
@@ -780,6 +1217,73 @@ mod tests {
             }
             assert_eq!(changed, native);
         }
+    }
+
+    #[test]
+    fn forwarded_native_request_reuses_only_exact_recent_message_authority() {
+        use crate::proxy::security::doubao_restoration::DoubaoTurn;
+        let mut policy = SecurityRuntimeConfig::default();
+        policy
+            .builtin_action_overrides
+            .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+        let mut envelope = json!({"messages":[{"content":"13800138000"}]});
+        let turn = Arc::new(DoubaoTurn::prepare_fixture(&mut envelope, &policy).unwrap());
+        let native = json!({"client_meta":{"local_conversation_id":"local_synthetic"},"messages":[{"local_message_id":"m1","content_block":[{"content":{"text_block":{"text":envelope["messages"][0]["content"]}}}]}]});
+        let mut cache = ForwardedTurns::default();
+        cache.remember(&native, "page1", turn.clone());
+        assert!(cache.find(&native, "page2").is_some());
+        assert!(cache.find(&native, "page1").is_none());
+        let mut foreign = native.clone();
+        foreign["client_meta"]["local_conversation_id"] = "other".into();
+        assert!(cache.find(&foreign, "page2").is_none());
+        let mut changed = native.clone();
+        changed["messages"][0]["local_message_id"] = "other".into();
+        assert!(cache.find(&changed, "page2").is_none());
+        let mut changed_text = native.clone();
+        changed_text["messages"][0]["content_block"][0]["content"]["text_block"]["text"] =
+            "other".into();
+        assert!(cache.find(&changed_text, "page2").is_none());
+        cache.0[0].at = tokio::time::Instant::now() - Duration::from_secs(601);
+        assert!(cache.find(&native, "page2").is_none());
+    }
+
+    #[tokio::test]
+    async fn server_conversation_requires_matching_official_ack_before_restoring_forward() {
+        use crate::proxy::security::doubao_restoration::DoubaoTurn;
+        let mut policy = SecurityRuntimeConfig::default();
+        policy
+            .builtin_action_overrides
+            .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+        let mut envelope = json!({"messages":[{"content":"13800138000"}]});
+        let turn = Arc::new(DoubaoTurn::prepare_fixture(&mut envelope, &policy).unwrap());
+        let native = json!({"client_meta":{"local_conversation_id":"local_synthetic","bot_id":"bot"},"messages":[{"local_message_id":"m1","content_block":[{"content":{"text_block":{"text":envelope["messages"][0]["content"]}}}]}]});
+        let mut forwarded = native.clone();
+        forwarded["client_meta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("local_conversation_id");
+        forwarded["client_meta"]["conversation_id"] = "123".into();
+        let mut cache = ForwardedTurns::default();
+        cache.remember(&native, "page1", turn.clone());
+        assert!(cache.find(&forwarded, "page2").is_none());
+        assert!(cache.awaiting_ack(&forwarded, "page2"));
+        assert!(cache.history_authorities().is_empty());
+        cache.0[0].at = tokio::time::Instant::now() - Duration::from_secs(90);
+        assert!(cache.awaiting_ack(&forwarded, "page2"));
+        let ack = json!({"ack_client_meta":{"local_conversation_id":"local_synthetic","conversation_id":"123"},"query_list":[{"local_message_id":"m1"}]});
+        cache
+            .observe_ack(&format!("event: SSE_HEARTBEAT\r\ndata: {{}}\r\n\r\nevent: SSE_ACK\r\ndata: {ack}\r\n\r\n"), &turn, None)
+            .await;
+        assert!(cache.find(&forwarded, "page2").is_some());
+        assert!(!cache.awaiting_ack(&forwarded, "page2"));
+        assert_eq!(cache.history_authorities().len(), 1);
+        forwarded["client_meta"]["conversation_id"] = "456".into();
+        assert!(cache.find(&forwarded, "page2").is_none());
+        forwarded["client_meta"]["conversation_id"] = "123".into();
+        forwarded["client_meta"]["bot_id"] = "foreign".into();
+        assert!(cache.find(&forwarded, "page2").is_none());
+        cache.0[0].at = tokio::time::Instant::now() - Duration::from_secs(601);
+        assert!(cache.history_authorities().is_empty());
     }
 
     #[test]
@@ -941,6 +1445,57 @@ mod tests {
 mod connection_tests {
     use super::*;
     #[tokio::test]
+    async fn attaches_existing_launcher_pages_missing_from_auto_attach() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, rx) = watch::channel(false);
+        let active = AtomicBool::new(false);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut attached = false;
+            while let Some(Ok(Message::Text(raw))) = socket.next().await {
+                let value: Value = serde_json::from_str(&raw).unwrap();
+                let mut result = json!({});
+                if value["method"] == "Target.getTargets" {
+                    result = json!({"targetInfos":[{"targetId":"launcher","type":"page","url":"doubaowork://doubaowork-launcher/chat"}]});
+                }
+                if value["method"] == "Target.attachToTarget" {
+                    assert_eq!(value["params"]["targetId"], "launcher");
+                    attached = true;
+                    result = json!({"sessionId":"launcher-session"});
+                }
+                if value["method"] == "Fetch.enable" {
+                    assert_eq!(value["sessionId"], "launcher-session");
+                    stop.send(true).unwrap();
+                }
+                socket
+                    .send(Message::Text(
+                        json!({"id":value["id"],"result":result}).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+                if value["method"] == "Target.setAutoAttach"
+                    && value["params"]["autoAttach"] == false
+                {
+                    break;
+                }
+            }
+            assert!(attached);
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(8),
+            connect(&format!("ws://{address}"), rx, &active),
+        )
+        .await;
+        server.abort();
+        assert!(
+            result.is_ok(),
+            "existing native launcher was never attached"
+        );
+    }
+
+    #[tokio::test]
     async fn attaches_new_pages_and_releases_pauses_on_disable() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1098,7 +1653,14 @@ mod restoration_transport_tests {
             .builtin_action_overrides
             .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
         set_security_runtime_for_test(policy);
-        for mode in ["success", "read_error", "malformed", "cancel", "quota"] {
+        for mode in [
+            "success",
+            "history",
+            "read_error",
+            "malformed",
+            "cancel",
+            "quota",
+        ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let (stop, rx) = watch::channel(false);
@@ -1109,6 +1671,8 @@ mod restoration_transport_tests {
                 let mut body = String::new();
                 let mut fulfilled = false;
                 let mut closed = false;
+                let mut history_delivered = false;
+                let mut reference = String::new();
                 while let Some(Ok(Message::Text(raw))) = socket.next().await {
                     let value: Value = serde_json::from_str(&raw).unwrap();
                     let method = value["method"].as_str().unwrap();
@@ -1136,7 +1700,7 @@ mod restoration_transport_tests {
                         closed = true;
                     }
                     if method == "Fetch.fulfillRequest" {
-                        assert_eq!(mode, "success");
+                        assert!(matches!(mode, "success" | "history"));
                         assert!(closed);
                         let restored = base64::engine::general_purpose::STANDARD
                             .decode(value["params"]["body"].as_str().unwrap())
@@ -1149,8 +1713,17 @@ mod restoration_transport_tests {
                             .iter()
                             .any(|h| h["name"] == "X-Native" && h["value"] == "keep"));
                         assert!(!headers.iter().any(|h| h["name"] == "Content-Length"));
-                        fulfilled = true;
-                        stop.send(true).unwrap();
+                        if mode == "history" && !history_delivered {
+                            history_delivered = true;
+                            body = json!({"downlink_body":{"pull_singe_chain_downlink_body":{"messages":[{"conversation_id":"123","content_block":[{"block_type":10000,"content":{"text_block":{"text":reference}}}]}]}}}).to_string();
+                            socket.send(Message::Text(json!({"method":"Fetch.requestPaused","sessionId":"page1","params":{"requestId":"r2","request":{"url":"https://www.doubao.com/im/chain/single"},"responseStatusCode":200,"responseHeaders":[{"name":"Content-Type","value":"application/json"},{"name":"X-Native","value":"keep"}]}}).to_string().into())).await.unwrap();
+                        } else {
+                            if mode == "history" {
+                                assert_eq!(value["params"]["requestId"], "r2");
+                            }
+                            fulfilled = true;
+                            stop.send(true).unwrap();
+                        }
                     }
                     let reply = if method == "IO.read" && mode == "read_error" {
                         json!({"id":value["id"],"error":{"code":-32000,"message":"synthetic"}})
@@ -1165,7 +1738,7 @@ mod restoration_transport_tests {
                         socket.send(Message::Text(json!({"method":"Target.attachedToTarget","params":{"sessionId":"page1","targetInfo":{"type":"page"}}}).to_string().into())).await.unwrap();
                     }
                     if method == "Runtime.runIfWaitingForDebugger" {
-                        let native = json!({"client_meta":{"conversation_id":"synthetic"},"option":{"model":"keep"},"messages":[{"content_block":[{"block_type":10000,"content":{"text_block":{"text":"13800138000"}}}]}]});
+                        let native = json!({"client_meta":{"local_conversation_id":"local_synthetic","conversation_id":"synthetic"},"option":{"model":"keep"},"messages":[{"local_message_id":"m1","content_block":[{"block_type":10000,"content":{"text_block":{"text":"13800138000"}}}]}]});
                         socket.send(Message::Text(json!({"method":"Fetch.requestPaused","sessionId":"page1","params":{"requestId":"r1","request":{"method":"POST","url":"https://www.doubao.com/chat/completion","postData":native.to_string()}}}).to_string().into())).await.unwrap();
                     }
                     if method == "Fetch.continueRequest"
@@ -1190,8 +1763,13 @@ mod restoration_transport_tests {
                             .as_str()
                             .unwrap();
                         assert!(!text.contains("13800138000"));
+                        reference = text.to_owned();
                         let event = json!({"message_id":"m1","patch_op":[{"patch_object":1,"patch_type":1,"patch_value":{"content_block":[{"block_type":10000,"block_id":"b1","content":{"text_block":{"text":text}}}]}}]});
                         body=format!("event: STREAM_CHUNK\ndata: {event}\n\nevent: SSE_REPLY_END\ndata: {{\"end_type\":3}}\n\n");
+                        if mode == "history" {
+                            let ack = json!({"ack_client_meta":{"local_conversation_id":"local_synthetic","conversation_id":"123"},"query_list":[{"local_message_id":"m1"}]});
+                            body = format!("event: SSE_ACK\ndata: {ack}\n\n{body}");
+                        }
                         if mode == "malformed" {
                             body = "event: STREAM_CHUNK\ndata: {invalid}\n\n".into();
                         }

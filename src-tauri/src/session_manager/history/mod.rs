@@ -411,13 +411,19 @@ fn list_page(
             Err(_) => partial = true,
         };
     }
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes) && !rows.is_empty() {
+    if matches!(
+        agent,
+        Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes | Agent::T3code
+    ) && !rows.is_empty()
+    {
         for (index, (root, home)) in roots.iter().enumerate() {
             let scoped = rows
                 .iter_mut()
                 .zip(&candidates)
                 .filter_map(|(row, (i, _))| (*i == index).then_some(row));
-            if agent == Agent::Hermes {
+            if agent == Agent::T3code {
+                sources::readonly::t3_metadata(root, home, scoped);
+            } else if agent == Agent::Hermes {
                 sources::readonly::hermes_metadata(root, home, scoped);
             } else {
                 sources::readonly::workbuddy_credits(agent, root, home, scoped);

@@ -13,6 +13,9 @@ use crate::session_manager::{
 };
 use std::future::Future;
 
+type NativeSessionLink = (String, Option<String>, String);
+static NATIVE_SESSION_SENDER: OnceLock<Sender<NativeSessionLink>> = OnceLock::new();
+
 static HISTORY_SENDER: OnceLock<Sender<Vec<Finding>>> = OnceLock::new();
 
 static AUDIT_LOG_SENDER: OnceLock<Sender<PendingAuditEvent>> = OnceLock::new();
@@ -26,6 +29,7 @@ pub fn init_audit_logger(db: Arc<Database>) {
         return;
     }
 
+    start_native_session_worker(db.clone());
     start_history_worker(db.clone());
     tauri::async_runtime::spawn(async move {
         log::info!("[SecurityAudit] 异步日志落盘 Worker 启动就绪 (有界缓冲容量: 10000)");
@@ -58,6 +62,46 @@ pub fn init_audit_logger(db: Arc<Database>) {
                     flush_buffer_async(&db, &mut state, &mut buffer).await;
                 }
             }
+        }
+    });
+}
+
+/// ACK links use a bounded asynchronous queue, independent of request forwarding.
+pub(crate) fn link_doubao_session(request: String, local: Option<String>, session: String) {
+    if NATIVE_SESSION_SENDER
+        .get()
+        .is_some_and(|tx| tx.try_send((request, local, session)).is_err())
+    {
+        log::warn!("[SecurityAudit] stage=native_session category=queue_unavailable");
+    }
+}
+fn start_native_session_worker(db: Arc<Database>) {
+    let (tx, mut rx) = channel::<NativeSessionLink>(128);
+    if NATIVE_SESSION_SENDER.set(tx).is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let slots = Arc::new(tokio::sync::Semaphore::new(8));
+        while let Some((request, local, session)) = rx.recv().await {
+            let Ok(permit) = slots.clone().acquire_owned().await else {
+                break;
+            };
+            let db = db.clone();
+            tauri::async_runtime::spawn(async move {
+                let _permit = permit;
+                // The ACK may arrive before the audit worker commits its batch.
+                for _ in 0..10 {
+                    let database = db.clone();
+                    let request = request.clone();
+                    let local = local.clone();
+                    let session = session.clone();
+                    if matches!(tokio::task::spawn_blocking(move || database.link_native_audit_session(&request, local.as_deref(), "doubaowork", &session)).await, Ok(Ok(count)) if count > 0)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(750)).await;
+                }
+            });
         }
     });
 }

@@ -62,7 +62,9 @@ fn runtime_notice(content: &Value, actor: &str) -> bool {
         let text = text.trim();
         (text.starts_with("<system-reminder>") && text.ends_with("</system-reminder>"))
             || (actor == "deepseek-harness"
-                && text.starts_with("Time sampled while preparing turn "))
+                && (text.starts_with("Time sampled while preparing turn ")
+                    || (text.starts_with("Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nCurrent working directory: ")
+                        && text.contains("\n\nCurrent DeepSeek Harness Web GUI URL: "))))
     };
     match content {
         Value::String(text) => notice(text),

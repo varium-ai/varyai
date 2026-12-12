@@ -35,6 +35,106 @@ fn flush(run: &mut Run, frames: &mut [Frame], turn: &DoubaoTurn) -> Result<(), (
     Ok(())
 }
 
+// Synchronized history can overwrite the streamed answer. Authority comes only from a
+// successful official ACK for this conversation, never from token syntax in history.
+#[cfg(test)]
+pub(super) fn restore_history(
+    body: &str,
+    authorities: &[(
+        crate::proxy::security::identity::ContentFingerprint,
+        std::sync::Arc<DoubaoTurn>,
+    )],
+) -> Result<String, ()> {
+    if body.len() > MAX_BODY {
+        return Err(());
+    }
+    let mut value: Value = serde_json::from_str(body).map_err(|_| ())?;
+    if let Some(messages) = value
+        .pointer_mut("/downlink_body/pull_singe_chain_downlink_body/messages")
+        .and_then(Value::as_array_mut)
+    {
+        for message in messages {
+            let Some(identity) = message["conversation_id"]
+                .as_str()
+                .and_then(super::identity_of)
+            else {
+                continue;
+            };
+            for (_, turn) in authorities.iter().filter(|(owner, _)| *owner == identity) {
+                if let Some(blocks) = message["content_block"].as_array_mut() {
+                    for block in blocks {
+                        if block["block_type"] == 10000 {
+                            restore_slot(block.pointer_mut("/content/text_block/text"), turn)?;
+                        }
+                    }
+                }
+                for path in ["/brief", "/ext/brief", "/tts_content"] {
+                    restore_slot(message.pointer_mut(path), turn)?;
+                }
+            }
+        }
+    }
+    let output = serde_json::to_string(&value).map_err(|_| ())?;
+    if output.len() > MAX_BODY {
+        return Err(());
+    }
+    Ok(output)
+}
+pub(super) fn restore_durable_history(
+    body: &str,
+    store: Option<&super::durable::Store>,
+) -> Result<String, ()> {
+    if body.len() > MAX_BODY {
+        return Err(());
+    }
+    let mut value: Value = serde_json::from_str(body).map_err(|_| ())?;
+    if let (Some(store), Some(messages)) = (
+        store,
+        value
+            .pointer_mut("/downlink_body/pull_singe_chain_downlink_body/messages")
+            .and_then(Value::as_array_mut),
+    ) {
+        for message in messages {
+            let Some(conversation) = message["conversation_id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some(blocks) = message["content_block"].as_array_mut() {
+                for block in blocks {
+                    if block["block_type"] == 10000 {
+                        if let Some(slot) = block.pointer_mut("/content/text_block/text") {
+                            if let Some(text) = slot.as_str() {
+                                *slot = store.restore(&conversation, text)?.into();
+                            }
+                        }
+                    }
+                }
+            }
+            for path in ["/brief", "/ext/brief", "/tts_content"] {
+                if let Some(slot) = message.pointer_mut(path) {
+                    if let Some(text) = slot.as_str() {
+                        *slot = store.restore(&conversation, text)?.into();
+                    }
+                }
+            }
+        }
+    }
+    let output = serde_json::to_string(&value).map_err(|_| ())?;
+    if output.len() > MAX_BODY {
+        return Err(());
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+fn restore_slot(slot: Option<&mut Value>, turn: &DoubaoTurn) -> Result<(), ()> {
+    if let Some(slot) = slot {
+        if let Some(text) = slot.as_str() {
+            *slot = Value::String(turn.restore(text)?);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn restore_sse(body: &str, turn: &DoubaoTurn) -> Result<String, ()> {
     if body.len() > MAX_BODY {
         return Err(());
@@ -93,7 +193,6 @@ pub(super) fn restore_sse(body: &str, turn: &DoubaoTurn) -> Result<String, ()> {
             }
             "STREAM_CHUNK" => {
                 let message = data["message_id"].as_str().ok_or(())?.to_owned();
-                delta = None;
                 if let Some(ops) = data["patch_op"].as_array() {
                     for (op_index, op) in ops.iter().enumerate() {
                         if op["patch_object"] != 1 {
@@ -109,21 +208,26 @@ pub(super) fn restore_sse(body: &str, turn: &DoubaoTurn) -> Result<String, ()> {
                             .and_then(Value::as_array)
                         {
                             for (block_index, block) in blocks.iter().enumerate() {
-                                if block["patch_type"] == 3 {
+                                let kind = block["patch_type"].as_u64().unwrap_or(kind);
+                                if ops.len() == 1 && blocks.len() == 1 {
+                                    delta = if block["block_type"] == 10000 && kind != 3 {
+                                        block["block_id"]
+                                            .as_str()
+                                            .map(|id| (message.clone(), id.to_owned()))
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if kind == 3 {
                                     if let Some(id) = block["block_id"].as_str() {
                                         sites.push((message.clone(), id.into(), 3, String::new()));
                                     }
                                     continue;
                                 }
                                 if block["block_type"] != 10000 {
-                                    delta = None;
                                     continue;
                                 }
                                 let id = block["block_id"].as_str().ok_or(())?.to_owned();
-                                if ops.len() == 1 && blocks.len() == 1 {
-                                    delta = Some((message.clone(), id.clone()));
-                                }
-                                let kind = block["patch_type"].as_u64().unwrap_or(kind);
                                 let path = format!("/patch_op/{op_index}/patch_value/content_block/{block_index}/content/text_block/text");
                                 if block.pointer("/content/text_block/text").is_some() {
                                     sites.push((message.clone(), id, kind, path));
@@ -253,6 +357,41 @@ mod tests {
     const TEXT: &str = "/patch_op/0/patch_value/content_block/0/content/text_block/text";
 
     #[test]
+    fn synchronized_history_restores_only_confirmed_conversation_visible_fields() {
+        let (turn, token) = fixture();
+        let message = |conversation: &str| {
+            json!({"conversation_id":conversation,
+            "content_block":[{"block_type":10000,"content":{"text_block":{"text":token}}},
+                {"block_type":10019,"content":{"file_operation_block":{"content":token}}}],
+            "brief":token,"ext":{"brief":token,"opaque":token},"tts_content":token})
+        };
+        let body = json!({"downlink_body":{"pull_singe_chain_downlink_body":{
+            "messages":[message("123"),message("foreign")]}}});
+        let authority = crate::services::doubao_work::identity_of("123").unwrap();
+        let restored =
+            restore_history(&body.to_string(), &[(authority, std::sync::Arc::new(turn))]).unwrap();
+        let result: Value = serde_json::from_str(&restored).unwrap();
+        let messages = &result["downlink_body"]["pull_singe_chain_downlink_body"]["messages"];
+        assert_eq!(
+            messages[0]["content_block"][0]["content"]["text_block"]["text"],
+            "13800138000"
+        );
+        assert_eq!(messages[0]["brief"], "13800138000");
+        assert_eq!(messages[0]["tts_content"], "13800138000");
+        assert_eq!(messages[0]["ext"]["brief"], "13800138000");
+        assert_eq!(messages[0]["ext"]["opaque"], token);
+        assert_eq!(
+            messages[0]["content_block"][1],
+            body["downlink_body"]["pull_singe_chain_downlink_body"]["messages"][0]["content_block"]
+                [1]
+        );
+        assert_eq!(
+            messages[1],
+            body["downlink_body"]["pull_singe_chain_downlink_body"]["messages"][1]
+        );
+    }
+
+    #[test]
     fn restores_every_token_split_and_preserves_native_metadata() {
         let (turn, token) = fixture();
         for split in 1..token.len() {
@@ -277,6 +416,19 @@ mod tests {
             assert_eq!(events, vec![a, b]);
             assert_eq!(restored.matches("id: synthetic").count(), 2);
         }
+    }
+
+    #[test]
+    fn metadata_chunks_keep_native_delta_target_for_split_references() {
+        let (turn, token) = fixture();
+        let split = token.len() / 2;
+        let metadata = json!({"message_id":"m1","patch_op":[{"patch_object":50,"patch_type":1,"patch_value":{"ext":{"opaque":"keep"}}}]});
+        let body = frame("STREAM_CHUNK", chunk(&token[..split], "m1", "b1", 1))
+            + &frame("STREAM_CHUNK", metadata.clone())
+            + &frame("CHUNK_DELTA", json!({"text":&token[split..]}));
+        let events = parsed(&restore_sse(&body, &turn).unwrap());
+        assert_eq!(events[2]["text"], "13800138000");
+        assert_eq!(events[1], metadata);
     }
 
     #[test]

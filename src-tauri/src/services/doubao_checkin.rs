@@ -549,7 +549,7 @@ pub(crate) async fn evaluate_script(
                     .as_str()
                     .and_then(|s| url::Url::parse(s).ok())
                     .is_some_and(|url| {
-                        url.scheme() == "doubaowork"
+                        matches!(url.scheme(), "doubaowork" | "chrome")
                             && url.host_str() == Some("doubaowork-chat")
                             && (url.path() == "/chat" || url.path().starts_with("/chat/"))
                     })

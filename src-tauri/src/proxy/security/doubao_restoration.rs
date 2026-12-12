@@ -15,6 +15,8 @@ use super::{
 
 pub(crate) struct DoubaoTurn {
     lease: DlpRequestLease,
+    request_id: String,
+    local_session: Option<String>,
     budget: PayloadBudget,
     pub(crate) reversible: bool,
 }
@@ -34,6 +36,11 @@ impl DoubaoTurn {
         runtime: &SecurityRuntimeConfig,
         revision: u64,
     ) -> Result<Self, ()> {
+        let request_id = format!("doubao-{}", uuid::Uuid::new_v4());
+        let local_session = envelope
+            .pointer("/metadata/session_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let store = DlpTokenStore::new();
         // Anonymous admission gives every official request an independent namespace.
         let mut lease = store
@@ -48,26 +55,7 @@ impl DoubaoTurn {
             budget.clone(),
         )
         .ok();
-        let pending = PendingRequestAudit::capture_with_history(
-            envelope,
-            runtime,
-            &[],
-            &lease,
-            budget.clone(),
-            None,
-            "doubaowork",
-        )
-        .or_else(|_| {
-            PendingRequestAudit::capture_refusal_with_history(
-                envelope,
-                runtime,
-                budget.clone(),
-                None,
-                "doubaowork",
-            )
-            .map_err(super::request_plan::PlanError::from)
-        })
-        .ok();
+        let pending = capture_audit(envelope, runtime, &lease, budget.clone()).ok();
         let result: Result<bool, ()> = (|| {
             let messages = envelope["messages"].as_array().ok_or(())?;
             let mut spans = Vec::new();
@@ -137,13 +125,15 @@ impl DoubaoTurn {
         })();
         if let (Some(audit), Some(pending)) = (audit, pending) {
             if result.is_ok() {
-                audit.record_permitted_attempt(&pending, "doubao-official", None);
+                audit.record_permitted_attempt(&pending, "doubao-official", Some(&request_id));
             } else {
-                audit.record_refusal(&pending, "doubao-official", None);
+                audit.record_refusal(&pending, "doubao-official", Some(&request_id));
             }
         }
         let reversible = result?;
         Ok(Self {
+            request_id,
+            local_session,
             lease,
             budget,
             reversible,
@@ -158,12 +148,73 @@ impl DoubaoTurn {
         Self::prepare_with_policy(envelope, runtime, 1)
     }
 
+    pub(crate) fn durable_mappings(&self) -> Result<Vec<(String, String)>, ()> {
+        let mut mappings = Vec::new();
+        self.lease
+            .visit_authorized_tokens(|token| {
+                mappings.push((token.to_owned(), self.lease.resolve(token)?.to_owned()));
+                Ok(())
+            })
+            .map_err(|_| ())?;
+        Ok(mappings)
+    }
+
+    pub(crate) fn bind_session(&self, server: &str) {
+        if server.len() <= 128 && !server.is_empty() && server.bytes().all(|b| b.is_ascii_digit()) {
+            super::audit_logger::link_doubao_session(
+                self.request_id.clone(),
+                self.local_session.clone(),
+                format!("doubaowork_{server}"),
+            );
+        }
+    }
+
     pub(crate) fn restore(&self, text: &str) -> Result<String, ()> {
         let mut tokens = PayloadVec::new(self.budget.clone()).map_err(|_| ())?;
-        let restored =
-            restore_text(text, &self.lease, &self.budget, &mut tokens, &mut 0).map_err(|_| ())?;
+        let mut occurrences = 0;
+        let restored = restore_text(
+            text,
+            &self.lease,
+            &self.budget,
+            &mut tokens,
+            &mut occurrences,
+        )
+        .map_err(|_| ())?;
+        log::debug!(
+            "[DoubaoDlp] stage=text occurrences={occurrences} bytes={}",
+            text.len()
+        );
         Ok(restored.as_str().to_owned())
     }
+}
+
+fn capture_audit(
+    envelope: &Value,
+    runtime: &SecurityRuntimeConfig,
+    lease: &DlpRequestLease,
+    budget: PayloadBudget,
+) -> Result<PendingRequestAudit, super::request_plan::PlanError> {
+    // Audit carriers inspect input; this projection grants no protocol completion authority.
+    let projection = serde_json::json!({"input": envelope["messages"]});
+    PendingRequestAudit::capture_with_history(
+        &projection,
+        runtime,
+        &[],
+        lease,
+        budget.clone(),
+        None,
+        "doubaowork",
+    )
+    .or_else(|_| {
+        PendingRequestAudit::capture_refusal_with_history(
+            &projection,
+            runtime,
+            budget,
+            None,
+            "doubaowork",
+        )
+        .map_err(super::request_plan::PlanError::from)
+    })
 }
 
 #[cfg(test)]
@@ -171,6 +222,29 @@ mod tests {
     use super::*;
     use crate::proxy::security::types::AuditAction;
     use serde_json::json;
+
+    #[test]
+    fn official_chat_projection_produces_a_restoration_audit_summary() {
+        let mut runtime = SecurityRuntimeConfig::default();
+        runtime
+            .builtin_action_overrides
+            .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+        let envelope = json!({"messages":[{"role":"user","content":"13800138000"}]});
+        let request_id = format!("doubao-{}", uuid::Uuid::new_v4());
+        let store = DlpTokenStore::new();
+        let lease = store.admit_published_policy("doubaowork", None, 1).unwrap();
+        let pending = capture_audit(&envelope, &runtime, &lease, PayloadBudget::default()).unwrap();
+        let audit = RequestAuditState::new(
+            &crate::app_config::AppType::DoubaoWork,
+            Some("doubaowork_synthetic"),
+            PayloadBudget::default(),
+        )
+        .unwrap();
+        audit.record_permitted_attempt(&pending, "doubao-official", Some(&request_id));
+        let events = audit.recorded_for_test();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].log.action_taken, "redact_restore");
+    }
 
     #[test]
     fn official_request_is_reversible_only_under_its_own_authority() {
