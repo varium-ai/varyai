@@ -1,5 +1,73 @@
 # Agent feature coverage
 
+## Session list loading skeleton (2026-12-12)
+
+Matrix recorded before implementation against `APP_IDS`, `agent_clients::APPS`,
+`agent_connections::APPS` and desktop/edition registries. The active Sessions entry
+point is `HistoryAccessPage` → `NativeHistoryBrowser`. This presentation change
+uses the shared React renderer on macOS and Windows, preserves existing readers,
+protocols, payloads and permissions, and requires no native adapter changes.
+Existing desktop/CLI, domestic/international and platform-specific reader gaps
+remain unchanged. External oh-my-pi uses its separate `omp` history identity and
+receives the same synthetic regression as Pi. Historical GLM has no native
+history entry point. Skeletons reuse transcript colors, accessible loading text
+and reduced-motion handling; errors, empty lists and denied access must settle
+without placeholders. Native GUI results are separate from synthetic tests.
+
+| Agent ID | Entry points and native/protocol adapters | Runtime and UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `claude-desktop` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `codex` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `gemini` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `grokbuild` | Grok native history (`grok`) | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `opencode` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `openclaw` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `hermes` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `pi` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `workbuddy` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `workbuddy-ai` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `qoder` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `doubaowork` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `trae` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `trae-intl` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `kimi` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `qwen` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `zcode` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `deepseek-harness` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `glm` | Historical proxy records only; no managed native history reader | No native list entry point; shared gateway observation loading remains applicable | Shared gateway pending/settled regression passed on macOS; native reader unavailable |
+| `t3code` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+| `bosagent` | Existing native history reader and edition identity | Shared loading cards while access/list/search/observations are pending and no rows are visible; preserve populated lists | Synthetic pending/success regression passed on macOS; native macOS/Windows GUI acceptance unverified |
+
+## Full native history body audit (2026-12-12)
+
+The [body availability audit](2026-12-12-history-body-availability.md) traverses
+all granted native list/detail pages and records every entry without retaining
+message content. Missing bodies are classified separately from drafts and
+incomplete continuation fidelity. Applicable repairs require synthetic fixtures,
+source identity checks and both macOS/Windows implementation coverage. The full
+usage inventory in the adjacent audit also applies; no untested Agent excluded.
+
+Every Agent in that inventory uses a shared, optional `bodyUnavailable` detail
+field and an allowlisted localized renderer. Native readers provide confirmed
+source-missing (ZCode and Claude Desktop linked history), native-connection
+unavailable (both TRAE editions), or existing Doubao account-history errors.
+Other readers retain their specific read errors and conservative empty-record
+messages; do not infer source deletion solely from an empty result. Recovered
+partial text stays visible. All four runtime languages and macOS/Windows share
+the implementation. Unlocked macOS native follow-up passed the ZCode reason UI,
+Doubao account-mismatch UI and both TRAE history bridges; per-account and
+Windows/Linux gaps remain explicit in the linked audit.
+
+## Session usage visibility audit (2026-12-12)
+
+The [per-Agent usage matrix](2026-12-12-session-usage-acceptance.md) records the
+full inventory before implementation, including external OMP and historical GLM.
+The user requires unavailable values to remain hidden. Known USD, native credits
+and token consumption must remain independently visible; no unavailable labels,
+fabricated zeros, context-window-as-spend or native/gateway double counting.
+Native adapters and runtime results remain explicit per edition and entry point.
+
 ## Native permanent deletion acceptance (2026-12-12)
 
 The [live acceptance matrix](2026-12-12-native-deletion-live-acceptance.md) covers

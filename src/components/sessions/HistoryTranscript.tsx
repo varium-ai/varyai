@@ -36,6 +36,7 @@ import {
   agentName,
   basename,
   historyError,
+  historyBodyReason,
   historyTitle,
 } from "./historyDisplay";
 
@@ -712,11 +713,24 @@ function GrantedTranscript({
             )}
           </button>
         )}
-        {!turns.length && !detail.hasNextPage && (
-          <p className="history-notice">
-            {t("sessionHistory.noReadableMessages")}
-          </p>
-        )}
+        {!turns.length &&
+          !detail.hasNextPage &&
+          first.bodyUnavailable !==
+            "sessionHistory.doubaoNoLocalTranscript" && (
+            <p className="history-notice">
+              {t(
+                historyBodyReason(first.bodyUnavailable) ??
+                  "sessionHistory.noReadableMessages",
+              )}
+            </p>
+          )}
+        {turns.length > 0 &&
+          !account.data &&
+          historyBodyReason(first.bodyUnavailable) && (
+            <p className="history-notice" data-tone="warning" role="status">
+              {t(historyBodyReason(first.bodyUnavailable)!)}
+            </p>
+          )}
         {turns.length > 100 && !query && (
           <button
             className="history-more"

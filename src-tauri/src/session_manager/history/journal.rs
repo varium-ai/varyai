@@ -24,10 +24,7 @@ impl Journal {
         }
         let expected = meta.len();
         let packed = compression::packed(path);
-        let mut reader = compression::reader(file.try_clone().map_err(|_| STALE)?, path, expected)?;
-        if packed {
-            reader = Box::new(reader.take(compression::MAX_STREAM + 1));
-        }
+        let reader = compression::reader(file.try_clone().map_err(|_| STALE)?, path, expected)?;
         Ok(Self {
             reader: BufReader::with_capacity(64 * 1024, reader),
             file,
@@ -57,7 +54,7 @@ impl Journal {
             self.size,
             self.terminated
                 && if self.packed {
-                    self.eof && (self.size as u64) <= compression::MAX_STREAM
+                    self.eof
                 } else {
                     self.size as u64 == self.expected
                 },
@@ -83,9 +80,6 @@ impl Iterator for Journal {
                 };
                 if buf.is_empty() {
                     self.eof = true;
-                    if self.packed && self.size as u64 > compression::MAX_STREAM {
-                        return Some(Err(UNSUPPORTED));
-                    }
                     if self.line.is_empty() && !oversized {
                         return None;
                     }
@@ -112,6 +106,41 @@ impl Iterator for Journal {
                 return Some(Ok(serde_json::from_slice(&self.line).ok()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compressed_history_reads_past_the_former_256_mib_limit() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let packed = root.path().join("history.jsonl.zst");
+        let row = format!(
+            "{{\"type\":\"message\",\"text\":\"{}\"}}\n",
+            "x".repeat(4096)
+        );
+        let count = (256 * 1024 * 1024) / row.len() + 2;
+        let mut encoder =
+            zstd::stream::write::Encoder::new(std::fs::File::create(&packed).unwrap(), 1).unwrap();
+        for _ in 0..count {
+            encoder.write_all(row.as_bytes()).unwrap();
+        }
+        encoder.finish().unwrap();
+        let home = store(root.path()).unwrap();
+        let relative = packed.strip_prefix(root.path()).unwrap();
+        let mut journal = Journal::open(home.open(relative).unwrap(), relative).unwrap();
+        let mut records = 0;
+        for record in journal.by_ref() {
+            assert!(record.unwrap().is_some());
+            records += 1;
+        }
+        assert_eq!(records, count);
+        let (_, bytes, whole, _) = journal.finish().unwrap();
+        assert_eq!(bytes, count * row.len());
+        assert!(whole);
     }
 }
 

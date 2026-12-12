@@ -4993,6 +4993,12 @@
     "templateMemberSelected": "選択済み"
   },
   "sessionHistory": {
+    "tokenCount": "{{amount}} トークン",
+    "inputTokens": "入力 {{amount}}",
+    "outputTokens": "出力 {{amount}}",
+    "cacheReadTokens": "キャッシュ読取 {{amount}}",
+    "cacheWriteTokens": "キャッシュ書込 {{amount}}",
+    "creditsRecorded": "元の Agent がこの会話に記録したクレジット消費量。",
     "qoderNativeUnavailable": "Qoder 中国版を開き、ツール / Agent から再起動してネイティブ接続を有効にしてください。削除を確認できないため、ごみ箱の記録を保持します。",
     "qoderLegacyTrash": "この古い Qoder の記録は実行ファイルのみをごみ箱に移動しました。一度復元してから再度ごみ箱に移動してください。",
     "workbuddyNativeUnavailable": "対応する WorkBuddy を開き、会話の所有アカウントでログインして、ツール / Agent から再起動しネイティブ接続を有効にしてください。削除は未確認のため、ごみ箱の記録は保持されます。",
@@ -5196,7 +5202,12 @@
       "failed": "この会話をエクスポートできませんでした。",
       "empty": "この設定でエクスポートできるテキストはありません。",
       "mdRequired": "拡張子が .md のローカルファイルを選択してください。"
-    }
+    },
+    "bodySourceMissing": "元の会話ファイルまたはデータベースの記録がありません。端末には一覧情報のみが残っており、本文は復元できません。",
+    "bodyNoConversation": "元の記録には初期化、設定、ローカルコマンドのみが含まれ、表示できる会話本文がありません。",
+    "bodyNotRecorded": "元の記録に読み取れる本文がありません。未保存または未同期の可能性があります。",
+    "bodyNativeDisconnected": "クライアントの履歴接続を利用できず、ローカルログだけでは全文を取得できません。該当する版のクライアントを開き、ローカル接続を確認して更新してください。",
+    "doubaoAccountMismatch": "現在ログインしている豆包工作のアカウントは、この会話の所有アカウントと異なります。元のアカウントに切り替えて、本文の読み取りを再試行してください。"
   },
   "workspaceNav": {
     "label": "ワークスペースのナビゲーション",

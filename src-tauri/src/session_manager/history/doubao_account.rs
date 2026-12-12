@@ -17,6 +17,7 @@ pub struct DesktopPage {
 #[derive(Deserialize)]
 struct NativePage {
     outcome: String,
+    reason: Option<String>,
     #[serde(default)]
     messages: Vec<Message>,
     next: Option<String>,
@@ -37,6 +38,9 @@ fn cursor_valid(cursor: &str) -> bool {
 
 fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
     let page: NativePage = serde_json::from_value(value).map_err(|_| ACCOUNT_ERROR)?;
+    if page.outcome == "unavailable" && page.reason.as_deref() == Some("accountMismatch") {
+        return Err("sessionHistory.doubaoAccountMismatch");
+    }
     if page.outcome != "ok"
         || page.messages.len() > 20
         || page.next.as_deref().is_some_and(|next| {
@@ -142,6 +146,13 @@ mod tests {
     use super::*;
     #[test]
     fn desktop_pages_preserve_text_and_validate_pagination_and_projection() {
+        assert!(matches!(
+            project(
+                json!({"outcome":"unavailable","reason":"accountMismatch"}),
+                None
+            ),
+            Err("sessionHistory.doubaoAccountMismatch")
+        ));
         let page = project(json!({"outcome":"ok","messages":[{"role":"user","text":"Synthetic question","images":0},{"role":"assistant","text":"Synthetic answer","images":0}],"next":null,"complete":true,"preserved":true}),None).unwrap();
         assert_eq!(page.messages[1].text, "Synthetic answer");
         assert!(page.complete);

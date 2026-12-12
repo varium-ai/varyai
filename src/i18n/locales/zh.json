@@ -5067,6 +5067,12 @@
     "templateMemberSelected": "已选"
   },
   "sessionHistory": {
+    "tokenCount": "{{amount}} Token",
+    "inputTokens": "输入 {{amount}}",
+    "outputTokens": "输出 {{amount}}",
+    "cacheReadTokens": "缓存读取 {{amount}}",
+    "cacheWriteTokens": "缓存写入 {{amount}}",
+    "creditsRecorded": "原 Agent 为此会话记录的积分消耗。",
     "qoderNativeUnavailable": "请打开 Qoder 国内版，并从工具 / Agent 重启以启用原生连接。未确认原生删除，回收站记录仍保留。",
     "qoderLegacyTrash": "这条旧版 Qoder 回收站记录只回收了执行文件。请先还原，再重新移入回收站以启用原生删除。",
     "workbuddyNativeUnavailable": "请打开对应版本的 WorkBuddy 并登录会话所属账号，再从工具 / Agent 重启以启用原生连接。未确认原生删除，回收站记录仍保留。",
@@ -5270,7 +5276,12 @@
       "failed": "无法导出此对话。",
       "empty": "当前选项下没有可导出的文本。",
       "mdRequired": "请选择扩展名为 .md 的本地文件。"
-    }
+    },
+    "bodySourceMissing": "原生会话正文文件或数据库记录已不存在，本机只保留了会话索引，无法从索引恢复消息。",
+    "bodyNoConversation": "原生记录仅包含初始化、配置或本地命令，没有可展示的聊天正文。",
+    "bodyNotRecorded": "此会话的原生记录中没有可读取的消息正文，可能尚未保存或未同步。",
+    "bodyNativeDisconnected": "原生客户端历史连接不可用，本地日志无法提供完整正文。请打开对应版本的客户端，确认本地连接后刷新重试。",
+    "doubaoAccountMismatch": "当前豆包工作登录的账号与这条会话所属账号不一致。请在豆包工作中切换到原账号，再重试读取正文。"
   },
   "workspaceNav": {
     "label": "工作区导航",

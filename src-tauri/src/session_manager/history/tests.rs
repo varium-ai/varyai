@@ -1650,3 +1650,317 @@ fn bosagent_prefers_desktop_title_and_projects_only_current_sdk_input() {
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
     }
 }
+
+/// Opt-in read-only inventory audit. Never write message bodies or titles to reports.
+#[test]
+#[ignore = "requires user-authorized local native history and an output path"]
+fn inspect_all_granted_history_bodies_and_usage() {
+    let output = PathBuf::from(std::env::var_os("VARY_HISTORY_AUDIT_OUTPUT").unwrap());
+    assert!(output.is_absolute());
+    let mut reports = Vec::new();
+    for agent in Agent::ALL {
+        let mut entries = Vec::new();
+        let mut offset = 0;
+        let mut partial = false;
+        let mut list_error = None;
+        loop {
+            let page = match list(agent, offset, None) {
+                Ok(page) => page,
+                Err(error) => {
+                    list_error = Some(error);
+                    break;
+                }
+            };
+            partial |= page.partial;
+            for row in page.rows {
+                let mut cursor = 0;
+                let mut messages = 0;
+                let mut visible = 0;
+                let mut user = 0;
+                let mut assistant = 0;
+                let mut complete = false;
+                let mut error = None;
+                loop {
+                    match detail(
+                        Reference {
+                            agent,
+                            key: row.reference.key.clone(),
+                        },
+                        cursor,
+                    ) {
+                        Ok(page) => {
+                            complete = page.complete;
+                            for message in page.messages {
+                                messages += 1;
+                                if !message.text.trim().is_empty() || message.images > 0 {
+                                    visible += 1;
+                                    user += usize::from(message.role == "user");
+                                    assistant += usize::from(message.role == "assistant");
+                                }
+                            }
+                            match page.next {
+                                Some(next) if next > cursor => cursor = next,
+                                Some(_) => {
+                                    error = Some("nonAdvancingPage");
+                                    break;
+                                }
+                                None => break,
+                            }
+                        }
+                        Err(reason) => {
+                            error = Some(reason);
+                            break;
+                        }
+                    }
+                }
+                entries.push(json!({"key":row.reference.key,"messages":messages,"visible":visible,"users":user,"assistants":assistant,"complete":complete,"error":error,"nativeUsd":row.cost_usd.is_some(),"nativeCredits":row.cost_credits.is_some(),"nativeTokens":!usage::HistoryMetrics::native(&row.native_usage).is_empty()}));
+            }
+            reports.push(json!({"agent":agent.gateway_id(),"rows":entries,"partial":partial,"listError":list_error}));
+            crate::config::atomic_write_private(
+                &output,
+                &serde_json::to_vec_pretty(&reports).unwrap(),
+            )
+            .unwrap();
+            let saved = reports.pop().unwrap();
+            entries = serde_json::from_value(saved["rows"].clone()).unwrap();
+            match page.next {
+                Some(next) if next > offset => offset = next,
+                Some(_) => {
+                    list_error = Some("nonAdvancingPage");
+                    break;
+                }
+                None => break,
+            }
+        }
+        eprintln!(
+            "History audit {}: rows={} body_failures={} partial={} list_error={:?}",
+            agent.gateway_id(),
+            entries.len(),
+            entries
+                .iter()
+                .filter(|r| r["visible"] == 0 || !r["error"].is_null())
+                .count(),
+            partial,
+            list_error
+        );
+        reports.push(json!({"agent":agent.gateway_id(),"rows":entries,"partial":partial,"listError":list_error}));
+        crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&reports).unwrap())
+            .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires a private prior inventory report and explicit local history consent"]
+fn inspect_history_body_failures_without_content() {
+    let input = PathBuf::from(std::env::var_os("VARY_HISTORY_AUDIT_OUTPUT").unwrap());
+    let audit: serde_json::Value = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let mut failures = vec![];
+    for source in audit.as_array().unwrap() {
+        let agent = Agent::ALL
+            .into_iter()
+            .find(|a| a.gateway_id() == source["agent"].as_str().unwrap())
+            .unwrap();
+        let Ok(grant) = Grant::acquire(agent) else {
+            continue;
+        };
+        for row in source["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["visible"] == 0 || !r["error"].is_null())
+        {
+            let reference = Reference {
+                agent,
+                key: row["key"].as_str().unwrap().into(),
+            };
+            let mut found = None;
+            for root in std::iter::once(&grant.root).chain(&grant.additional_roots) {
+                let home = store(root).unwrap();
+                let Ok(file) = locate(&home, root, &reference) else {
+                    continue;
+                };
+                let loaded = load_snapshot(agent, root, &home, &file, None);
+                let mut types = std::collections::BTreeMap::<String, usize>::new();
+                if let Ok((bytes, _)) = read(&home, &file.path, MAX_BYTES) {
+                    for line in bytes.split(|b| *b == b'\n') {
+                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) {
+                            let kind = v["type"].as_str().unwrap_or("untyped");
+                            if kind.len() < 64
+                                && kind
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || "_/-".contains(c))
+                            {
+                                *types.entry(kind.into()).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+                found = Some(
+                    json!({"agent":agent.gateway_id(),"key":reference.key,"bytes":home.symlink_metadata(&file.path).ok().map(|m|m.len()),"packed":compression::packed(&file.path),"recordTypes":types,"parsed":loaded.as_ref().ok().map(|(p,_)|json!({"turns":p.turns.len(),"records":p.records,"complete":p.complete})),"error":loaded.err()}),
+                );
+                break;
+            }
+            failures.push(found.unwrap_or_else(
+                || json!({"agent":agent.gateway_id(),"key":reference.key,"error":"notLocated"}),
+            ));
+        }
+    }
+    let output = input.with_file_name("vary-native-history-body-failures.json");
+    crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&failures).unwrap())
+        .unwrap();
+    eprintln!(
+        "Classified {} body failures without message content",
+        failures.len()
+    );
+}
+
+#[test]
+#[ignore = "reads existing signed-in native history with existing grants and consent only"]
+fn inspect_desktop_history_fallbacks_without_content() {
+    use rusqlite::{Connection, OpenFlags};
+    use std::sync::{atomic::AtomicU64, Arc, Mutex};
+    let input = PathBuf::from(std::env::var_os("VARY_HISTORY_AUDIT_OUTPUT").unwrap());
+    let audit: serde_json::Value = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = Arc::new(crate::database::Database {
+        conn: Mutex::new(
+            Connection::open_with_flags(
+                crate::config::get_app_config_dir().join("varyai.db"),
+                flags,
+            )
+            .unwrap(),
+        ),
+        extension_conn: None,
+        routing_generation: AtomicU64::new(0),
+    });
+    let mut results = vec![];
+    for source in audit.as_array().unwrap() {
+        let Some(agent) = Agent::ALL
+            .into_iter()
+            .find(|a| a.gateway_id() == source["agent"].as_str().unwrap())
+        else {
+            continue;
+        };
+        if !matches!(agent, Agent::DoubaoWork | Agent::Trae | Agent::TraeIntl) {
+            continue;
+        }
+        let Ok(grant) = Grant::acquire(agent) else {
+            continue;
+        };
+        if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+            use crate::services::trae_bridge::shared::{Client, Edition};
+            let client = Client(Edition::parse(agent.gateway_id()).unwrap());
+            let inventory = client.history(None).unwrap();
+            for session in inventory["sessions"].as_array().unwrap() {
+                let id = session["id"].as_str().unwrap();
+                let page = client.history(Some(id));
+                let count = page
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p["messages"].as_array())
+                    .map_or(0, |messages| {
+                        messages
+                            .iter()
+                            .filter(|m| m["text"].as_str().is_some_and(|s| !s.trim().is_empty()))
+                            .count()
+                    });
+                results.push(json!({"agent":agent.gateway_id(),"key":digest(id.as_bytes()),"visible":count,"complete":page.as_ref().is_ok_and(|p|p["complete"]==true),"error":page.err().map(|_|"nativeBridgeUnavailable")}));
+            }
+            crate::config::atomic_write_private(
+                &input.with_file_name("vary-native-history-desktop-fallbacks.json"),
+                &serde_json::to_vec_pretty(&results).unwrap(),
+            )
+            .unwrap();
+            continue;
+        }
+        let home = store(&grant.root).unwrap();
+        // Restarting a native client can change its source-path reference. Use
+        // the current list rather than treating a stale audit key as data loss.
+        let mut current = vec![];
+        let mut offset = 0;
+        loop {
+            let page = list(agent, offset, None).unwrap();
+            current.extend(page.rows);
+            match page.next {
+                Some(next) if next > offset => offset = next,
+                _ => break,
+            }
+        }
+        for row in current {
+            let reference = row.reference;
+            let file = locate(&home, &grant.root, &reference).unwrap();
+            let mut count = 0;
+            let mut complete = false;
+            let mut error = None;
+            if agent == Agent::DoubaoWork {
+                let mut cursor = None;
+                for _ in 0..1000 {
+                    let page = tauri::async_runtime::block_on(doubao_account::read(
+                        reference.clone(),
+                        cursor.clone(),
+                        db.clone(),
+                    ));
+                    match page {
+                        Ok(page) => {
+                            let page = serde_json::to_value(page).unwrap();
+                            count += page["messages"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|m| {
+                                    m["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                                        || m["images"].as_u64().unwrap_or(0) > 0
+                                })
+                                .count();
+                            complete = page["complete"] == true;
+                            match page["next"].as_str() {
+                                Some(next) if cursor.as_deref() != Some(next) => {
+                                    cursor = Some(next.into())
+                                }
+                                Some(_) => {
+                                    error = Some("nonAdvancingPage");
+                                    break;
+                                }
+                                None => break,
+                            }
+                        }
+                        Err(reason) => {
+                            error = Some(reason);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                use crate::services::trae_bridge::shared::{Client, Edition};
+                match Client(Edition::parse(agent.gateway_id()).unwrap()).history(Some(&file.id)) {
+                    Ok(page) => {
+                        count = page["messages"].as_array().map_or(0, |messages| {
+                            messages
+                                .iter()
+                                .filter(|m| {
+                                    m["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                                })
+                                .count()
+                        });
+                        complete = page["complete"] == true;
+                    }
+                    Err(_) => error = Some("nativeBridgeUnavailable"),
+                }
+            }
+            results.push(json!({"agent":agent.gateway_id(),"key":reference.key,"visible":count,"complete":complete,"error":error}));
+            crate::config::atomic_write_private(
+                &input.with_file_name("vary-native-history-desktop-fallbacks.json"),
+                &serde_json::to_vec_pretty(&results).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+    eprintln!(
+        "Desktop fallback audit: {} sessions, {} readable",
+        results.len(),
+        results
+            .iter()
+            .filter(|r| r["visible"].as_u64().unwrap_or(0) > 0)
+            .count()
+    );
+}

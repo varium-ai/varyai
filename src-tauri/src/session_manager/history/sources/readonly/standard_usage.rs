@@ -8,10 +8,15 @@ pub(in crate::session_manager::history) fn card_usage(
     budget: &mut usize,
 ) -> Option<usage::NativeUsage> {
     let path = match agent {
+        Agent::ClaudeDesktop if desktop_index::is_index(&file.path) => {
+            return desktop_index::card_usage(home, file, budget);
+        }
         Agent::Kimi => {
             compression::find(home, &file.path.parent()?.join("agents/main/wire.jsonl")).ok()??
         }
-        Agent::Claude | Agent::Gemini | Agent::Qwen => file.path.clone(),
+        Agent::Claude | Agent::ClaudeDesktop | Agent::Gemini | Agent::Qwen | Agent::Qoder => {
+            file.path.clone()
+        }
         _ => return None,
     };
     let limit = (*budget).min(MAX_BYTES);
@@ -83,7 +88,7 @@ pub(in crate::session_manager::history) fn card_usage(
                 continue;
             }
             match agent {
-                Agent::Claude | Agent::Qwen
+                Agent::Claude | Agent::ClaudeDesktop | Agent::Qwen | Agent::Qoder
                     if row["type"] == "assistant" && row["message"]["usage"].is_object() =>
                 {
                     let message = &row["message"];
@@ -235,6 +240,11 @@ mod tests {
                 json!({"type":"assistant","sessionId":id,"message":{"id":"message","model":model,"usage":{"input_tokens":8,"output_tokens":3,"cache_read_input_tokens":2}}}),
             ),
             (
+                Agent::Qoder,
+                "qoder.jsonl",
+                json!({"type":"assistant","sessionId":id,"message":{"id":"message","model":model,"usage":{"input_tokens":8,"output_tokens":3,"cache_read_input_tokens":2}}}),
+            ),
+            (
                 Agent::Qwen,
                 "qwen.jsonl",
                 json!({"type":"assistant","uuid":"reply","sessionId":id,"model":model,"usageMetadata":{"promptTokenCount":10,"totalTokenCount":13,"cachedContentTokenCount":2}}),
@@ -254,7 +264,7 @@ mod tests {
             let target = root.join(path);
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             let mut text = record.to_string();
-            if matches!(agent, Agent::Qwen | Agent::Claude) {
+            if matches!(agent, Agent::Qwen | Agent::Claude | Agent::Qoder) {
                 text = format!("{text}\n{text}\n");
             }
             if agent == Agent::Kimi {

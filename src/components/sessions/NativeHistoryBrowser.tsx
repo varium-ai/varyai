@@ -21,6 +21,7 @@ import {
   type HistoryRef,
   type HistoryAccess,
   type HistoryAgent,
+  type HistoryMetrics,
 } from "@/lib/api/sessions";
 import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
 import { useInstalledHistoryAgents } from "./useInstalledHistoryAgents";
@@ -31,6 +32,7 @@ import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
 import { HistoryScrollPane } from "./HistoryScrollPane";
+import { HistoryListSkeleton } from "./HistoryListSkeleton";
 
 import { useHistoryRows } from "./useHistoryRows";
 import {
@@ -65,6 +67,7 @@ function HistoryCardMetadata({
   costUsd,
   costCredits,
   redactions,
+  metrics,
   term,
 }: {
   agent: HistoryAgent;
@@ -73,6 +76,7 @@ function HistoryCardMetadata({
   costUsd?: string | null;
   costCredits?: string | null;
   redactions?: number;
+  metrics?: HistoryMetrics;
   term?: string;
 }) {
   const { t, i18n } = useTranslation();
@@ -102,13 +106,45 @@ function HistoryCardMetadata({
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
-    : credits;
+    : undefined;
+  const counters = [
+    metrics?.inputTokens,
+    metrics?.outputTokens,
+    metrics?.cacheReadTokens,
+    metrics?.cacheCreationTokens,
+  ];
+  const tokensKnown =
+    counters.some((v) => v != null) &&
+    counters.every((v) => v == null || (Number.isSafeInteger(v) && v >= 0));
+  const totalTokens = counters.reduce<number>((sum, v) => sum + (v ?? 0), 0);
+  const tokens =
+    tokensKnown && Number.isSafeInteger(totalTokens) && totalTokens > 0
+      ? t("sessionHistory.tokenCount", {
+          amount: totalTokens.toLocaleString(i18n.language || "en"),
+        })
+      : undefined;
+  const tokenDetail = counters
+    .map((value, index) =>
+      value == null
+        ? null
+        : t(
+            [
+              "sessionHistory.inputTokens",
+              "sessionHistory.outputTokens",
+              "sessionHistory.cacheReadTokens",
+              "sessionHistory.cacheWriteTokens",
+            ][index],
+            { amount: value.toLocaleString(i18n.language || "en") },
+          ),
+    )
+    .filter(Boolean)
+    .join(" · ");
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
         <HistoryHighlight text={label} term={term} />
       </span>
-      {(!!redactions || cost != null) && (
+      {(!!redactions || cost != null || credits != null || tokens != null) && (
         <span className="history-card-metrics">
           {cost != null && (
             <span
@@ -121,6 +157,20 @@ function HistoryCardMetadata({
               }
             >
               {cost}
+            </span>
+          )}
+          {credits != null && (
+            <span
+              className="history-card-cost"
+              data-priced="true"
+              title={t("sessionHistory.creditsRecorded")}
+            >
+              {credits}
+            </span>
+          )}
+          {tokens != null && (
+            <span className="history-card-tokens" title={tokenDetail}>
+              {tokens}
             </span>
           )}
           {!!redactions && (
@@ -436,13 +486,13 @@ function HistoryBrowserContent({
   const paused = stores[0]?.globalEnabled === false;
   const needsGrant = !paused && selectedStore?.scope && !selectedStore.granted;
   const availableStores = stores.filter((s) => !agent || s.agent === agent);
-  let status = term ? "sessionHistory.searchEmpty" : "sessionHistory.empty";
-  if (
+  const listLoading =
     accessStatus === "loading" ||
     searching ||
     filteredSources.some((s) => s.pending) ||
-    observations.isLoading
-  ) {
+    observations.isLoading;
+  let status = term ? "sessionHistory.searchEmpty" : "sessionHistory.empty";
+  if (listLoading) {
     status = "common.loading";
   } else if (accessStatus === "error") {
     status = "sessionHistory.error";
@@ -962,6 +1012,9 @@ function HistoryBrowserContent({
             </p>
           )}
           <HistoryScrollPane kind="list">
+            {listLoading && !visible.length && !via.length && (
+              <HistoryListSkeleton />
+            )}
             {visible.map((r) => {
               const route = r.matchKey
                 ? observed.get(
@@ -1046,6 +1099,12 @@ function HistoryBrowserContent({
                       }
                       costUsd={r.costUsd ?? route?.costUsd}
                       costCredits={r.costCredits}
+                      metrics={
+                        r.metrics?.inputTokens != null ||
+                        r.metrics?.outputTokens != null
+                          ? r.metrics
+                          : route?.metrics
+                      }
                       redactions={
                         r.metrics?.redactions || route?.metrics?.redactions
                       }
@@ -1095,6 +1154,7 @@ function HistoryBrowserContent({
                     term={term}
                     model={historyModel(undefined, o).label}
                     costUsd={o.costUsd}
+                    metrics={o.metrics}
                     redactions={o.metrics?.redactions}
                   />
                 </button>
@@ -1117,7 +1177,7 @@ function HistoryBrowserContent({
                 )}
               </div>
             ))}
-            {!searching && !visible.length && !via.length && (
+            {!listLoading && !visible.length && !via.length && (
               <p className="history-notice" role="status">
                 {t(status)}
               </p>

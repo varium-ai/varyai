@@ -262,6 +262,29 @@ fn cowork_reads_assistant_replies_from_short_session_directories() {
 }
 
 #[test]
+fn cowork_usage_reads_only_the_exact_linked_transcript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let local = "45e50000-0000-4000-8000-000000000001";
+    let cli = "10000000-0000-4000-8000-000000000002";
+    let base = "local-agent-mode-sessions/acct/org";
+    fixture(
+        root,
+        &format!("{base}/local_{local}.json"),
+        serde_json::json!({"sessionId":format!("local_{local}"),"cliSessionId":cli}).to_string(),
+    );
+    fixture(root, &format!("{base}/45e50000/.claude/projects/project/{cli}.jsonl"), serde_json::json!({"sessionId":cli,"type":"assistant","message":{"id":"reply","model":"fixture","usage":{"input_tokens":8,"output_tokens":3,"cache_read_input_tokens":2}}}).to_string());
+    let (rows, _) = entries(Agent::ClaudeDesktop, root, &home).unwrap();
+    let mut budget = MAX_BYTES;
+    let tokens = standard_card_usage(Agent::ClaudeDesktop, &home, &rows[0], &mut budget).unwrap();
+    assert_eq!(tokens["fixture"].input_tokens, 8);
+    assert_eq!(tokens["fixture"].output_tokens, 3);
+    assert_eq!(tokens["fixture"].cache_read_tokens, 2);
+    assert!(standard_card_usage(Agent::ClaudeDesktop, &home, &rows[0], &mut 1).is_none());
+}
+
+#[test]
 fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -2096,6 +2119,10 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
     let read = || load(Agent::Zcode, &root, &home, &row, None).unwrap();
     assert_eq!(read().0.turn_count(), Some(0));
     assert!(read().0.turns.is_empty());
+    assert_eq!(
+        read().0.body_unavailable,
+        Some("sessionHistory.bodySourceMissing")
+    );
     fs::create_dir_all(base.join("cli/db")).unwrap();
     let db = rusqlite::Connection::open(base.join("cli/db/db.sqlite")).unwrap();
     db.execute_batch(
@@ -2137,6 +2164,26 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
         [("user", "Question?"), ("assistant", "first\nsecond")]
     );
     let listed = display_row(Agent::Zcode, &root, &home, &row, &mut 0).unwrap();
+    db.execute("UPDATE message SET data=json_set(data,'$.modelId','fixture','$.tokens',json('{\"input\":8,\"output\":3,\"reasoning\":1,\"cache\":{\"read\":2,\"write\":1}}')) WHERE id='a'", []).unwrap();
+    let usage_page = list_page(
+        Agent::Zcode,
+        0,
+        &[(&root, home.try_clone().unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let tokens = &usage_page.rows[0].native_usage["fixture"];
+    assert_eq!(
+        (
+            tokens.input_tokens,
+            tokens.output_tokens,
+            tokens.cache_read_tokens,
+            tokens.cache_creation_tokens
+        ),
+        (8, 4, 2, 1)
+    );
+    assert!(usage_page.rows[0].cost_usd.is_none());
     for (term, expected) in [("second", true), ("reminder", false)] {
         let search = HistorySearch {
             text: term.into(),

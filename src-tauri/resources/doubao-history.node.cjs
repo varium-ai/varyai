@@ -94,6 +94,7 @@ test("desktop history extracts only visible block text and orders native indexes
 test("account mismatch and a switch during reading never return message text", async () => {
   const wrong = fixture({ account: "other-owner" });
   assert.equal((await wrong.read(input)).outcome, "unavailable");
+  assert.equal((await wrong.read(input)).reason, "accountMismatch");
   assert.equal(wrong.calls.length, 0);
   const switched = fixture({
     switchAccount: true,
@@ -103,6 +104,7 @@ test("account mismatch and a switch during reading never return message text", a
     },
   });
   assert.equal((await switched.read(input)).outcome, "unavailable");
+  assert.equal((await switched.read(input)).reason, "accountMismatch");
 });
 test("pagination validates progress and keeps partial status", async () => {
   const f = fixture({

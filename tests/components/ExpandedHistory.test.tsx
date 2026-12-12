@@ -165,6 +165,145 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+it.each(inventory)(
+  "shows list skeletons until %s history finishes loading",
+  async (agent) => {
+    let finish!: (
+      value: Awaited<ReturnType<typeof nativeHistoryApi.list>>,
+    ) => void;
+    vi.mocked(nativeHistoryApi.list).mockImplementation(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    const { container } = browse([access(agent)]);
+    const skeleton = container.querySelector(".history-list-skeleton");
+    expect(skeleton).toHaveAttribute("role", "status");
+    expect(skeleton).toHaveAttribute("aria-busy", "true");
+    expect(
+      skeleton?.querySelectorAll(".history-list-skeleton-card"),
+    ).toHaveLength(6);
+    expect(skeleton?.querySelector("button, input")).toBeNull();
+    await act(async () => {
+      finish({
+        rows: [row(agent, "Loaded fixture")],
+        next: null,
+        partial: false,
+      });
+    });
+    expect(
+      await screen.findByRole("button", { name: /Loaded fixture/ }),
+    ).toBeVisible();
+    expect(container.querySelector(".history-list-skeleton")).toBeNull();
+  },
+);
+
+it("shows list skeletons while history access is loading", async () => {
+  const { container } = mount(
+    <NativeHistoryBrowser stores={[]} accessStatus="loading" />,
+  );
+  await waitFor(() => expect(nativeHistoryApi.observations).toHaveBeenCalled());
+  expect(container.querySelector(".history-list-skeleton")).toHaveAttribute(
+    "aria-busy",
+    "true",
+  );
+});
+
+it("shows list skeletons while gateway observations are loading", async () => {
+  let finish!: (
+    value: Awaited<ReturnType<typeof nativeHistoryApi.observations>>,
+  ) => void;
+  vi.mocked(nativeHistoryApi.observations).mockImplementation(
+    () => new Promise((resolve) => (finish = resolve)),
+  );
+  const { container } = browse([]);
+  expect(container.querySelector(".history-list-skeleton")).not.toBeNull();
+  await act(async () => finish([]));
+  await waitFor(() =>
+    expect(container.querySelector(".history-list-skeleton")).toBeNull(),
+  );
+});
+
+it.each(["empty", "error", "denied", "paused"])(
+  "removes list skeletons when history settles as %s",
+  async (state) => {
+    if (state === "error") {
+      vi.mocked(nativeHistoryApi.list).mockRejectedValue(
+        new Error("fixture error"),
+      );
+    }
+    const store = access("codex", state !== "denied" && state !== "paused");
+    if (state === "paused") store.globalEnabled = false;
+    const { container } = browse([store]);
+    await waitFor(() => {
+      expect(container.querySelector(".history-list-skeleton")).toBeNull();
+      expect(
+        container.querySelector(".history-list-content [role=status]"),
+      ).not.toBeNull();
+    });
+  },
+);
+
+it("keeps loaded rows visible during background refresh", async () => {
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [row("codex", "Retained fixture")],
+    next: null,
+    partial: false,
+  });
+  const { container } = browse([access("codex")]);
+  const card = await screen.findByRole("button", { name: /Retained fixture/ });
+  vi.mocked(nativeHistoryApi.list).mockImplementation(
+    () => new Promise(() => {}),
+  );
+  fireEvent(window, new Event("focus"));
+  await waitFor(() => expect(nativeHistoryApi.list).toHaveBeenCalledTimes(2));
+  expect(card).toBeVisible();
+  expect(container.querySelector(".history-list-skeleton")).toBeNull();
+});
+
+it("shows list skeletons during search and removes them for an empty result", async () => {
+  const { container } = browse([access("codex")]);
+  await waitFor(() =>
+    expect(container.querySelector(".history-list-skeleton")).toBeNull(),
+  );
+  let finish!: (
+    value: Awaited<ReturnType<typeof nativeHistoryApi.list>>,
+  ) => void;
+  vi.mocked(nativeHistoryApi.list).mockImplementation(
+    () => new Promise((resolve) => (finish = resolve)),
+  );
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "sessionHistory.search" }),
+    {
+      target: { value: "synthetic search" },
+    },
+  );
+  expect(container.querySelector(".history-list-skeleton")).not.toBeNull();
+  await waitFor(() => expect(nativeHistoryApi.list).toHaveBeenCalledTimes(2));
+  await act(async () => finish({ rows: [], next: null, partial: false }));
+  await waitFor(() =>
+    expect(container.querySelector(".history-list-skeleton")).toBeNull(),
+  );
+  expect(
+    container.querySelector(".history-list-content [role=status]"),
+  ).toHaveTextContent("sessionHistory.searchEmpty");
+});
+
+it("shows available Agent rows while another Agent is still loading", async () => {
+  vi.mocked(nativeHistoryApi.list).mockImplementation((agent) =>
+    agent === "codex"
+      ? Promise.resolve({
+          rows: [row(agent, "Available fixture")],
+          next: null,
+          partial: false,
+        })
+      : new Promise(() => {}),
+  );
+  const { container } = browse([access("codex"), access("pi")]);
+  expect(
+    await screen.findByRole("button", { name: /Available fixture/ }),
+  ).toBeVisible();
+  expect(container.querySelector(".history-list-skeleton")).toBeNull();
+});
+
 it("does not include unrelated unsupported rows in a single-conversation cleanup confirmation", async () => {
   const i18n = createInstance();
   await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -350,10 +489,11 @@ it("automatically reads Doubao desktop text without a CLI action", async () => {
   ).not.toBeInTheDocument();
 });
 
-it("retains local Doubao text and explains an unavailable desktop connection", async () => {
-  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockRejectedValue(
-    "sessionHistory.doubaoAccountUnavailable",
-  );
+it.each([
+  "sessionHistory.doubaoAccountUnavailable",
+  "sessionHistory.doubaoAccountMismatch",
+])("retains local Doubao text and explains %s", async (reason) => {
+  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockRejectedValue(reason);
   mount(
     <HistoryTranscript
       row={{ ...row("doubaowork"), nativeId: "123" }}
@@ -363,9 +503,7 @@ it("retains local Doubao text and explains an unavailable desktop connection", a
       onRefresh={vi.fn()}
     />,
   );
-  expect(
-    await screen.findByText("sessionHistory.doubaoAccountUnavailable"),
-  ).toBeVisible();
+  expect(await screen.findByText(reason)).toBeVisible();
   expect(screen.getByText("Fixture question")).toBeVisible();
   expect(btn("sessionHistory.doubaoReadAccount")).toBeEnabled();
 });
@@ -512,7 +650,7 @@ it("omits missing card metrics while retaining an independently available redact
 });
 
 it.each(["workbuddy", "workbuddy-ai"] as const)(
-  "shows native credits for %s and prefers an attributable USD amount",
+  "shows native credits alongside attributable USD for %s",
   async (agent) => {
     const i18n = createInstance();
     await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -540,7 +678,7 @@ it.each(["workbuddy", "workbuddy-ai"] as const)(
     expect(within(credit).getByText("1.75 credits")).toBeVisible();
     const priced = screen.getByRole("button", { name: /Priced session/ });
     expect(within(priced).getByText(/\$0\.07/)).toBeVisible();
-    expect(within(priced).queryByText(/credits/)).toBeNull();
+    expect(within(priced).getByText("1.75 credits")).toBeVisible();
   },
 );
 it("keeps short matches from another Agent when one scan fails", async () => {
@@ -1092,6 +1230,44 @@ it("keeps empty native transcripts distinct from gateway metadata and never gues
   expect(btn("sessionHistory.methods.originalCli")).toBeDisabled();
   expect(btn("sessionHistory.copyCommand")).toBeDisabled();
   expect(nativeHistoryApi.resumeCommand).not.toHaveBeenCalled();
+});
+it.each(inventory)(
+  "shows the confirmed unreadable-body reason for %s",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [],
+      bodyUnavailable: "sessionHistory.bodySourceMissing",
+    });
+    transcript(agent);
+    expect(
+      await screen.findByText("sessionHistory.bodySourceMissing"),
+    ).toBeVisible();
+  },
+);
+it("does not render untrusted native diagnostic text", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [],
+    bodyUnavailable: "private diagnostic fixture",
+  });
+  transcript("zcode");
+  expect(
+    await screen.findByText("sessionHistory.noReadableMessages"),
+  ).toBeVisible();
+  expect(screen.queryByText("private diagnostic fixture")).toBeNull();
+});
+it("keeps recovered content visible alongside the native connection reason", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    complete: false,
+    bodyUnavailable: "sessionHistory.bodyNativeDisconnected",
+  });
+  transcript("trae");
+  expect(await screen.findByText("Fixture question")).toBeVisible();
+  expect(
+    screen.getByText("sessionHistory.bodyNativeDisconnected"),
+  ).toBeVisible();
 });
 it("merges native pages and observation-only agents, namespaces equal keys, and gates cleanup per row", async () => {
   vi.mocked(nativeHistoryApi.list).mockImplementation(
@@ -2101,3 +2277,38 @@ it("explains disabled legacy Qoder trash without showing WorkBuddy instructions"
   expect(button).toBeDisabled();
   expect(button).toHaveAttribute("title", en.sessionHistory.qoderLegacyTrash);
 });
+
+it.each(inventory)(
+  "shows recorded session token consumption for %s without a price",
+  async (agent) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        {
+          ...row(agent, "Token usage"),
+          metrics: {
+            inputTokens: 100,
+            outputTokens: 25,
+            cacheReadTokens: 20,
+            cacheCreationTokens: 10,
+          },
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    mount(
+      <I18nextProvider i18n={i18n}>
+        <NativeHistoryBrowser stores={[access(agent)]} />
+      </I18nextProvider>,
+    );
+    const card = await screen.findByRole("button", { name: /Token usage/ });
+    expect(within(card).getByText("155 tokens")).toBeVisible();
+    expect(card.querySelector(".history-card-cost")).toBeNull();
+    expect(card.querySelector(".history-card-tokens")).toHaveAttribute(
+      "title",
+      expect.stringContaining("100"),
+    );
+  },
+);

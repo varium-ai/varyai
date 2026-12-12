@@ -5068,6 +5068,12 @@
     "templateMemberSelected": "Selected"
   },
   "sessionHistory": {
+    "tokenCount": "{{amount}} tokens",
+    "inputTokens": "Input {{amount}}",
+    "outputTokens": "Output {{amount}}",
+    "cacheReadTokens": "Cache read {{amount}}",
+    "cacheWriteTokens": "Cache write {{amount}}",
+    "creditsRecorded": "Credits reported by the original Agent for this conversation.",
     "qoderNativeUnavailable": "Open Qoder China and restart it through Tools / Agents to enable its native connection. Native deletion was not confirmed; the recycle-bin record is kept.",
     "qoderLegacyTrash": "This older Qoder trash entry only recycled execution files. Restore it and move it to trash again to enable native deletion.",
     "workbuddyNativeUnavailable": "Open the matching WorkBuddy edition, sign in to this conversation’s account, then restart it through Tools / Agents to enable the native connection. Native deletion was not confirmed; the recycle-bin record is kept.",
@@ -5276,7 +5282,12 @@
       "failed": "Could not export this conversation.",
       "empty": "There is no text to export with these options.",
       "mdRequired": "Choose a local file with the .md extension."
-    }
+    },
+    "bodySourceMissing": "The native transcript file or database record is missing. Only the session index remains locally; messages cannot be recovered from the index.",
+    "bodyNoConversation": "The native records contain only initialization, configuration or local commands, with no conversation text to display.",
+    "bodyNotRecorded": "No readable message body is present in the native record. It may not have been saved or synchronized.",
+    "bodyNativeDisconnected": "The native history connection is unavailable, and local logs cannot provide the full transcript. Open the matching client edition, check its local connection, then refresh.",
+    "doubaoAccountMismatch": "The signed-in Doubao Work account does not own this conversation. Switch to its original account in Doubao Work, then retry reading the transcript."
   },
   "workspaceNav": {
     "label": "Workspace navigation",

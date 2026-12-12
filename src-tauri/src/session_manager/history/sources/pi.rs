@@ -801,6 +801,39 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn full_session_billing_keeps_middle_turns_and_deduplicates_without_tool_costs() {
+        for agent in [Agent::Pi, Agent::Omp, Agent::Bosagent] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = store(tmp.path()).unwrap();
+            let id = Uuid::new_v4().to_string();
+            let path = PathBuf::from("billing.jsonl");
+            let mut rows = vec![json!({"type":"session","version":3,"id":id})];
+            rows.push(json!({"type":"message","id":"one","message":{"role":"assistant","model":"fixture","usage":{"input":100,"output":25,"cacheRead":20,"cacheWrite":10,"cost":{"total":0.5}}}}));
+            rows.push(rows[1].clone());
+            for _ in 0..500 {
+                rows.push(json!({"type":"message","message":{"role":"toolResult","content":"padding".repeat(200),"usage":{"cost":{"total":90}}}}));
+            }
+            rows.push(json!({"type":"message","id":"two","message":{"role":"assistant","model":"fixture","usage":{"input":200,"output":50,"cost":{"total":0.75}}}}));
+            std::fs::write(
+                tmp.path().join(&path),
+                rows.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let file = entry(agent, tmp.path(), id, path, 0);
+            let mut budget = MAX_BYTES;
+            let (cost, tokens) = billing(agent, &home, &file, &mut budget).unwrap();
+            assert_eq!(cost.as_deref(), Some("1.25"));
+            assert_eq!(tokens["fixture"].input_tokens, 300);
+            assert_eq!(tokens["fixture"].output_tokens, 75);
+            let mut budget = 10;
+            assert!(billing(agent, &home, &file, &mut budget).is_err());
+        }
+    }
+
+    #[test]
     fn cards_read_only_assistant_prices_for_both_pi_stores() {
         let id = Uuid::new_v4().to_string();
         for agent in [Agent::Pi, Agent::Omp, Agent::Bosagent] {
@@ -1012,4 +1045,130 @@ pub(super) mod tests {
             assert!(load(agent, root.path(), &home, file, None).is_err());
         }
     }
+}
+
+/// Aggregate the complete journal only; a preview cannot establish session spend.
+pub(in crate::session_manager::history) fn billing(
+    agent: Agent,
+    home: &Dir,
+    file: &FileEntry,
+    budget: &mut usize,
+) -> Result<(Option<String>, usage::NativeUsage)> {
+    let f = session_file(agent, home, file)?;
+    let limit = MAX_BYTES.min(*budget);
+    let (data, whole) = compression::prefix(f, &file.path, limit)?;
+    *budget = budget.saturating_sub(data.len());
+    if !whole {
+        return Err("sessionHistory.limit");
+    }
+    let mut records = data
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace));
+    if header(
+        || serde_json::from_slice(records.next().ok_or(UNSUPPORTED)?).map_err(|_| UNSUPPORTED),
+        agent,
+    )?
+    .0["id"]
+        != file.id
+    {
+        return Err(STALE);
+    }
+    let mut total = rust_decimal::Decimal::ZERO;
+    let mut costs_known = true;
+    let mut tokens_known = true;
+    let mut seen = false;
+    let mut ids = std::collections::HashMap::new();
+    let mut tokens = usage::NativeUsage::new();
+    for (index, line) in records.enumerate() {
+        if index >= 60_000 {
+            return Err("sessionHistory.limit");
+        }
+        let row: Value = serde_json::from_slice(line).map_err(|_| UNSUPPORTED)?;
+        if row["sessionId"].as_str().is_some_and(|id| id != file.id) {
+            return Err(STALE);
+        }
+        let msg = &row["message"];
+        if row["type"] != "message" || msg["role"] != "assistant" {
+            continue;
+        }
+        if let Some(id) = row["id"].as_str() {
+            if let Some(previous) = ids.insert(id.to_owned(), msg.clone()) {
+                if previous != *msg {
+                    return Err(STALE);
+                }
+                continue;
+            }
+        }
+        let counts = &msg["usage"];
+        // Interrupted or abandoned responses can have no usage record at all.
+        // Report the recorded spend, matching the gateway ledger semantics.
+        if !counts.is_object() {
+            continue;
+        }
+        seen = true;
+        let number = |key| match counts.get(key) {
+            Some(v) => u32::try_from(v.as_u64()?).ok(),
+            None => Some(0),
+        };
+        let observed = counts
+            .is_object()
+            .then(|| {
+                Some(crate::proxy::usage::TokenUsage {
+                    input_tokens: number("input")?,
+                    output_tokens: number("output")?,
+                    cache_read_tokens: number("cacheRead")?,
+                    cache_creation_tokens: number("cacheWrite")?,
+                    ..Default::default()
+                })
+            })
+            .flatten();
+        let cost = counts
+            .pointer("/cost/total")
+            .filter(|v| v.is_number())
+            .and_then(|v| v.to_string().parse::<rust_decimal::Decimal>().ok())
+            .filter(|v| *v >= rust_decimal::Decimal::ZERO)
+            .filter(|v| {
+                !v.is_zero() || observed.as_ref().is_some_and(|t| !t.has_billable_tokens())
+            });
+        if let Some(cost) = cost {
+            total = total.checked_add(cost).ok_or(UNSUPPORTED)?;
+        } else {
+            costs_known = false;
+        }
+        let model = msg["responseModel"]
+            .as_str()
+            .or_else(|| msg["model"].as_str())
+            .and_then(usage::recorded_model);
+        match (model, observed) {
+            (Some(model), Some(observed)) if observed.has_billable_tokens() => {
+                let tally = tokens.entry(model).or_default();
+                tally.input_tokens = tally
+                    .input_tokens
+                    .checked_add(observed.input_tokens)
+                    .ok_or(UNSUPPORTED)?;
+                tally.output_tokens = tally
+                    .output_tokens
+                    .checked_add(observed.output_tokens)
+                    .ok_or(UNSUPPORTED)?;
+                tally.cache_read_tokens = tally
+                    .cache_read_tokens
+                    .checked_add(observed.cache_read_tokens)
+                    .ok_or(UNSUPPORTED)?;
+                tally.cache_creation_tokens = tally
+                    .cache_creation_tokens
+                    .checked_add(observed.cache_creation_tokens)
+                    .ok_or(UNSUPPORTED)?;
+            }
+            (_, Some(observed)) if !observed.has_billable_tokens() => (),
+            _ => tokens_known = false,
+        }
+    }
+    Ok((
+        (seen && costs_known).then(|| total.normalize().to_string()),
+        if tokens_known {
+            tokens
+        } else {
+            Default::default()
+        },
+    ))
 }

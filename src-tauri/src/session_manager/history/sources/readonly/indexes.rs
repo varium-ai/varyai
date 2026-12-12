@@ -5,6 +5,76 @@ use std::io::{Seek, SeekFrom};
 
 mod zcode_transcript;
 
+pub(in crate::session_manager::history) fn zcode_usage<'a>(
+    root: &Path,
+    home: &Dir,
+    rows: impl Iterator<Item = &'a mut Row>,
+) {
+    let Ok(index) = db(root, home, Path::new("tasks-index.sqlite")) else {
+        return;
+    };
+    let Some((base, path)) = zcode::transcript_store(root) else {
+        return;
+    };
+    let Ok(source) = store(base) else { return };
+    let Ok(transcripts) = db(base, &source, path) else {
+        return;
+    };
+    let Ok(local) = zcode::local_tasks(&index.conn) else {
+        return;
+    };
+    let Ok(mut task) = index.conn.prepare(&format!(
+        "SELECT task_id FROM ({local}) WHERE session_id=?1"
+    )) else {
+        return;
+    };
+    let Ok(mut messages) = transcripts.conn.prepare("SELECT m.id,json_extract(m.data,'$.modelId'),json_extract(m.data,'$.tokens') FROM message m JOIN session s ON s.id=m.session_id WHERE s.id=?1 AND s.time_deleted IS NULL AND length(m.data)<=65536 AND json_valid(m.data) AND json_extract(m.data,'$.role')='assistant' LIMIT 60001") else { return };
+    for row in rows {
+        let Ok(id) = task.query_row([&row.native_id], |r| r.get::<_, String>(0)) else {
+            continue;
+        };
+        let Ok(mut records) = messages.query([id]) else {
+            continue;
+        };
+        let mut tally = standard_usage::Tally::default();
+        let result = (|| -> Option<()> {
+            let mut count = 0;
+            while let Some(record) = records.next().ok()? {
+                count += 1;
+                if count > 60000 {
+                    return None;
+                }
+                let id: String = record.get(0).ok()?;
+                let counts: Option<String> = record.get(2).ok()?;
+                let Some(counts) = counts else { continue };
+                let counts: Value = serde_json::from_str(&counts).ok()?;
+                let model: String = record.get(1).ok()?;
+                let number = |path| -> Option<u32> {
+                    match counts.pointer(path) {
+                        Some(v) => u32::try_from(v.as_u64()?).ok(),
+                        None => Some(0),
+                    }
+                };
+                tally.add(
+                    &model,
+                    Some(&id),
+                    crate::proxy::usage::TokenUsage {
+                        input_tokens: number("/input")?,
+                        output_tokens: number("/output")?.checked_add(number("/reasoning")?)?,
+                        cache_read_tokens: number("/cache/read")?,
+                        cache_creation_tokens: number("/cache/write")?,
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Some(())
+        })();
+        if result.is_some() {
+            row.native_usage = tally.totals;
+        }
+    }
+}
+
 const ROW_LIMIT: usize = 5000;
 const LOG_TAIL: usize = 2 * 1024 * 1024;
 

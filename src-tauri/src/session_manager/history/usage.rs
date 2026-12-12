@@ -112,14 +112,70 @@ fn prefixed(agent: Agent) -> bool {
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HistoryMetrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_read_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_creation_tokens: Option<u64>,
     cache_hit_rate: Option<f64>,
     cache_saved_usd: Option<String>,
     redactions: u64,
 }
 
 impl HistoryMetrics {
+    pub(super) fn native(usage: &NativeUsage) -> Self {
+        if usage.is_empty() {
+            return Self::default();
+        }
+        let mut totals = [0_u64; 4];
+        for tokens in usage.values() {
+            for (sum, value) in totals.iter_mut().zip([
+                tokens.input_tokens,
+                tokens.output_tokens,
+                tokens.cache_read_tokens,
+                tokens.cache_creation_tokens,
+            ]) {
+                let Some(next) = sum.checked_add(u64::from(value)) else {
+                    return Self::default();
+                };
+                *sum = next;
+            }
+        }
+        let [input, output, read, write] = totals;
+        if totals.iter().all(|v| *v == 0) {
+            return Self::default();
+        }
+        Self {
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            cache_read_tokens: Some(read),
+            cache_creation_tokens: Some(write),
+            cache_hit_rate: (input + read + write > 0)
+                .then(|| read as f64 / (input + read + write) as f64),
+            ..Default::default()
+        }
+    }
+    fn fill_native_tokens(&mut self, usage: &NativeUsage) {
+        if self.input_tokens.is_none() && self.output_tokens.is_none() {
+            let native = Self::native(usage);
+            self.input_tokens = native.input_tokens;
+            self.output_tokens = native.output_tokens;
+            self.cache_read_tokens = native.cache_read_tokens;
+            self.cache_creation_tokens = native.cache_creation_tokens;
+            self.cache_hit_rate = self.cache_hit_rate.or(native.cache_hit_rate);
+        }
+    }
     pub(crate) fn is_empty(&self) -> bool {
-        self.cache_hit_rate.is_none() && self.cache_saved_usd.is_none() && self.redactions == 0
+        self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_creation_tokens.is_none()
+            && self.cache_hit_rate.is_none()
+            && self.cache_saved_usd.is_none()
+            && self.redactions == 0
     }
 }
 
@@ -258,6 +314,9 @@ fn lookup(
     let mut missing = false;
     let mut total_input = 0_u64;
     let mut total_hits = 0_u64;
+    let mut fresh_tokens = 0_u64;
+    let mut output_tokens = 0_u64;
+    let mut write_tokens = 0_u64;
     let mut saved = Some(Decimal::ZERO);
     let mut rates = HashMap::new();
     while let Some(record) = records.next()? {
@@ -279,6 +338,9 @@ fn lookup(
             .saturating_add(hits)
             .saturating_add(writes);
         total_hits = total_hits.saturating_add(hits);
+        fresh_tokens = fresh_tokens.saturating_add(fresh);
+        output_tokens = output_tokens.saturating_add(record.get::<_, u64>(11)?);
+        write_tokens = write_tokens.saturating_add(writes);
         if hits > 0 {
             let input_cost = record.get::<_, String>(7)?.parse::<Decimal>().ok();
             let read_cost = record.get::<_, String>(8)?.parse::<Decimal>().ok();
@@ -372,6 +434,10 @@ fn lookup(
         model,
         model_alias,
         metrics: HistoryMetrics {
+            input_tokens: (total_input > 0 || output_tokens > 0).then_some(fresh_tokens),
+            output_tokens: (total_input > 0 || output_tokens > 0).then_some(output_tokens),
+            cache_read_tokens: (total_input > 0 || output_tokens > 0).then_some(total_hits),
+            cache_creation_tokens: (total_input > 0 || output_tokens > 0).then_some(write_tokens),
             cache_hit_rate: (total_input > 0).then(|| total_hits as f64 / total_input as f64),
             cache_saved_usd: saved
                 .filter(|v| total_hits > 0 && *v > Decimal::ZERO)
@@ -592,6 +658,9 @@ pub(crate) fn native(
             }
         }
     }
+    for row in rows.iter_mut() {
+        row.metrics.fill_native_tokens(&row.native_usage);
+    }
     let labels = resolved_labels(
         db,
         rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
@@ -705,6 +774,25 @@ pub(crate) fn gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unpriced_recorded_tokens_are_available_for_every_agent_without_fabricated_cost() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        for agent in Agent::ALL {
+            conn.execute("DELETE FROM proxy_request_logs", []).unwrap();
+            conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,latency_ms,status_code,created_at,input_token_semantics) VALUES('fixture','fixture',?1,'fixture','unpriced-usage-fixture',100,25,20,10,0,200,1,2)", [agent.gateway_id()]).unwrap();
+            let row = lookup(&conn, agent, "key", Some("fixture"), &[], true).unwrap();
+            let metrics = serde_json::to_value(row.metrics).unwrap();
+            assert_eq!(metrics["inputTokens"], 100, "{agent:?}");
+            assert_eq!(metrics["outputTokens"], 25, "{agent:?}");
+            assert_eq!(metrics["cacheReadTokens"], 20, "{agent:?}");
+            assert_eq!(metrics["cacheCreationTokens"], 10, "{agent:?}");
+            assert!(row.cost.is_none(), "{agent:?}");
+            let absent = lookup(&conn, agent, "key", Some("absent"), &[], true).unwrap();
+            assert!(absent.metrics.is_empty(), "{agent:?}");
+        }
+    }
+
     #[test]
     fn zero_ledger_costs_recover_known_prices_for_every_agent_without_guessing_variants() {
         let db = Database::memory().unwrap();

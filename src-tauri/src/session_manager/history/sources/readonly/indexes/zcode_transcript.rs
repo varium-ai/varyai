@@ -16,6 +16,7 @@ pub(super) fn load(
         .is_err_and(|e| e.kind() == ErrorKind::NotFound)
     {
         parsed.native_prompt_count = Some(0);
+        parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
         return Ok(());
     }
     let snapshot = db(base, &home, path)?;
@@ -45,6 +46,18 @@ pub(super) fn load(
     } else {
         ""
     };
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM session s WHERE s.id=?1)",
+            [&task],
+            |row| row.get(0),
+        )
+        .map_err(|_| UNSUPPORTED)?;
+    if !exists {
+        parsed.native_prompt_count = Some(0);
+        parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
+        return Ok(());
+    }
     let revert = if session.contains("revert") {
         "s.revert"
     } else {
@@ -162,6 +175,9 @@ pub(super) fn load(
             .map_err(|_| UNSUPPORTED)?;
     if missing || (count > 0 && countable) {
         parsed.native_prompt_count = Some(prompt_ids.len());
+    }
+    if count == 0 {
+        parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
     }
     for turn in &parsed.turns {
         for field in [&turn.role, &turn.at, &turn.text] {

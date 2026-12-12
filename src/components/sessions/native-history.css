@@ -463,6 +463,31 @@
   height: 34px;
   opacity: 0.6;
 }
+.history-list-skeleton-card {
+  min-height: 66px;
+  border: 1px solid var(--mp-line);
+  background: var(--mp-card);
+  border-radius: 10px;
+  margin-bottom: 8px;
+  padding: 12px;
+}
+.history-list-skeleton-card .history-card-top {
+  align-items: center;
+}
+.history-list-skeleton-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+.history-list-skeleton-time {
+  width: 42px;
+  height: 8px;
+}
+.history-list-skeleton-meta {
+  width: 60%;
+  height: 8px;
+  margin-top: 10px;
+}
 .history-skeleton-message {
   display: grid;
   gap: 12px;
@@ -1106,4 +1131,9 @@
 }
 .history-markdown > * + * {
   margin-top: 0.6em;
+}
+
+.history-card-tokens {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }

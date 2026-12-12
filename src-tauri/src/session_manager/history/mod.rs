@@ -123,6 +123,7 @@ pub struct Message {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
+    body_unavailable: Option<&'static str>,
     desktop_available: bool,
     targets: Vec<handoff::OptionInfo>,
     command_preview: Option<String>,
@@ -413,7 +414,7 @@ fn list_page(
     }
     if matches!(
         agent,
-        Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes | Agent::T3code
+        Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes | Agent::T3code | Agent::Zcode
     ) && !rows.is_empty()
     {
         for (index, (root, home)) in roots.iter().enumerate() {
@@ -421,7 +422,9 @@ fn list_page(
                 .iter_mut()
                 .zip(&candidates)
                 .filter_map(|(row, (i, _))| (*i == index).then_some(row));
-            if agent == Agent::T3code {
+            if agent == Agent::Zcode {
+                sources::readonly::zcode_usage(root, home, scoped);
+            } else if agent == Agent::T3code {
                 sources::readonly::t3_metadata(root, home, scoped);
             } else if agent == Agent::Hermes {
                 sources::readonly::hermes_metadata(root, home, scoped);
@@ -521,8 +524,15 @@ fn display_row(
         title = sources::readonly::prompt_title(agent, home, f, metadata_budget);
     }
     if matches!(agent, Agent::Pi | Agent::Omp | Agent::Bosagent) {
-        (model, cost_usd) =
-            sources::pi::card_usage(agent, home, f, metadata_budget).unwrap_or_default();
+        model = sources::pi::card_usage(agent, home, f, metadata_budget)
+            .unwrap_or_default()
+            .0;
+        if let Ok((cost, tokens)) = sources::pi::billing(agent, home, f, metadata_budget) {
+            cost_usd = cost;
+            native_usage = tokens;
+        } else {
+            cost_usd = None;
+        }
     }
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
         (cost_usd, cost_credits) =
@@ -712,6 +722,13 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
     let turn_count = s.parsed.turn_count();
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
+    let body_unavailable = s.parsed.body_unavailable.or_else(|| {
+        s.parsed.turns.is_empty().then_some(match r.agent {
+            Agent::Claude if s.parsed.complete => "sessionHistory.bodyNoConversation",
+            Agent::DoubaoWork => "sessionHistory.doubaoNoLocalTranscript",
+            _ => "sessionHistory.bodyNotRecorded",
+        })
+    });
     let continuation_revision =
         if offset == 0 && complete && has_user && handoff::Target::for_source(r.agent).is_some() {
             Some(s.continuation_revision(s.parsed.turns.len())?)
@@ -770,6 +787,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     grant.finish(|| {
         trash::ensure_visible(&grant, &s.file.id)?;
         Ok(Detail {
+            body_unavailable,
             desktop_available,
             targets,
             command_preview,

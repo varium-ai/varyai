@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Parsed {
+    pub body_unavailable: Option<&'static str>,
     export_tools: Option<bool>,
     pub cwd: Option<String>,
     pub title: Option<String>,
@@ -20,6 +21,7 @@ pub(super) struct Parsed {
 impl Parsed {
     pub(super) fn empty(complete: bool, export_tools: Option<bool>) -> Self {
         Self {
+            body_unavailable: None,
             cwd: None,
             title: None,
             provider: None,

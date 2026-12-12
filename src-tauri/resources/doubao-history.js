@@ -1,6 +1,9 @@
 // Read only supported visible text through the signed-in desktop SDK.
 async function varyaiDoubaoHistory(input) {
-  const unavailable = () => ({ outcome: "unavailable" });
+  const unavailable = (reason) => ({
+    outcome: "unavailable",
+    ...(reason ? { reason } : {}),
+  });
   try {
     if (
       !/^\d{1,32}$/.test(input.conversationId || "") ||
@@ -49,7 +52,8 @@ async function varyaiDoubaoHistory(input) {
     ];
     if (stores.length !== 1) return unavailable();
     const currentAccount = () => stores[0].getState().userInfo?.user_id_str;
-    if (currentAccount() !== input.expectedAccountId) return unavailable();
+    if (currentAccount() !== input.expectedAccountId)
+      return unavailable("accountMismatch");
     const service = moduleWith(
       (source) =>
         source.includes('url:"/im/chain/single"') &&
@@ -71,8 +75,9 @@ async function varyaiDoubaoHistory(input) {
       ext: {},
       filter: { index_list: [] },
     });
+    if (currentAccount() !== input.expectedAccountId)
+      return unavailable("accountMismatch");
     if (
-      currentAccount() !== input.expectedAccountId ||
       result?.code !== 0 ||
       !Array.isArray(result.data?.messages) ||
       typeof result.data.has_more !== "boolean" ||
@@ -168,7 +173,8 @@ async function varyaiDoubaoHistory(input) {
         !data.messages.length)
     )
       return unavailable();
-    if (currentAccount() !== input.expectedAccountId) return unavailable();
+    if (currentAccount() !== input.expectedAccountId)
+      return unavailable("accountMismatch");
     return {
       outcome: "ok",
       messages,
