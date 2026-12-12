@@ -1,5 +1,6 @@
 //! Doubao Work's native Chromium connection, independent of other clients.
 mod report_transport;
+mod restoration;
 mod tool_reports;
 mod tool_risk;
 use base64::Engine;
@@ -292,26 +293,30 @@ fn apply_texts(native: &mut Value, envelope: &Value, paths: &[String]) {
         }
     }
 }
-fn audited_body(raw: &str) -> Result<Option<String>, ()> {
+fn audited_body(
+    raw: &str,
+) -> Result<
+    (
+        String,
+        Option<crate::proxy::security::doubao_restoration::DoubaoTurn>,
+    ),
+    (),
+> {
     let mut native: Value = serde_json::from_str(raw).map_err(|_| ())?;
     let (mut envelope, paths) = text_envelope(&native);
     if paths.is_empty() {
-        return Ok(Some(raw.into()));
+        return Ok((raw.into(), None));
     }
     let before = envelope.clone();
-    let blocked = crate::proxy::security::inspect_and_intercept_mut(
-        &crate::app_config::AppType::DoubaoWork,
-        &mut envelope,
-    )
-    .map_err(|_| ())?;
-    if blocked.is_some() {
-        return Ok(None);
-    }
-    if envelope == before {
-        return Ok(Some(raw.into()));
-    }
-    apply_texts(&mut native, &envelope, &paths);
-    serde_json::to_string(&native).map(Some).map_err(|_| ())
+    let turn = crate::proxy::security::doubao_restoration::DoubaoTurn::prepare(&mut envelope)?;
+    let body = if envelope == before {
+        raw.to_owned()
+    } else {
+        apply_texts(&mut native, &envelope, &paths);
+        serde_json::to_string(&native).map_err(|_| ())?
+    };
+    let turn = turn.reversible.then_some(turn);
+    Ok((body, turn))
 }
 
 type Socket =
@@ -338,6 +343,37 @@ async fn command(
     Ok(*next)
 }
 
+struct RestoringResponse {
+    session: String,
+    request: String,
+    turn: crate::proxy::security::doubao_restoration::DoubaoTurn,
+    status: u64,
+    headers: Value,
+    stream: Option<String>,
+    body: Vec<u8>,
+    started: tokio::time::Instant,
+}
+async fn fail_restoration(socket: &mut Socket, next: &mut u64, response: &RestoringResponse) {
+    if let Some(stream) = &response.stream {
+        let _ = command(
+            socket,
+            next,
+            Some(&response.session),
+            "IO.close",
+            json!({"handle":stream}),
+        )
+        .await;
+    }
+    let _ = command(
+        socket,
+        next,
+        Some(&response.session),
+        "Fetch.failRequest",
+        json!({"requestId":response.request,"errorReason":"BlockedByClient"}),
+    )
+    .await;
+}
+
 async fn connect(
     endpoint: &str,
     mut stop: watch::Receiver<bool>,
@@ -351,6 +387,14 @@ async fn connect(
     .map_err(|_| ())?
     .map_err(|_| ())?;
     let mut next = 0;
+    let mut turns: HashMap<
+        (String, String),
+        (
+            crate::proxy::security::doubao_restoration::DoubaoTurn,
+            tokio::time::Instant,
+        ),
+    > = HashMap::new();
+    let mut responses = HashMap::<u64, RestoringResponse>::new();
     let mut sessions = HashSet::<String>::new();
     let mut ready = HashSet::<String>::new();
     let mut pending = HashMap::<u64, (String, tokio::time::Instant)>::new();
@@ -361,6 +405,10 @@ async fn connect(
         let item = tokio::select! {
             _ = stop.changed() => break Ok(()),
             _ = watchdog.tick() => {
+                let expired_turns: Vec<_> = turns.iter().filter(|(_, (_, at))| at.elapsed() > Duration::from_secs(600)).map(|(key, _)| key.clone()).collect();
+                for (session, request) in expired_turns { turns.remove(&(session.clone(), request.clone())); let _ = command(&mut socket, &mut next, Some(&session), "Fetch.failRequest", json!({"requestId":request,"errorReason":"BlockedByClient"})).await; }
+                let expired: Vec<_> = responses.iter().filter(|(_, response)| response.started.elapsed() > Duration::from_secs(600)).map(|(id, _)| *id).collect();
+                for id in expired { if let Some(response) = responses.remove(&id) { fail_restoration(&mut socket, &mut next, &response).await; } }
                 if pending.values().any(|(_, at)| at.elapsed() > Duration::from_secs(5)) { break Err(()); }
                 continue;
             }
@@ -382,6 +430,86 @@ async fn connect(
             continue;
         };
         if let Some(id) = value["id"].as_u64() {
+            if let Some(mut response) = responses.remove(&id) {
+                let result = &value["result"];
+                if value.get("error").is_some() {
+                    fail_restoration(&mut socket, &mut next, &response).await;
+                    continue;
+                }
+                if response.stream.is_none() {
+                    let Some(stream) = result["stream"].as_str() else {
+                        fail_restoration(&mut socket, &mut next, &response).await;
+                        continue;
+                    };
+                    response.stream = Some(stream.to_owned());
+                } else {
+                    let bytes = if result["base64Encoded"] == true {
+                        result["data"]
+                            .as_str()
+                            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+                    } else {
+                        result["data"].as_str().map(|s| s.as_bytes().to_vec())
+                    };
+                    let Some(bytes) = bytes.filter(|bytes| {
+                        response.body.len().saturating_add(bytes.len()) <= restoration::MAX_BODY
+                    }) else {
+                        fail_restoration(&mut socket, &mut next, &response).await;
+                        continue;
+                    };
+                    response.body.extend_from_slice(&bytes);
+                    if result["eof"] == true {
+                        let restored = std::str::from_utf8(&response.body)
+                            .map_err(|_| ())
+                            .and_then(|body| restoration::restore_sse(body, &response.turn));
+                        match restored {
+                            Ok(body) => {
+                                if let Some(stream) = &response.stream {
+                                    let _ = command(
+                                        &mut socket,
+                                        &mut next,
+                                        Some(&response.session),
+                                        "IO.close",
+                                        json!({"handle":stream}),
+                                    )
+                                    .await;
+                                }
+                                let headers: Vec<_> = response
+                                    .headers
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|header| {
+                                        !header["name"].as_str().is_some_and(|name| {
+                                            [
+                                                "content-length",
+                                                "content-encoding",
+                                                "transfer-encoding",
+                                            ]
+                                            .iter()
+                                            .any(|removed| name.eq_ignore_ascii_case(removed))
+                                        })
+                                    })
+                                    .cloned()
+                                    .collect();
+                                let id = command(&mut socket, &mut next, Some(&response.session), "Fetch.fulfillRequest", json!({"requestId":response.request,"responseCode":response.status,"responseHeaders":headers,"body":base64::engine::general_purpose::STANDARD.encode(body)})).await?;
+                                pending.insert(id, (String::new(), tokio::time::Instant::now()));
+                            }
+                            Err(()) => fail_restoration(&mut socket, &mut next, &response).await,
+                        }
+                        continue;
+                    }
+                }
+                let id = command(
+                    &mut socket,
+                    &mut next,
+                    Some(&response.session),
+                    "IO.read",
+                    json!({"handle":response.stream,"size":65536}),
+                )
+                .await?;
+                responses.insert(id, response);
+                continue;
+            }
             if let Some((session, _)) = pending.remove(&id) {
                 if value.get("error").is_some() {
                     break Err(());
@@ -420,6 +548,7 @@ async fn connect(
             }
             Some("Target.detachedFromTarget") => {
                 if let Some(session) = params["sessionId"].as_str() {
+                    turns.retain(|(owner, _), _| owner != session);
                     sessions.remove(session);
                     ready.remove(session);
                     active.store(!ready.is_empty(), Ordering::Release);
@@ -432,6 +561,72 @@ async fn connect(
                 let Some(request) = params["requestId"].as_str() else {
                     continue;
                 };
+                let key = (session.to_owned(), request.to_owned());
+                if params.get("responseStatusCode").is_some()
+                    || params.get("responseErrorReason").is_some()
+                {
+                    if let Some((turn, _)) = turns.remove(&key) {
+                        let status = params["responseStatusCode"].as_u64().unwrap_or(0);
+                        let headers = params["responseHeaders"].clone();
+                        let sse = headers.as_array().is_some_and(|headers| {
+                            headers.iter().any(|h| {
+                                h["name"]
+                                    .as_str()
+                                    .is_some_and(|name| name.eq_ignore_ascii_case("content-type"))
+                                    && h["value"].as_str().is_some_and(|v| {
+                                        v.split(';').next().is_some_and(|mime| {
+                                            mime.trim().eq_ignore_ascii_case("text/event-stream")
+                                        })
+                                    })
+                            })
+                        });
+                        let response = RestoringResponse {
+                            session: session.into(),
+                            request: request.into(),
+                            turn,
+                            status,
+                            headers,
+                            stream: None,
+                            body: Vec::new(),
+                            started: tokio::time::Instant::now(),
+                        };
+                        if status != 200 {
+                            // Official quota/auth errors contain no successful answer to restore.
+                            let id = command(
+                                &mut socket,
+                                &mut next,
+                                Some(session),
+                                "Fetch.continueRequest",
+                                json!({"requestId":request}),
+                            )
+                            .await?;
+                            pending.insert(id, (String::new(), tokio::time::Instant::now()));
+                        } else if !sse {
+                            fail_restoration(&mut socket, &mut next, &response).await;
+                        } else {
+                            let id = command(
+                                &mut socket,
+                                &mut next,
+                                Some(session),
+                                "Fetch.takeResponseBodyAsStream",
+                                json!({"requestId":request}),
+                            )
+                            .await?;
+                            responses.insert(id, response);
+                        }
+                    } else {
+                        let id = command(
+                            &mut socket,
+                            &mut next,
+                            Some(session),
+                            "Fetch.continueRequest",
+                            json!({"requestId":request}),
+                        )
+                        .await?;
+                        pending.insert(id, (String::new(), tokio::time::Instant::now()));
+                    }
+                    continue;
+                }
                 let mut continuation = json!({"requestId":request});
                 let mut method = "Fetch.continueRequest";
                 // The exact endpoint and POST check protect unrelated traffic from rewriting.
@@ -450,19 +645,36 @@ async fn connect(
                         .filter(|s| s.len() <= 2_000_000)
                     {
                         match audited_body(raw) {
-                            Ok(Some(body)) if body != raw => {
-                                continuation["postData"] =
-                                    base64::engine::general_purpose::STANDARD
-                                        .encode(body)
-                                        .into();
+                            Ok((body, turn)) => {
+                                if body != raw {
+                                    continuation["postData"] =
+                                        base64::engine::general_purpose::STANDARD
+                                            .encode(body)
+                                            .into();
+                                }
+                                if let Some(turn) = turn {
+                                    if turns.len() + responses.len() >= 64 {
+                                        method = "Fetch.failRequest";
+                                        continuation["errorReason"] = "BlockedByClient".into();
+                                    } else {
+                                        continuation["interceptResponse"] = true.into();
+                                        turns.insert(key, (turn, tokio::time::Instant::now()));
+                                    }
+                                }
                             }
-                            Ok(None) => {
+                            Err(()) => {
                                 method = "Fetch.failRequest";
                                 continuation["errorReason"] = "BlockedByClient".into();
                             }
-                            _ => {}
                         }
+                    } else {
+                        method = "Fetch.failRequest";
+                        continuation["errorReason"] = "BlockedByClient".into();
                     }
+                }
+                if method == "Fetch.failRequest" {
+                    // Fetch.failRequest accepts no continuation/body parameters.
+                    continuation = json!({"requestId":request,"errorReason":"BlockedByClient"});
                 }
                 let id =
                     command(&mut socket, &mut next, Some(session), method, continuation).await?;
@@ -472,6 +684,19 @@ async fn connect(
         }
     };
     active.store(false, Ordering::Release);
+    for (_, response) in responses {
+        fail_restoration(&mut socket, &mut next, &response).await;
+    }
+    for ((session, request), _) in turns {
+        let _ = command(
+            &mut socket,
+            &mut next,
+            Some(&session),
+            "Fetch.failRequest",
+            json!({"requestId":request,"errorReason":"BlockedByClient"}),
+        )
+        .await;
+    }
     // Confirm release before closing, so shutdown does not race in-flight protocol replies.
     let mut released = HashSet::new();
     for session in sessions {
@@ -818,6 +1043,7 @@ mod desktop_acceptance {
             let action = match policy.trim() {
                 "audit" => AuditAction::Audit,
                 "allow" => AuditAction::Allow,
+                "redact_restore" => AuditAction::RedactRestore,
                 _ => AuditAction::Redact,
             };
             let mut config = SecurityRuntimeConfig::default();
@@ -846,5 +1072,147 @@ mod desktop_acceptance {
         manager.disable().await;
         assert!(!manager.active());
         security::runtime::set_security_runtime_for_test(Default::default());
+    }
+}
+
+#[cfg(test)]
+mod restoration_transport_tests {
+    use super::*;
+    use crate::proxy::security::{
+        runtime::set_security_runtime_for_test, types::AuditAction, SecurityRuntimeConfig,
+    };
+
+    #[tokio::test]
+    async fn native_cdp_tokenizes_reads_stream_restores_and_releases() {
+        // Runtime mutation stays in an isolated child process because other native tests use this gate.
+        const CHILD: &str = "VARYAI_DOUBAO_RESTORE_TRANSPORT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "services::doubao_work::restoration_transport_tests::native_cdp_tokenizes_reads_stream_restores_and_releases"])
+                .env(CHILD,"1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let mut policy = SecurityRuntimeConfig::default();
+        policy
+            .builtin_action_overrides
+            .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+        set_security_runtime_for_test(policy);
+        for mode in ["success", "read_error", "malformed", "cancel", "quota"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (stop, rx) = watch::channel(false);
+            let active = AtomicBool::new(false);
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut body = String::new();
+                let mut fulfilled = false;
+                let mut closed = false;
+                while let Some(Ok(Message::Text(raw))) = socket.next().await {
+                    let value: Value = serde_json::from_str(&raw).unwrap();
+                    let method = value["method"].as_str().unwrap();
+                    let mut result = json!({});
+                    if method == "Fetch.takeResponseBodyAsStream" {
+                        result = json!({"stream":"s1"});
+                    }
+                    if method == "IO.read" {
+                        if mode == "cancel" {
+                            stop.send(true).unwrap();
+                            continue;
+                        }
+                        result = json!({"data":base64::engine::general_purpose::STANDARD.encode(&body),"base64Encoded":true,"eof":true});
+                    }
+                    if method == "Fetch.failRequest" {
+                        assert_ne!(mode, "success");
+                        assert_eq!(
+                            value["params"],
+                            json!({"requestId":"r1","errorReason":"BlockedByClient"})
+                        );
+                        fulfilled = true;
+                        let _ = stop.send(true);
+                    }
+                    if method == "IO.close" {
+                        closed = true;
+                    }
+                    if method == "Fetch.fulfillRequest" {
+                        assert_eq!(mode, "success");
+                        assert!(closed);
+                        let restored = base64::engine::general_purpose::STANDARD
+                            .decode(value["params"]["body"].as_str().unwrap())
+                            .unwrap();
+                        let restored = String::from_utf8(restored).unwrap();
+                        assert!(restored.contains("13800138000"));
+                        assert_eq!(value["params"]["responseCode"], 200);
+                        let headers = value["params"]["responseHeaders"].as_array().unwrap();
+                        assert!(headers
+                            .iter()
+                            .any(|h| h["name"] == "X-Native" && h["value"] == "keep"));
+                        assert!(!headers.iter().any(|h| h["name"] == "Content-Length"));
+                        fulfilled = true;
+                        stop.send(true).unwrap();
+                    }
+                    let reply = if method == "IO.read" && mode == "read_error" {
+                        json!({"id":value["id"],"error":{"code":-32000,"message":"synthetic"}})
+                    } else {
+                        json!({"id":value["id"],"result":result})
+                    };
+                    socket
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                    if method == "Target.setAutoAttach" && value["params"]["autoAttach"] == true {
+                        socket.send(Message::Text(json!({"method":"Target.attachedToTarget","params":{"sessionId":"page1","targetInfo":{"type":"page"}}}).to_string().into())).await.unwrap();
+                    }
+                    if method == "Runtime.runIfWaitingForDebugger" {
+                        let native = json!({"client_meta":{"conversation_id":"synthetic"},"option":{"model":"keep"},"messages":[{"content_block":[{"block_type":10000,"content":{"text_block":{"text":"13800138000"}}}]}]});
+                        socket.send(Message::Text(json!({"method":"Fetch.requestPaused","sessionId":"page1","params":{"requestId":"r1","request":{"method":"POST","url":"https://www.doubao.com/chat/completion","postData":native.to_string()}}}).to_string().into())).await.unwrap();
+                    }
+                    if method == "Fetch.continueRequest"
+                        && value["params"].get("postData").is_none()
+                    {
+                        assert_eq!(mode, "quota");
+                        fulfilled = true;
+                        stop.send(true).unwrap();
+                    }
+                    if method == "Fetch.continueRequest"
+                        && value["params"].get("postData").is_some()
+                    {
+                        assert_eq!(value["params"]["interceptResponse"], true);
+                        let transmitted = base64::engine::general_purpose::STANDARD
+                            .decode(value["params"]["postData"].as_str().unwrap())
+                            .unwrap();
+                        let native: Value = serde_json::from_slice(&transmitted).unwrap();
+                        assert_eq!(native["option"]["model"], "keep");
+                        let text = native
+                            .pointer("/messages/0/content_block/0/content/text_block/text")
+                            .unwrap()
+                            .as_str()
+                            .unwrap();
+                        assert!(!text.contains("13800138000"));
+                        let event = json!({"message_id":"m1","patch_op":[{"patch_object":1,"patch_type":1,"patch_value":{"content_block":[{"block_type":10000,"block_id":"b1","content":{"text_block":{"text":text}}}]}}]});
+                        body=format!("event: STREAM_CHUNK\ndata: {event}\n\nevent: SSE_REPLY_END\ndata: {{\"end_type\":3}}\n\n");
+                        if mode == "malformed" {
+                            body = "event: STREAM_CHUNK\ndata: {invalid}\n\n".into();
+                        }
+                        let status = if mode == "quota" { 429 } else { 200 };
+                        socket.send(Message::Text(json!({"method":"Fetch.requestPaused","sessionId":"page1","params":{"requestId":"r1","responseStatusCode":status,"responseHeaders":[{"name":"Content-Type","value":"text/event-stream"},{"name":"Content-Length","value":"123"},{"name":"X-Native","value":"keep"}]}}).to_string().into())).await.unwrap();
+                    }
+                    if method == "Target.setAutoAttach" && value["params"]["autoAttach"] == false {
+                        break;
+                    }
+                }
+                assert!(fulfilled);
+            });
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                connect(&format!("ws://{address}"), rx, &active),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            server.await.unwrap();
+            assert!(!active.load(Ordering::Acquire));
+        }
     }
 }

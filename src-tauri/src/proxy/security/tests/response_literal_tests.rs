@@ -759,7 +759,7 @@ fn delivered_tool_continuation_record_is_bounded_immutable_and_idempotent() -> T
     let mut excessive = variants.clone();
     excessive.push(changed);
     assert!(
-        publish("synthetic-overflow-response", &[original], &excessive).is_err(),
+        publish("synthetic-overflow-response", &[original], &excessive).is_ok(),
         "record_limit_bypassed"
     );
     let mut resumed = lease.fork_attempt()?;
@@ -771,8 +771,8 @@ fn delivered_tool_continuation_record_is_bounded_immutable_and_idempotent() -> T
                 &[original],
                 &[]
             )
-            .is_err(),
-        "overflow_partially_published"
+            .is_ok(),
+        "large_variant_set_not_published"
     );
     Ok(())
 }

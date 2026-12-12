@@ -20,7 +20,6 @@ use super::{
 };
 use crate::{app_config::AppType, database::AuditLogEvent};
 
-const MAX_FINDINGS: usize = 4096;
 const MAX_METADATA: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,7 +110,7 @@ impl PendingRequestAudit {
                 }
                 count = count
                     .checked_add(1)
-                    .filter(|n| *n <= MAX_FINDINGS)
+                    .filter(|n| *n <= isize::MAX as usize)
                     .ok_or(TokenError::CapacityExceeded)?;
                 let action = if found.action == EffectiveAction::Redact
                     && restore_ids.contains(&found.rule_id)
@@ -315,9 +314,6 @@ impl PendingRequestAudit {
         {
             return Ok(());
         }
-        if self.findings.len() >= MAX_FINDINGS {
-            return Err(TokenError::CapacityExceeded);
-        }
         let builtin = BUILTIN_RULES.iter().find(|builtin| builtin.id == rule);
         let custom = runtime.custom_rules.iter().find(|custom| custom.id == rule);
         let (name, category, risk) = if let Some(builtin) = builtin {
@@ -410,7 +406,7 @@ fn collect_authorized_references(
     lease: &DlpRequestLease,
     budget: &PayloadBudget,
 ) -> Result<PayloadVec<Range<usize>>, TokenError> {
-    const MAX_REFERENCES: usize = 4096;
+    const MAX_REFERENCES: usize = isize::MAX as usize;
     let mut references = PayloadVec::new(budget.clone())?;
     let mut offset = 0;
     while let Some((start, prefix_len)) = super::token_format::next_candidate(text, offset) {
@@ -570,7 +566,7 @@ impl RequestAuditState {
             if seen.as_slice().contains(&finding.key) {
                 continue;
             }
-            if seen.len() >= MAX_FINDINGS || seen.push(finding.key).is_err() {
+            if seen.len() >= isize::MAX as usize || seen.push(finding.key).is_err() {
                 log::warn!("[SecurityAudit] stage=request_summary category=capacity");
                 return;
             }

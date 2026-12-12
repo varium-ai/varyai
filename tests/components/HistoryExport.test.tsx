@@ -188,3 +188,25 @@ it.each([en, zh, ja, tw])(
     expect(menu.masked).toContain("{{count}}");
   },
 );
+
+it.each(["incomplete", "unsupported", "tooLarge", "redactionFailed"] as const)(
+  "shows the export-specific %s reason and keeps both actions disabled",
+  async (reason) => {
+    vi.mocked(invoke).mockRejectedValueOnce(
+      `sessionHistory.exportMenu.${reason}`,
+    );
+    render(component());
+    open();
+    expect(await screen.findByRole("alert")).toHaveTextContent(words[reason]);
+    expect(button("copy")).toBeDisabled();
+    expect(button("save")).toBeDisabled();
+    expect(screen.queryByText(zh.sessionHistory.incomplete)).toBeNull();
+  },
+);
+
+it("maps older backend completeness errors to export-specific guidance", async () => {
+  vi.mocked(invoke).mockRejectedValueOnce("sessionHistory.incomplete");
+  render(component());
+  open();
+  expect(await screen.findByRole("alert")).toHaveTextContent(words.incomplete);
+});

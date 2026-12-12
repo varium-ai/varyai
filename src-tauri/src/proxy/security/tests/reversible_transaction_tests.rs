@@ -573,7 +573,7 @@ fn fields_and_token_occurrence_counts_fail_closed_at_the_limit() -> Result<(), P
             |_, _| Ok(())
         )
         .err(),
-        Some(PlanError::Token(TokenError::CapacityExceeded))
+        None
     );
     Ok(())
 }

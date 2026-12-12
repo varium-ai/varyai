@@ -3949,7 +3949,7 @@
   },
   "homeAudit": {
     "doubaoAccount": "Doubao Work official account",
-    "doubaoScope": "Use the account and models selected in the client. Audit outgoing text messages on macOS and Windows.",
+    "doubaoScope": "Use the client’s account and models. Audit outgoing text on macOS and Windows. Hide and restore locally buffers each official reply before restoring its visible text; display waits for completion. Remote history and background continuations are outside this restoration scope.",
     "doubaoNoticeTitle": "Doubao Work protection details",
     "doubaoConnection": "Enabling audit waits for a local connection without opening or restarting the client. Quit Doubao Work from its menu, then click “Open Doubao Work for auditing”. Ordinary launches may not connect.",
     "doubaoRestore": "Disabling audit or quitting VaryAI detaches message inspection without changing accounts, models, proxies or certificates. Fully quit Doubao Work to close the debugging port; then open it normally.",
@@ -5253,6 +5253,10 @@
     "previous": "The saved permission belongs to a different or unavailable folder.",
     "error": "Could not verify read permissions. Refresh and try again.",
     "exportMenu": {
+      "incomplete": "The original record is incomplete or contains content this export cannot verify. Wait for the Agent to finish, refresh the conversation and try again. Loading more messages on screen is not required.",
+      "unsupported": "This native conversation format is not supported for export yet.",
+      "tooLarge": "A message or the exported document exceeds the safe export size limit.",
+      "redactionFailed": "The selected text could not be safely sanitized. Nothing was exported.",
       "title": "Sanitized export",
       "dialogTitle": "Export this conversation",
       "qa": "Questions and answers only",

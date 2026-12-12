@@ -41,7 +41,7 @@ pub(in crate::proxy::security) fn observe_request(
     let Some(messages) = native.get("messages").and_then(Value::as_array) else {
         return Ok(observation);
     };
-    let mut remaining = 4 * 1024 * 1024;
+    let mut remaining = isize::MAX as usize;
     let mut assistant = None;
     for (index, message) in messages.iter().enumerate() {
         charge_work(&mut remaining, 1)?;

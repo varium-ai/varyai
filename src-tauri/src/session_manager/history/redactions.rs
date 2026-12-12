@@ -170,7 +170,7 @@ pub(crate) fn request_turn_for_agent(
         if let Some(msg) = turn.index(name).and_then(|index| items.get(index)) {
             return native_content_key(
                 msg.get("parts").or_else(|| msg.get("content"))?,
-                name == "contents",
+                name == "contents" || actor == "gemini",
                 actor,
             );
         }

@@ -19,13 +19,17 @@ const menu = "sessionHistory.exportMenu.";
 const errors = new Set([
   "sessionHistory.changed",
   "sessionHistory.denied",
-  "sessionHistory.incomplete",
   "sessionHistory.duplicate",
   menu + "empty",
   menu + "mdRequired",
+  menu + "incomplete",
+  menu + "unsupported",
+  menu + "tooLarge",
+  menu + "redactionFailed",
 ]);
 
 function exportError(cause: unknown) {
+  if (cause === "sessionHistory.incomplete") return menu + "incomplete";
   return typeof cause === "string" && errors.has(cause)
     ? cause
     : menu + "failed";

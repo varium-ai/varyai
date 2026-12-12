@@ -386,6 +386,16 @@ pub(crate) fn same_vendor(a: &RoutingUpstream, b: &RoutingUpstream) -> bool {
             == b.transport.as_ref().is_some_and(|t| t.full_url)
         && headers(a) == headers(b)
         && endpoints(a).iter().any(|u| endpoints(b).contains(u))
+        // Sharing a URL across different protocols does not make conflicting
+        // endpoints mergeable. Preview must enforce the same contract as join_keys.
+        && {
+            let existing = protocol_endpoints(a);
+            protocol_endpoints(b).iter().all(|(protocol, url)| {
+                existing.get(protocol).is_none_or(|current| {
+                    current.trim_end_matches('/') == url.trim_end_matches('/')
+                })
+            })
+        }
 }
 pub(crate) fn already_added(a: &RoutingUpstream, b: &RoutingUpstream) -> bool {
     if let (

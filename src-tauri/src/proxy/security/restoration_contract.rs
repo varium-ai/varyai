@@ -125,7 +125,6 @@ struct ObservedSite<'native> {
 }
 
 // Bound observation deduplication and patch sorting independently of byte limits.
-const MAX_SITES_AND_PATCHES: usize = 4096;
 
 pub(super) struct TextSites<'native> {
     sites: PayloadVec<ObservedSite<'native>>,
@@ -144,9 +143,6 @@ impl<'native> TextSites<'native> {
         source: SourceClass,
         constraint: EditConstraint,
     ) -> Result<(), ContractError> {
-        if self.sites.len() >= MAX_SITES_AND_PATCHES {
-            return Err(TokenError::CapacityExceeded.into());
-        }
         let text = native.as_str().ok_or(ContractError::NonTextSite)?;
         if self
             .sites
@@ -179,9 +175,6 @@ impl<'native> TextSites<'native> {
         &self,
         patches: &[TextPatch<'_, 'native, '_>],
     ) -> Result<AtomicPatchPlan<'native>, ContractError> {
-        if patches.len() > MAX_SITES_AND_PATCHES {
-            return Err(TokenError::CapacityExceeded.into());
-        }
         let mut ordered = PayloadVec::new(self.budget.clone())?;
         for patch in patches {
             if !std::ptr::eq(patch.site.owner, self) {
@@ -232,7 +225,7 @@ impl<'native> TextSites<'native> {
                     .ok_or(TokenError::CapacityExceeded)?;
             }
             let mut text =
-                PayloadText::with_capacity(length, self.budget.clone(), 64 * 1024 * 1024)?;
+                PayloadText::with_capacity(length, self.budget.clone(), isize::MAX as usize)?;
             let mut cursor = 0;
             for patch in group {
                 text.append(&site.text[cursor..patch.range.start])?;
@@ -367,9 +360,6 @@ impl<'native> RequestObservation<'native> {
         &mut self,
         claim: HistoryClaim<'native>,
     ) -> Result<(), ContractError> {
-        if self.history.len() >= MAX_SITES_AND_PATCHES {
-            return Err(TokenError::CapacityExceeded.into());
-        }
         self.history.push(claim)?;
         Ok(())
     }
@@ -421,8 +411,6 @@ pub(super) enum OriginalResponseSource<'native> {
 
 // Bound all descendant identity searches without allocating a native-value index.
 const MAX_ORIGINAL_CLAIM_DEPTH: usize = 64;
-const MAX_ORIGINAL_CLAIM_WORK: usize = 4 * 1024 * 1024;
-const MAX_ORIGINAL_CLAIMS: usize = 4096;
 
 /// Original upstream inspection claims, never verifier output or completion evidence.
 /// Native data remains borrowed; retained claim and owner metadata must be charged.
@@ -486,7 +474,7 @@ impl<'native> OriginalResponseObservation<'native> {
             claims,
             metadata,
             budget,
-            remaining_claim_work: MAX_ORIGINAL_CLAIM_WORK,
+            remaining_claim_work: isize::MAX as usize,
         })
     }
 
@@ -536,9 +524,6 @@ impl<'native> OriginalResponseObservation<'native> {
         let OriginalResponseSource::Json(source) = self.source else {
             return Err(RestoreError::RestoreFailed);
         };
-        if self.claims.len() >= MAX_ORIGINAL_CLAIMS {
-            return Err(RestoreError::capacity(TokenError::CapacityExceeded));
-        }
         // Failed searches still consume the fixed work allowance, but never claim metadata.
         if !contains_node(source, node, 0, &mut self.remaining_claim_work)? {
             return Err(RestoreError::RestoreFailed);

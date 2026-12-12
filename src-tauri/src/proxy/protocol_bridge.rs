@@ -538,3 +538,29 @@ mod tests {
         assert!(dest.get("x-api-key").is_none());
     }
 }
+
+#[cfg(test)]
+#[test]
+fn gemini_bridged_requests_keep_native_redaction_correlation() {
+    use crate::proxy::security;
+    use crate::session_manager::history::redactions::request_turn_for_agent;
+    let prompt = "Synthetic bridge phone 13800138000";
+    let body = json!({"contents":[{"role":"user","parts":[{"text":"<session_context>Fixture setup</session_context>"},{"text":prompt}]}]});
+    let parsed = ir::parse::request(
+        Protocol::Gemini,
+        &body,
+        "/v1beta/models/fixture:generateContent",
+    )
+    .unwrap();
+    for target in [Protocol::Chat, Protocol::Anthropic, Protocol::Responses] {
+        let wire = ir::build::request(&parsed, target).unwrap();
+        let original = wire.clone();
+        let turn = security::extractor::CurrentTurn::for_agent(&wire, "gemini");
+        assert_eq!(
+            request_turn_for_agent(&wire, &turn, "gemini"),
+            crate::proxy::security::identity::fingerprint(prompt),
+            "{target:?}"
+        );
+        assert_eq!(wire, original);
+    }
+}

@@ -48,7 +48,7 @@ pub(in crate::proxy::security) fn observe_request(
     let Some(messages) = native.get("messages").and_then(Value::as_array) else {
         return Ok(observation);
     };
-    let mut remaining = 4 * 1024 * 1024;
+    let mut remaining = isize::MAX as usize;
     for pair in messages.windows(2) {
         charge_work(&mut remaining, 1)?;
         if pair[0].get("role").and_then(Value::as_str) != Some("assistant")

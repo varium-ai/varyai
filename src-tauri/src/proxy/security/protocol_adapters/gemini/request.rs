@@ -18,7 +18,7 @@ use crate::proxy::{
 
 // Match the shared native membership search's root-zero depth and work ceilings.
 const MAX_NATIVE_DEPTH: usize = 64;
-const MAX_NATIVE_WORK: usize = 4 * 1024 * 1024;
+const MAX_NATIVE_WORK: usize = isize::MAX as usize;
 
 /// Descriptive classification only; never grants admission or restoration authority.
 pub(super) fn classify_generation(

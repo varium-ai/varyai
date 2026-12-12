@@ -91,7 +91,7 @@ pub(in crate::proxy::security) fn observe_admitted_request<'a>(
     let Some(contents) = native.get("contents").and_then(Value::as_array) else {
         return Ok(observation);
     };
-    let mut remaining = 4 * 1024 * 1024;
+    let mut remaining = isize::MAX as usize;
     for pair in contents.windows(2) {
         charge_work(&mut remaining, 1)?;
         if pair[0].get("role").and_then(Value::as_str) != Some("model")

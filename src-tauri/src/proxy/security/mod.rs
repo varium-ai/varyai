@@ -14,6 +14,7 @@ mod completed_context;
 pub(crate) mod completion_evidence;
 pub(crate) mod completion_json;
 mod completion_tools;
+pub(crate) mod doubao_restoration;
 pub mod engine;
 pub mod extractor;
 pub(crate) mod history_provenance;

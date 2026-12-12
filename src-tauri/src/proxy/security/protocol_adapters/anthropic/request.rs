@@ -15,7 +15,7 @@ use crate::proxy::{
 
 // Match the shared native request membership search bounds, with root at depth zero.
 const MAX_DEPTH: usize = 64;
-const MAX_WORK: usize = 4 * 1024 * 1024;
+const MAX_WORK: usize = isize::MAX as usize;
 
 /// Borrow the exact native owner using the caller's existing attempt budget.
 /// Sites and history claims are fallible charged metadata, never mapping proof.

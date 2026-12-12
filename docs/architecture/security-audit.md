@@ -150,3 +150,7 @@ Large-payload regression tests verify clean-text passthrough and detection/redac
 - [Regression tests](../../src-tauri/src/proxy/security/tests.rs)
 
 Pattern literals, private-IP examples and synthetic credentials in tests are intentional detector fixtures. They must not be replaced with live credentials or removed merely because a secret scanner flags their shape. Existing third-party notices remain applicable.
+
+## Local processing resources
+
+Production reversible DLP no longer imposes fixed conversation, mapping, reference, text-site, tool-count, response-frame, entity-byte, history-record or comparison-work quotas. These quotas could reject a small new prompt because the client resubmits historical messages and tool catalogs, or because retained security state had reached a separate limit. There is no automatic quota adjustment. The ordinary allocator and checked integer/address-space arithmetic remain authoritative. JSON structural recursion guards, protocol shape validation, exact session/provider/policy binding, completion evidence and secret-safe errors remain in force. A resource error never bypasses required redaction or releases unverified output. Explicit reduced budgets in synthetic tests continue to exercise reservation rollback and ownership cleanup.

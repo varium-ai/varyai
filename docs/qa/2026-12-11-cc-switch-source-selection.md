@@ -1,5 +1,10 @@
 # Explicit CC Switch source selection
 
+The later confirmation-time screenshot led to a separate diagnosed key-merge
+conflict and fix. See [Provider key merge compatibility](2026-12-11-provider-key-merge-conflict.md).
+The initial empty-target tests below did not cover an existing vendor with
+conflicting per-protocol endpoints.
+
 ## Report and evidence
 
 The user reported a CC Switch configuration operation failing in Models /
