@@ -240,7 +240,6 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         return Err(STALE);
     }
     let revision = digest(&bytes);
-    let mut index_only = meta.cli_session_id.is_none();
     let mut body_unavailable = None;
     if let Some(id) = meta.cli_session_id.as_deref().filter(|s| canonical_id(s)) {
         let transcript = if pattern_matches(CODE, &file.path) {
@@ -248,7 +247,6 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         } else {
             cowork_transcript(home, &file.path, &meta.session_id, id)
         };
-        index_only = matches!(transcript, Ok(None));
         body_unavailable = match &transcript {
             Ok(None) => Some("sessionHistory.bodySourceMissing"),
             Err("sessionHistory.denied") => Some("sessionHistory.denied"),
@@ -270,8 +268,6 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
     parsed.title = meta.title;
     if let Some(text) = meta.initial_message.filter(|s| !s.trim().is_empty()) {
         parsed.turns.push(Turn::text("user", &text, ""));
-    } else if index_only {
-        parsed.native_prompt_count = Some(0);
     }
     Ok((parsed, revision))
 }

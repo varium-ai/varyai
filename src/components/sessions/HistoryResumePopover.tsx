@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/popover";
 import { getTerminalOptions } from "@/components/settings/TerminalSettings";
 import { basename } from "./historyDisplay";
+import { HistoryStatus } from "./HistoryStatus";
 
 export type ResumeAction =
   | "terminal"
@@ -334,11 +335,7 @@ export function HistoryResumePopover({
                 </div>
                 <code>{command}</code>
                 <p>{t("sessionHistory.methods.copyHint")}</p>
-                {copyError && (
-                  <p role="alert" className="history-notice" data-tone="error">
-                    {copyError}
-                  </p>
-                )}
+                {copyError && <HistoryStatus role="alert" title={copyError} />}
               </li>
               <ActionItem
                 number={4}

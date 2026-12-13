@@ -505,6 +505,50 @@ it.each([
   );
   expect(await screen.findByText(reason)).toBeVisible();
   expect(screen.getByText("Fixture question")).toBeVisible();
+  expect(btn("sessionHistory.doubaoSyncFullHistory")).toBeEnabled();
+  const status = screen.getByRole("status");
+  expect(
+    within(status).getByText("sessionHistory.desktopHistoryLocal"),
+  ).toBeVisible();
+  expect(
+    within(status).getByText("sessionHistory.desktopHistorySyncUnavailable"),
+  ).toBeVisible();
+  expect(
+    screen.queryByText("sessionHistory.desktopHistoryUnavailable"),
+  ).toBeNull();
+  expect(within(status).getByText(reason)).toBeVisible();
+  expect(
+    within(status).getByRole("button", {
+      name: "sessionHistory.doubaoSyncFullHistory",
+    }),
+  ).toBeEnabled();
+  expect(status).not.toHaveAttribute("data-tone", "warning");
+  expect(
+    screen.queryByText("sessionHistory.doubaoNoLocalTranscript"),
+  ).toBeNull();
+});
+
+it("only reports unavailable Doubao text when there is no visible transcript", async () => {
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [],
+  });
+  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockRejectedValue(
+    "sessionHistory.doubaoAccountUnavailable",
+  );
+  mount(
+    <HistoryTranscript
+      row={{ ...row("doubaowork"), nativeId: "123" }}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  expect(
+    await screen.findByText("sessionHistory.desktopHistoryUnavailable"),
+  ).toBeVisible();
+  expect(screen.queryByText("sessionHistory.desktopHistoryLocal")).toBeNull();
   expect(btn("sessionHistory.doubaoReadAccount")).toBeEnabled();
 });
 
@@ -1183,6 +1227,32 @@ it.each(readOnly)(
   },
 );
 it.each(inventory)(
+  "groups empty %s history and continuation guidance into one status",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [],
+      bodyUnavailable: "sessionHistory.bodyNotRecorded",
+    });
+    transcript(agent);
+    expect(
+      await screen.findByText("sessionHistory.bodyNotRecorded"),
+    ).toBeVisible();
+    const status = screen.getByRole("status");
+    expect(
+      within(status).getByText("sessionHistory.emptyTranscriptTitle"),
+    ).toBeVisible();
+    expect(
+      within(status).getByText("sessionHistory.bodyNotRecorded"),
+    ).toBeVisible();
+    if (readOnly.includes(agent)) {
+      expect(
+        within(status).getByText("sessionHistory.continuationUnavailable"),
+      ).toBeVisible();
+    }
+  },
+);
+it.each(inventory)(
   "preserves the full %s native model and provider ahead of a shorter gateway name",
   async (agent) => {
     const label = "Fixture/Model · 示例供应商（API）";
@@ -1250,6 +1320,45 @@ it.each(inventory)(
     expect(
       await screen.findByText("sessionHistory.bodySourceMissing"),
     ).toBeVisible();
+  },
+);
+it.each(inventory)(
+  "groups readable partial %s history without an empty-body warning",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      complete: false,
+      bodyUnavailable: "sessionHistory.bodyNativeDisconnected",
+    });
+    transcript(agent);
+    await screen.findByText("Fixture question");
+    const status = screen.getByRole("status");
+    expect(
+      within(status).getByText("sessionHistory.availableTranscriptTitle"),
+    ).toBeVisible();
+    expect(
+      within(status).getByText("sessionHistory.bodyNativeDisconnected"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("sessionHistory.emptyTranscriptTitle"),
+    ).toBeNull();
+    expect(screen.queryByText("sessionHistory.partialTranscript")).toBeNull();
+  },
+);
+it.each(inventory)(
+  "presents %s read errors with a grouped retry action",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockRejectedValue(
+      "sessionHistory.readFailed",
+    );
+    transcript(agent);
+    const status = await screen.findByRole("alert");
+    expect(
+      within(status).getByText("sessionHistory.historyReadFailedTitle"),
+    ).toBeVisible();
+    expect(
+      within(status).getByRole("button", { name: "common.retry" }),
+    ).toBeEnabled();
   },
 );
 it("does not render untrusted native diagnostic text", async () => {
@@ -1330,6 +1439,11 @@ it("merges native pages and observation-only agents, namespaces equal keys, and 
     expect(historyTrashApi.short).toHaveBeenCalledWith("pi", [
       row("pi").reference,
     ]),
+  );
+  await waitFor(() => expect(native).toBeChecked());
+  for (const checkbox of gateway) expect(checkbox).not.toBeChecked();
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "sessionHistory.cleanup.skippedUnverified",
   );
   fireEvent.click(btn("sessionHistory.cleanup.exit"));
   selectAgent("Claude Desktop");
@@ -2036,7 +2150,7 @@ it("opens the matching turn even when the search hit is on another transcript pa
   await waitFor(() => expect(scroll.mock.contexts).toContain(match));
 });
 
-it.each(["opencode", "grok"] as const)(
+it.each(inventory)(
   "selects verified short %s sessions and reports incomplete records in mixed results",
   async (agent) => {
     const shortRow = {
@@ -2286,7 +2400,7 @@ it("explains disabled legacy Qoder trash without showing WorkBuddy instructions"
 });
 
 it.each(inventory)(
-  "shows recorded session token consumption for %s without a price",
+  "shows recorded %s tokens only in the selected detail without a price",
   async (agent) => {
     const i18n = createInstance();
     await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -2311,11 +2425,72 @@ it.each(inventory)(
       </I18nextProvider>,
     );
     const card = await screen.findByRole("button", { name: /Token usage/ });
-    expect(within(card).getByText("155 tokens")).toBeVisible();
+    expect(within(card).queryByText("155 tokens")).toBeNull();
     expect(card.querySelector(".history-card-cost")).toBeNull();
-    expect(card.querySelector(".history-card-tokens")).toHaveAttribute(
-      "title",
-      expect.stringContaining("100"),
+    expect(card.querySelector(".history-card-tokens")).toBeNull();
+    const pane = within(
+      screen.getByRole("region", { name: "Conversation details" }),
     );
+    expect(await pane.findByText("155 tokens")).toBeVisible();
+    expect(pane.getByText("Input 100")).toBeVisible();
+    expect(pane.getByText("Output 25")).toBeVisible();
   },
 );
+
+it.each([
+  ["openclaw", 5372, 39, "5,411 tokens"],
+  ["hermes", 11098, 55, "11,153 tokens"],
+] as const)(
+  "renders the fresh native %s counters in details",
+  async (agent, input, output, total) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+    mount(
+      <I18nextProvider i18n={i18n}>
+        <HistoryTranscript
+          row={{
+            ...row(agent),
+            metrics: { inputTokens: input, outputTokens: output },
+          }}
+          stores={[access(agent)]}
+          trashBusy={false}
+          onTrash={vi.fn()}
+          onRefresh={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+    expect(await screen.findByText(total)).toBeVisible();
+  },
+);
+
+it("shows gateway-only token consumption in details while keeping its card compact", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [],
+    next: null,
+    partial: false,
+  });
+  vi.mocked(nativeHistoryApi.observations).mockResolvedValue([
+    {
+      agent: "hermes",
+      key: "usage-only",
+      model: "Gateway fixture",
+      updated: 1000,
+      metrics: { inputTokens: 40, outputTokens: 2 },
+    },
+  ]);
+  mount(
+    <I18nextProvider i18n={i18n}>
+      <NativeHistoryBrowser stores={[access("hermes")]} />
+    </I18nextProvider>,
+  );
+  const card = await screen.findByRole("button", { name: /Gateway fixture/ });
+  expect(within(card).queryByText("42 tokens")).toBeNull();
+  fireEvent.click(card);
+  expect(
+    await within(
+      screen.getByRole("region", { name: "Conversation details" }),
+    ).findByText("42 tokens"),
+  ).toBeVisible();
+});

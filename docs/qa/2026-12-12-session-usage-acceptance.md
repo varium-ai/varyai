@@ -110,3 +110,114 @@ native adapters; see the body availability audit for per-account outcomes.
 Unpriced Doubao/TRAE metrics remain hidden. The full required backend run still
 has an installed Qoder codec failure and three Qwen profile-bundle failures;
 no all-platform or full-backend acceptance is claimed.
+
+## Detail-only token placement (2026-12-13)
+
+Recorded before implementation: every Agent, edition, desktop/CLI entry and
+platform in the inventory above receives shared detail-only token presentation.
+Native/gateway readers and correlation stay unchanged. List cards keep USD, credits
+and redaction badges; known token totals and four counters move to the selected
+native or gateway detail. Unknown, malformed and absent counters remain hidden.
+Both native rows and gateway-only details must be tested; no native CLI acceptance
+is inferred from renderer tests. OpenClaw/Hermes fresh native-session tests have
+been requested; CLI discovery currently finds neither executable in PATH.
+
+Hermes follow-up recorded before repair: a known native USD amount currently
+suppresses reconciled per-model token extraction. Read both independently for
+Hermes CLI/profile SQLite entries on every platform. Other native Agent adapters
+and shared ledger precedence stay unchanged. Native OpenClaw/Hermes local stores
+currently contain only five transcript fixtures each, with no usage fields; those
+are not fresh CLI acceptance. Temporary official CLI installations may be used
+to generate real history without replacing installed applications.
+
+## Fresh official CLI acceptance and detail placement results
+
+Two new real conversations were sent through the configured VaryAI development
+gateway, using only a synthetic acknowledgement prompt and an empty temporary
+workspace. No old conversation was resumed. Official OpenClaw npm CLI was
+installed under a temporary prefix; Hermes was cloned from NousResearch's
+official repository into a temporary checkout. Existing app installations were
+not replaced. Hermes needed Python 3.14 and the same Pillow/cryptography/PyNaCl
+overrides recorded in its official uv.lock. An initial unsupported `none` toolset
+was rejected before sending; an empty toolset then completed successfully.
+
+| Agent | Fresh reply | Native input | Native output | Native cache read/write | Total | VaryAI reader | Native GUI |
+| --- | --- | ---: | ---: | --- | ---: | --- | --- |
+| OpenClaw | Received | 5,372 | 39 | 0 / 0 | 5,411 | Exact recorded counters passed through the real granted history reader | Unverified: CUA discovery timeout / browser host unavailable |
+| Hermes | Received | 11,098 | 55 | 0 / 0 | 11,153 | Exact reconciled SQLite counters passed through the real granted history reader | Unverified: same CUA host failure |
+
+OpenClaw's native zero price with nonzero tokens stays absent; neither row gets
+an invented native USD charge. The Hermes regression now confirms known USD
+and reconciled token counters coexist. The real opt-in reader checks each passed
+without logging prompt bodies, titles, credentials or raw configuration.
+
+All native Agent list cards and gateway-only list cards omit Token consumption.
+The selected detail shows the recorded total and input/output/cache counters.
+Native row metrics take precedence over a gateway fallback as one whole set; the
+two are never summed. USD, credits and redaction badges remain on list cards.
+No available metric is shown as an unknown placeholder or a fabricated zero.
+
+Fresh source inspection also found no historical usage fields in the original
+five OpenClaw and five Hermes JSONL fixtures. Those old rows therefore remain
+empty. The new official sessions demonstrate the native paths work.
+
+Doubao's current successful usage ledger has no entries. TRAE China has nine
+recorded successful usage rows and international has five, but all lack a session
+identity, so none can be assigned to a conversation. Existing account reward
+fields are check-in awards (Doubao) or account/check-in credits (TRAE), not
+conversation charges. They are not reused as per-session consumption. Full
+historical native per-session credit retrieval remains unavailable, rather than
+accepted or silently filled with an account-level number.
+
+Validation on the final working tree: all 335 renderer test files / 5,785 tests
+passed. The history backend suite passed 198 tests with 27 opt-in checks ignored;
+the two fresh native read-only checks were run separately and passed. Typecheck,
+renderer build, formatting, Rust formatting, Cargo check, strict production Clippy
+and diff checks passed. Full backend acceptance remains subject to the previously
+recorded installed Qoder codec and Qwen profile integration failures; no new
+all-platform native GUI acceptance or full backend green result is claimed.
+
+## Local price refresh from Magpie's catalog source (2026-12-13)
+
+Inventory before the local refresh: every Agent in the existing matrix uses the
+same local model price table and shared cost-backfill service. This operation
+adds the missing exact OpenAI maker entries `gpt-6.1-sol` and `gpt-6-luna` from
+https://models.dev/api.json, preserving existing custom prices, deletion settings
+and the disabled automatic-sync preference. The fetched catalog SHA-256 is
+`cab77c68335dbf7aaa91cbca6315ea53881f25a7be33d4ce38c201f9155db2cd`.
+
+Read-only Magpie source inspection found its catalog refresh in
+`internal/catalog/fresh.go`: 24-hour staleness, hourly checks, and a six-hour
+missing-price retry gate. Session pricing prefers explicit provider/model prices,
+then maker list prices. Its catalog also supports context-based price tiers.
+VaryAI currently stores flat per-million input/output/cache rates; this refresh
+uses that existing flat-rate representation and does not claim tiered pricing
+parity or actual upstream invoice costs. Models.dev lists higher rates above
+272,000 context tokens for these two models; long-context estimates remain a
+known limitation of the flat table. No sibling model's rates are inferred.
+
+| Exact model | Input USD / million | Output | Cache read | Cache write |
+| --- | ---: | ---: | ---: | ---: |
+| gpt-6.1-sol | 2 | 10 | 0.1 | 2.5 |
+| gpt-6-luna | 0.1 | 0.5 | 0.01 | 0.125 |
+
+The live operation uses the existing update_model_pricing_batch service and its
+historical backfill instead of direct SQL price formulas. A private SQLite online
+backup and copy of the original pricing file were created first. It opens the
+existing database without startup migrations, seeding or pruning. The opt-in
+maintenance helper is not a native Agent acceptance test and never runs in normal
+CI. Existing price updater regressions and catalog importer tests remain relevant
+on macOS and Windows; only this host's local data is changed.
+
+Refresh outcome: two exact maker price rows were added to the local file and
+database through the existing service; 14,319 previously unpriced usage rows were
+backfilled. Codex now has positive recorded estimates for 129 gpt-6.1-sol session
+identities and ten gpt-6-luna session identities. The remaining 26 zero-cost
+gpt-6.1-sol records have zero input/output/cache usage, so no charge is fabricated.
+An online-backup comparison confirmed zero changes to previously positive costs
+and exactly two changed price-table entries. The automatic-sync switch stayed
+false. The second service update changed zero rows (idempotence passed).
+Seven backend price-store tests and 23 catalog-import/sync frontend tests passed;
+strict Clippy, Rust formatting and diff checks passed. Price operation logs contain
+counts only. Refresh the history list to query the recalculated prices. Native GUI
+verification is unavailable through the current CUA host.

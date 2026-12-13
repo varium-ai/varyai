@@ -1651,6 +1651,213 @@ fn bosagent_prefers_desktop_title_and_projects_only_current_sdk_input() {
     }
 }
 
+#[test]
+#[ignore = "reads a user-authorized fresh native session without reporting its content"]
+fn inspect_fresh_native_session_usage_without_content() {
+    let agent_name = std::env::var("VARY_FRESH_USAGE_AGENT").unwrap();
+    let id = std::env::var("VARY_FRESH_USAGE_SESSION").unwrap();
+    let agent = Agent::ALL
+        .into_iter()
+        .find(|a| a.gateway_id() == agent_name)
+        .unwrap();
+    let mut offset = 0;
+    loop {
+        let page = list(agent, offset, None).unwrap();
+        if let Some(row) = page.rows.into_iter().find(|r| r.native_id == id) {
+            let grant = Grant::acquire(agent).unwrap();
+            let parsed = snapshot(&store(&grant.root).unwrap(), &grant, &row.reference)
+                .unwrap()
+                .parsed;
+            let metrics = usage::HistoryMetrics::native(&row.native_usage);
+            assert!(
+                !metrics.is_empty(),
+                "fresh native history must expose recorded tokens"
+            );
+            assert!(parsed.turns.iter().any(|t| t.role == "assistant"));
+            eprintln!(
+                "{}",
+                json!({"agent":agent_name,"metrics":metrics,"nativeUsd":row.cost_usd,"readable":true})
+            );
+            return;
+        }
+        offset = page.next.expect("fresh session must be discoverable");
+    }
+}
+
+/// Opt-in read-only inventory audit. Never write message bodies or titles to reports.
+#[test]
+#[ignore = "read-only short selection audit; requires existing user grants"]
+fn inspect_all_granted_short_selections_without_content() {
+    let output = PathBuf::from(std::env::var_os("VARY_SHORT_AUDIT_OUTPUT").unwrap());
+    assert!(output.is_absolute());
+    let mut reports = Vec::new();
+    for agent in Agent::ALL {
+        if std::env::var("VARY_SHORT_AUDIT_AGENT").is_ok_and(|filter| filter != agent.gateway_id())
+        {
+            continue;
+        }
+        eprintln!("Short audit starting {}", agent.gateway_id());
+        let mut offset = 0;
+        let mut rows = Vec::new();
+        let mut partial = false;
+        let mut error = None;
+        loop {
+            match list(agent, offset, None) {
+                Ok(page) => {
+                    partial |= page.partial;
+                    rows.extend(page.rows);
+                    match page.next {
+                        Some(next) if next > offset => offset = next,
+                        Some(_) => {
+                            error = Some("nonAdvancingPage");
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+                Err(reason) => {
+                    error = Some(reason);
+                    break;
+                }
+            }
+        }
+        let eligible = rows.iter().filter(|row| row.trashable).collect::<Vec<_>>();
+        let scan = if eligible.is_empty() {
+            None
+        } else {
+            Some(trash::short_selection(
+                agent,
+                eligible.iter().map(|row| row.reference.clone()).collect(),
+            ))
+        };
+        let scan = scan.map(|result| result.map(|value| serde_json::to_value(value).unwrap()));
+        let mut comparisons = Vec::new();
+        if error.is_none() && !rows.is_empty() {
+            let selected = scan
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|s| s["matches"].as_array())
+                .into_iter()
+                .flatten()
+                .map(|r| r["key"].as_str().unwrap())
+                .collect::<HashSet<_>>();
+            let grant = Grant::acquire(agent).unwrap();
+            let home = store(&grant.root).unwrap();
+            for row in &rows {
+                // Load the complete native snapshot once. Re-reading it for
+                // every detail page would repeatedly decompress large journals.
+                let parsed = snapshot(&home, &grant, &row.reference).map(|s| s.parsed);
+                let (users, complete, body_error, count, countable, paginated) = match parsed {
+                    Ok(parsed) => (
+                        parsed.turns.iter().filter(|t| t.role == "user").count(),
+                        parsed.complete,
+                        None,
+                        parsed.turn_count(),
+                        parsed.countable_history,
+                        parsed.paginated,
+                    ),
+                    Err(reason) => (0, false, Some(reason), None, false, false),
+                };
+                let picked = selected.contains(row.reference.key.as_str());
+                // A complete visible transcript is an independent lower-bound
+                // check; incomplete previews do not prove a short total count.
+                let mismatch = complete && body_error.is_none() && users >= 2 && picked;
+                comparisons.push(json!({"key":row.reference.key,"eligible":row.trashable,"selected":picked,"visibleUsers":users,"complete":complete,"bodyError":body_error,"nativeCount":count,"countable":countable,"paginated":paginated,"falsePositive":mismatch,"selectionMismatch":count.is_some_and(|n| (row.trashable && n<2)!=picked)}));
+            }
+        }
+        let report = json!({"agent":agent.gateway_id(),"rows":rows.len(),"partial":partial,"listError":error,"scan":scan,"comparisons":comparisons});
+        eprintln!(
+            "Short audit {}: rows={} selected={} skipped={} mismatches={}",
+            agent.gateway_id(),
+            rows.len(),
+            report["scan"]["Ok"]["matches"]
+                .as_array()
+                .map_or(0, Vec::len),
+            report["scan"]["Ok"]["skippedUnverified"],
+            comparisons
+                .iter()
+                .filter(|r| r["falsePositive"] == true)
+                .count()
+        );
+        reports.push(report);
+        crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&reports).unwrap())
+            .unwrap();
+    }
+    assert!(reports.iter().all(|r| r["comparisons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["falsePositive"] != true && row["selectionMismatch"] != true)));
+}
+
+/// Opt-in read-only inventory audit. Never write message bodies or titles to reports.
+#[test]
+#[ignore = "read-only TRAE native bridge audit; requires existing grants and connected clients"]
+fn inspect_trae_native_short_selections_without_content() {
+    use crate::services::trae_bridge::shared::{Client, Edition};
+    let output = PathBuf::from(std::env::var_os("VARY_SHORT_TRAE_AUDIT_OUTPUT").unwrap());
+    let mut reports = Vec::new();
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let client = Client(Edition::parse(agent.gateway_id()).unwrap());
+        let inventory = match client.history(None) {
+            Ok(value) => value,
+            Err(_) => {
+                reports.push(json!({"agent":agent.gateway_id(),"nativeConnected":false}));
+                continue;
+            }
+        };
+        let mut transcripts = Vec::new();
+        let mut expected = HashMap::new();
+        for session in inventory["sessions"].as_array().unwrap() {
+            let id = session["id"].as_str().unwrap();
+            if let Ok(value) = client.history(Some(id)) {
+                let count = (value["complete"] == true).then(|| {
+                    value["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|m| m["role"] == "user")
+                        .count()
+                });
+                expected.insert(id.to_owned(), count);
+                transcripts.push((id.to_owned(), value));
+            }
+        }
+        sources::readonly::trae_fixtures::with(agent, inventory, transcripts, || {
+            let page = list(agent, 0, None).unwrap();
+            let scan = trash::short_selection(
+                agent,
+                page.rows
+                    .iter()
+                    .filter(|r| r.trashable)
+                    .map(|r| r.reference.clone())
+                    .collect(),
+            )
+            .unwrap();
+            let picked = serde_json::to_value(scan).unwrap();
+            let keys = picked["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["key"].as_str().unwrap())
+                .collect::<HashSet<_>>();
+            let mut checked = 0;
+            for row in &page.rows {
+                if let Some(Some(count)) = expected.get(&row.native_id) {
+                    assert_eq!(keys.contains(row.reference.key.as_str()), *count < 2);
+                    checked += 1;
+                }
+            }
+            reports.push(json!({"agent":agent.gateway_id(),"nativeConnected":true,"rows":page.rows.len(),"verifiedNative":checked,"selected":keys.len(),"skipped":picked["skippedUnverified"],"partial":page.partial}));
+        });
+    }
+    crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&reports).unwrap())
+        .unwrap();
+    for report in reports {
+        eprintln!("{report}");
+    }
+}
+
 /// Opt-in read-only inventory audit. Never write message bodies or titles to reports.
 #[test]
 #[ignore = "requires user-authorized local native history and an output path"]

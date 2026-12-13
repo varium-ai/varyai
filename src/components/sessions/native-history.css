@@ -597,6 +597,7 @@
 }
 .history-message pre,
 .history-steps pre,
+.history-status-description pre,
 .history-notice pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -646,6 +647,77 @@
 }
 .history-notice {
   padding: 7px 2px;
+  overflow-wrap: anywhere;
+}
+.history-transcript-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--mp-line);
+  border-radius: 8px;
+  background: var(--mp-card-2);
+  color: var(--mp-fg-2);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.history-transcript-status-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mp-fg);
+}
+.history-transcript-status-heading strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+.history-transcript-status-heading strong[data-tone="error"] {
+  color: hsl(var(--destructive));
+}
+.history-transcript-status-marker {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--mp-muted);
+}
+.history-transcript-status p,
+.history-transcript-status small {
+  margin: 0;
+}
+.history-transcript-status small {
+  color: var(--mp-muted);
+  font-size: 11px;
+}
+.history-transcript-status small > span {
+  display: block;
+}
+.history-transcript-status small > span + span {
+  margin-top: 4px;
+}
+.history-status-description {
+  min-width: 0;
+}
+.history-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.history-transcript-status .history-control {
+  margin-top: 2px;
+  min-height: 28px;
+  background: var(--mp-card);
+}
+.history-continuation-note {
+  margin: 8px 0 12px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--mp-line);
+  color: var(--mp-muted);
+  font-size: 11px;
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 .history-item-button:enabled,
@@ -1133,7 +1205,27 @@
   margin-top: 0.6em;
 }
 
-.history-card-tokens {
+.history-token-usage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin: 8px 0 12px;
+  color: var(--mp-muted);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  line-height: 1.6;
+}
+.history-token-usage strong {
+  color: var(--mp-fg-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+.history-token-usage ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
 }

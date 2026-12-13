@@ -15,7 +15,6 @@ pub(super) fn load(
         .symlink_metadata(path)
         .is_err_and(|e| e.kind() == ErrorKind::NotFound)
     {
-        parsed.native_prompt_count = Some(0);
         parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
         return Ok(());
     }
@@ -54,7 +53,6 @@ pub(super) fn load(
         )
         .map_err(|_| UNSUPPORTED)?;
     if !exists {
-        parsed.native_prompt_count = Some(0);
         parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
         return Ok(());
     }
@@ -164,16 +162,7 @@ pub(super) fn load(
             previous = Some(mid);
         }
     }
-    // Distinguish an index-only task from a deleted or unreadable native session.
-    let missing = count == 0
-        && !conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM session WHERE id=?1)",
-                [&task],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(|_| UNSUPPORTED)?;
-    if missing || (count > 0 && countable) {
+    if count > 0 && countable {
         parsed.native_prompt_count = Some(prompt_ids.len());
     }
     if count == 0 {

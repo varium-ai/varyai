@@ -85,6 +85,16 @@ export interface ModelPricing {
   outputCostPerMillion: string;
   cacheReadCostPerMillion: string;
   cacheCreationCostPerMillion: string;
+  contextTiers?: ContextPriceTier[];
+  source?: "manual" | "modelsDev";
+}
+
+export interface ContextPriceTier {
+  above: number;
+  inputCostPerMillion: string;
+  outputCostPerMillion: string;
+  cacheReadCostPerMillion: string;
+  cacheCreationCostPerMillion: string;
 }
 
 export interface ModelsDevSyncConfig {
@@ -97,6 +107,7 @@ export interface ModelsDevSyncConfig {
 }
 
 export interface ModelsDevSyncState {
+  missingModelIds?: string[];
   config: ModelsDevSyncConfig;
   configPath: string;
 }

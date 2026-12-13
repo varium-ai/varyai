@@ -21,7 +21,6 @@ import {
   type HistoryRef,
   type HistoryAccess,
   type HistoryAgent,
-  type HistoryMetrics,
 } from "@/lib/api/sessions";
 import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
 import { useInstalledHistoryAgents } from "./useInstalledHistoryAgents";
@@ -31,6 +30,7 @@ import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
+import { HistoryTokenUsage } from "./HistoryTokenUsage";
 import { HistoryScrollPane } from "./HistoryScrollPane";
 import { HistoryListSkeleton } from "./HistoryListSkeleton";
 
@@ -67,7 +67,6 @@ function HistoryCardMetadata({
   costUsd,
   costCredits,
   redactions,
-  metrics,
   term,
 }: {
   agent: HistoryAgent;
@@ -76,7 +75,6 @@ function HistoryCardMetadata({
   costUsd?: string | null;
   costCredits?: string | null;
   redactions?: number;
-  metrics?: HistoryMetrics;
   term?: string;
 }) {
   const { t, i18n } = useTranslation();
@@ -107,44 +105,12 @@ function HistoryCardMetadata({
       ? `<${format(0.000001)}`
       : format(amount)
     : undefined;
-  const counters = [
-    metrics?.inputTokens,
-    metrics?.outputTokens,
-    metrics?.cacheReadTokens,
-    metrics?.cacheCreationTokens,
-  ];
-  const tokensKnown =
-    counters.some((v) => v != null) &&
-    counters.every((v) => v == null || (Number.isSafeInteger(v) && v >= 0));
-  const totalTokens = counters.reduce<number>((sum, v) => sum + (v ?? 0), 0);
-  const tokens =
-    tokensKnown && Number.isSafeInteger(totalTokens) && totalTokens > 0
-      ? t("sessionHistory.tokenCount", {
-          amount: totalTokens.toLocaleString(i18n.language || "en"),
-        })
-      : undefined;
-  const tokenDetail = counters
-    .map((value, index) =>
-      value == null
-        ? null
-        : t(
-            [
-              "sessionHistory.inputTokens",
-              "sessionHistory.outputTokens",
-              "sessionHistory.cacheReadTokens",
-              "sessionHistory.cacheWriteTokens",
-            ][index],
-            { amount: value.toLocaleString(i18n.language || "en") },
-          ),
-    )
-    .filter(Boolean)
-    .join(" · ");
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
         <HistoryHighlight text={label} term={term} />
       </span>
-      {(!!redactions || cost != null || credits != null || tokens != null) && (
+      {(!!redactions || cost != null || credits != null) && (
         <span className="history-card-metrics">
           {cost != null && (
             <span
@@ -166,11 +132,6 @@ function HistoryCardMetadata({
               title={t("sessionHistory.creditsRecorded")}
             >
               {credits}
-            </span>
-          )}
-          {tokens != null && (
-            <span className="history-card-tokens" title={tokenDetail}>
-              {tokens}
             </span>
           )}
           {!!redactions && (
@@ -560,7 +521,6 @@ function HistoryBrowserContent({
               : [],
           ),
         );
-        for (const row of via) matches.add(gatewaySelectionKey(row));
         const failed = sets.find((s) => s.status === "rejected");
         if (failed) setScanError(failed.reason ?? "sessionHistory.readFailed");
         setChecked(matches);
@@ -572,7 +532,7 @@ function HistoryBrowserContent({
               (result.status === "fulfilled" && !Array.isArray(result.value)
                 ? result.value.skippedUnverified
                 : 0),
-            0,
+            via.length,
           ),
         });
         setNoShortMatches(!failed && matches.size === 0);
@@ -1099,12 +1059,6 @@ function HistoryBrowserContent({
                       }
                       costUsd={r.costUsd ?? route?.costUsd}
                       costCredits={r.costCredits}
-                      metrics={
-                        r.metrics?.inputTokens != null ||
-                        r.metrics?.outputTokens != null
-                          ? r.metrics
-                          : route?.metrics
-                      }
                       redactions={
                         r.metrics?.redactions || route?.metrics?.redactions
                       }
@@ -1154,7 +1108,6 @@ function HistoryBrowserContent({
                     term={term}
                     model={historyModel(undefined, o).label}
                     costUsd={o.costUsd}
-                    metrics={o.metrics}
                     redactions={o.metrics?.redactions}
                   />
                 </button>
@@ -1225,10 +1178,10 @@ function HistoryBrowserContent({
                   agentName(t, currentGateway.agent)}
               </h2>
               <HistorySource route={currentGateway} />
+              <HistoryTokenUsage metrics={currentGateway.metrics} />
               <p>{t("sessionHistory.metadataOnly")}</p>
               <small>
                 {agentName(t, currentGateway.agent)} ·{" "}
-                {t("sessionHistory.turnCount", { count: 0, number: 0 })} ·{" "}
                 {new Date(currentGateway.updated).toLocaleString(i18n.language)}
               </small>
             </div>

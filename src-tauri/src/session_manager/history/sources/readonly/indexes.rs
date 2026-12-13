@@ -360,11 +360,9 @@ pub(in crate::session_manager::history) fn hermes_metadata<'a>(
                 }
             }
         }
-        if row.cost_usd.is_none() {
-            if let Some(stmt) = by_model.as_mut() {
-                if let Some(usage) = hermes_model_usage(stmt, &row.native_id) {
-                    row.native_usage = usage;
-                }
+        if let Some(stmt) = by_model.as_mut() {
+            if let Some(usage) = hermes_model_usage(stmt, &row.native_id) {
+                row.native_usage = usage;
             }
         }
     }
@@ -567,9 +565,6 @@ pub(super) fn load(
     let meta =
         serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, updated)).map_err(|_| FAILED)?;
     hash.update(meta);
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-        parsed.native_prompt_count = Some(0);
-    }
     if agent == Agent::Zcode {
         zcode_transcript::load(root, &db.conn, &file.id, &mut parsed, &mut hash)?;
     }
@@ -586,7 +581,7 @@ pub(super) fn load(
             let sessions = schema(&db.conn, "sessions")?;
             let parent = if sessions.contains("parent_session_id") { "AND s.parent_session_id IS NULL" } else { "" };
             parsed.native_prompt_count = if columns.is_empty() {
-                Some(0)
+                None
             } else {
                 db.conn.query_row(
                     &format!("SELECT (SELECT COUNT(*) FROM messages WHERE session_id=s.id AND role='user'{active})
@@ -607,14 +602,27 @@ pub(super) fn load(
         ),
         _ => None,
     };
+    if agent == Agent::T3code {
+        let modern = db.conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1)", [&file.id], |r| r.get::<_, bool>(0)).unwrap_or(false);
+        // Count the full projection, independently of preview truncation. Invalid
+        // payloads leave the count unknown rather than disappearing from it.
+        let count = if modern {
+            "SELECT CASE WHEN SUM(CASE WHEN json_valid(payload_json) THEN 0 ELSE 1 END)>0 THEN NULL ELSE COUNT(CASE WHEN role='user' THEN 1 END) END FROM orchestration_v2_projection_messages WHERE thread_id=?1"
+        } else {
+            "SELECT COUNT(*) FROM projection_thread_messages WHERE thread_id=?1 AND role='user'"
+        };
+        parsed.native_prompt_count = db
+            .conn
+            .query_row(count, [&file.id], |r| r.get::<_, Option<usize>>(0))
+            .ok()
+            .flatten();
+    }
     if let Some(query) = query {
         // A supported index can exist without a message table. Keep that row metadata-only.
         if let Ok(mut stmt) = db.conn.prepare(query) {
             let mut rows = stmt.query([&file.id]).map_err(|_| UNSUPPORTED)?;
             let mut total = 0;
-            let mut any = false;
             while let Some(row) = rows.next().map_err(|_| UNSUPPORTED)? {
-                any = true;
                 let role: String = row.get(0).map_err(|_| UNSUPPORTED)?;
                 let text: Option<String> = row.get(1).map_err(|_| UNSUPPORTED)?;
                 let at: Option<String> = row.get(2).map_err(|_| UNSUPPORTED)?;
@@ -631,9 +639,6 @@ pub(super) fn load(
                     hash.update(part.as_bytes());
                 }
                 parsed.turns.push(Turn::text(&role, &text, &at));
-            }
-            if agent == Agent::T3code && !any {
-                parsed.native_prompt_count = Some(0);
             }
         }
     }

@@ -179,6 +179,11 @@ fn sqlite_rows_have_separate_refs_and_edition_scoped_metadata_only_detail() {
         assert_eq!(row.model.as_deref(), Some("Fixture · Provider"));
         let (parsed, _) = load(agent, &root, &home, row, None).unwrap();
         assert!(!parsed.complete && parsed.turns.is_empty());
+        assert_eq!(
+            parsed.turn_count(),
+            None,
+            "{agent:?} index is not a transcript"
+        );
         assert!(load(agent, &root, &home, row, Some(false)).is_err());
         if agent == Agent::Workbuddy {
             assert!(load(Agent::WorkbuddyAi, &root, &home, row, None).is_err());
@@ -883,6 +888,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 cost_credits: None,
                 metrics: Default::default(),
                 native_usage: Default::default(),
+                native_usage_events: None,
                 hermes_audit_scope: None,
                 native_id: "fixture".into(),
                 match_key: None,
@@ -1544,6 +1550,7 @@ fn active_hermes_wal_and_t3_projection_read_only_the_requested_thread() {
         let (p, _) = load(agent, &root, &home, &rows[0], None).unwrap();
         assert_eq!(p.turns.len(), 1);
         assert_eq!(p.turns[0].text, "Visible");
+        assert_eq!(p.turn_count(), Some(1), "{agent:?}");
         let roots = [(root.as_path(), home)];
         for (text, count) in [("visible", 1), ("excluded", 0)] {
             let search = HistorySearch {
@@ -1554,6 +1561,115 @@ fn active_hermes_wal_and_t3_projection_read_only_the_requested_thread() {
             assert_eq!(page.rows.len(), count);
         }
         assert_eq!(fs::read(wal).unwrap(), before);
+    }
+}
+
+#[test]
+fn missing_transcripts_are_unknown_and_existing_empty_projections_are_zero() {
+    for agent in [Agent::Hermes, Agent::T3code] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (filename, index, messages) = if agent == Agent::Hermes {
+            ("state.db", "CREATE TABLE sessions(id,title,cwd); INSERT INTO sessions VALUES('s','Fixture','/p');",
+             "CREATE TABLE messages(session_id,role,content,created_at);")
+        } else {
+            ("state.sqlite", "CREATE TABLE projection_threads(thread_id,title,updated_at,deleted_at); INSERT INTO projection_threads VALUES('s','Fixture',1,NULL);",
+             "CREATE TABLE projection_thread_messages(thread_id,role,text,created_at,message_id);")
+        };
+        let db = rusqlite::Connection::open(root.join(filename)).unwrap();
+        db.execute_batch(index).unwrap();
+        let home = store(&root).unwrap();
+        let row = entries(agent, &root, &home).unwrap().0.pop().unwrap();
+        let read = || load(agent, &root, &home, &row, None).unwrap().0;
+        assert_eq!(read().turn_count(), None, "{agent:?} missing table");
+        db.execute_batch(messages).unwrap();
+        assert_eq!(read().turn_count(), Some(0), "{agent:?} empty table");
+    }
+    for (agent, path, text) in [
+        (
+            Agent::ClaudeDesktop,
+            "claude-code-sessions/acct/org/local_s.json",
+            r#"{"sessionId":"local_s","title":"Fixture"}"#,
+        ),
+        (
+            Agent::Kimi,
+            "sessions/p/s/state.json",
+            r#"{"id":"s","cwd":"/p"}"#,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fixture(&root, path, text);
+        if agent == Agent::Kimi {
+            fixture(&root, "sessions/p/s/agents/main/wire.jsonl", "{}\n");
+        }
+        let home = store(&root).unwrap();
+        let row = entries(agent, &root, &home).unwrap().0.pop().unwrap();
+        if agent == Agent::Kimi {
+            fs::remove_file(root.join("sessions/p/s/agents/main/wire.jsonl")).unwrap();
+        }
+        assert_eq!(
+            load(agent, &root, &home, &row, None)
+                .unwrap()
+                .0
+                .turn_count(),
+            None,
+            "{agent:?}"
+        );
+    }
+}
+
+#[test]
+fn t3_counts_full_native_prompts_for_both_projection_schemas() {
+    for modern in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let db = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
+        let (threads, messages, text) = if modern {
+            (
+                "orchestration_v2_projection_threads",
+                "orchestration_v2_projection_messages",
+                "payload_json",
+            )
+        } else {
+            ("projection_threads", "projection_thread_messages", "text")
+        };
+        let extra = if modern { ",payload_json" } else { "" };
+        let value = if modern { ",'{}'" } else { "" };
+        db.execute_batch(&format!("CREATE TABLE {threads}(thread_id,title,updated_at,deleted_at{extra}); INSERT INTO {threads} VALUES('s','Fixture',1,NULL{value}); CREATE TABLE {messages}(thread_id,role,{text},created_at,message_id);")).unwrap();
+        let home = store(&root).unwrap();
+        let row = entries(Agent::T3code, &root, &home)
+            .unwrap()
+            .0
+            .pop()
+            .unwrap();
+        for count in 0..=2 {
+            let parsed = load(Agent::T3code, &root, &home, &row, None)
+                .unwrap_or_else(|error| panic!("modern={modern} count={count}: {error}"))
+                .0;
+            assert_eq!(parsed.turn_count(), Some(count), "modern={modern}");
+            assert_eq!(parsed.is_short(), count < 2);
+            let content = if modern {
+                r#"{"text":"Fixture"}"#
+            } else {
+                "Fixture"
+            };
+            db.execute(
+                &format!("INSERT INTO {messages} VALUES('s','user',?1,CAST(?2 AS TEXT),CAST(?2 AS TEXT))"),
+                rusqlite::params![content, count],
+            )
+            .unwrap();
+        }
+        db.execute_batch(&format!("DELETE FROM {messages}; INSERT INTO {messages} VALUES('s','user','malformed',1,'bad');")).unwrap();
+        if modern {
+            assert_eq!(
+                load(Agent::T3code, &root, &home, &row, None)
+                    .unwrap()
+                    .0
+                    .turn_count(),
+                None
+            );
+        }
     }
 }
 
@@ -2117,7 +2233,7 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
         .pop()
         .unwrap();
     let read = || load(Agent::Zcode, &root, &home, &row, None).unwrap();
-    assert_eq!(read().0.turn_count(), Some(0));
+    assert_eq!(read().0.turn_count(), None);
     assert!(read().0.turns.is_empty());
     assert_eq!(
         read().0.body_unavailable,
@@ -2149,8 +2265,8 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
     .unwrap();
     db.execute("UPDATE session SET id='unrelated' WHERE id='sess_one'", [])
         .unwrap();
-    assert!(read().0.is_short());
-    assert_eq!(read().0.turn_count(), Some(0));
+    assert!(!read().0.is_short());
+    assert_eq!(read().0.turn_count(), None);
     db.execute("UPDATE session SET id='sess_one' WHERE id='unrelated'", [])
         .unwrap();
     let (parsed, rev) = read();
@@ -2423,6 +2539,23 @@ fn hermes_prices_only_reconciled_main_conversation_model_usage() {
         .unwrap()
         .native_usage
         .is_empty());
+    db.execute(
+        "UPDATE sessions SET estimated_cost_usd=0.25,cost_status='estimated' WHERE id='ok'",
+        [],
+    )
+    .unwrap();
+    let page = list_page(
+        Agent::Hermes,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let priced = page.rows.iter().find(|r| r.native_id == "ok").unwrap();
+    assert_eq!(priced.cost_usd.as_deref(), Some("0.25"));
+    assert_eq!(priced.native_usage["first"].input_tokens, 12);
+    assert_eq!(priced.native_usage["second"].cache_read_tokens, 5);
 }
 
 #[test]

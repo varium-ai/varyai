@@ -91,6 +91,57 @@ describe("formatPrice", () => {
 });
 
 describe("flattenModels", () => {
+  it("rejects malformed or duplicate context thresholds instead of underpricing", () => {
+    for (const tiers of [
+      [{ tier: { type: "context", size: -1 }, input: 4 }],
+      [{ tier: { type: "context", size: 1 }, input: -4 }],
+      [
+        { tier: { type: "context", size: 1 }, input: 4 },
+        { tier: { type: "context", size: 1 }, input: 5 },
+      ],
+    ])
+      expect(
+        flattenModels({
+          openai: {
+            models: { fixture: { cost: { input: 2, output: 10, tiers } } },
+          },
+        }),
+      ).toEqual([]);
+  });
+  it("retains explicit context tiers when importing models.dev prices", () => {
+    const [price] = toModelPricing(
+      flattenModels({
+        openai: {
+          models: {
+            "gpt-fixture": {
+              cost: {
+                input: 2,
+                output: 10,
+                cache_read: 0.1,
+                tiers: [
+                  {
+                    tier: { type: "context", size: 272000 },
+                    input: 4,
+                    output: 15,
+                    cache_read: 0.2,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    );
+    expect(price.contextTiers).toEqual([
+      {
+        above: 272000,
+        inputCostPerMillion: "4",
+        outputCostPerMillion: "15",
+        cacheReadCostPerMillion: "0.2",
+        cacheCreationCostPerMillion: "0",
+      },
+    ]);
+  });
   it("flattens providers, fills defaults and sorts by release date desc", () => {
     const entries = flattenModels({
       acme: {

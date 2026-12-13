@@ -7,6 +7,8 @@ import { HistoryHighlight } from "./HistoryHighlight";
 import { cleanupEffect, cleanupLabel } from "./historyCleanup";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
+import { HistoryStatus } from "./HistoryStatus";
+import { HistoryTokenUsage, recordedTokenMetrics } from "./HistoryTokenUsage";
 import { HistoryExport } from "./HistoryExport";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -140,9 +142,9 @@ export function HistoryTranscript({
   );
   if (!store)
     return (
-      <p className="history-notice" role="status">
+      <HistoryStatus title={t("sessionHistory.historyAccessTitle")}>
         {t("sessionHistory.denied")}
-      </p>
+      </HistoryStatus>
     );
   return (
     <SelectionCopyMenu
@@ -422,15 +424,20 @@ function GrantedTranscript({
   });
   if (detail.isError)
     return (
-      <p className="history-notice" role="alert">
-        {t(historyError(detail.error))}{" "}
-        <button
-          className="history-control"
-          onClick={() => void detail.refetch()}
-        >
-          {t("common.retry")}
-        </button>
-      </p>
+      <HistoryStatus
+        role="alert"
+        title={t("sessionHistory.historyReadFailedTitle")}
+        actions={
+          <button
+            className="history-control"
+            onClick={() => void detail.refetch()}
+          >
+            {t("common.retry")}
+          </button>
+        }
+      >
+        {t(historyError(detail.error))}
+      </HistoryStatus>
     );
   if (!first) return <HistoryTranscriptSkeleton row={row} term={term} />;
   const disabled =
@@ -442,6 +449,29 @@ function GrantedTranscript({
       .flatMap((p) => p.messages) ??
     [];
   const turns = timeline(messages);
+  const hasVisibleTranscript = messages.some(
+    (message) => message.text.trim().length > 0 || message.images > 0,
+  );
+  const localTranscript = !account.data && hasVisibleTranscript;
+  const desktopHistory =
+    agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId);
+  const emptyTranscript =
+    !hasVisibleTranscript &&
+    !desktopHistory &&
+    !detail.hasNextPage &&
+    first.bodyUnavailable !== "sessionHistory.doubaoNoLocalTranscript";
+  const bodyReason = historyBodyReason(first.bodyUnavailable);
+  const partialTranscript =
+    !desktopHistory &&
+    hasVisibleTranscript &&
+    (!first.complete || !!bodyReason);
+  const groupedStatus =
+    !desktopHistory && (emptyTranscript || partialTranscript || changed);
+  const continuationNote = !launchable
+    ? t("sessionHistory.continuationUnavailable", {
+        agent: agentName(t, agent),
+      })
+    : undefined;
   const visibleCount = messages.filter((m) => m.role === "user").length;
   const confirmedCount = account.data
     ? desktopComplete
@@ -622,9 +652,12 @@ function GrantedTranscript({
         </div>
       </div>
       <HistorySource row={row} route={route} project={first.project} />
+      <HistoryTokenUsage
+        metrics={recordedTokenMetrics(row.metrics, route?.metrics)}
+      />
       <HistoryScrollPane sessionKey={row.reference.key}>
-        {!launchable && (
-          <p className="history-notice">
+        {!launchable && !groupedStatus && !desktopHistory && (
+          <p className="history-continuation-note">
             {t("sessionHistory.continuationUnavailable", {
               agent: agentName(t, agent),
             })}
@@ -634,74 +667,119 @@ function GrantedTranscript({
           receiptInput &&
           !convertedCopy.isPending &&
           (copyFailed || openFailed) && (
-            <div
+            <HistoryStatus
               role="status"
-              className="history-notice"
-              data-tone={openFailed ? "error" : "warning"}
-            >
-              {t(
+              tone={openFailed ? "error" : "warning"}
+              title={t(
                 copyFailed
                   ? "sessionHistory.manual"
                   : "sessionHistory.openFailed",
               )}
-              {copyFailed && (
-                <CopyButton
-                  className="history-control"
-                  copyKey={receipt.command}
-                  onCopy={() =>
-                    convertedCopy.mutateAsync({
-                      write: copyPendingText(Promise.resolve(receipt.command)),
-                      to: receiptInput.to,
-                    })
-                  }
-                >
-                  {t("sessionHistory.copyCommand")}
-                </CopyButton>
-              )}
-              <pre>{receipt.command}</pre>
-            </div>
-          )}
-        {agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId) && (
-          <div className="history-detail-actions">
-            <button
-              className="history-control"
-              disabled={account.isFetching}
-              onClick={() => void account.refetch()}
+              actions={
+                copyFailed && (
+                  <CopyButton
+                    className="history-control"
+                    copyKey={receipt.command}
+                    onCopy={() =>
+                      convertedCopy.mutateAsync({
+                        write: copyPendingText(
+                          Promise.resolve(receipt.command),
+                        ),
+                        to: receiptInput.to,
+                      })
+                    }
+                  >
+                    {t("sessionHistory.copyCommand")}
+                  </CopyButton>
+                )
+              }
             >
-              {t(
-                account.isFetching
-                  ? "common.loading"
+              <pre>{receipt.command}</pre>
+            </HistoryStatus>
+          )}
+        {desktopHistory && (
+          <HistoryStatus
+            title={t(
+              localTranscript
+                ? "sessionHistory.desktopHistoryLocal"
+                : account.isFetching
+                  ? "sessionHistory.desktopHistoryLoading"
+                  : account.isError && !hasVisibleTranscript
+                    ? "sessionHistory.desktopHistoryUnavailable"
+                    : "sessionHistory.desktopHistory",
+            )}
+            note={
+              <>
+                {changed && (
+                  <span>
+                    {t(
+                      staleSelection
+                        ? "sessionHistory.changed"
+                        : "sessionHistory.newerMessages",
+                    )}
+                  </span>
+                )}
+                {account.isError && hasVisibleTranscript && (
+                  <span>{t(historyError(account.error))}</span>
+                )}
+                {continuationNote && <span>{continuationNote}</span>}
+              </>
+            }
+            actions={
+              <button
+                className="history-control"
+                disabled={account.isFetching}
+                onClick={() => void account.refetch()}
+              >
+                {t(
+                  account.isFetching
+                    ? "common.loading"
+                    : account.data
+                      ? "sessionHistory.doubaoRefreshAccount"
+                      : hasVisibleTranscript
+                        ? "sessionHistory.doubaoSyncFullHistory"
+                        : "sessionHistory.doubaoReadAccount",
+                )}
+              </button>
+            }
+          >
+            {t(
+              account.isError && hasVisibleTranscript
+                ? "sessionHistory.desktopHistorySyncUnavailable"
+                : account.isError
+                  ? historyError(account.error)
                   : account.data
-                    ? "sessionHistory.doubaoRefreshAccount"
-                    : "sessionHistory.doubaoReadAccount",
-              )}
-            </button>
-          </div>
+                    ? desktopComplete
+                      ? "sessionHistory.desktopHistoryLoaded"
+                      : "sessionHistory.partialTranscript"
+                    : localTranscript
+                      ? "sessionHistory.doubaoTaskHistory"
+                      : "sessionHistory.doubaoNoLocalTranscript",
+            )}
+          </HistoryStatus>
         )}
-        {agent === "doubaowork" && account.isError && (
-          <p className="history-notice" data-tone="warning" role="status">
-            {t(historyError(account.error))}
-          </p>
-        )}
-        {((account.data && !desktopComplete) ||
-          (!account.data && !first.complete && turns.length > 0) ||
-          (!account.data && agent === "doubaowork") ||
-          changed) && (
-          <p className="history-notice" data-tone="warning">
+        {groupedStatus && (
+          <HistoryStatus
+            title={t(
+              changed
+                ? "sessionHistory.historyUpdatedTitle"
+                : hasVisibleTranscript
+                  ? "sessionHistory.availableTranscriptTitle"
+                  : "sessionHistory.emptyTranscriptTitle",
+            )}
+            note={continuationNote}
+          >
             {t(
               changed
                 ? staleSelection
                   ? "sessionHistory.changed"
                   : "sessionHistory.newerMessages"
-                : account.data
-                  ? "sessionHistory.partialTranscript"
-                  : agent === "doubaowork"
-                    ? turns.length
-                      ? "sessionHistory.doubaoTaskHistory"
-                      : "sessionHistory.doubaoNoLocalTranscript"
-                    : "sessionHistory.partialTranscript",
+                : (bodyReason ??
+                    (hasVisibleTranscript
+                      ? "sessionHistory.partialTranscript"
+                      : "sessionHistory.noReadableMessages")),
             )}
-          </p>
+          </HistoryStatus>
         )}
         {account.data && account.hasNextPage && (
           <button
@@ -720,24 +798,6 @@ function GrantedTranscript({
             )}
           </button>
         )}
-        {!turns.length &&
-          !detail.hasNextPage &&
-          first.bodyUnavailable !==
-            "sessionHistory.doubaoNoLocalTranscript" && (
-            <p className="history-notice">
-              {t(
-                historyBodyReason(first.bodyUnavailable) ??
-                  "sessionHistory.noReadableMessages",
-              )}
-            </p>
-          )}
-        {turns.length > 0 &&
-          !account.data &&
-          historyBodyReason(first.bodyUnavailable) && (
-            <p className="history-notice" data-tone="warning" role="status">
-              {t(historyBodyReason(first.bodyUnavailable)!)}
-            </p>
-          )}
         {turns.length > 100 && !query && (
           <button
             className="history-more"

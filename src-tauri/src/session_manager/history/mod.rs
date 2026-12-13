@@ -104,6 +104,8 @@ pub struct Row {
     #[serde(skip)]
     native_usage: usage::NativeUsage,
     #[serde(skip)]
+    native_usage_events: Option<Vec<(String, crate::proxy::usage::TokenUsage)>>,
+    #[serde(skip)]
     hermes_audit_scope: Option<String>,
     pub native_id: String,
     pub match_key: Option<String>,
@@ -476,6 +478,7 @@ fn display_row(
     let mut model = f.model.as_deref().and_then(usage::recorded_model);
     let (mut cost_usd, mut cost_credits) = (None, None);
     let mut native_usage = usage::NativeUsage::new();
+    let mut native_usage_events = None;
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
@@ -499,11 +502,12 @@ fn display_row(
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
         } else if expanded_whole {
-            native_usage =
-                usage::codex_journal(home, f, &tail, true, metadata_budget).unwrap_or_default();
+            native_usage_events = usage::codex_journal(home, f, &tail, true, metadata_budget);
         } else if whole || !compression::packed(&f.path) {
-            native_usage =
-                usage::codex_journal(home, f, &b, whole, metadata_budget).unwrap_or_default();
+            native_usage_events = usage::codex_journal(home, f, &b, whole, metadata_budget);
+        }
+        if let Some(events) = &native_usage_events {
+            native_usage = usage::sum_events(events).unwrap_or_default();
         }
         (parsed.title, parsed.cwd)
     } else if agent == Agent::Bosagent {
@@ -585,6 +589,7 @@ fn display_row(
         metrics: Default::default(),
         cost_credits,
         native_usage,
+        native_usage_events,
         hermes_audit_scope: None,
         reference: Reference {
             agent,

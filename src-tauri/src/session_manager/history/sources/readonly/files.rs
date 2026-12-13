@@ -1037,7 +1037,7 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
             &file.path.with_file_name("agents").join("main/wire.jsonl"),
         )?
         else {
-            parsed.native_prompt_count = Some(0);
+            parsed.body_unavailable = Some("sessionHistory.bodySourceMissing");
             return Ok((parsed, revision));
         };
         let (wire_bytes, wire_whole) = bytes(home, &wire, MAX_BYTES)?;

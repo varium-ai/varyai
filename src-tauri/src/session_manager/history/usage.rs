@@ -52,10 +52,10 @@ pub(super) fn codex_journal(
     prefix: &[u8],
     whole: bool,
     budget: &mut usize,
-) -> Option<NativeUsage> {
-    use crate::services::session_usage_codex::history_usage;
+) -> Option<Vec<(String, crate::proxy::usage::TokenUsage)>> {
+    use crate::services::session_usage_codex::history_usage_events;
     if whole {
-        return history_usage(&file.path, &file.id, prefix);
+        return history_usage_events(&file.path, &file.id, prefix);
     }
     let len = usize::try_from(home.symlink_metadata(&file.path).ok()?.len()).ok()?;
     if len > super::MAX_BYTES.min(*budget) {
@@ -66,7 +66,25 @@ pub(super) fn codex_journal(
     if !complete {
         return None;
     }
-    history_usage(&file.path, &file.id, &bytes)
+    history_usage_events(&file.path, &file.id, &bytes)
+}
+
+pub(super) fn sum_events(
+    events: &[(String, crate::proxy::usage::TokenUsage)],
+) -> Option<NativeUsage> {
+    let mut totals = NativeUsage::new();
+    for (model, tokens) in events {
+        let total = totals.entry(model.clone()).or_default();
+        total.input_tokens = total.input_tokens.checked_add(tokens.input_tokens)?;
+        total.output_tokens = total.output_tokens.checked_add(tokens.output_tokens)?;
+        total.cache_read_tokens = total
+            .cache_read_tokens
+            .checked_add(tokens.cache_read_tokens)?;
+        total.cache_creation_tokens = total
+            .cache_creation_tokens
+            .checked_add(tokens.cache_creation_tokens)?;
+    }
+    Some(totals)
 }
 
 fn history_pricing(conn: &Connection, model: &str) -> Option<crate::proxy::usage::ModelPricing> {
@@ -91,9 +109,71 @@ pub(super) fn estimate(
         .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
             let mapped = history_key(model).and_then(|key| direct_models.get(&key));
             let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
+            if !pricing.context_tiers.is_empty() {
+                return None;
+            }
             sum.checked_add(CostCalculator::calculate(tokens, &pricing, Decimal::ONE).total_cost)
         })
         .map(|sum| sum.normalize().to_string())
+}
+
+fn estimate_events(
+    conn: &Connection,
+    events: &[(String, crate::proxy::usage::TokenUsage)],
+    direct_models: &HashMap<String, String>,
+) -> Option<String> {
+    if events.is_empty() {
+        return None;
+    }
+    events
+        .iter()
+        .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
+            let mapped = history_key(model).and_then(|key| direct_models.get(&key));
+            let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
+            sum.checked_add(
+                crate::proxy::usage::CostCalculator::calculate(tokens, &pricing, Decimal::ONE)
+                    .total_cost,
+            )
+        })
+        .map(|cost| cost.normalize().to_string())
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    #[test]
+    fn tiered_history_requires_request_boundaries() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO model_pricing VALUES('tier-history','Synthetic','1','2','0.1','1')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", params![
+            format!("{}tier-history", crate::services::model_pricing::CONTEXT_TIER_PREFIX),
+            r#"[{"above":100,"inputCostPerMillion":"4","outputCostPerMillion":"8","cacheReadCostPerMillion":"0.4","cacheCreationCostPerMillion":"4"}]"#
+        ]).unwrap();
+        let request = (
+            "tier-history".to_string(),
+            crate::proxy::usage::TokenUsage {
+                input_tokens: 60,
+                ..Default::default()
+            },
+        );
+        let events = vec![request.clone(), request];
+        let mapping = HashMap::new();
+        assert_eq!(
+            estimate_events(&conn, &events, &mapping).as_deref(),
+            Some("0.00012")
+        );
+        assert_eq!(
+            estimate(&conn, &sum_events(&events).unwrap(), &mapping),
+            None
+        );
+        assert_eq!(estimate_events(&conn, &[], &mapping), None);
+    }
 }
 
 fn prefixed(agent: Agent) -> bool {
@@ -654,7 +734,11 @@ pub(crate) fn native(
                 row.cost_usd = usage.cost.or(row.cost_usd.take());
             }
             if row.cost_usd.is_none() {
-                row.cost_usd = estimate(&conn, &row.native_usage, &direct_models);
+                row.cost_usd = if let Some(events) = &row.native_usage_events {
+                    estimate_events(&conn, events, &direct_models)
+                } else {
+                    estimate(&conn, &row.native_usage, &direct_models)
+                };
             }
         }
     }

@@ -235,27 +235,24 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
   expect(historyTrashApi.move).not.toHaveBeenCalled();
   expect(nativeHistoryApi.read).not.toHaveBeenCalled();
 });
-it("selects gateway-only entries as zero turns without reading native transcripts", async () => {
+it("skips gateway-only entries whose native turn count is unknown", async () => {
   fixtures();
   await mount();
   await screen.findByRole("heading", { name: "First model" });
   fireEvent.click(button("Clean up"));
   const boxes = await screen.findAllByRole("checkbox");
   expect(boxes).toHaveLength(2);
-  expect(screen.getByText(/Turns: 0/)).toBeVisible();
+  expect(screen.queryByText(/Turns: 0/)).toBeNull();
   fireEvent.click(button("Select <2 turns"));
-  await waitFor(() => boxes.forEach((el) => expect(el).toBeChecked()));
-  fireEvent.click(button("Move to trash (2)"));
-  fireEvent.click(
-    within(await screen.findByRole("dialog")).getByRole("button", {
-      name: "Confirm",
-    }),
-  );
   await waitFor(() =>
-    expect(gatewayTrashApi.move).toHaveBeenCalledWith([first, second]),
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Skipped 2 conversations because their total turn count could not be verified.",
+    ),
   );
-  expect(await bin(2)).toBeVisible();
-  expect(screen.queryByRole("button", { name: /First model/ })).toBeNull();
+  boxes.forEach((el) => expect(el).not.toBeChecked());
+  expect(button("Move to trash (0)")).toBeDisabled();
+  expect(gatewayTrashApi.move).not.toHaveBeenCalled();
+  expect(nativeHistoryApi.read).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "Continue chat" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Sanitized export" })).toBeNull();
 });

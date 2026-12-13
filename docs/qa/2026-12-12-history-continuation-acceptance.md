@@ -129,3 +129,8 @@ are included; native audit output and built binaries remain local.
 Windows/Linux native launch acceptance, unavailable OMP runtime and continuation
 adapters absent from the registry remain open. This commit does not claim
 all-Agent continuation support.
+
+Exact pushed revision `d46f68f4e607642da84369666eaa7aae461c8295` completed
+[CI run 48993873888](https://github.com/varium-ai/varyai/actions/runs/48993873888)
+successfully: frontend, Linux, macOS, Windows, Windows-to-WSL2 and CI Required.
+This does not imply native GUI acceptance for blocked clients.

@@ -1,5 +1,38 @@
 # Agent feature coverage
 
+## Tiered prices and recurring refresh (2026-12-13)
+
+The [pricing coverage matrix](2026-12-13-tiered-pricing-refresh.md) records every
+Agent and native importer before implementation. Apply explicit context tiers per
+request, preserve cache semantics and native charges, never price a whole session
+as one long prompt, and keep catalog failures outside forwarding. Runtime and
+synthetic verification are tracked separately.
+
+## Detail-only Token consumption (2026-12-13)
+
+Every Agent, variant and edition in the [usage matrix](2026-12-12-session-usage-acceptance.md)
+uses shared detail-only Token totals and breakdowns. Native and gateway list cards
+retain known USD, credits and redaction badges. Native/gateway counters are never
+summed. Fresh official OpenClaw and Hermes replies produced recorded counters,
+which the granted native reader returned exactly. Native GUI remains unverified
+because CUA is unavailable. Hermes now returns reconciled tokens even alongside
+an existing native USD amount. Doubao/TRAE session-credit gaps remain explicit.
+
+## History status presentation (2026-12-13)
+
+The [status presentation matrix](2026-12-13-history-status-presentation.md)
+records the complete inventory before consolidating Doubao's desktop transcript
+notices. The shared renderer preserves every other native reader and uses existing
+theme tokens for light/dark and compact layouts. Native GUI gaps stay explicit.
+
+## Short conversation selection audit (2026-12-13)
+
+The [per-Agent short selection matrix](2026-12-13-short-session-selection.md)
+covers every native reader, desktop/CLI variant and edition. Select only verified
+zero- or one-prompt histories. Missing transcripts and gateway-only metadata have
+unknown counts and must be skipped with the existing localized explanation.
+Native acceptance and cross-platform runtime gaps are recorded separately.
+
 ## Continue conversation audit (2026-12-12)
 
 The [per-Agent continuation matrix](2026-12-12-history-continuation-acceptance.md)

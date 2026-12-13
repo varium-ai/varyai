@@ -6,6 +6,16 @@ use super::parser::TokenUsage;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContextPriceTier {
+    pub above: u64,
+    pub input_cost_per_million: String,
+    pub output_cost_per_million: String,
+    pub cache_read_cost_per_million: String,
+    pub cache_creation_cost_per_million: String,
+}
+
 /// 成本明细
 #[derive(Debug, Clone)]
 pub struct CostBreakdown {
@@ -23,6 +33,7 @@ pub struct ModelPricing {
     pub output_cost_per_million: Decimal,
     pub cache_read_cost_per_million: Decimal,
     pub cache_creation_cost_per_million: Decimal,
+    pub context_tiers: Vec<ContextPriceTier>,
 }
 
 /// 成本计算器
@@ -88,6 +99,12 @@ impl CostCalculator {
             usage.input_tokens
         };
 
+        let prompt = u64::from(billable_input_tokens)
+            + u64::from(usage.cache_read_tokens)
+            + u64::from(usage.cache_creation_tokens);
+        let selected = pricing.for_prompt(prompt);
+        let pricing = &selected;
+
         // 各项基础成本（不含倍率）
         let input_cost =
             Decimal::from(billable_input_tokens) * pricing.input_cost_per_million / million;
@@ -123,6 +140,26 @@ impl CostCalculator {
 }
 
 impl ModelPricing {
+    pub fn for_prompt(&self, prompt: u64) -> Self {
+        let mut flat = self.clone();
+        flat.context_tiers.clear();
+        if let Some(tier) = self
+            .context_tiers
+            .iter()
+            .filter(|t| prompt > t.above)
+            .max_by_key(|t| t.above)
+        {
+            if let Ok(tier_price) = Self::from_strings(
+                &tier.input_cost_per_million,
+                &tier.output_cost_per_million,
+                &tier.cache_read_cost_per_million,
+                &tier.cache_creation_cost_per_million,
+            ) {
+                flat = tier_price;
+            }
+        }
+        flat
+    }
     /// 从字符串创建定价信息
     pub fn from_strings(
         input: &str,
@@ -135,6 +172,7 @@ impl ModelPricing {
             output_cost_per_million: Decimal::from_str(output)?,
             cache_read_cost_per_million: Decimal::from_str(cache_read)?,
             cache_creation_cost_per_million: Decimal::from_str(cache_creation)?,
+            context_tiers: Vec::new(),
         })
     }
 }
@@ -142,6 +180,41 @@ impl ModelPricing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_tiers_use_strict_prompt_boundary_and_normalize_cache_once() {
+        let mut pricing = ModelPricing::from_strings("2", "10", "0.1", "2.5").unwrap();
+        pricing.context_tiers = vec![ContextPriceTier {
+            above: 272_000,
+            input_cost_per_million: "4".into(),
+            output_cost_per_million: "15".into(),
+            cache_read_cost_per_million: "0.2".into(),
+            cache_creation_cost_per_million: "5".into(),
+        }];
+        for agent in crate::session_manager::access::Agent::ALL {
+            let inclusive =
+                crate::services::sql_helpers::is_cache_inclusive_app(agent.gateway_id());
+            for (prompt, rate) in [(272_000, "2"), (272_001, "4")] {
+                let usage = TokenUsage {
+                    input_tokens: if inclusive { prompt } else { prompt - 1_000 },
+                    cache_read_tokens: 1_000,
+                    output_tokens: 10,
+                    ..Default::default()
+                };
+                let cost = CostCalculator::calculate_for_app(
+                    agent.gateway_id(),
+                    &usage,
+                    &pricing,
+                    Decimal::ONE,
+                );
+                assert_eq!(
+                    cost.input_cost,
+                    Decimal::from(prompt - 1_000) * Decimal::from_str(rate).unwrap()
+                        / Decimal::from(1_000_000)
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_cost_calculation() {
