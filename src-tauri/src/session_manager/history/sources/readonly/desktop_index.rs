@@ -182,6 +182,57 @@ fn cowork_transcript(
         .transpose()
 }
 
+pub(super) fn card_usage(
+    home: &Dir,
+    file: &FileEntry,
+    budget: &mut usize,
+) -> Option<usage::NativeUsage> {
+    let limit = MAX_METADATA.min(*budget);
+    let (data, whole) = bytes(home, &file.path, limit).ok()?;
+    *budget = budget.saturating_sub(data.len());
+    let meta = Metadata::parse(&file.path, &data, whole).ok()?;
+    if meta.id() != file.id {
+        return None;
+    }
+    let cli = meta.cli_session_id.as_deref().filter(|s| canonical_id(s))?;
+    let read_usage = |source: &Dir, path: PathBuf, budget: &mut usize| {
+        let transcript = FileEntry {
+            id: cli.to_owned(),
+            path,
+            key: String::new(),
+            modified: 0,
+            model: None,
+            archived: false,
+            summary: None,
+        };
+        standard_usage::card_usage(Agent::ClaudeDesktop, source, &transcript, budget)
+    };
+    if pattern_matches(CODE, &file.path) {
+        let grant = Grant::acquire(Agent::Claude).ok()?;
+        let source = store(&grant.root).ok()?;
+        trash::ensure_visible(&grant, cli).ok()?;
+        let path = code_file(&source, Path::new("projects"), cli).ok()??;
+        let totals = read_usage(&source, path, budget);
+        return grant
+            .finish(|| {
+                trash::ensure_visible(&grant, cli)?;
+                Ok(totals)
+            })
+            .ok()?;
+    }
+    let uuid = meta
+        .session_id
+        .strip_prefix("local_")
+        .filter(|id| canonical_id(id))?;
+    let projects = file
+        .path
+        .parent()?
+        .join(&uuid[..8])
+        .join(".claude/projects");
+    let path = code_file(home, &projects, cli).ok()??;
+    read_usage(home, path, budget)
+}
+
 pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, String)> {
     let (bytes, whole) = bytes(home, &file.path, MAX_METADATA)?;
     let meta = Metadata::parse(&file.path, &bytes, whole)?;
@@ -189,14 +240,19 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         return Err(STALE);
     }
     let revision = digest(&bytes);
-    let mut index_only = meta.cli_session_id.is_none();
+    let mut body_unavailable = None;
     if let Some(id) = meta.cli_session_id.as_deref().filter(|s| canonical_id(s)) {
         let transcript = if pattern_matches(CODE, &file.path) {
             linked_transcript(id)
         } else {
             cowork_transcript(home, &file.path, &meta.session_id, id)
         };
-        index_only = matches!(transcript, Ok(None));
+        body_unavailable = match &transcript {
+            Ok(None) => Some("sessionHistory.bodySourceMissing"),
+            Err("sessionHistory.denied") => Some("sessionHistory.denied"),
+            Err(_) => Some("sessionHistory.readFailed"),
+            _ => None,
+        };
         if let Ok(Some((mut parsed, linked_revision))) = transcript {
             parsed.cwd = meta.cwd;
             parsed.title = meta.title;
@@ -207,12 +263,11 @@ pub(super) fn load(home: &Dir, file: &FileEntry) -> Result<(native::Parsed, Stri
         }
     }
     let mut parsed = native::Parsed::empty(false, None);
+    parsed.body_unavailable = body_unavailable;
     parsed.cwd = meta.cwd;
     parsed.title = meta.title;
     if let Some(text) = meta.initial_message.filter(|s| !s.trim().is_empty()) {
         parsed.turns.push(Turn::text("user", &text, ""));
-    } else if index_only {
-        parsed.native_prompt_count = Some(0);
     }
     Ok((parsed, revision))
 }

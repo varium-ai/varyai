@@ -1,0 +1,13 @@
+# Redaction literal collision repair
+
+The installed application's sanitized diagnostic fields show repeated OpenCode failures at `dlp_inspect` on 2026-12-11, 14:38–14:39, with `dlp_token_collision`, HTTP 503, and no upstream status. The prior build used the same error for a real digest/plaintext mismatch and an unknown request literal matching a newly generated token. It did not record which branch fired, so the reported incident cannot be assigned conclusively to a branch from those logs alone.
+
+The code deterministically reproduces the literal-alias failure using synthetic values and a fixed test key. This condition is now isolated from genuine collisions and retried in the logical-field transaction with irreversible masking, without granting the unknown literal any restoration authority. The retry re-runs planning and final validation. It downgrades all current reversible spans in that request, so those values stay masked in the response. Existing authorized history that conflicts with irreversible masking still rejects. Real digest collisions remain refusals and take priority over literal aliases anywhere in the same request.
+
+Genuine routed collisions now use an actionable four-language `dlp_token_collision` message and HTTP 400 rather than a temporary-service 503. Direct generic client projections remain unchanged. New diagnostic categories are fixed strings only and distinguish stored/staged plaintext mismatches from literal aliases. No private transcript, raw tool input, digest, credential or placeholder was included in this report.
+
+Synthetic regressions cover transaction behavior, mandatory validation failure, real-collision priority, and each registered history Agent identity across native Chat, Anthropic and Gemini observation adapters plus Responses preparation. These are synthetic preparation fixtures, not live native client acceptance or network forwarding tests. Existing policy-disabled, block, unsupported/immutable input and response-restoration coverage remains unchanged.
+
+Verification on the working tree over `438755c0`, macOS arm64, Rust 1.98.1: Cargo check with test fixtures passed; scoped Rust/locale formatting and diff whitespace checks passed. Test execution was skipped per user instruction. Native OpenCode reproduction, end-to-end response checks and Windows/Linux CI remain pending. The running application was not replaced and its history/configuration was not modified.
+
+Strict Clippy including test targets was attempted and failed on 15 lint findings outside the changed files (including existing adapter, routing, provider and session-trash tests). No assertion or lint policy was weakened. Production-target `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` passed.

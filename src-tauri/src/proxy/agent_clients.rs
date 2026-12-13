@@ -209,6 +209,16 @@ pub(crate) async fn handle(
         );
     }
     let session = super::security::audit_session_id(&app_type, &parts.headers, &payload);
+    if let Some(metadata) = protocol.and_then(|protocol| {
+        super::tool_observation::mount::native_metadata(
+            &app_type,
+            protocol,
+            &parts.headers,
+            &payload,
+        )
+    }) {
+        parts.extensions.insert(metadata);
+    }
     let mut headers = HeaderMap::new();
     for (name, value) in parts.headers.iter() {
         if matches!(
@@ -287,6 +297,8 @@ pub(crate) async fn handle(
     .await
 }
 
+#[cfg(test)]
+mod tool_risk_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

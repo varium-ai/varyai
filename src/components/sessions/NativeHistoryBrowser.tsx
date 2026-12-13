@@ -10,8 +10,10 @@ import {
   Trash2,
   LockKeyhole,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { cleanupEffect, cleanupLabel } from "./historyCleanup";
 import { useTranslation } from "react-i18next";
 import {
   nativeHistoryApi,
@@ -28,7 +30,9 @@ import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
+import { HistoryTokenUsage } from "./HistoryTokenUsage";
 import { HistoryScrollPane } from "./HistoryScrollPane";
+import { HistoryListSkeleton } from "./HistoryListSkeleton";
 
 import { useHistoryRows } from "./useHistoryRows";
 import {
@@ -100,31 +104,44 @@ function HistoryCardMetadata({
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
-    : (credits ?? "—");
+    : undefined;
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
         <HistoryHighlight text={label} term={term} />
       </span>
-      <span className="history-card-metrics">
-        {!!redactions && (
-          <span className="history-redactions">
-            {t("sessionHistory.redactionCount", { count: redactions })}
-          </span>
-        )}
-        <span
-          className="history-card-cost"
-          data-priced={priced || !!credits}
-          title={
-            priced
-              ? t("sessionHistory.costRecorded", { amount: costUsd })
-              : (credits ?? t("sessionHistory.costUnknown"))
-          }
-        >
-          {priced && amount >= 0.000001 ? "≈" : ""}
-          {cost}
+      {(!!redactions || cost != null || credits != null) && (
+        <span className="history-card-metrics">
+          {cost != null && (
+            <span
+              className="history-card-cost"
+              data-priced={priced || !!credits}
+              title={
+                priced
+                  ? t("sessionHistory.costRecorded", { amount: costUsd })
+                  : (credits ?? t("sessionHistory.costUnknown"))
+              }
+            >
+              {cost}
+            </span>
+          )}
+          {credits != null && (
+            <span
+              className="history-card-cost"
+              data-priced="true"
+              title={t("sessionHistory.creditsRecorded")}
+            >
+              {credits}
+            </span>
+          )}
+          {!!redactions && (
+            <span className="history-redactions">
+              <ShieldCheck size={12} aria-hidden />
+              {t("sessionHistory.redactionCount", { count: redactions })}
+            </span>
+          )}
         </span>
-      </span>
+      )}
     </span>
   );
 }
@@ -174,6 +191,7 @@ function HistoryBrowserContent({
   const [moveSelection, setMoveSelection] = useState<{
     refs: HistoryRef[];
     gateway: GatewayHistoryRef[];
+    unsupported: number;
   } | null>(null);
   const [bin, setBin] = useState(false);
   const [cleaning, setCleaning] = useState(false);
@@ -429,13 +447,13 @@ function HistoryBrowserContent({
   const paused = stores[0]?.globalEnabled === false;
   const needsGrant = !paused && selectedStore?.scope && !selectedStore.granted;
   const availableStores = stores.filter((s) => !agent || s.agent === agent);
-  let status = term ? "sessionHistory.searchEmpty" : "sessionHistory.empty";
-  if (
+  const listLoading =
     accessStatus === "loading" ||
     searching ||
     filteredSources.some((s) => s.pending) ||
-    observations.isLoading
-  ) {
+    observations.isLoading;
+  let status = term ? "sessionHistory.searchEmpty" : "sessionHistory.empty";
+  if (listLoading) {
     status = "common.loading";
   } else if (accessStatus === "error") {
     status = "sessionHistory.error";
@@ -451,7 +469,8 @@ function HistoryBrowserContent({
         ? "sessionHistory.unavailable"
         : "sessionHistory.accessNeeded";
   }
-  const trashable = visible.filter((r) => r.trashable !== false);
+  const trashable = visible.filter((r) => cleanupEffect(r) !== "unsupported");
+  const unsupportedCount = visible.length - trashable.length;
   const selected = trashable
     .filter((r) => checked.has(historyKey(r.reference)))
     .map((r) => r.reference);
@@ -459,6 +478,10 @@ function HistoryBrowserContent({
     .filter((o) => checked.has(gatewaySelectionKey(o)))
     .map(({ agent, key, updated }) => ({ agent, key, updated }));
   const selectedCount = selected.length + selectedGateway.length;
+  const selectedVaryOnly = trashable.filter(
+    (r) =>
+      checked.has(historyKey(r.reference)) && cleanupEffect(r) === "varyOnly",
+  ).length;
   function toggle(key: string, selected: boolean) {
     setChecked((prev) => {
       const next = new Set(prev);
@@ -498,7 +521,6 @@ function HistoryBrowserContent({
               : [],
           ),
         );
-        for (const row of via) matches.add(gatewaySelectionKey(row));
         const failed = sets.find((s) => s.status === "rejected");
         if (failed) setScanError(failed.reason ?? "sessionHistory.readFailed");
         setChecked(matches);
@@ -510,7 +532,7 @@ function HistoryBrowserContent({
               (result.status === "fulfilled" && !Array.isArray(result.value)
                 ? result.value.skippedUnverified
                 : 0),
-            0,
+            via.length,
           ),
         });
         setNoShortMatches(!failed && matches.size === 0);
@@ -521,10 +543,14 @@ function HistoryBrowserContent({
       if (selectionVersion.current === version) setScanning(false);
     }
   }
-  function move(refs: HistoryRef[], gateway: GatewayHistoryRef[] = []) {
-    if (refs.length) {
+  function move(
+    refs: HistoryRef[],
+    gateway: GatewayHistoryRef[] = [],
+    unsupported = 0,
+  ) {
+    if (refs.length || gateway.length) {
       trash.change.reset();
-      setMoveSelection({ refs, gateway });
+      setMoveSelection({ refs, gateway, unsupported });
       return;
     }
     applyMove(refs, gateway);
@@ -544,6 +570,7 @@ function HistoryBrowserContent({
   const retrySelection =
     moveSelection && moveError
       ? {
+          unsupported: moveSelection.unsupported,
           refs: moveSelection.refs.filter((ref) =>
             trashable.some(
               (row) => historyKey(row.reference) === historyKey(ref),
@@ -558,6 +585,34 @@ function HistoryBrowserContent({
       : moveSelection;
   const moveCount =
     (retrySelection?.refs.length ?? 0) + (retrySelection?.gateway.length ?? 0);
+  const moveVaryOnly = (retrySelection?.refs ?? []).filter((ref) =>
+    visible.some(
+      (r) =>
+        historyKey(r.reference) === historyKey(ref) &&
+        cleanupEffect(r) === "varyOnly",
+    ),
+  ).length;
+  function cleanupNotice(
+    varyOnly: number,
+    gateway: number,
+    unsupported = unsupportedCount,
+  ) {
+    return [
+      varyOnly
+        ? t("sessionHistory.cleanup.varyOnlySelection", { count: varyOnly })
+        : "",
+      gateway
+        ? t("sessionHistory.cleanup.gatewaySelection", { count: gateway })
+        : "",
+      unsupported
+        ? t("sessionHistory.cleanup.unsupportedSelection", {
+            count: unsupported,
+          })
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
   function closeMove() {
     trash.change.reset();
     setMoveSelection(null);
@@ -709,34 +764,36 @@ function HistoryBrowserContent({
             }}
           />
           <h3>{t("sessionHistory.projectList")}</h3>
-          {Array.from(projects)
-            .filter(([p]) =>
-              p.toLowerCase().includes(folderSearch.trim().toLowerCase()),
-            )
-            .map(([p, n]) =>
+          <div className="history-project-content" tabIndex={0}>
+            {Array.from(projects)
+              .filter(([p]) =>
+                p.toLowerCase().includes(folderSearch.trim().toLowerCase()),
+              )
+              .map(([p, n]) =>
+                folder(
+                  { kind: "project", path: p },
+                  basename(p),
+                  countLabel(n, localIncomplete),
+                ),
+              )}
+            {(unfiled > 0 || filteredGateway.length > 0) && (
+              <h3>{t("sessionHistory.otherSources")}</h3>
+            )}
+            {unfiled > 0 &&
               folder(
-                { kind: "project", path: p },
-                basename(p),
-                countLabel(n, localIncomplete),
-              ),
-            )}
-          {(unfiled > 0 || filteredGateway.length > 0) && (
-            <h3>{t("sessionHistory.otherSources")}</h3>
-          )}
-          {unfiled > 0 &&
-            folder(
-              { kind: "unfiled" },
-              t("sessionHistory.unfiled"),
-              countLabel(unfiled, localIncomplete),
-            )}
-          {filteredGateway.length > 0 &&
-            folder(
-              { kind: "gateway" },
-              t("sessionHistory.gateway"),
-              filteredGateway.length,
-            )}
+                { kind: "unfiled" },
+                t("sessionHistory.unfiled"),
+                countLabel(unfiled, localIncomplete),
+              )}
+            {filteredGateway.length > 0 &&
+              folder(
+                { kind: "gateway" },
+                t("sessionHistory.gateway"),
+                filteredGateway.length,
+              )}
+          </div>
         </section>
-        <HistoryScrollPane kind="list">
+        <section className="history-list history-fixed-pane">
           <div className="history-list-header">
             <div className="history-project-heading">
               <div>
@@ -775,7 +832,7 @@ function HistoryBrowserContent({
                   />
                   {t("common.refresh")}
                 </button>
-                {(cleaning || trashable.length > 0 || via.length > 0) && (
+                {(cleaning || visible.length > 0 || via.length > 0) && (
                   <button
                     className="history-control"
                     disabled={busy}
@@ -821,7 +878,9 @@ function HistoryBrowserContent({
                 <button
                   className="history-control history-trash-danger"
                   disabled={busy || scanning || !selectedCount}
-                  onClick={() => move(selected, selectedGateway)}
+                  onClick={() =>
+                    move(selected, selectedGateway, unsupportedCount)
+                  }
                 >
                   {t("sessionHistory.cleanup.moveCount", {
                     number: selectedCount,
@@ -850,6 +909,12 @@ function HistoryBrowserContent({
               </div>
             </div>
           )}
+          {cleaning &&
+            cleanupNotice(selectedVaryOnly, selectedGateway.length) && (
+              <p className="history-notice" aria-live="polite">
+                {cleanupNotice(selectedVaryOnly, selectedGateway.length)}
+              </p>
+            )}
           {visible.length > 0 && trashable.length === 0 && (
             <p className="history-notice">{t("sessionHistory.readOnly")}</p>
           )}
@@ -906,174 +971,184 @@ function HistoryBrowserContent({
               {t("sessionHistory.searching")}
             </p>
           )}
-          {visible.map((r) => {
-            const route = r.matchKey
-              ? observed.get(
-                  historyKey({ agent: r.reference.agent, key: r.matchKey }),
-                )
-              : null;
-            const source = t(
-              r.archived
-                ? "sessionHistory.archived"
-                : route
-                  ? "sessionHistory.observed"
-                  : "sessionHistory.local",
-            );
-            const model = historyModel(r, route);
-            return (
+          <HistoryScrollPane kind="list">
+            {listLoading && !visible.length && !via.length && (
+              <HistoryListSkeleton />
+            )}
+            {visible.map((r) => {
+              const route = r.matchKey
+                ? observed.get(
+                    historyKey({ agent: r.reference.agent, key: r.matchKey }),
+                  )
+                : null;
+              const source = t(
+                r.archived
+                  ? "sessionHistory.archived"
+                  : route
+                    ? "sessionHistory.observed"
+                    : "sessionHistory.local",
+              );
+              const model = historyModel(r, route);
+              return (
+                <div
+                  key={historyKey(r.reference)}
+                  className={cleaning ? "history-check-row" : undefined}
+                >
+                  {cleaning && (
+                    <input
+                      type="checkbox"
+                      title={t(cleanupLabel(cleanupEffect(r)))}
+                      disabled={
+                        busy || scanning || cleanupEffect(r) === "unsupported"
+                      }
+                      aria-label={historyTitle(t, r)}
+                      checked={checked.has(historyKey(r.reference))}
+                      onChange={(e) =>
+                        toggle(historyKey(r.reference), e.target.checked)
+                      }
+                    />
+                  )}
+                  <button
+                    className="history-card"
+                    aria-pressed={current === r}
+                    onClick={() => setKey(historyKey(r.reference))}
+                  >
+                    <span className="history-card-top">
+                      <HistoryAgentIcon
+                        agent={r.reference.agent}
+                        title={source}
+                      />
+                      <span className="sr-only">{source}</span>
+                      <strong title={historyTitle(t, r)}>
+                        <HistoryHighlight
+                          text={historyTitle(t, r)}
+                          term={term}
+                        />
+                      </strong>
+                      {r.updated > 0 && (
+                        <time
+                          dateTime={new Date(r.updated * 1000).toISOString()}
+                        >
+                          {relativeTime(r.updated, i18n.language || "en")}
+                        </time>
+                      )}
+                    </span>
+                    {cleaning && (
+                      <small className="block">
+                        {t(cleanupLabel(cleanupEffect(r)))}
+                      </small>
+                    )}
+                    {term && !matches(historyTitle(t, r)) && (
+                      <span className="history-search-excerpt">
+                        {r.project && matches(r.project) ? (
+                          <HistoryHighlight text={r.project} term={term} />
+                        ) : (
+                          <>
+                            {t("sessionHistory.bodyMatch")}{" "}
+                            <mark>{search.trim()}</mark>
+                          </>
+                        )}
+                      </span>
+                    )}
+                    <HistoryCardMetadata
+                      term={term}
+                      agent={r.reference.agent}
+                      model={model.label}
+                      modelGateway={
+                        !model.provider ? r.modelGateway : undefined
+                      }
+                      costUsd={r.costUsd ?? route?.costUsd}
+                      costCredits={r.costCredits}
+                      redactions={
+                        r.metrics?.redactions || route?.metrics?.redactions
+                      }
+                    />
+                  </button>
+                </div>
+              );
+            })}
+            {via.map((o) => (
               <div
-                key={historyKey(r.reference)}
-                className={cleaning ? "history-check-row" : undefined}
+                key={"gateway/" + historyKey(o)}
+                className={
+                  cleaning ? "history-check-row" : "flex items-center gap-1"
+                }
               >
                 {cleaning && (
                   <input
                     type="checkbox"
-                    title={
-                      r.trashable === false
-                        ? t("sessionHistory.readOnly")
-                        : undefined
-                    }
-                    disabled={busy || scanning || r.trashable === false}
-                    aria-label={historyTitle(t, r)}
-                    checked={checked.has(historyKey(r.reference))}
+                    disabled={busy || scanning}
+                    checked={checked.has(gatewaySelectionKey(o))}
+                    aria-label={t("sessionHistory.cleanup.gatewayRecord", {
+                      agent: agentName(t, o.agent),
+                      date: new Date(o.updated).toLocaleString(i18n.language),
+                    })}
                     onChange={(e) =>
-                      toggle(historyKey(r.reference), e.target.checked)
+                      toggle(gatewaySelectionKey(o), e.target.checked)
                     }
                   />
                 )}
                 <button
-                  className="history-card"
-                  aria-pressed={current === r}
-                  onClick={() => setKey(historyKey(r.reference))}
+                  className="history-card min-w-0 flex-1"
+                  onClick={() => setKey("gateway/" + historyKey(o))}
+                  aria-pressed={currentGateway === o}
                 >
                   <span className="history-card-top">
-                    <HistoryAgentIcon
-                      agent={r.reference.agent}
-                      title={source}
-                    />
-                    <span className="sr-only">{source}</span>
-                    <strong>
-                      <HistoryHighlight text={historyTitle(t, r)} term={term} />
-                    </strong>
-                    {r.updated > 0 && (
-                      <time dateTime={new Date(r.updated * 1000).toISOString()}>
-                        {relativeTime(r.updated, i18n.language || "en")}
-                      </time>
-                    )}
+                    <HistoryAgentIcon agent={o.agent} />
+                    <strong>{t("sessionHistory.metadataOnly")}</strong>
+                    <time
+                      dateTime={new Date(o.updated).toISOString()}
+                      title={new Date(o.updated).toLocaleString(i18n.language)}
+                    >
+                      {relativeTime(o.updated / 1000, i18n.language || "en")}
+                    </time>
                   </span>
-                  {term && !matches(historyTitle(t, r)) && (
-                    <span className="history-search-excerpt">
-                      {r.project && matches(r.project) ? (
-                        <HistoryHighlight text={r.project} term={term} />
-                      ) : (
-                        <>
-                          {t("sessionHistory.bodyMatch")}{" "}
-                          <mark>{search.trim()}</mark>
-                        </>
-                      )}
-                    </span>
-                  )}
                   <HistoryCardMetadata
+                    agent={o.agent}
                     term={term}
-                    agent={r.reference.agent}
-                    model={model.label}
-                    modelGateway={!model.provider ? r.modelGateway : undefined}
-                    costUsd={r.costUsd ?? route?.costUsd}
-                    costCredits={r.costCredits}
-                    redactions={
-                      r.metrics?.redactions || route?.metrics?.redactions
-                    }
+                    model={historyModel(undefined, o).label}
+                    costUsd={o.costUsd}
+                    redactions={o.metrics?.redactions}
                   />
                 </button>
-              </div>
-            );
-          })}
-          {via.map((o) => (
-            <div
-              key={"gateway/" + historyKey(o)}
-              className={
-                cleaning ? "history-check-row" : "flex items-center gap-1"
-              }
-            >
-              {cleaning && (
-                <input
-                  type="checkbox"
-                  disabled={busy || scanning}
-                  checked={checked.has(gatewaySelectionKey(o))}
-                  aria-label={t("sessionHistory.cleanup.gatewayRecord", {
-                    agent: agentName(t, o.agent),
-                    date: new Date(o.updated).toLocaleString(i18n.language),
-                  })}
-                  onChange={(e) =>
-                    toggle(gatewaySelectionKey(o), e.target.checked)
-                  }
-                />
-              )}
-              <button
-                className="history-card min-w-0 flex-1"
-                onClick={() => setKey("gateway/" + historyKey(o))}
-                aria-pressed={currentGateway === o}
-              >
-                <span className="history-card-top">
-                  <HistoryAgentIcon agent={o.agent} />
-                  <strong>{t("sessionHistory.metadataOnly")}</strong>
-                  <time
-                    dateTime={new Date(o.updated).toISOString()}
-                    title={new Date(o.updated).toLocaleString(i18n.language)}
+                {!cleaning && (
+                  <button
+                    type="button"
+                    className="history-control"
+                    title={t("sessionHistory.cleanup.moveOne")}
+                    aria-label={t("sessionHistory.cleanup.moveOne")}
+                    disabled={busy}
+                    onClick={() =>
+                      move(
+                        [],
+                        [{ agent: o.agent, key: o.key, updated: o.updated }],
+                      )
+                    }
                   >
-                    {relativeTime(o.updated / 1000, i18n.language || "en")}
-                  </time>
-                </span>
-                <HistoryCardMetadata
-                  agent={o.agent}
-                  term={term}
-                  model={historyModel(undefined, o).label}
-                  costUsd={o.costUsd}
-                  redactions={o.metrics?.redactions}
-                />
+                    <Trash2 size={14} aria-hidden />
+                  </button>
+                )}
+              </div>
+            ))}
+            {!listLoading && !visible.length && !via.length && (
+              <p className="history-notice" role="status">
+                {t(status)}
+              </p>
+            )}
+            {more && (
+              <button
+                className="history-more"
+                disabled={filteredSources.some((s) => s.pending)}
+                onClick={() => filteredSources.forEach((s) => s.loadMore())}
+              >
+                {t("sessionHistory.more")}
               </button>
-              {!cleaning && (
-                <button
-                  type="button"
-                  className="history-control"
-                  title={t("sessionHistory.cleanup.moveOne")}
-                  aria-label={t("sessionHistory.cleanup.moveOne")}
-                  disabled={busy}
-                  onClick={() =>
-                    move(
-                      [],
-                      [{ agent: o.agent, key: o.key, updated: o.updated }],
-                    )
-                  }
-                >
-                  <Trash2 size={14} aria-hidden />
-                </button>
-              )}
-            </div>
-          ))}
-          {!searching && !visible.length && !via.length && (
-            <p className="history-notice" role="status">
-              {t(status)}
-            </p>
-          )}
-          {more && (
-            <button
-              className="history-more"
-              disabled={filteredSources.some((s) => s.pending)}
-              onClick={() => filteredSources.forEach((s) => s.loadMore())}
-            >
-              {t("sessionHistory.more")}
-            </button>
-          )}
-        </HistoryScrollPane>
-        <HistoryScrollPane
-          sessionKey={
-            current
-              ? historyKey(current.reference)
-              : currentGateway
-                ? gatewaySelectionKey(currentGateway)
-                : undefined
-          }
+            )}
+          </HistoryScrollPane>
+        </section>
+        <section
+          className="history-detail history-fixed-pane"
+          aria-label={t("sessionHistory.details")}
         >
           {current ? (
             <HistoryTranscript
@@ -1103,10 +1178,10 @@ function HistoryBrowserContent({
                   agentName(t, currentGateway.agent)}
               </h2>
               <HistorySource route={currentGateway} />
+              <HistoryTokenUsage metrics={currentGateway.metrics} />
               <p>{t("sessionHistory.metadataOnly")}</p>
               <small>
                 {agentName(t, currentGateway.agent)} ·{" "}
-                {t("sessionHistory.turnCount", { count: 0, number: 0 })} ·{" "}
                 {new Date(currentGateway.updated).toLocaleString(i18n.language)}
               </small>
             </div>
@@ -1127,14 +1202,23 @@ function HistoryBrowserContent({
                 )}
             </div>
           )}
-        </HistoryScrollPane>
+        </section>
       </div>
       <ConfirmDialog
         isOpen={moveSelection !== null}
         title={t("sessionHistory.cleanup.moveOne")}
         message={
           moveCount
-            ? t("sessionHistory.cleanup.moveConfirm", { count: moveCount })
+            ? [
+                t("sessionHistory.cleanup.moveConfirm", { count: moveCount }),
+                cleanupNotice(
+                  moveVaryOnly,
+                  retrySelection?.gateway.length ?? 0,
+                  retrySelection?.unsupported ?? 0,
+                ),
+              ]
+                .filter(Boolean)
+                .join(" ")
             : ""
         }
         pending={busy && moveSelection !== null}

@@ -134,7 +134,7 @@ pub(super) fn prepare_fields_with_history<T>(
         }
     }
     let reversible_occurrences = fragments.len();
-    lease
+    let prepared = lease
         .prepare_with_budget(
             fragments.as_slice(),
             literals.as_slice(),
@@ -180,7 +180,55 @@ pub(super) fn prepare_fields_with_history<T>(
                 })
             },
         )
-        .map_err(PlanError::from)
+        .map_err(PlanError::from);
+    if !matches!(
+        prepared,
+        Err(PlanError::Token(TokenError::LiteralCollision))
+    ) {
+        return prepared;
+    }
+    // An unknown literal must never gain restoration authority just because
+    // current plaintext would issue the same reference. Retry with irreversible
+    // masks, preserving the literal and re-running policy and final validation.
+    // The failed token transaction has not committed mappings or authority.
+    drop(fragments);
+    drop(plan);
+    drop(proven);
+    drop(literals);
+    let mut masked_matches = PayloadVec::new(budget.clone())?;
+    for field in fields {
+        let mut matches = PayloadVec::new(budget.clone())?;
+        for found in field.matches {
+            matches.push(super::request_plan::SpanMatch {
+                range: found.range.clone(),
+                action: if found.action == EffectiveAction::Restore {
+                    EffectiveAction::Redact
+                } else {
+                    found.action
+                },
+                category: found.category,
+            })?;
+        }
+        masked_matches.push(matches)?;
+    }
+    let mut masked_fields = PayloadVec::new(budget.clone())?;
+    for (field, matches) in fields.iter().zip(masked_matches.as_slice()) {
+        masked_fields.push(PlanField {
+            text: field.text,
+            writable: field.writable,
+            matches: matches.as_slice(),
+        })?;
+    }
+    log::warn!("[DLP] literal_collision action=irreversible_mask_retry");
+    // No Restore actions remain, so this retry cannot issue a colliding token.
+    prepare_fields_with_history(
+        lease,
+        masked_fields.as_slice(),
+        historical_tokens,
+        budget,
+        policies,
+        validate,
+    )
 }
 
 fn bounded_sum(total: usize, added: usize, maximum: usize) -> Result<usize, TokenError> {

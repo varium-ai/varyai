@@ -1,13 +1,20 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import { HistoryMarkdown } from "./HistoryMarkdown";
+import { HistoryTranscriptSkeleton } from "./HistoryTranscriptSkeleton";
+import { HistoryScrollPane } from "./HistoryScrollPane";
+import { SelectionCopyMenu } from "./SelectionCopyMenu";
 import { HistoryHighlight } from "./HistoryHighlight";
+import { cleanupEffect, cleanupLabel } from "./historyCleanup";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
+import { HistoryStatus } from "./HistoryStatus";
+import { HistoryTokenUsage, recordedTokenMetrics } from "./HistoryTokenUsage";
 import { HistoryExport } from "./HistoryExport";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { ChevronDown, Ellipsis } from "lucide-react";
+import { ChevronDown, Ellipsis, Wrench } from "lucide-react";
 import {
   HistoryResumePopover,
   type ResumeAction,
@@ -31,6 +38,7 @@ import {
   agentName,
   basename,
   historyError,
+  historyBodyReason,
   historyTitle,
 } from "./historyDisplay";
 
@@ -76,8 +84,13 @@ function Turn({
         return isTool(m) ? (
           <details className="history-steps" key={i}>
             <summary>
-              <ChevronDown size={14} />
+              <Wrench size={14} aria-hidden />
               {t("sessionHistory.toolRecords", { count: g.length })}
+              <ChevronDown
+                size={14}
+                className="history-steps-chevron"
+                aria-hidden
+              />
             </summary>
             {g.map((v, n) => (
               <pre key={n}>
@@ -88,17 +101,21 @@ function Turn({
         ) : (
           <div
             key={i}
-            className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
+            className={`history-message-row ${m.role === "user" ? "history-user-row" : "history-answer-row"}`}
           >
-            <small>
+            <span className="sr-only">
               {m.role === "user"
                 ? t("sessionHistory.userTurn", { turn: index + 1 })
                 : model}
-            </small>
-            <HistoryMarkdown text={m.text} term={term} />
-            {m.images > 0 && (
-              <small>{t("sessionHistory.images", { count: m.images })}</small>
-            )}
+            </span>
+            <div
+              className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
+            >
+              <HistoryMarkdown text={m.text} term={term} />
+              {m.images > 0 && (
+                <small>{t("sessionHistory.images", { count: m.images })}</small>
+              )}
+            </div>
           </div>
         );
       })}
@@ -125,16 +142,17 @@ export function HistoryTranscript({
   );
   if (!store)
     return (
-      <p className="history-notice" role="status">
+      <HistoryStatus title={t("sessionHistory.historyAccessTitle")}>
         {t("sessionHistory.denied")}
-      </p>
+      </HistoryStatus>
     );
   return (
-    <GrantedTranscript
+    <SelectionCopyMenu
+      className="history-transcript-root"
       key={JSON.stringify([store.agent, store.scope, props.row.reference.key])}
-      {...props}
-      store={store}
-    />
+    >
+      <GrantedTranscript {...props} store={store} />
+    </SelectionCopyMenu>
   );
 }
 
@@ -152,6 +170,7 @@ function GrantedTranscript({
   const [selectedTerminal, setTerminal] = useState<string>();
   const [selectedTarget, setTarget] = useState<HistoryTargetAgent>();
   const [expanded, setExpanded] = useState(false);
+  const [desktopRoundLimit, setDesktopRoundLimit] = useState(100);
   const article = useRef<HTMLElement>(null);
   const located = useRef<string | undefined>(undefined);
   const convertedCopy = useMutation({
@@ -178,15 +197,76 @@ function GrantedTranscript({
     retry: false,
     gcTime: 0,
   });
-  const account = useMutation({
-    mutationFn: () => nativeHistoryApi.readDoubaoAccount(row.reference),
-    onError: (e) => toast.error(t(historyError(e))),
+  const account = useInfiniteQuery({
+    queryKey: ["doubao-desktop-history", store.scope, row.reference.key],
+    queryFn: ({ pageParam }) =>
+      nativeHistoryApi.readDoubaoAccount(row.reference, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page, pages) =>
+      page.next && !pages.slice(0, -1).some((prior) => prior.next === page.next)
+        ? page.next
+        : undefined,
+    enabled:
+      row.reference.agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId),
+    retry: false,
     gcTime: 0,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
   });
+  const desktopPages = account.data?.pages;
+  const desktopMessages = desktopPages
+    ? [...desktopPages].reverse().flatMap((page) => page.messages)
+    : undefined;
+  const desktopComplete =
+    !!desktopPages?.at(-1)?.complete &&
+    desktopPages.every((page) => page.preserved !== false);
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
   const query = term?.trim().toLowerCase();
+  useEffect(() => {
+    if (
+      desktopPages &&
+      account.hasNextPage &&
+      !account.isFetching &&
+      !account.isError &&
+      desktopPages.length < 1000 &&
+      (desktopMessages?.filter((message) => message.role === "user").length ??
+        0) < desktopRoundLimit
+    )
+      void account.fetchNextPage();
+  }, [
+    desktopPages,
+    desktopMessages,
+    desktopRoundLimit,
+    account.hasNextPage,
+    account.isFetching,
+    account.isError,
+    account.fetchNextPage,
+  ]);
+  useEffect(() => {
+    if (
+      query &&
+      desktopPages &&
+      account.hasNextPage &&
+      !account.isFetching &&
+      !account.isError &&
+      desktopPages.length < 100 &&
+      !desktopMessages?.some((message) =>
+        message.text.toLowerCase().includes(query),
+      )
+    ) {
+      void account.fetchNextPage();
+    }
+  }, [
+    query,
+    desktopPages,
+    desktopMessages,
+    account.hasNextPage,
+    account.isFetching,
+    account.isError,
+    account.fetchNextPage,
+  ]);
   useEffect(() => {
     if (!query) {
       located.current = undefined;
@@ -282,7 +362,7 @@ function GrantedTranscript({
   const { isSuccess: copied, reset: resetCopy, submittedAt } = copy;
   useEffect(() => {
     if (!copied) return;
-    const timeout = window.setTimeout(resetCopy, 3000);
+    const timeout = window.setTimeout(resetCopy, 2000);
     return () => window.clearTimeout(timeout);
   }, [copied, submittedAt, resetCopy]);
   const action = useMutation({
@@ -344,36 +424,64 @@ function GrantedTranscript({
   });
   if (detail.isError)
     return (
-      <p className="history-notice" role="alert">
-        {t(historyError(detail.error))}{" "}
-        <button
-          className="history-control"
-          onClick={() => void detail.refetch()}
-        >
-          {t("common.retry")}
-        </button>
-      </p>
+      <HistoryStatus
+        role="alert"
+        title={t("sessionHistory.historyReadFailedTitle")}
+        actions={
+          <button
+            className="history-control"
+            onClick={() => void detail.refetch()}
+          >
+            {t("common.retry")}
+          </button>
+        }
+      >
+        {t(historyError(detail.error))}
+      </HistoryStatus>
     );
-  if (!first)
-    return (
-      <p className="history-notice" role="status">
-        {t("common.loading")}
-      </p>
-    );
+  if (!first) return <HistoryTranscriptSkeleton row={row} term={term} />;
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
   const messages =
-    account.data ??
+    desktopMessages ??
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
       .flatMap((p) => p.messages) ??
     [];
   const turns = timeline(messages);
+  const hasVisibleTranscript = messages.some(
+    (message) => message.text.trim().length > 0 || message.images > 0,
+  );
+  const localTranscript = !account.data && hasVisibleTranscript;
+  const desktopHistory =
+    agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId);
+  const emptyTranscript =
+    !hasVisibleTranscript &&
+    !desktopHistory &&
+    !detail.hasNextPage &&
+    first.bodyUnavailable !== "sessionHistory.doubaoNoLocalTranscript";
+  const bodyReason = historyBodyReason(first.bodyUnavailable);
+  const partialTranscript =
+    !desktopHistory &&
+    hasVisibleTranscript &&
+    (!first.complete || !!bodyReason);
+  const groupedStatus =
+    !desktopHistory && (emptyTranscript || partialTranscript || changed);
+  const continuationNote = !launchable
+    ? t("sessionHistory.continuationUnavailable", {
+        agent: agentName(t, agent),
+      })
+    : undefined;
   const visibleCount = messages.filter((m) => m.role === "user").length;
-  const confirmedCount = account.data ? visibleCount : first.turnCount;
-  const uncertain =
-    first.turnCount === null || detail.hasNextPage || !first.complete;
-  const offset = expanded || query ? 0 : Math.max(0, turns.length - 1);
+  const confirmedCount = account.data
+    ? desktopComplete
+      ? visibleCount
+      : null
+    : first.turnCount;
+  const uncertain = account.data
+    ? !desktopComplete
+    : first.turnCount === null || detail.hasNextPage || !first.complete;
+  const offset = expanded || query ? 0 : Math.max(0, turns.length - 100);
   const receipt = action.data;
   const receiptInput = action.variables;
   const openFailed = receiptInput?.open && receipt?.opened === false;
@@ -439,8 +547,9 @@ function GrantedTranscript({
     onTerminalChange: setTerminal,
     onAction: (method: ResumeAction) => {
       if (method === "copy") {
-        if (canResume && !disabled && !copy.isPending) copy.mutate();
-        return;
+        if (canResume && !disabled && !copy.isPending)
+          return copy.mutateAsync();
+        return Promise.reject(new Error("unavailable"));
       }
       const handoff = method === "handoffCopy" || method === "handoffTerminal";
       const openTerminal =
@@ -459,9 +568,7 @@ function GrantedTranscript({
           created.then((receipt) => receipt.command),
         );
         // A saved copy can still be resumed from its receipt if the clipboard fails.
-        return convertedCopy
-          .mutateAsync({ write, to: input.to })
-          .catch(() => created);
+        return convertedCopy.mutateAsync({ write, to: input.to });
       }
       convertedCopy.reset();
       if (method === "handoffTerminal") return action.mutateAsync(input);
@@ -522,135 +629,212 @@ function GrantedTranscript({
               <DropdownMenuItem onSelect={onRefresh}>
                 {t("sessionHistory.refresh")}
               </DropdownMenuItem>
-              {row.trashable !== false && (
-                <DropdownMenuItem
-                  disabled={disabled || !!changed || trashBusy}
-                  onSelect={onTrash}
-                >
-                  {t("sessionHistory.cleanup.moveOne")}
-                </DropdownMenuItem>
-              )}
+              <DropdownMenuItem
+                disabled={
+                  disabled ||
+                  !!changed ||
+                  trashBusy ||
+                  cleanupEffect(row) === "unsupported"
+                }
+                title={t(cleanupLabel(cleanupEffect(row)))}
+                onSelect={onTrash}
+              >
+                {t(
+                  cleanupEffect(row) === "unsupported"
+                    ? "sessionHistory.cleanup.unsupported"
+                    : cleanupEffect(row) === "varyOnly"
+                      ? "sessionHistory.cleanup.hideOne"
+                      : "sessionHistory.cleanup.moveOne",
+                )}
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
-      {receipt &&
-        receiptInput &&
-        !convertedCopy.isPending &&
-        (copyFailed || openFailed) && (
-          <div
-            role="status"
-            className="history-notice"
-            data-tone={openFailed ? "error" : "warning"}
-          >
-            {t(
-              copyFailed
-                ? "sessionHistory.manual"
-                : "sessionHistory.openFailed",
+      <HistorySource row={row} route={route} project={first.project} />
+      <HistoryTokenUsage
+        metrics={recordedTokenMetrics(row.metrics, route?.metrics)}
+      />
+      <HistoryScrollPane sessionKey={row.reference.key}>
+        {!launchable && !groupedStatus && !desktopHistory && (
+          <p className="history-continuation-note">
+            {t("sessionHistory.continuationUnavailable", {
+              agent: agentName(t, agent),
+            })}
+          </p>
+        )}
+        {receipt &&
+          receiptInput &&
+          !convertedCopy.isPending &&
+          (copyFailed || openFailed) && (
+            <HistoryStatus
+              role="status"
+              tone={openFailed ? "error" : "warning"}
+              title={t(
+                copyFailed
+                  ? "sessionHistory.manual"
+                  : "sessionHistory.openFailed",
+              )}
+              actions={
+                copyFailed && (
+                  <CopyButton
+                    className="history-control"
+                    copyKey={receipt.command}
+                    onCopy={() =>
+                      convertedCopy.mutateAsync({
+                        write: copyPendingText(
+                          Promise.resolve(receipt.command),
+                        ),
+                        to: receiptInput.to,
+                      })
+                    }
+                  >
+                    {t("sessionHistory.copyCommand")}
+                  </CopyButton>
+                )
+              }
+            >
+              <pre>{receipt.command}</pre>
+            </HistoryStatus>
+          )}
+        {desktopHistory && (
+          <HistoryStatus
+            title={t(
+              localTranscript
+                ? "sessionHistory.desktopHistoryLocal"
+                : account.isFetching
+                  ? "sessionHistory.desktopHistoryLoading"
+                  : account.isError && !hasVisibleTranscript
+                    ? "sessionHistory.desktopHistoryUnavailable"
+                    : "sessionHistory.desktopHistory",
             )}
-            {copyFailed && (
+            note={
+              <>
+                {changed && (
+                  <span>
+                    {t(
+                      staleSelection
+                        ? "sessionHistory.changed"
+                        : "sessionHistory.newerMessages",
+                    )}
+                  </span>
+                )}
+                {account.isError && hasVisibleTranscript && (
+                  <span>{t(historyError(account.error))}</span>
+                )}
+                {continuationNote && <span>{continuationNote}</span>}
+              </>
+            }
+            actions={
               <button
                 className="history-control"
-                onClick={() =>
-                  convertedCopy.mutate({
-                    write: copyPendingText(Promise.resolve(receipt.command)),
-                    to: receiptInput.to,
-                  })
-                }
+                disabled={account.isFetching}
+                onClick={() => void account.refetch()}
               >
-                {t("sessionHistory.copyCommand")}
+                {t(
+                  account.isFetching
+                    ? "common.loading"
+                    : account.data
+                      ? "sessionHistory.doubaoRefreshAccount"
+                      : hasVisibleTranscript
+                        ? "sessionHistory.doubaoSyncFullHistory"
+                        : "sessionHistory.doubaoReadAccount",
+                )}
               </button>
-            )}
-            <pre>{receipt.command}</pre>
-          </div>
-        )}
-      <HistorySource row={row} route={route} project={first.project} />
-      {agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId) && (
-        <div className="history-detail-actions">
-          <button
-            className="history-control"
-            disabled={account.isPending}
-            onClick={() => account.mutate()}
+            }
           >
             {t(
-              account.isPending
-                ? "common.loading"
-                : account.data
-                  ? "sessionHistory.doubaoRefreshAccount"
-                  : "sessionHistory.doubaoReadAccount",
+              account.isError && hasVisibleTranscript
+                ? "sessionHistory.desktopHistorySyncUnavailable"
+                : account.isError
+                  ? historyError(account.error)
+                  : account.data
+                    ? desktopComplete
+                      ? "sessionHistory.desktopHistoryLoaded"
+                      : "sessionHistory.partialTranscript"
+                    : localTranscript
+                      ? "sessionHistory.doubaoTaskHistory"
+                      : "sessionHistory.doubaoNoLocalTranscript",
             )}
-          </button>
+          </HistoryStatus>
+        )}
+        {groupedStatus && (
+          <HistoryStatus
+            title={t(
+              changed
+                ? "sessionHistory.historyUpdatedTitle"
+                : hasVisibleTranscript
+                  ? "sessionHistory.availableTranscriptTitle"
+                  : "sessionHistory.emptyTranscriptTitle",
+            )}
+            note={continuationNote}
+          >
+            {t(
+              changed
+                ? staleSelection
+                  ? "sessionHistory.changed"
+                  : "sessionHistory.newerMessages"
+                : (bodyReason ??
+                    (hasVisibleTranscript
+                      ? "sessionHistory.partialTranscript"
+                      : "sessionHistory.noReadableMessages")),
+            )}
+          </HistoryStatus>
+        )}
+        {account.data && account.hasNextPage && (
           <button
-            className="history-control"
+            className="history-more"
+            disabled={account.isFetching}
             onClick={() => {
-              void copyText(`doubao --resume ${row.nativeId}`).then(
-                () => toast.success(t("sessionHistory.doubaoResumeCopied")),
-                () => toast.error(t("sessionHistory.copyCommandFailed")),
-              );
+              setExpanded(true);
+              setDesktopRoundLimit((limit) => limit + 100);
+              void account.fetchNextPage();
             }}
           >
-            {t("sessionHistory.doubaoCopyResume")}
+            {t(
+              account.isFetchingNextPage
+                ? "common.loading"
+                : "sessionHistory.loadEarlier",
+            )}
           </button>
-        </div>
-      )}
-      {((!account.data && !first.complete && turns.length > 0) ||
-        (!account.data && agent === "doubaowork") ||
-        changed) && (
-        <p className="history-notice" data-tone="warning">
-          {t(
-            changed
-              ? staleSelection
-                ? "sessionHistory.changed"
-                : "sessionHistory.newerMessages"
-              : agent === "doubaowork"
-                ? turns.length
-                  ? "sessionHistory.doubaoTaskHistory"
-                  : "sessionHistory.doubaoNoLocalTranscript"
-                : "sessionHistory.partialTranscript",
-          )}
-        </p>
-      )}
-      {!turns.length && !detail.hasNextPage && (
-        <p className="history-notice">
-          {t("sessionHistory.noReadableMessages")}
-        </p>
-      )}
-      {turns.length > 1 && !query && (
-        <button
-          className="history-more"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded
-            ? t("sessionHistory.hideEarlier")
-            : t("sessionHistory.earlier", { count: turns.length - 1 })}
-        </button>
-      )}
-      {turns.slice(offset).map((msgs, i) => (
-        <Turn
-          key={i + offset}
-          messages={msgs}
-          term={term}
-          index={i + offset}
-          model={agentName(t, agent)}
-        />
-      ))}
-      {!account.data && detail.hasNextPage && !changed && (
-        <button
-          className="history-more"
-          disabled={detail.isFetching}
-          onClick={() => {
-            setExpanded(true);
-            void detail.fetchNextPage();
-          }}
-        >
-          {t(
-            detail.isFetchingNextPage
-              ? "common.loading"
-              : "sessionHistory.more",
-          )}
-        </button>
-      )}
+        )}
+        {turns.length > 100 && !query && (
+          <button
+            className="history-more"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded
+              ? t("sessionHistory.hideEarlier")
+              : t("sessionHistory.earlier", { count: turns.length - 100 })}
+          </button>
+        )}
+        {turns.slice(offset).map((msgs, i) => (
+          <Turn
+            key={i + offset}
+            messages={msgs}
+            term={term}
+            index={i + offset}
+            model={agentName(t, agent)}
+          />
+        ))}
+        {!account.data && detail.hasNextPage && !changed && (
+          <button
+            className="history-more"
+            disabled={detail.isFetching}
+            onClick={() => {
+              setExpanded(true);
+              void detail.fetchNextPage();
+            }}
+          >
+            {t(
+              detail.isFetchingNextPage
+                ? "common.loading"
+                : "sessionHistory.more",
+            )}
+          </button>
+        )}
+      </HistoryScrollPane>
     </article>
   );
 }

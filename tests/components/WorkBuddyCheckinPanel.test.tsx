@@ -489,3 +489,29 @@ it("shows progress while saving the automatic check-in preference and restores i
   expect(toggle).not.toBeChecked();
   expect(screen.queryByText("common.saving")).toBeNull();
 });
+
+it("keeps the protected native account selected while disabling claim and auto changes", async () => {
+  vi.mocked(workbuddyCheckinApi.accounts).mockResolvedValue({
+    accounts: [
+      {
+        id: "native-account",
+        label: "Native account",
+        source: "native",
+        status: {
+          ...initial,
+          outcome: "credentials_protected",
+          autoEnabled: true,
+        },
+      },
+    ],
+    nativeStatus: { ...initial, outcome: "credentials_protected" },
+  });
+  mount();
+  await screen.findByText("workbuddy.checkin.outcomes.credentials_protected");
+  expect(screen.getByRole("combobox")).toHaveValue("native-account");
+  expect(
+    screen.getByRole("button", { name: "workbuddy.checkin.checkNow" }),
+  ).toBeDisabled();
+  expect(screen.getByRole("switch")).toBeDisabled();
+  expect(workbuddyCheckinApi.checkIn).not.toHaveBeenCalled();
+});

@@ -12,12 +12,6 @@ use super::super::{
 use super::*;
 use crate::proxy::{hyper_client::ProxyResponse, protocol_bridge::Protocol};
 
-/// Upper bound for one buffered response entity. The buffer only charges bytes
-/// it actually receives against the shared payload budget, so this is headroom,
-/// not a pre-reservation. Long agent turns legitimately stream several MiB of
-/// SSE frames; the former 1 MiB cap killed such streams at EOF.
-pub(in crate::proxy::security) const ENTITY_LIMIT: usize = 8 * 1024 * 1024;
-
 /// Deliberate diagnostic: keep the exact upstream entity that failed verification
 /// so it can be replayed in a unit test. Debug builds only, and only when asked,
 /// because the entity is real upstream content.
@@ -264,10 +258,12 @@ fn admit_with_ingress(
         if matches!(audit_session, Ok(None))
             || (audit_session.is_ok() && matches!(app, AppType::Pi))
         {
-            audit.history_turn = crate::session_manager::history::redactions::request_turn(
-                body,
-                &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
-            );
+            audit.history_turn =
+                crate::session_manager::history::redactions::request_turn_for_agent(
+                    body,
+                    &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
+                    app.as_str(),
+                );
         }
         let audit_state = Arc::new(audit);
         let initial_audit = Arc::new(
@@ -313,18 +309,12 @@ fn import_native_chat_history(
     let Some(messages) = body.get("messages").and_then(Value::as_array) else {
         return Ok(());
     };
-    if messages.len() > 4096 {
-        return Err(DlpForwardError::CapacityExceeded);
-    }
     let mut snapshots =
         PayloadVec::new(budget.clone()).map_err(DlpForwardError::from_token_error)?;
     for message in messages
         .iter()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
     {
-        if snapshots.len() >= 128 {
-            return Err(DlpForwardError::CapacityExceeded);
-        }
         snapshots
             .push(ProjectedItem {
                 value: message,
@@ -344,7 +334,7 @@ fn import_native_chat_history(
         .map_err(DlpForwardError::from_token_error)?;
     let mut start = 0usize;
     let mut previous_serial = None;
-    let mut work = 32 * 1024 * 1024usize;
+    let mut work = isize::MAX as usize;
     while start < snapshots.len() {
         let mut matched = None;
         for end in start + 1..=snapshots.len() {
@@ -360,9 +350,6 @@ fn import_native_chat_history(
                             snapshot.value.get("tool_calls").and_then(Value::as_array)
                         {
                             for call in calls {
-                                if items.len() >= 128 {
-                                    return Err(DlpForwardError::CapacityExceeded);
-                                }
                                 items
                                     .push(ProjectedItem {
                                         value: call,
@@ -377,7 +364,7 @@ fn import_native_chat_history(
                 let delivered = PayloadJson::try_from_projection(
                     JsonProjection::Input(items.as_slice()),
                     budget.clone(),
-                    ENTITY_LIMIT,
+                    isize::MAX as usize,
                 )
                 .map_err(DlpForwardError::from_token_error)?;
                 // Bound repeated exact hashing, including rejected partitions.
@@ -434,18 +421,12 @@ fn import_native_anthropic_history(
     let Some(messages) = body.get("messages").and_then(Value::as_array) else {
         return Ok(());
     };
-    if messages.len() > 4096 {
-        return Err(DlpForwardError::CapacityExceeded);
-    }
     let mut assistants =
         PayloadVec::new(budget.clone()).map_err(DlpForwardError::from_token_error)?;
     for message in messages
         .iter()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
     {
-        if assistants.len() >= 128 {
-            return Err(DlpForwardError::CapacityExceeded);
-        }
         let Some(blocks) = message.get("content").and_then(Value::as_array) else {
             // Unknown assistant shapes invalidate the entire optional history claim.
             return Ok(());
@@ -466,7 +447,7 @@ fn import_native_anthropic_history(
         .map_err(DlpForwardError::from_token_error)?;
     let mut start = 0usize;
     let mut previous_serial = None;
-    let mut work = 32 * 1024 * 1024usize;
+    let mut work = isize::MAX as usize;
     while start < assistants.len() {
         let mut matched = None;
         for end in start + 1..=assistants.len() {
@@ -474,9 +455,6 @@ fn import_native_anthropic_history(
                 PayloadVec::new(budget.clone()).map_err(DlpForwardError::from_token_error)?;
             for blocks in &assistants.as_slice()[start..end] {
                 for block in *blocks {
-                    if items.len() >= 128 {
-                        return Err(DlpForwardError::CapacityExceeded);
-                    }
                     items
                         .push(ProjectedItem {
                             value: block,
@@ -489,7 +467,7 @@ fn import_native_anthropic_history(
             let delivered = PayloadJson::try_from_projection(
                 JsonProjection::Input(items.as_slice()),
                 budget.clone(),
-                ENTITY_LIMIT,
+                isize::MAX as usize,
             )
             .map_err(DlpForwardError::from_token_error)?;
             work = work
@@ -538,9 +516,6 @@ fn import_native_anthropic_history(
 pub(super) fn anthropic_send_history_digest(body: &Value) -> Result<[u8; 32], DlpForwardError> {
     let mut digest = Sha256::new();
     if let Some(messages) = body.get("messages").and_then(Value::as_array) {
-        if messages.len() > 4096 {
-            return Err(DlpForwardError::CapacityExceeded);
-        }
         for (index, message) in messages.iter().enumerate() {
             let assistant = message.get("role").and_then(Value::as_str) == Some("assistant");
             let immutable = message
@@ -766,7 +741,7 @@ pub(super) fn capture_original(
         ready: None,
         _reservation: reservation,
     }));
-    let mut bytes = PayloadBuffer::new(budget.clone(), ENTITY_LIMIT)
+    let mut bytes = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
         .map_err(DlpForwardError::from_token_error)?;
     let budget = budget.clone();
     let actual = actual.clone();
@@ -811,7 +786,7 @@ pub(super) fn capture_original(
             }
         } else {
             // The actual upstream yielded None above; decoding cannot manufacture EOF.
-            let bytes = decoder.decode(bytes, &budget, ENTITY_LIMIT).map_err(|_| io::Error::other("Response stream failed."))?;
+            let bytes = decoder.decode(bytes, &budget, isize::MAX as usize).map_err(|_| io::Error::other("Response stream failed."))?;
             let mut verifier = completion_verifier::NativeJsonVerifier::new(pair, actual.clone(), binding, budget);
             verifier.consume_upstream_json(bytes.as_slice(), &actual).inspect_err(|error| log_sse_error("upstream_json_verify", error, bytes.as_slice())).map_err(|_| io::Error::other("Response stream failed."))?;
             OriginalReady::Json(verifier, bytes)
@@ -848,13 +823,13 @@ fn native_sse_error(
             continue;
         }
         // No frame-count cap: frames are bounded by the entity byte budget
-        // (`ENTITY_LIMIT`), and long agent answers legitimately exceed any
+        // (`isize::MAX as usize`), and long agent answers legitimately exceed any
         // fixed frame count. Each frame still gets full framing validation.
         let frame = &raw[frame_start..offset];
         frame_start = offset;
         let mut event = None;
-        let mut data =
-            PayloadBuffer::new(budget.clone(), ENTITY_LIMIT).map_err(RestoreError::capacity)?;
+        let mut data = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
+            .map_err(RestoreError::capacity)?;
         let mut data_lines = 0usize;
         for line in frame.lines() {
             if line.is_empty() || line.starts_with(':') {
@@ -887,7 +862,7 @@ fn native_sse_error(
             continue;
         }
         let text = std::str::from_utf8(data.as_slice()).map_err(|_| RestoreError::RestoreFailed)?;
-        let parsed = PayloadJson::try_from_str(text, budget.clone(), ENTITY_LIMIT)
+        let parsed = PayloadJson::try_from_str(text, budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::capacity)?;
         let value = parsed.as_value();
         if protocol == Protocol::Anthropic {
@@ -960,7 +935,7 @@ fn native_sse_error(
         .sanitize(error.as_value())
         .map_err(RestoreError::capacity)?;
     let mut wire =
-        PayloadBuffer::new(budget.clone(), ENTITY_LIMIT).map_err(RestoreError::capacity)?;
+        PayloadBuffer::new(budget.clone(), isize::MAX as usize).map_err(RestoreError::capacity)?;
     if named {
         wire.append(b"event: error\n")
             .map_err(RestoreError::capacity)?;
@@ -1005,7 +980,6 @@ fn raw_contains_token_marker(bytes: &[u8]) -> bool {
 /// (`rredact\u002d...`) still registers as a placeholder.
 const MARKER_STEM: &str = "rredact";
 const MARKER_CARRY_BYTES: usize = 16;
-const MAX_MARKER_SCAN_WORK: usize = 4 * 1024 * 1024;
 const MAX_MARKER_SCAN_DEPTH: usize = 128;
 
 /// Feeds text leaves in order, remembering the previous tail so a marker spanning two
@@ -1019,7 +993,7 @@ impl MarkerScan {
     fn new() -> Self {
         Self {
             carry: Vec::new(),
-            remaining_work: MAX_MARKER_SCAN_WORK,
+            remaining_work: isize::MAX as usize,
         }
     }
 
@@ -1205,7 +1179,7 @@ fn scan_sse_block(block: &str, scan: &mut MarkerScan) -> Result<bool, ()> {
 
 async fn collect_client(body: Body, budget: &PayloadBudget) -> Result<PayloadBuffer, RestoreError> {
     let mut output =
-        PayloadBuffer::new(budget.clone(), ENTITY_LIMIT).map_err(RestoreError::capacity)?;
+        PayloadBuffer::new(budget.clone(), isize::MAX as usize).map_err(RestoreError::capacity)?;
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| RestoreError::RestoreFailed)?;
@@ -1314,7 +1288,7 @@ impl DlpPreparedAttempt {
                     self.budget.clone(),
                     &self.provenance,
                     proof,
-                    ENTITY_LIMIT,
+                    isize::MAX as usize,
                 )
                 .inspect_err(|error| log_sse_error("restore", error, client.as_slice()))
                 .map(|delivery| delivery.into_delivery_stream());
@@ -1323,8 +1297,9 @@ impl DlpPreparedAttempt {
             (false, OriginalReady::Json(mut verifier, original)) => {
                 let text = std::str::from_utf8(client.as_slice())
                     .map_err(|_| RestoreError::RestoreFailed)?;
-                let parsed = PayloadJson::try_from_str(text, self.budget.clone(), ENTITY_LIMIT)
-                    .map_err(RestoreError::capacity)?;
+                let parsed =
+                    PayloadJson::try_from_str(text, self.budget.clone(), isize::MAX as usize)
+                        .map_err(RestoreError::capacity)?;
                 verifier.observe_client_json(parsed.as_value(), &self.provenance)?;
                 let proof = verifier.finish()?;
                 let stage_fn = match self.native_protocol {
@@ -1350,7 +1325,7 @@ impl DlpPreparedAttempt {
                     proof,
                     &self.provenance,
                     bytes_with_owner(original, capture),
-                    ENTITY_LIMIT,
+                    isize::MAX as usize,
                 )
                 .map(|delivery| delivery.into_delivery_stream());
                 Self::degrade_restoration(restored, client, recoverable, self.native_protocol, sse)

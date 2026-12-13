@@ -12,7 +12,17 @@ export const proxyApi = {
     return invoke("launch_doubao_work_for_audit");
   },
   async getHistoryAgentInstallations(): Promise<Record<string, boolean>> {
-    return invoke("get_agent_installations", { executableOnly: true });
+    const [installed, executables] = await Promise.all([
+      proxyApi.getAgentInstallations(),
+      invoke<Record<string, boolean>>("get_agent_installations", {
+        executableOnly: true,
+      }),
+    ]);
+    const result = { ...installed };
+    for (const [agent, present] of Object.entries(executables)) {
+      result[agent] = result[agent] === true || present === true;
+    }
+    return result;
   },
   async getAgentInstallations(): Promise<Record<string, boolean>> {
     return invoke("get_agent_installations");

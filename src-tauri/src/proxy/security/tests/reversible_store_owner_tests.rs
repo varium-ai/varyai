@@ -16,6 +16,47 @@ fn charge(plaintext: usize, metadata: usize) -> AllocationCharge {
 }
 
 #[test]
+fn child_shared_allocations_retain_ancestor_charges_until_the_last_clone_drops(
+) -> Result<(), TokenError> {
+    use super::token_store_owners::{arc_backing_bytes, SharedAllocation};
+    let parent = StoreAllocationLedger::new(1024, 65536)?;
+    let baseline = parent.used();
+    let child = StoreAllocationLedger::child(parent.clone(), 1024, 16384)?;
+    let child_baseline = child.used();
+    let parent_baseline = parent.used();
+    let bytes = arc_backing_bytes::<u64>()?;
+    let first = SharedAllocation::new(7_u64, child.clone())?;
+    let last = first.clone();
+    assert_eq!(child.used().metadata, child_baseline.metadata + bytes);
+    assert_eq!(parent.used().metadata, parent_baseline.metadata + bytes);
+    drop(first);
+    assert_eq!(parent.used().metadata, parent_baseline.metadata + bytes);
+    drop(last);
+    assert_eq!(parent.used(), parent_baseline);
+    assert_eq!(child.used(), child_baseline);
+    drop(child);
+    assert_eq!(parent.used(), baseline);
+    Ok(())
+}
+
+#[test]
+fn child_denial_rolls_back_ancestor_reservations() -> Result<(), TokenError> {
+    let parent = StoreAllocationLedger::new(16, 65536)?;
+    let child = StoreAllocationLedger::child(parent.clone(), 4, 4096)?;
+    let baseline = parent.used();
+    assert_eq!(
+        child.reserve(charge(5, 1)).err(),
+        Some(TokenError::CapacityExceeded)
+    );
+    assert_eq!(parent.used(), baseline);
+    let owned = child.reserve(charge(4, 1))?;
+    assert_eq!(parent.used().plaintext, 4);
+    drop(owned);
+    assert_eq!(parent.used(), baseline);
+    Ok(())
+}
+
+#[test]
 fn ledger_bootstrap_is_precharged_and_exact_metadata_boundary_is_enforced() -> Result<(), TokenError>
 {
     let control = StoreAllocationLedger::control_bytes()?;
@@ -1091,7 +1132,7 @@ fn lease_authority_drop_unwind_releases_pin_only_after_backing_destruction(
 }
 
 #[test]
-fn completed_context_ownership_enforces_1024_and_16384_ceilings_and_releases_outside_locks(
+fn completed_context_ownership_exceeds_former_ceilings_and_releases_outside_locks(
 ) -> Result<(), TokenError> {
     use super::completed_context::{CompletedCallSpec, CompletionWitness};
     use std::time::{Duration, Instant};
@@ -1110,7 +1151,7 @@ fn completed_context_ownership_enforces_1024_and_16384_ceilings_and_releases_out
         Some("principal-1"),
     )?;
 
-    // 1. 129 calls in a single completed context must fail CapacityExceeded.
+    // Calls beyond the former 128-slot ceiling retain completion authority.
     let too_many_calls: Vec<String> = (0..129).map(|i| format!("call_excess_{i}")).collect();
     let call_specs: Vec<CompletedCallSpec<'_>> = too_many_calls
         .iter()
@@ -1123,16 +1164,16 @@ fn completed_context_ownership_enforces_1024_and_16384_ceilings_and_releases_out
             encrypted_reasoning: None,
         })
         .collect();
-    assert_eq!(
-        attempt
-            .publish_completed_context(&binding, &witness, "resp_129_calls", &[], &call_specs, &[])
-            .err(),
-        Some(TokenError::CapacityExceeded),
-        "exceeding 128 call slots in a completed context must be rejected"
-    );
+    attempt.publish_completed_context(
+        &binding,
+        &witness,
+        "resp_129_calls",
+        &[],
+        &call_specs,
+        &[],
+    )?;
 
-    // 2. Per-namespace 1024 context+opaque ownership entries ceiling.
-    // Publish one context with 1023 opaques (1 cursor + 1023 opaques = 1024 entries).
+    // Context and opaque ownership exceed the former namespace ceiling.
     let opaques_1023: Vec<String> = (0..1023).map(|i| format!("opaque-ns-{i}")).collect();
     let opaque_refs: Vec<&str> = opaques_1023.iter().map(String::as_str).collect();
     attempt.publish_completed_context(
@@ -1144,16 +1185,7 @@ fn completed_context_ownership_enforces_1024_and_16384_ceilings_and_releases_out
         &opaque_refs,
     )?;
 
-    // Adding 1 more cursor in the same namespace exceeds 1024 and must fail CapacityExceeded without leaking ledger bytes.
-    let used_at_1024 = ledger.used();
-    assert_eq!(
-        attempt
-            .publish_completed_context(&binding, &witness, "resp_ns_1025", &[], &[], &[])
-            .err(),
-        Some(TokenError::CapacityExceeded),
-        "exceeding 1024 per-namespace completed-context/opaque entries must fail"
-    );
-    assert_eq!(ledger.used(), used_at_1024);
+    attempt.publish_completed_context(&binding, &witness, "resp_ns_1025", &[], &[], &[])?;
 
     // 3. Metadata ledger exhaustion difference-one check on resume and publish.
     let lease2 = store.admit("codex", Some("session-ceilings-2"), 1)?;

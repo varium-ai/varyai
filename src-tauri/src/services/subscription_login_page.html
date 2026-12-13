@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{title}} · Vary AI</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100svh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: #fafafa;
+        color: #171717;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      main {
+        width: min(100%, 380px);
+        padding: 32px 24px;
+        border: 1px solid #e3e3e3;
+        border-radius: 17px;
+        background: #fff;
+        text-align: center;
+      }
+      .status {
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        margin: 0 auto 20px;
+        border-radius: 50%;
+        background: #151515;
+        color: #fff;
+        font-size: 25px;
+        font-weight: 400;
+        line-height: 1;
+      }
+      h1 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; }
+      p { margin: 8px 0 0; color: #666; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+      footer { margin-top: 24px; color: #777; font-size: 13px; font-weight: 500; }
+    </style>
+  </head>
+  <body>
+    <main aria-labelledby="result-title">
+      <div class="status" aria-hidden="true">{{icon}}</div>
+      <h1 id="result-title">{{title}}</h1>
+      <p>{{detail}}</p>
+      <footer>Vary AI</footer>
+    </main>
+  </body>
+</html>

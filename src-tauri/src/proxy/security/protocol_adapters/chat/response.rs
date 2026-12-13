@@ -83,8 +83,10 @@ fn observe_message<'native>(
     }
     for (field, policy) in [
         ("refusal", TextPolicy::Refusal),
-        ("reasoning", TextPolicy::Reasoning),
-        ("reasoning_content", TextPolicy::Reasoning),
+        // Readable Chat reasoning is unsigned client-visible text. Restore its
+        // authorized references before the client persists or replays it.
+        ("reasoning", TextPolicy::Output),
+        ("reasoning_content", TextPolicy::Output),
     ] {
         if let Some(text) = message.get(field) {
             observe_text(text, policy, sites, policies)?;
@@ -298,7 +300,6 @@ pub(in crate::proxy::security) fn finalize_sse(
                 .as_value()
                 .get("choices")
                 .and_then(Value::as_array)
-                .filter(|choices| choices.len() <= 128)
                 .ok_or(RestoreError::RestoreFailed)?;
             for choice in choices {
                 snapshots
@@ -307,7 +308,6 @@ pub(in crate::proxy::security) fn finalize_sse(
                 let index = choice
                     .get("index")
                     .and_then(Value::as_u64)
-                    .filter(|index| *index < 128)
                     .ok_or(RestoreError::RestoreFailed)?;
                 let delta = choice
                     .get("delta")
@@ -316,8 +316,8 @@ pub(in crate::proxy::security) fn finalize_sse(
                 for (field, policy) in [
                     ("content", TextPolicy::Output),
                     ("refusal", TextPolicy::Refusal),
-                    ("reasoning", TextPolicy::Reasoning),
-                    ("reasoning_content", TextPolicy::Reasoning),
+                    ("reasoning", TextPolicy::Output),
+                    ("reasoning_content", TextPolicy::Output),
                 ] {
                     if let Some(node) = delta.get(field) {
                         observe_fragment(
@@ -332,15 +332,11 @@ pub(in crate::proxy::security) fn finalize_sse(
                     }
                 }
                 if let Some(calls) = delta.get("tool_calls").filter(|calls| !calls.is_null()) {
-                    let calls = calls
-                        .as_array()
-                        .filter(|calls| calls.len() <= 128)
-                        .ok_or(RestoreError::RestoreFailed)?;
+                    let calls = calls.as_array().ok_or(RestoreError::RestoreFailed)?;
                     for call in calls {
                         let call_index = call
                             .get("index")
                             .and_then(Value::as_u64)
-                            .filter(|index| *index < 128)
                             .ok_or(RestoreError::RestoreFailed)?;
                         if let Some(node) = call
                             .get("function")

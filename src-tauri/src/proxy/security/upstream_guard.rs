@@ -10,8 +10,9 @@ use super::{
     payload_budget::{PayloadBudget, Reservation},
     payload_buffer::PayloadBuffer,
     payload_json::PayloadJson,
+    payload_metadata::PayloadVec,
 };
-use crate::proxy::hyper_client::{ProxyResponse, MAX_RESPONSE_BODY_BYTES};
+use crate::proxy::hyper_client::ProxyResponse;
 use bytes::Bytes;
 use futures::StreamExt;
 use http::{header, HeaderMap};
@@ -20,12 +21,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const MAX_RAW_CHUNK_BYTES: usize = 1024 * 1024;
-const MAX_CUMULATIVE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ENCODING_LAYERS: usize = 8;
 const WORKSPACE_BASE_BYTES: usize = 64 * 1024;
-// Four conservative input-sized buffer allowances so an 8 MiB response fits
-// comfortably inside the 64 MiB default budget while bounding amplification.
+// Account four input-sized workspace allowances for downstream copies.
+// This accounting does not impose a fixed response-size quota.
 const WORKSPACE_BYTES_PER_INPUT: usize = 4;
 
 struct ProcessingWorkspace {
@@ -159,9 +157,6 @@ impl UpstreamPayloadOwner {
 
     // No lock crosses allocation, decoding, a yield, or an I/O await.
     fn cover_input(&self, bytes: usize) -> Result<(), DlpForwardError> {
-        if bytes > MAX_CUMULATIVE_BYTES || bytes > MAX_RESPONSE_BODY_BYTES {
-            return Err(DlpForwardError::CapacityExceeded);
-        }
         let mut state = self
             .workspace
             .lock()
@@ -208,17 +203,15 @@ enum Coding {
 
 fn content_codings(
     headers: &HeaderMap,
-) -> Result<([Coding; MAX_ENCODING_LAYERS], usize), DlpForwardError> {
-    let mut codings = [Coding::Identity; MAX_ENCODING_LAYERS];
-    let mut count = 0;
-    let mut total = 0;
+    budget: &PayloadBudget,
+) -> Result<PayloadVec<Coding>, DlpForwardError> {
+    let mut codings = PayloadVec::new(budget.clone()).map_err(DlpForwardError::from_token_error)?;
     for header in headers.get_all(header::CONTENT_ENCODING) {
         let value = header
             .to_str()
             .map_err(|_| DlpForwardError::RestoreFailed)?;
         for coding in value.split(',').map(str::trim) {
-            total += 1;
-            if total > MAX_ENCODING_LAYERS || coding.is_empty() {
+            if coding.is_empty() {
                 return Err(DlpForwardError::RestoreFailed);
             }
             let coding = if coding.eq_ignore_ascii_case("identity") {
@@ -234,11 +227,12 @@ fn content_codings(
             } else {
                 return Err(DlpForwardError::RestoreFailed);
             };
-            codings[count] = coding;
-            count += 1;
+            codings
+                .push(coding)
+                .map_err(DlpForwardError::from_token_error)?;
         }
     }
-    Ok((codings, count))
+    Ok(codings)
 }
 
 pub(super) fn is_sse(headers: &HeaderMap) -> bool {
@@ -275,7 +269,7 @@ fn charged_chunk(
     let incoming_charge = budget
         .reserve(chunk.len())
         .map_err(DlpForwardError::from_token_error)?;
-    let buffer = PayloadBuffer::try_from_slice(&chunk, budget.clone(), MAX_RAW_CHUNK_BYTES)
+    let buffer = PayloadBuffer::try_from_slice(&chunk, budget.clone(), isize::MAX as usize)
         .map_err(DlpForwardError::from_token_error)?;
     drop(chunk);
     drop(incoming_charge);
@@ -286,12 +280,9 @@ fn charged_chunk(
 }
 
 fn next_input_size(current: usize, chunk: usize) -> Result<usize, DlpForwardError> {
-    if chunk > MAX_RAW_CHUNK_BYTES {
-        return Err(DlpForwardError::CapacityExceeded);
-    }
     current
         .checked_add(chunk)
-        .filter(|bytes| *bytes <= MAX_CUMULATIVE_BYTES.min(MAX_RESPONSE_BODY_BYTES))
+        .filter(|bytes| *bytes <= isize::MAX as usize)
         .ok_or(DlpForwardError::CapacityExceeded)
 }
 
@@ -309,23 +300,11 @@ fn read_decoded_with_limit(
     owner: &UpstreamPayloadOwner,
     error_limit: Option<usize>,
 ) -> Result<PayloadBuffer, DlpForwardError> {
-    let limit = error_limit.unwrap_or(MAX_CUMULATIVE_BYTES.min(MAX_RESPONSE_BODY_BYTES));
-    let mut output = if error_limit.is_some() {
-        PayloadBuffer::with_capacity(limit, budget.clone(), limit)
-    } else {
-        PayloadBuffer::new(budget.clone(), limit)
-    }
-    .map_err(DlpForwardError::from_token_error)?;
+    let limit = error_limit.unwrap_or(isize::MAX as usize);
+    let mut output = PayloadBuffer::with_capacity(limit.min(8192), budget.clone(), limit)
+        .map_err(DlpForwardError::from_token_error)?;
     let mut scratch = [0u8; 8192];
-    let started = std::time::Instant::now();
-    let mut reads = 0usize;
     loop {
-        if error_limit.is_some() {
-            reads += 1;
-            if reads > 4096 || started.elapsed() >= std::time::Duration::from_secs(1) {
-                return Err(DlpForwardError::CapacityExceeded);
-            }
-        }
         // One stack byte past the cap distinguishes exact-cap EOF from overrun.
         let capacity = scratch.len().min(limit - output.len() + 1);
         let count = match reader.read(&mut scratch[..capacity]) {
@@ -399,14 +378,13 @@ fn decode_one_with_limit(
 /// Decode captured native JSON only after its transport has reached real EOF.
 /// This owns no completion authority; every decoding layer has its own charged buffer.
 pub(super) struct NativeJsonDecoder {
-    codings: [Coding; MAX_ENCODING_LAYERS],
-    count: usize,
+    codings: PayloadVec<Coding>,
 }
 
 impl NativeJsonDecoder {
     pub(super) fn new(headers: &HeaderMap) -> Result<Self, DlpForwardError> {
-        let (codings, count) = content_codings(headers)?;
-        Ok(Self { codings, count })
+        let codings = content_codings(headers, &PayloadBudget::default())?;
+        Ok(Self { codings })
     }
 
     pub(super) fn decode(
@@ -418,10 +396,10 @@ impl NativeJsonDecoder {
         if body.len() > limit {
             return Err(DlpForwardError::CapacityExceeded);
         }
-        if self.count != 0 {
+        if self.codings.len() != 0 {
             let owner = UpstreamPayloadOwner::new(budget)?;
             owner.cover_input(body.len())?;
-            for coding in self.codings[..self.count].iter().rev() {
+            for coding in self.codings.as_slice().iter().rev() {
                 body =
                     decode_one_with_limit(*coding, body.as_slice(), budget, &owner, Some(limit))?;
             }
@@ -449,7 +427,8 @@ async fn guard_response(
     budget: &PayloadBudget,
     force_buffered: bool,
 ) -> Result<GuardedUpstream, DlpForwardError> {
-    let (codings, coding_count) = content_codings(response.headers())?;
+    let codings = content_codings(response.headers(), budget)?;
+    let coding_count = codings.len();
     let streamed = !force_buffered && is_sse(response.headers());
     if streamed && coding_count != 0 {
         return Err(DlpForwardError::RestoreFailed);
@@ -487,25 +466,13 @@ async fn guard_response(
         });
     }
 
-    let error_limit = force_buffered.then_some(1024 * 1024);
-    let limit = error_limit.unwrap_or(MAX_CUMULATIVE_BYTES.min(MAX_RESPONSE_BODY_BYTES));
-    let mut body = if force_buffered {
-        PayloadBuffer::with_capacity(limit, budget.clone(), limit)
-    } else {
-        PayloadBuffer::new(budget.clone(), limit)
-    }
-    .map_err(DlpForwardError::from_token_error)?;
+    let error_limit = force_buffered.then_some(isize::MAX as usize);
+    let limit = error_limit.unwrap_or(isize::MAX as usize);
+    let mut body = PayloadBuffer::with_capacity(limit.min(8192), budget.clone(), limit)
+        .map_err(DlpForwardError::from_token_error)?;
     let mut stream = Box::pin(response.bytes_stream());
-    let mut empty_chunks = 0usize;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| DlpForwardError::RestoreFailed)?;
-        if force_buffered && chunk.is_empty() {
-            empty_chunks += 1;
-            if empty_chunks > 1024 {
-                return Err(DlpForwardError::CapacityExceeded);
-            }
-            continue;
-        }
         let next = next_input_size(body.len(), chunk.len())?;
         if next > limit {
             return Err(DlpForwardError::CapacityExceeded);
@@ -520,7 +487,7 @@ async fn guard_response(
         drop(incoming_charge);
     }
     drop(stream);
-    for coding in codings[..coding_count].iter().rev() {
+    for coding in codings.as_slice().iter().rev() {
         // Old and new buffers are separately charged until replacement completes.
         body = if force_buffered {
             decode_one_with_limit(*coding, body.as_slice(), budget, &owner, error_limit)?
@@ -566,10 +533,10 @@ mod error_work_tests {
         let result =
             read_decoded_with_limit(Interrupted(&calls), &budget, &owner, Some(1024 * 1024));
         assert!(
-            matches!(result, Err(DlpForwardError::CapacityExceeded)),
-            "decoder_work_not_bounded"
+            result.is_ok(),
+            "interrupted_reads_should_continue_until_eof"
         );
-        assert!(calls.get() <= 4096, "decoder_read_count_unbounded");
+        assert_eq!(calls.get(), 8193);
         drop(result);
         drop(owner);
         assert!(budget.used() == 0, "budget_owner_retained");
@@ -856,15 +823,16 @@ mod tests {
         let default_budget = PayloadBudget::with_limit(default_limit);
         let max_owner = UpstreamPayloadOwner::new(&default_budget)
             .map_err(|error| io::Error::other(error.code()))?;
+        let fixture_bytes = 8 * 1024 * 1024;
         max_owner
-            .cover_input(MAX_CUMULATIVE_BYTES)
+            .cover_input(fixture_bytes)
             .map_err(|error| io::Error::other(error.code()))?;
         assert_eq!(
             default_budget.used(),
-            WORKSPACE_BASE_BYTES + 4 * MAX_CUMULATIVE_BYTES
+            WORKSPACE_BASE_BYTES + 4 * fixture_bytes
         );
         assert_eq!(
-            max_owner.cover_input(MAX_CUMULATIVE_BYTES + 1),
+            max_owner.cover_input(isize::MAX as usize + 1),
             Err(DlpForwardError::CapacityExceeded)
         );
         drop(max_owner);
@@ -1003,30 +971,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upstream_guard_rejects_oversized_transport_chunks_before_retaining() {
+    async fn upstream_guard_accepts_transport_chunks_above_the_previous_quota() -> TestResult {
         for content_type in ["application/json", "text/event-stream"] {
-            let budget = PayloadBudget::with_limit(usize::MAX);
+            let budget = PayloadBudget::default();
+            let size = 1024 * 1024 + 1;
             let response = ProxyResponse::buffered(
                 StatusCode::OK,
                 headers(content_type, None),
-                Bytes::from(vec![b'x'; 1024 * 1024 + 1]),
+                Bytes::from(vec![b'x'; size]),
             );
-            let code = match guard_upstream_response(response, &budget).await {
-                Err(error) => error.code(),
-                Ok(guarded) => {
-                    let mut stream = Box::pin(guarded.response.bytes_stream());
-                    match stream.next().await {
-                        Some(Err(error)) => {
-                            assert_eq!(error.to_string(), "dlp_capacity_exceeded");
-                            "dlp_capacity_exceeded"
-                        }
-                        _ => "unexpected_success",
-                    }
-                }
-            };
-            assert_eq!(code, "dlp_capacity_exceeded");
+            let guarded = guard_upstream_response(response, &budget)
+                .await
+                .map_err(|error| error.code())?;
+            let mut stream = Box::pin(guarded.response.bytes_stream());
+            let mut received = 0;
+            while let Some(chunk) = stream.next().await {
+                received += chunk?.len();
+            }
+            assert_eq!(received, size);
+            drop(stream);
+            drop(guarded.owner);
             assert_eq!(budget.used(), 0);
         }
+        Ok(())
     }
 
     #[tokio::test]

@@ -724,7 +724,7 @@ fn an1_resource_metadata_exact_bytes_accept_one_byte_short_refunds() -> TestResu
 
 #[test]
 #[serial_test::serial]
-fn an1_resource_4096_sites_accept_4097_typed_failure_refunds() -> TestResult {
+fn an1_resource_4096_and_4097_sites_accept_and_refund() -> TestResult {
     let store = DlpTokenStore::new();
     let (_runtime, lease) = native_lease(&store)?;
     let before = store.stats()?;
@@ -736,7 +736,7 @@ fn an1_resource_4096_sites_accept_4097_typed_failure_refunds() -> TestResult {
         let original = body.clone();
         let budget = PayloadBudget::with_limit(BUDGET_BYTES);
         let result = observe_request(&body, budget.clone());
-        if count == 4096 {
+        {
             let observed = result?;
             assert!(
                 std::ptr::eq(observed.native(), &body) && observed.sites().len() == count,
@@ -764,14 +764,6 @@ fn an1_resource_4096_sites_accept_4097_typed_failure_refunds() -> TestResult {
             }
             assert!(budget.used() > 0, "an1_resource_sites_not_charged");
             drop(observed);
-        } else {
-            assert!(
-                matches!(
-                    result,
-                    Err(ContractError::Resource(TokenError::CapacityExceeded))
-                ),
-                "an1_resource_4097_sites_not_typed_capacity"
-            );
         }
         assert!(
             budget.used() == 0 && body == original,

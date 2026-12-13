@@ -377,7 +377,7 @@ impl SseCompletion {
         use super::{
             payload_buffer::PayloadBuffer, payload_json::PayloadJson, tokenization::TokenError,
         };
-        if raw.len() > 1024 * 1024 || self.pending_raw.is_some() || self.pending_done {
+        if self.pending_raw.is_some() || self.pending_done {
             return Err(TokenError::RedactionFailed);
         }
         let mut event_name = None;
@@ -415,7 +415,8 @@ impl SseCompletion {
         {
             return Err(TokenError::RedactionFailed);
         }
-        let mut data = PayloadBuffer::with_capacity(data_bytes, budget.clone(), 1024 * 1024)?;
+        let mut data =
+            PayloadBuffer::with_capacity(data_bytes, budget.clone(), isize::MAX as usize)?;
         let mut first = true;
         for line in raw.lines() {
             if let Some(value) = line
@@ -448,7 +449,7 @@ impl SseCompletion {
                         super::payload_text::PayloadText::try_from_str(
                             name,
                             budget.clone(),
-                            1024 * 1024,
+                            isize::MAX as usize,
                         )
                     })
                     .transpose()?;
@@ -566,9 +567,6 @@ impl SseCompletion {
                 Err(TokenError::RedactionFailed)
             };
         }
-        if choices.len() > 128 {
-            return Err(TokenError::CapacityExceeded);
-        }
         if self.native_choices.is_none() {
             self.native_choices = Some(PayloadVec::new(budget.clone())?);
         }
@@ -580,7 +578,6 @@ impl SseCompletion {
             let index = choice
                 .get("index")
                 .and_then(Value::as_u64)
-                .filter(|index| *index < 128)
                 .ok_or(TokenError::RedactionFailed)?;
             if choices[..position]
                 .iter()
@@ -594,9 +591,6 @@ impl SseCompletion {
                 .position(|state| state.index == index)
                 .unwrap_or(states.len());
             if slot == states.len() {
-                if states.len() >= 128 {
-                    return Err(TokenError::CapacityExceeded);
-                }
                 states.push(NativeChatChoice {
                     index,
                     terminal: false,
@@ -684,9 +678,6 @@ impl SseCompletion {
         if candidates.is_empty() {
             return Err(TokenError::RedactionFailed);
         }
-        if candidates.len() > 128 {
-            return Err(TokenError::CapacityExceeded);
-        }
         if self.gemini_candidates.is_none() {
             self.gemini_candidates = Some(PayloadVec::new(budget.clone())?);
         }
@@ -699,7 +690,6 @@ impl SseCompletion {
             let index = candidate
                 .get("index")
                 .and_then(Value::as_u64)
-                .filter(|index| *index < 128)
                 .ok_or(TokenError::RedactionFailed)?;
             if candidates[..position]
                 .iter()
@@ -724,9 +714,6 @@ impl SseCompletion {
                 .position(|state| state.index == index)
                 .unwrap_or(states.len());
             if slot == states.len() {
-                if states.len() >= 128 {
-                    return Err(TokenError::CapacityExceeded);
-                }
                 states.push(NativeGeminiCandidate {
                     index,
                     terminal: false,
@@ -820,8 +807,7 @@ impl SseCompletion {
                 let index = data.get("index").and_then(Value::as_u64);
                 self.invalid |= self.allowed_reason
                     || self.open_block.is_some()
-                    || index != Some(self.next_block)
-                    || self.next_block >= 4096;
+                    || index != Some(self.next_block);
                 self.block_kind = match data.pointer("/content_block/type").and_then(Value::as_str)
                 {
                     Some("text")

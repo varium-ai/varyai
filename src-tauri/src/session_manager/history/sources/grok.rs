@@ -323,7 +323,7 @@ fn updates(
                     t.status = Some(failed);
                     t.background |= status == "cancelled";
                     t.finished = at.clone();
-                    if stream {
+                    if stream && export != Some(false) {
                         let mut content = Vec::new();
                         if let Some(items) = u["content"].as_array() {
                             for item in items {
@@ -520,6 +520,9 @@ fn chat(
                 }
             }
             "tool_result" => {
+                if export == Some(false) {
+                    continue;
+                }
                 let id = field(&v, "tool_call_id");
                 let t = tools.get(id);
                 pi::result(
@@ -721,6 +724,63 @@ mod tests {
         assert!(!parsed.complete);
         assert_eq!(parsed.turn_count(), Some(1));
         assert!(parsed.is_short());
+        let (qa, revision) = load(Agent::Grok, root.path(), &home, &file, Some(false)).unwrap();
+        assert!(qa.complete);
+        assert_eq!(
+            qa.turns
+                .iter()
+                .map(|turn| turn.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Synthetic question", "Synthetic answer"]
+        );
+        let doc = export::markdown(
+            root.path(),
+            Agent::Grok,
+            &file,
+            &revision,
+            false,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(doc.text.contains("Synthetic question") && doc.text.contains("Synthetic answer"));
+        assert!(!doc.text.contains("Historical tool"));
+        assert!(export::markdown(
+            root.path(),
+            Agent::Grok,
+            &file,
+            &revision,
+            true,
+            &Default::default()
+        )
+        .is_err());
+        // The same non-text output in a native checkpoint is omitted only in Q&A mode.
+        lines(
+            &dir.join("chat_history.jsonl"),
+            &[
+                json!({"type":"user","prompt_index":0,"content":"Synthetic question"}),
+                json!({"type":"assistant","content":null,"tool_calls":[{"id":"t","name":"synthetic_tool","arguments":"{}"}]}),
+                json!({"type":"tool_result","tool_call_id":"t","content":[{"type":"unsupported_attachment"}]}),
+                json!({"type":"assistant","content":"Synthetic answer"}),
+            ],
+        );
+        let (qa, revision) = load(Agent::Grok, root.path(), &home, &file, Some(false)).unwrap();
+        assert!(qa.complete);
+        assert!(export::markdown(
+            root.path(),
+            Agent::Grok,
+            &file,
+            &revision,
+            false,
+            &Default::default()
+        )
+        .is_ok());
+        assert!(
+            !load(Agent::Grok, root.path(), &home, &file, Some(true))
+                .unwrap()
+                .0
+                .complete
+        );
+        fs::remove_file(dir.join("chat_history.jsonl")).unwrap();
         events.pop();
         lines(&dir.join("updates.jsonl"), &events);
         fs::write(
@@ -729,6 +789,12 @@ mod tests {
         )
         .unwrap();
         assert!(!read().is_short());
+        assert!(
+            !load(Agent::Grok, root.path(), &home, &file, Some(false))
+                .unwrap()
+                .0
+                .complete
+        );
         events.push(event(ID, json!({"sessionUpdate":"turn_completed"})));
         for unsafe_event in [
             json!({"sessionUpdate":"compaction_checkpoint"}),

@@ -361,6 +361,27 @@ pub(super) async fn forward(
         .to_string();
     base.set_path(&path);
     let mut upstream = provider.clone();
+    if parts
+        .extensions
+        .get::<super::tool_observation::channel::ResponseMetadata>()
+        .is_none()
+    {
+        let protocol = if parts.uri.path().ends_with("/chat/completions") {
+            Protocol::Chat
+        } else if parts.uri.path().ends_with("/responses") {
+            Protocol::Responses
+        } else {
+            Protocol::Anthropic
+        };
+        if let Some(metadata) = super::tool_observation::mount::native_metadata(
+            &app,
+            protocol,
+            &parts.headers,
+            &payload,
+        ) {
+            parts.extensions.insert(metadata);
+        }
+    }
     let auth_field = if config["authType"] == "api-key" {
         "ANTHROPIC_API_KEY"
     } else {
@@ -386,6 +407,23 @@ pub(super) async fn forward(
     );
     parts.headers = headers;
     let session = job.as_ref().and_then(|j| j.session_id.clone());
+    // Prefer metadata captured before native credentials/session headers were filtered.
+    let observation = parts
+        .extensions
+        .get::<super::tool_observation::channel::ResponseMetadata>()
+        .cloned();
+    if let Some(metadata) = observation {
+        parts
+            .extensions
+            .insert(super::tool_observation::mount::ClientToolObservation(
+                metadata.client,
+            ));
+        parts
+            .extensions
+            .insert(super::tool_observation::mount::ClientToolSession(
+                metadata.session_id,
+            ));
+    }
     let forwarder = RequestForwarder::new(
         state.provider_router.clone(),
         600,
@@ -449,7 +487,7 @@ pub(super) async fn forward(
         }
     }
     // Collect usage from the converted client response, using the original agent attribution.
-    super::qoder::relay_response(response, job, start, None, None).await
+    super::qoder::relay_response(response, job, start, None, None, None).await
 }
 
 #[cfg(test)]

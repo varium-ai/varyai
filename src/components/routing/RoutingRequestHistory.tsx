@@ -1,3 +1,4 @@
+import { RequestCountingNotice } from "@/components/routing/RequestCountingNotice";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -25,6 +26,9 @@ export function RoutingRequestHistory() {
         >
           {t("intentRouting.reload")}
         </Button>
+      </div>
+      <div className="border-b px-4 py-3">
+        <RequestCountingNotice scope="usage" />
       </div>
       {requests.isError ? (
         <p role="alert" className="p-4 text-sm text-muted-foreground">

@@ -294,7 +294,7 @@ it("updates cumulative counters after the live trace reaches capacity", async ()
     makeSnapshot(61, false),
   );
   await client.invalidateQueries({ queryKey: ["routing-trace"] });
-  await waitFor(() => expectStats(0, 0, 0));
+  await waitFor(() => expectStats(61, 11, 2));
 });
 
 function configuredCatalog() {
@@ -829,12 +829,13 @@ it("never reads imported session usage or renders it as gateway traffic", async 
   expect(screen.queryByText("routingPage.state.completed")).toBeNull();
 });
 
-it("clears live traffic and counters while the gateway is stopped", async () => {
+it("clears live traffic but retains today counters while the gateway is stopped", async () => {
   vi.mocked(routingTraceApi.snapshot).mockResolvedValue({
     requests: [route],
     accounts: [],
     capacity: 60,
     running: false,
+    counters: { requests: 12, rerouted: 3, errors: 2 },
     days: ["2026-11-02"],
   } as Awaited<ReturnType<typeof routingTraceApi.snapshot>>);
   show();
@@ -845,7 +846,7 @@ it("clears live traffic and counters while the gateway is stopped", async () => 
   expect(document.querySelector(".rt-livedot")).toHaveClass("off");
   expect(screen.queryByText("routingPage.state.completed")).toBeNull();
   expect(document.querySelector(".rt-stats")).toHaveTextContent(
-    "0routingPage.requests",
+    "12routingPage.requests",
   );
   expect(routingTraceApi.history).not.toHaveBeenCalled();
 });
@@ -1196,3 +1197,44 @@ it("passes live persistent request counts from trace snapshot to IntentRoutingPa
     ),
   );
 });
+
+it.each(APP_IDS)(
+  "explains gateway request and Agent retry counts for %s without merging requests",
+  async (agent) => {
+    vi.mocked(routingTraceApi.snapshot).mockResolvedValue({
+      requests: [
+        {
+          ...route,
+          agent,
+          id: "synthetic-failed-1",
+          state: "failed",
+          status: 503,
+        },
+        {
+          ...route,
+          agent,
+          id: "synthetic-failed-2",
+          state: "failed",
+          status: 503,
+        },
+        { ...route, agent, id: "synthetic-success" },
+      ],
+      accounts: [],
+      capacity: 60,
+      running: true,
+      days: [],
+      counters: { requests: 3, errors: 2, rerouted: 1 },
+    });
+    show();
+    expect(
+      await screen.findByText("requestCounting.gatewayHint"),
+    ).toBeVisible();
+    expect(screen.getByText("requestCounting.upstreamHint")).toBeVisible();
+    const stats = document.querySelector(".rt-stats")!;
+    await waitFor(() =>
+      expect(stats).toHaveTextContent("3routingPage.requests"),
+    );
+    expect(stats).toHaveTextContent("2routingPage.errors");
+    expect(stats).toHaveTextContent("1routingPage.rerouted");
+  },
+);

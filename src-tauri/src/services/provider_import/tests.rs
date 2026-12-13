@@ -2,6 +2,211 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn cc_switch_same_vendor_preview_never_offers_an_incompatible_protocol_key_merge(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, paths) = fixture()?;
+    let db = Database::memory()?;
+    write(
+        &paths.provider_backup,
+        json!({"providers":[{"id":"fixture","name":"Saved","chat":"https://synthetic.invalid/v1","anthropic":"https://synthetic.invalid/anthropic","key":"synthetic-saved"}]}),
+    )?;
+    let item = preview(&db, &paths)?.remove(4).items.remove(0);
+    import(
+        &db,
+        &paths,
+        vec![Pick {
+            source: "magpie".into(),
+            reference: item.reference,
+            fingerprint: item.fingerprint,
+            mode: ImportMode::Add,
+            name: None,
+        }],
+    )?;
+    // Match the native Bearer default; Magpie's independent default is dual-header auth.
+    db.extension_connection()
+        .lock()
+        .map_err(|_| "fixture lock")?
+        .execute(
+            "UPDATE routing_upstreams SET config=json_remove(config,'$.source.authType')",
+            [],
+        )?;
+    std::fs::create_dir_all(paths.cc_switch.parent().ok_or("parent")?)?;
+    let conn = rusqlite::Connection::open(&paths.cc_switch)?;
+    conn.execute_batch(
+        "CREATE TABLE providers(id TEXT,app_type TEXT,name TEXT,settings_config TEXT);",
+    )?;
+    for (id, url) in [
+        ("compatible", "https://synthetic.invalid/anthropic"),
+        ("conflicting", "https://synthetic.invalid/v1"),
+    ] {
+        conn.execute("INSERT INTO providers VALUES(?1,'claude',?1,?2)",rusqlite::params![id,json!({"env":{"ANTHROPIC_BASE_URL":url,"ANTHROPIC_AUTH_TOKEN":"synthetic-incoming"}}).to_string()])?;
+    }
+    drop(conn);
+    let incoming = readers::cc_switch(&paths.cc_switch)?
+        .into_iter()
+        .find(|c| c.reference == "claude/conflicting")
+        .ok_or("conflicting source")?;
+    let existing = db.private_routing_upstreams()?.remove(0);
+    // Reproduce the old false-positive preview while the source remains unchanged.
+    assert!(endpoints(&existing)
+        .iter()
+        .any(|url| endpoints(&incoming.record).contains(url)));
+    assert_eq!(
+        join_keys(&mut existing.clone(), &incoming.record),
+        Err(CONFLICT.into())
+    );
+    assert_eq!(
+        fingerprint(&incoming)?,
+        fingerprint(
+            &readers::cc_switch(&paths.cc_switch)?
+                .into_iter()
+                .find(|c| c.reference == incoming.reference)
+                .ok_or("same source")?
+        )?
+    );
+    let source = preview(&db, &paths)?.remove(0);
+    assert_eq!(
+        source
+            .items
+            .iter()
+            .find(|i| i.reference == "claude/compatible")
+            .ok_or("compatible")?
+            .status,
+        "vendor"
+    );
+    assert_eq!(
+        source
+            .items
+            .iter()
+            .find(|i| i.reference == "claude/conflicting")
+            .ok_or("conflicting")?
+            .status,
+        "new"
+    );
+    let picks = source
+        .items
+        .into_iter()
+        .map(|item| Pick {
+            source: "cc-switch".into(),
+            mode: if item.status == "vendor" {
+                ImportMode::Key
+            } else {
+                ImportMode::Add
+            },
+            reference: item.reference,
+            fingerprint: item.fingerprint,
+            name: None,
+        })
+        .collect();
+    assert_eq!(import(&db, &paths, picks)?.added, 2);
+    assert_eq!(db.list_routing_upstreams()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn explicit_cc_switch_path_does_not_replace_magpie_or_fall_back_to_the_installed_database() {
+    let magpie = PathBuf::from("synthetic-magpie/providers.json");
+    let missing = PathBuf::from("synthetic-missing/cc-switch.db");
+    let paths = ImportPaths::local(
+        Some(magpie.to_string_lossy().into_owned()),
+        Some(missing.to_string_lossy().into_owned()),
+    );
+    assert_eq!(paths.cc_switch, missing);
+    assert_eq!(paths.provider_backup, magpie);
+}
+
+#[tokio::test]
+#[ignore = "requires an explicitly supplied read-only CC Switch source database"]
+async fn installed_cc_switch_source_preview_read_only() -> Result<(), Box<dyn std::error::Error>> {
+    let source =
+        std::env::var_os("VARYAI_TEST_CC_SWITCH_SOURCE").ok_or("explicit source required")?;
+    let (directory, mut paths) = fixture()?;
+    paths.cc_switch = PathBuf::from(source);
+    let original = std::fs::read(&paths.cc_switch)?;
+    let db = std::sync::Arc::new(Database::memory()?);
+    if let Some(target) = std::env::var_os("VARYAI_TEST_IMPORT_TARGET") {
+        let target = rusqlite::Connection::open_with_flags(
+            PathBuf::from(target),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut statement = target.prepare("SELECT id,revision,config FROM routing_upstreams")?;
+        let rows = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let temporary = db
+            .extension_connection()
+            .lock()
+            .map_err(|_| "fixture lock")?;
+        for row in rows {
+            let (id, revision, config) = row?;
+            temporary.execute(
+                "INSERT INTO routing_upstreams(id,revision,config) VALUES(?1,?2,?3)",
+                rusqlite::params![id, revision, config],
+            )?;
+        }
+    }
+    let manager = std::sync::Arc::new(
+        crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            directory.path().join("synthetic-accounts"),
+        ),
+    );
+    let sources = preview_with_accounts(db.clone(), manager, paths.clone()).await?;
+    let source = sources
+        .iter()
+        .find(|s| s.id == "cc-switch")
+        .ok_or("source missing")?;
+    assert!(
+        source.error.is_none(),
+        "CC Switch source read failed; private details withheld"
+    );
+    assert_eq!(std::fs::read(&paths.cc_switch)?, original);
+    println!("Read-only CC Switch preview: detected={}, excluded_gateway={}, available={}, unavailable={}", source.detected_count, source.excluded_gateway_count, source.items.iter().filter(|item| item.skip.is_none()).count(), source.items.iter().filter(|item| item.skip.is_some()).count());
+    let picks = source
+        .items
+        .iter()
+        .filter(|item| item.skip.is_none())
+        .map(|item| Pick {
+            source: "cc-switch".into(),
+            reference: item.reference.clone(),
+            fingerprint: item.fingerprint.clone(),
+            mode: if item.status == "vendor" {
+                ImportMode::Key
+            } else {
+                ImportMode::Add
+            },
+            name: None,
+        })
+        .collect();
+    let result = import(&db, &paths, picks)?;
+    println!(
+        "Isolated CC Switch import: added={}, skipped={}",
+        result.added, result.skipped
+    );
+    let connection = rusqlite::Connection::open_with_flags(
+        &paths.cc_switch,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    connection.busy_timeout(std::time::Duration::from_secs(2))?;
+    let source_db = Database {
+        conn: std::sync::Mutex::new(connection),
+        extension_conn: None,
+        routing_generation: std::sync::atomic::AtomicU64::new(0),
+    };
+    let export = directory.path().join("private-source-export.sql");
+    source_db.export_sql(&export)?;
+    println!(
+        "Isolated CC Switch SQL export: succeeded, bytes={}",
+        std::fs::metadata(export)?.len()
+    );
+    assert_eq!(std::fs::read(&paths.cc_switch)?, original);
+    Ok(())
+}
+
+#[test]
 fn magpie_key_model_scopes_keep_each_keys_own_allowlist() -> Result<(), Box<dyn std::error::Error>>
 {
     let (_dir, paths) = fixture()?;
@@ -1104,6 +1309,8 @@ fn provider_import_custom_gateway_ports_are_blocked_across_sources_and_on_confir
     let sources = preview(&db, &paths)?;
     for source in &sources[..4] {
         assert!(source.error.is_none());
+        assert_eq!(source.detected_count, 1);
+        assert_eq!(source.excluded_gateway_count, 1);
         assert!(
             source.items.is_empty(),
             "gateway excluded from {}",
@@ -1111,6 +1318,8 @@ fn provider_import_custom_gateway_ports_are_blocked_across_sources_and_on_confir
         );
     }
     assert_eq!(sources[4].items.len(), 1);
+    assert_eq!(sources[4].detected_count, 2);
+    assert_eq!(sources[4].excluded_gateway_count, 1);
     let local = &sources[4].items[0];
     assert_eq!(local.reference, "1/local-model");
     assert!(local.skip.is_none());

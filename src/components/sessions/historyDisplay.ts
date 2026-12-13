@@ -64,28 +64,50 @@ export function historyTitle(t: TFunction, row: HistoryRow) {
 export const basename = (path: string) =>
   path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 const historyErrors = new Set([
+  "sessionHistory.bodyNativeDisconnected",
   "sessionHistory.changed",
   "sessionHistory.cliMissing",
   "sessionHistory.copyCommandFailed",
   "sessionHistory.denied",
   "sessionHistory.duplicate",
   "sessionHistory.doubaoAccountUnavailable",
+  "sessionHistory.doubaoAccountMismatch",
   "sessionHistory.noReadableMessages",
   "sessionHistory.error",
   "sessionHistory.gatewayActive",
   "sessionHistory.incomplete",
   "sessionHistory.limit",
   "sessionHistory.openCodeBusy",
+  "sessionHistory.openCodeLauncherUnsupported",
   "sessionHistory.openCodeModelRequired",
+  "sessionHistory.openCodeVersionUnsupported",
   "sessionHistory.originalUnavailable",
   "sessionHistory.projectMissing",
   "sessionHistory.providerChanged",
   "sessionHistory.readOnly",
   "sessionHistory.nativeActive",
   "sessionHistory.nativeUnavailable",
+  "sessionHistory.qoderNativeUnavailable",
+  "sessionHistory.qoderLegacyTrash",
+  "sessionHistory.workbuddyNativeUnavailable",
+  "sessionHistory.workbuddyLegacyTrash",
   "sessionHistory.readFailed",
   "sessionHistory.terminalUnavailable",
 ]);
+const bodyReasons = new Set([
+  "sessionHistory.denied",
+  "sessionHistory.readFailed",
+  "sessionHistory.bodySourceMissing",
+  "sessionHistory.bodyNoConversation",
+  "sessionHistory.bodyNotRecorded",
+  "sessionHistory.bodyNativeDisconnected",
+  "sessionHistory.doubaoNoLocalTranscript",
+]);
+export function historyBodyReason(reason: unknown) {
+  return typeof reason === "string" && bodyReasons.has(reason)
+    ? reason
+    : undefined;
+}
 export function historyError(error: unknown) {
   return typeof error === "string" && historyErrors.has(error)
     ? error

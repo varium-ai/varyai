@@ -115,6 +115,45 @@ pub(crate) struct LoginStatus {
 }
 
 impl Manager {
+    async fn protected_identity(&self) -> Option<Account> {
+        let path = self.auth_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let metadata = std::fs::symlink_metadata(&path).ok()?;
+            if !metadata.is_file() || metadata.len() > 128 * 1024 {
+                return None;
+            }
+            let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+            if value
+                .pointer("/auth/accessToken/$wbEncrypted")
+                .and_then(Value::as_u64)
+                != Some(1)
+            {
+                return None;
+            }
+            let field = |pointer| {
+                value
+                    .pointer(pointer)
+                    .and_then(Value::as_str)
+                    .filter(|v| {
+                        !v.trim().is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control)
+                    })
+                    .map(str::to_owned)
+            };
+            Some(Account {
+                uid: field("/account/uid")?,
+                enterprise_id: field("/account/enterpriseId").unwrap_or_default(),
+                label: field("/account/nickname").unwrap_or_default(),
+                access: String::new(),
+                domain: "copilot.tencent.com".into(),
+                client_version: None,
+                device_token: None,
+                native: true,
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+    }
     fn accounts_path(&self) -> PathBuf {
         self.path.with_file_name("workbuddy-checkin-accounts.json")
     }
@@ -233,6 +272,29 @@ impl Manager {
         }
         for account in managed.values() {
             append(account.account(), "browser");
+        }
+        if matches!(native, Err(Outcome::CredentialsProtected)) {
+            if let Some(identity) = self.protected_identity().await {
+                let id = identity.key();
+                if !managed.contains_key(&id) {
+                    let label = if identity.label.is_empty() {
+                        id[..6].to_owned()
+                    } else {
+                        identity.label.clone()
+                    };
+                    let mut status = Self::snapshot(&observed_store, &Ok(identity), now);
+                    if status.outcome.confirmed() {
+                        status.saved_outcome = Some(status.outcome);
+                    }
+                    status.outcome = Outcome::CredentialsProtected;
+                    accounts.push(AccountEntry {
+                        id,
+                        label,
+                        source: "native",
+                        status,
+                    });
+                }
+            }
         }
         Ok(AccountList {
             accounts,

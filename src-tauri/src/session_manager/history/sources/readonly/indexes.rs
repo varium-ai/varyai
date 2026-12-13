@@ -5,6 +5,76 @@ use std::io::{Seek, SeekFrom};
 
 mod zcode_transcript;
 
+pub(in crate::session_manager::history) fn zcode_usage<'a>(
+    root: &Path,
+    home: &Dir,
+    rows: impl Iterator<Item = &'a mut Row>,
+) {
+    let Ok(index) = db(root, home, Path::new("tasks-index.sqlite")) else {
+        return;
+    };
+    let Some((base, path)) = zcode::transcript_store(root) else {
+        return;
+    };
+    let Ok(source) = store(base) else { return };
+    let Ok(transcripts) = db(base, &source, path) else {
+        return;
+    };
+    let Ok(local) = zcode::local_tasks(&index.conn) else {
+        return;
+    };
+    let Ok(mut task) = index.conn.prepare(&format!(
+        "SELECT task_id FROM ({local}) WHERE session_id=?1"
+    )) else {
+        return;
+    };
+    let Ok(mut messages) = transcripts.conn.prepare("SELECT m.id,json_extract(m.data,'$.modelId'),json_extract(m.data,'$.tokens') FROM message m JOIN session s ON s.id=m.session_id WHERE s.id=?1 AND s.time_deleted IS NULL AND length(m.data)<=65536 AND json_valid(m.data) AND json_extract(m.data,'$.role')='assistant' LIMIT 60001") else { return };
+    for row in rows {
+        let Ok(id) = task.query_row([&row.native_id], |r| r.get::<_, String>(0)) else {
+            continue;
+        };
+        let Ok(mut records) = messages.query([id]) else {
+            continue;
+        };
+        let mut tally = standard_usage::Tally::default();
+        let result = (|| -> Option<()> {
+            let mut count = 0;
+            while let Some(record) = records.next().ok()? {
+                count += 1;
+                if count > 60000 {
+                    return None;
+                }
+                let id: String = record.get(0).ok()?;
+                let counts: Option<String> = record.get(2).ok()?;
+                let Some(counts) = counts else { continue };
+                let counts: Value = serde_json::from_str(&counts).ok()?;
+                let model: String = record.get(1).ok()?;
+                let number = |path| -> Option<u32> {
+                    match counts.pointer(path) {
+                        Some(v) => u32::try_from(v.as_u64()?).ok(),
+                        None => Some(0),
+                    }
+                };
+                tally.add(
+                    &model,
+                    Some(&id),
+                    crate::proxy::usage::TokenUsage {
+                        input_tokens: number("/input")?,
+                        output_tokens: number("/output")?.checked_add(number("/reasoning")?)?,
+                        cache_read_tokens: number("/cache/read")?,
+                        cache_creation_tokens: number("/cache/write")?,
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Some(())
+        })();
+        if result.is_some() {
+            row.native_usage = tally.totals;
+        }
+    }
+}
+
 const ROW_LIMIT: usize = 5000;
 const LOG_TAIL: usize = 2 * 1024 * 1024;
 
@@ -150,6 +220,33 @@ fn t3_threads(conn: &Connection) -> Result<String> {
     Ok(queries.join(" UNION ALL "))
 }
 
+pub(super) fn t3_audit_scope(conn: &Connection, thread: &str) -> Option<String> {
+    let mut stmt = conn.prepare("SELECT json_extract(payload_json,'$.nativeThreadRef.nativeId') FROM orchestration_v2_projection_provider_threads
+        WHERE thread_id=?1 AND json_valid(payload_json) AND json_extract(payload_json,'$.appThreadId')=?1
+        AND json_extract(payload_json,'$.nativeThreadRef.driver')='codex' AND json_extract(payload_json,'$.nativeThreadRef.strength')='strong'").ok()?;
+    let ids = stmt
+        .query_map([thread], |r| r.get::<_, String>(0))
+        .ok()?
+        .collect::<rusqlite::Result<HashSet<_>>>()
+        .ok()?;
+    if ids.len() != 1 {
+        return None;
+    }
+    crate::session_manager::history::redactions::session_id(Agent::T3code, ids.iter().next()?)
+}
+pub(in crate::session_manager::history) fn t3_metadata<'a>(
+    root: &Path,
+    home: &Dir,
+    rows: impl Iterator<Item = &'a mut Row>,
+) {
+    let Ok(database) = db(root, home, Path::new("statev2.sqlite")) else {
+        return;
+    };
+    for row in rows {
+        row.hermes_audit_scope = t3_audit_scope(&database.conn, &row.native_id);
+    }
+}
+
 pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
     agent: Agent,
     root: &Path,
@@ -263,11 +360,9 @@ pub(in crate::session_manager::history) fn hermes_metadata<'a>(
                 }
             }
         }
-        if row.cost_usd.is_none() {
-            if let Some(stmt) = by_model.as_mut() {
-                if let Some(usage) = hermes_model_usage(stmt, &row.native_id) {
-                    row.native_usage = usage;
-                }
+        if let Some(stmt) = by_model.as_mut() {
+            if let Some(usage) = hermes_model_usage(stmt, &row.native_id) {
+                row.native_usage = usage;
             }
         }
     }
@@ -370,6 +465,18 @@ pub(super) fn rows(
     files: &mut Vec<(PathBuf, u64)>,
 ) -> Result<(Vec<FileEntry>, bool)> {
     let db = db(root, home, path)?;
+    let archived = if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+        && schema(&db.conn, "sessions")?.contains("status")
+    {
+        let mut stmt = db.conn.prepare("SELECT id FROM sessions WHERE status='archived' AND (deleted_at IS NULL OR deleted_at<0)").map_err(|_| UNSUPPORTED)?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| UNSUPPORTED)?;
+        ids.collect::<rusqlite::Result<HashSet<_>>>()
+            .map_err(|_| UNSUPPORTED)?
+    } else {
+        HashSet::new()
+    };
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) && !files.is_empty() {
         // Native deletion can leave the project JSONL in place. Check the discovered IDs
         // against the same snapshot used for titles before opening any such transcripts.
@@ -378,7 +485,7 @@ pub(super) fn rows(
             .filter_map(|(p, _)| compression::logical(p).file_stem()?.to_str())
             .collect();
         let mut deleted = db.conn.prepare(
-            "SELECT id FROM sessions WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?1))"
+            "SELECT id FROM sessions WHERE deleted_at >= 0 AND id IN (SELECT value FROM json_each(?1))"
         ).map_err(|_| UNSUPPORTED)?;
         let deleted = deleted
             .query_map([serde_json::to_string(&ids).map_err(|_| FAILED)?], |r| {
@@ -416,6 +523,7 @@ pub(super) fn rows(
                 .and_then(seconds)
                 .unwrap_or(fallback_time);
             let mut file = entry(agent, root, id, path.to_owned(), time);
+            file.archived = archived.contains(&file.id);
             file.model = model.map(|model| {
                 if agent == Agent::Zcode && model.starts_with("account:") {
                     if let Some((source, wire)) = model.split_once('/') {
@@ -457,14 +565,11 @@ pub(super) fn load(
     let meta =
         serde_json::to_vec(&(&file.id, &parsed.title, &parsed.cwd, updated)).map_err(|_| FAILED)?;
     hash.update(meta);
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-        parsed.native_prompt_count = Some(0);
-    }
     if agent == Agent::Zcode {
         zcode_transcript::load(root, &db.conn, &file.id, &mut parsed, &mut hash)?;
     }
     if agent == Agent::Openclaw {
-        openclaw_messages(&db.conn, file, &mut parsed, &mut hash)?;
+        openclaw_messages(&db.conn, file, &mut parsed, &mut hash, None, MAX_BYTES)?;
     }
     let hermes_query;
     let query = match agent {
@@ -476,7 +581,7 @@ pub(super) fn load(
             let sessions = schema(&db.conn, "sessions")?;
             let parent = if sessions.contains("parent_session_id") { "AND s.parent_session_id IS NULL" } else { "" };
             parsed.native_prompt_count = if columns.is_empty() {
-                Some(0)
+                None
             } else {
                 db.conn.query_row(
                     &format!("SELECT (SELECT COUNT(*) FROM messages WHERE session_id=s.id AND role='user'{active})
@@ -497,14 +602,27 @@ pub(super) fn load(
         ),
         _ => None,
     };
+    if agent == Agent::T3code {
+        let modern = db.conn.query_row("SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1)", [&file.id], |r| r.get::<_, bool>(0)).unwrap_or(false);
+        // Count the full projection, independently of preview truncation. Invalid
+        // payloads leave the count unknown rather than disappearing from it.
+        let count = if modern {
+            "SELECT CASE WHEN SUM(CASE WHEN json_valid(payload_json) THEN 0 ELSE 1 END)>0 THEN NULL ELSE COUNT(CASE WHEN role='user' THEN 1 END) END FROM orchestration_v2_projection_messages WHERE thread_id=?1"
+        } else {
+            "SELECT COUNT(*) FROM projection_thread_messages WHERE thread_id=?1 AND role='user'"
+        };
+        parsed.native_prompt_count = db
+            .conn
+            .query_row(count, [&file.id], |r| r.get::<_, Option<usize>>(0))
+            .ok()
+            .flatten();
+    }
     if let Some(query) = query {
         // A supported index can exist without a message table. Keep that row metadata-only.
         if let Ok(mut stmt) = db.conn.prepare(query) {
             let mut rows = stmt.query([&file.id]).map_err(|_| UNSUPPORTED)?;
             let mut total = 0;
-            let mut any = false;
             while let Some(row) = rows.next().map_err(|_| UNSUPPORTED)? {
-                any = true;
                 let role: String = row.get(0).map_err(|_| UNSUPPORTED)?;
                 let text: Option<String> = row.get(1).map_err(|_| UNSUPPORTED)?;
                 let at: Option<String> = row.get(2).map_err(|_| UNSUPPORTED)?;
@@ -522,12 +640,44 @@ pub(super) fn load(
                 }
                 parsed.turns.push(Turn::text(&role, &text, &at));
             }
-            if agent == Agent::T3code && !any {
-                parsed.native_prompt_count = Some(0);
-            }
         }
     }
     Ok((parsed, format!("{:x}", hash.finalize())))
+}
+
+pub(super) fn openclaw_billing(
+    root: &Path,
+    home: &Dir,
+    file: &FileEntry,
+    budget: &mut usize,
+) -> Result<(Option<String>, usage::NativeUsage)> {
+    let limit = MAX_BYTES.min(*budget);
+    if limit == 0 {
+        return Err("sessionHistory.limit");
+    }
+    *budget -= limit;
+    let database = db(root, home, &file.path)?;
+    database
+        .conn
+        .query_row(
+            &sql(Agent::Openclaw, &database.conn)?,
+            params![file.id, 1],
+            fields,
+        )
+        .optional()
+        .map_err(|_| UNSUPPORTED)?
+        .ok_or(STALE)?;
+    let mut billing = super::openclaw_usage::Billing::default();
+    let remaining = openclaw_messages(
+        &database.conn,
+        file,
+        &mut native::Parsed::empty(false, None),
+        &mut Sha256::new(),
+        Some(&mut billing),
+        limit,
+    )?;
+    *budget += remaining;
+    Ok(billing.finish())
 }
 
 fn openclaw_messages(
@@ -535,7 +685,9 @@ fn openclaw_messages(
     file: &FileEntry,
     parsed: &mut native::Parsed,
     hash: &mut Sha256,
-) -> Result<()> {
+    mut billing: Option<&mut super::openclaw_usage::Billing>,
+    limit: usize,
+) -> Result<usize> {
     if schema(conn, "session_transcript_index_state")?.contains("needs_rebuild") {
         let current: bool = conn
             .query_row(
@@ -562,7 +714,7 @@ fn openclaw_messages(
     let mut rows = stmt
         .query(params![file.id, MAX_RECORDS + 1])
         .map_err(|_| UNSUPPORTED)?;
-    let mut remaining = MAX_BYTES;
+    let mut remaining = limit;
     let mut positions = HashMap::new();
     let mut first_visible = (0, 0, 0);
     let mut resolved_window = true;
@@ -605,6 +757,11 @@ fn openclaw_messages(
         };
         remaining -= bytes.len();
         let event: Value = serde_json::from_slice(bytes).map_err(|_| UNSUPPORTED)?;
+        if let Some(billing) = billing.as_deref_mut() {
+            if row.get::<_, bool>(3).map_err(|_| UNSUPPORTED)? {
+                billing.observe(&event);
+            }
+        }
         // Only the last active reset defines the client-visible history window.
         let position = (parsed.turns.len(), prompts, invalid_messages);
         if event["type"] == "reset" {
@@ -635,7 +792,7 @@ fn openclaw_messages(
     parsed.native_prompt_count = (resolved_window && invalid_messages == skipped_invalid)
         .then_some(prompts - skipped_prompts);
     parsed.turns.drain(..first_turn);
-    Ok(())
+    Ok(remaining)
 }
 
 fn log_path(path: &Path) -> bool {

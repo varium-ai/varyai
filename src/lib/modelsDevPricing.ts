@@ -1,4 +1,8 @@
-import type { ModelPricing, ModelsDevSyncConfig } from "@/types/usage";
+import type {
+  ModelPricing,
+  ModelsDevSyncConfig,
+  ContextPriceTier,
+} from "@/types/usage";
 
 export const MODELS_DEV_API_URL = "https://models.dev/api.json";
 export const MODELS_DEV_QUERY_KEY = ["models-dev-pricing"] as const;
@@ -10,6 +14,8 @@ export interface ModelsDevCost {
   output?: number;
   cache_read?: number;
   cache_write?: number;
+  tiers?: (ModelsDevCost & { tier?: { type?: string; size?: number } })[];
+  context_over_200k?: ModelsDevCost;
 }
 
 export interface ModelsDevModalities {
@@ -46,6 +52,7 @@ export interface ModelsDevEntry {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  contextTiers?: ContextPriceTier[];
 }
 
 const NON_TEXT_MODEL_MARKERS = [
@@ -111,6 +118,53 @@ export function flattenModels(data: ModelsDevResponse): ModelsDevEntry[] {
       const input = typeof cost?.input === "number" ? cost.input : null;
       const output = typeof cost?.output === "number" ? cost.output : null;
       if (input === null && output === null) continue;
+      if (
+        [input, output, cost?.cache_read, cost?.cache_write].some(
+          (n) => n != null && (!Number.isFinite(n) || n < 0 || n >= 1e12),
+        )
+      )
+        continue;
+      const tiers: ContextPriceTier[] = [];
+      const nativeTiers =
+        cost?.tiers ??
+        (cost?.context_over_200k
+          ? [
+              {
+                ...cost.context_over_200k,
+                tier: { type: "context", size: 200000 },
+              },
+            ]
+          : []);
+      let invalid = false;
+      for (const tier of nativeTiers) {
+        const above = tier.tier?.size;
+        if (
+          tier.tier?.type !== "context" ||
+          !Number.isSafeInteger(above) ||
+          !above ||
+          above < 0 ||
+          tiers.some((t) => t.above === above) ||
+          [tier.input, tier.output, tier.cache_read, tier.cache_write].some(
+            (n) => n != null && (!Number.isFinite(n) || n < 0 || n >= 1e12),
+          )
+        ) {
+          invalid = true;
+          break;
+        }
+        tiers.push({
+          above,
+          inputCostPerMillion: formatPrice(tier.input ?? input ?? 0),
+          outputCostPerMillion: formatPrice(tier.output ?? output ?? 0),
+          cacheReadCostPerMillion: formatPrice(
+            tier.cache_read ?? cost?.cache_read ?? 0,
+          ),
+          cacheCreationCostPerMillion: formatPrice(
+            tier.cache_write ?? cost?.cache_write ?? 0,
+          ),
+        });
+      }
+      if (invalid) continue;
+      tiers.sort((a, b) => a.above - b.above);
       const normalizedId = normalizeModelIdForPricing(modelId);
       if (!normalizedId) continue;
       entries.push({
@@ -127,6 +181,7 @@ export function flattenModels(data: ModelsDevResponse): ModelsDevEntry[] {
         cacheRead: typeof cost?.cache_read === "number" ? cost.cache_read : 0,
         cacheWrite:
           typeof cost?.cache_write === "number" ? cost.cache_write : 0,
+        ...(tiers.length ? { contextTiers: tiers } : {}),
       });
     }
   }
@@ -273,6 +328,9 @@ export function toModelPricing(entries: ModelsDevEntry[]): ModelPricing[] {
       outputCostPerMillion: formatPrice(entry.output),
       cacheReadCostPerMillion: formatPrice(entry.cacheRead),
       cacheCreationCostPerMillion: formatPrice(entry.cacheWrite),
+      ...(entry.contextTiers?.length
+        ? { contextTiers: entry.contextTiers }
+        : {}),
     });
   }
   return Array.from(byModelId.values());

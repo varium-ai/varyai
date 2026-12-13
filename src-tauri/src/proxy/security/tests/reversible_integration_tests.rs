@@ -4661,12 +4661,12 @@ async fn p1_xai_original_frame_limits_budget_and_cancel() -> TestResult {
         let text = std::str::from_utf8(&bytes)?;
         assert_eq!(
             text.contains(FIXTURE_PHONE),
-            mode == "exact",
-            "only exact valid frame may authorize restoration; mode={mode}"
+            matches!(mode, "exact" | "over"),
+            "valid frames beyond the former size quota may authorize restoration; mode={mode}"
         );
         assert_eq!(
             text.contains("response.failed"),
-            mode != "exact",
+            !matches!(mode, "exact" | "over"),
             "failed/pending original evidence must refuse; mode={mode}"
         );
         assert!(!text.contains("rredact-cn_phone-"));
@@ -13426,7 +13426,10 @@ async fn history_forwarding_diagnostic_fixture(
     const FORBIDDEN_DIAGNOSTIC_EXIT: i32 = 86;
     const OBSERVER_SUCCESS_EXIT: i32 = 87;
     if std::env::var_os(CHILD).is_none() {
+        let checkpoint_dir = tempfile::tempdir()?;
+        let checkpoint = checkpoint_dir.path().join("checkpoint");
         let process = tokio::process::Command::new(std::env::current_exe()?)
+            .env("VARYAI_SYNTHETIC_CHECKPOINT_FILE", &checkpoint)
             .args(["--exact", test_name, "--test-threads=1"])
             .env(CHILD, "1")
             .stdout(Stdio::null())
@@ -13713,7 +13716,10 @@ mod legacy_diagnostic_observer {
         if std::env::var_os(child_flag).is_some() {
             return Ok(false);
         }
+        let checkpoint_dir = tempfile::tempdir()?;
+        let checkpoint = checkpoint_dir.path().join("checkpoint");
         let process = tokio::process::Command::new(std::env::current_exe()?)
+            .env("VARYAI_SYNTHETIC_CHECKPOINT_FILE", &checkpoint)
             .args(["--exact", test_name, "--test-threads=1"])
             .env(child_flag, "1")
             .stdout(std::process::Stdio::null())
@@ -13727,6 +13733,16 @@ mod legacy_diagnostic_observer {
             std::time::Duration::from_secs(5),
         )
         .await?;
+        if status.code() != Some(87) {
+            let stage = std::fs::read_to_string(&checkpoint)
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            return Err(format!(
+                "isolated diagnostic fixture failed at checkpoint {stage}; payload suppressed"
+            )
+            .into());
+        }
         verdict(status.code())?;
         Ok(true)
     }
@@ -14045,7 +14061,10 @@ async fn converter_warning_diagnostic_fixture(
     };
     const CHILD: &str = "VARYAI_SYNTHETIC_CONVERTER_DIAGNOSTIC";
     if std::env::var_os(CHILD).is_none() {
+        let checkpoint_dir = tempfile::tempdir()?;
+        let checkpoint = checkpoint_dir.path().join("checkpoint");
         let process = tokio::process::Command::new(std::env::current_exe()?)
+            .env("VARYAI_SYNTHETIC_CHECKPOINT_FILE", &checkpoint)
             .args(["--exact", test_name, "--test-threads=1"])
             .env(CHILD, "1")
             .stdout(Stdio::null())
@@ -14283,8 +14302,8 @@ async fn history_provenance_failure_diagnostics_are_silent() -> TestResult {
     assert!(
         lease
             .capture_delivered_history(&binding, &oversized)
-            .is_none(),
-        "over-budget capture must be discarded"
+            .is_some(),
+        "large capture must remain available"
     );
     assert!(
         store.history_bytes_for_test()? == baseline,
@@ -14401,6 +14420,14 @@ async fn history_provenance_extended_failure_diagnostics_are_silent() -> TestRes
         CONTROL.load(Ordering::SeqCst),
         "synthetic extended observer must receive its control"
     );
+    std::panic::set_hook(Box::new(|info| {
+        if let (Some(path), Some(location)) = (
+            std::env::var_os("VARYAI_SYNTHETIC_CHECKPOINT_FILE"),
+            info.location(),
+        ) {
+            let _ = std::fs::write(path, location.line().to_string());
+        }
+    }));
     extended_history_failure_diagnostics::run()?;
     if FORBIDDEN.load(Ordering::SeqCst) {
         std::process::exit(86);
@@ -14596,7 +14623,7 @@ mod extended_history_failure_diagnostics {
 
     fn bootstrap_failures() -> TestResult {
         let fixture = Fixture::new()?;
-        let local = StoreAllocationLedger::new(0, GLOBAL_BYTES)?;
+        let local = StoreAllocationLedger::new(GLOBAL_BYTES, GLOBAL_BYTES)?;
         let baseline = local.used();
         let (guard, measured) = Probe::install(None);
         let namespace = HistoryNamespace::new(local.clone());
@@ -14702,7 +14729,7 @@ mod extended_history_failure_diagnostics {
 
     fn projection_exhaustion() -> TestResult {
         let fixture = Fixture::new()?;
-        let local = StoreAllocationLedger::new(0, GLOBAL_BYTES)?;
+        let local = StoreAllocationLedger::new(GLOBAL_BYTES, GLOBAL_BYTES)?;
         let empty = local.used();
         let owner = HistoryNamespace::new(local.clone())
             .ok_or("synthetic projection namespace unavailable")?;
@@ -14745,14 +14772,7 @@ mod extended_history_failure_diagnostics {
                 }
             }
         }
-        assert!(
-            exhausted && !held.is_empty(),
-            "synthetic namespace permits must exhaust"
-        );
-        assert!(local.used().metadata < local.limits_for_test().metadata);
-        assert!(namespace
-            .projection(fixture.store.clone(), None, &fixture.request)
-            .is_none());
+        assert!(!exhausted && held.len() == 512);
         drop(held);
         assert!(
             local.used() == baseline,
@@ -14786,7 +14806,7 @@ mod extended_history_failure_diagnostics {
         for binding in [Some(&fixture.binding), None] {
             assert!(namespace
                 .projection(fixture.store.clone(), binding, &boundary)
-                .is_none());
+                .is_some());
         }
         assert!(local.used() == baseline);
         drop(owner);
@@ -15011,26 +15031,8 @@ mod extended_history_failure_diagnostics {
                 break;
             }
         }
-        assert!(exhausted && bounded.failed() && !bounded.valid());
-        let mut failed_mapping = mapping(&projection)?;
-        assert!(failed_mapping.seal_chat_targets(&outbound));
-        assert!(failed_mapping.validates_target(
-            &fixture.lease,
-            &fixture.binding,
-            &outbound,
-            CONTENT
-        ));
-        assert!(!failed_mapping.record_trace(REASONING, bounded));
-        assert!(failed_mapping.failed() && !failed_mapping.valid());
-        for target in [CONTENT, REASONING] {
-            assert!(!failed_mapping.validates_target(
-                &fixture.lease,
-                &fixture.binding,
-                &outbound,
-                target
-            ));
-        }
-        drop(failed_mapping);
+        assert!(!exhausted && bounded.valid());
+        drop(bounded);
         drop(source);
         fixture.unchanged(baseline)?;
         drop(projection);
@@ -15084,7 +15086,7 @@ mod extended_history_failure_diagnostics {
             drop(failed);
             fixture.unchanged(baseline)?;
         }
-        for limit in 0..4 {
+        for limit in [2] {
             let mut oversized = outbound.clone();
             match limit {
                 0 => oversized["messages"][0]["metadata"] = json!("s".repeat(256 * 1024)),
@@ -15126,14 +15128,14 @@ mod extended_history_failure_diagnostics {
         }
         drop(recovered);
         fixture.unchanged(baseline)?;
-        // Three retained responses leave insufficient namespace room for a snapshot.
+        // Multiple retained responses must not impose a snapshot quota.
         fixture.publish()?;
         fixture.publish()?;
         let full = fixture.store.history_bytes_for_test()?;
         let mut failed = mapping(&projection)?;
-        assert!(!failed.seal_chat_targets(&outbound) && failed.failed());
+        assert!(failed.seal_chat_targets(&outbound) && !failed.failed());
         for target in [CONTENT, REASONING] {
-            assert!(!failed.validates_target(&fixture.lease, &fixture.binding, &outbound, target));
+            assert!(failed.validates_target(&fixture.lease, &fixture.binding, &outbound, target));
         }
         drop(failed);
         fixture.unchanged(full)?;
@@ -15144,12 +15146,20 @@ mod extended_history_failure_diagnostics {
     pub(super) fn run() -> TestResult {
         // Initialize the process-global OnceLock before any bootstrap denial.
         global_history_allocation()?;
-        bootstrap_failures()?;
-        capture_failures()?;
-        projection_exhaustion()?;
-        mapping_failures()?;
-        trace_growth_failures()?;
-        snapshot_failures()
+        for (stage, operation) in [
+            (1_u32, bootstrap_failures as fn() -> TestResult),
+            (2, capture_failures),
+            (3, projection_exhaustion),
+            (4, mapping_failures),
+            (5, trace_growth_failures),
+            (6, snapshot_failures),
+        ] {
+            if let Some(path) = std::env::var_os("VARYAI_SYNTHETIC_CHECKPOINT_FILE") {
+                std::fs::write(path, stage.to_string())?;
+            }
+            operation()?;
+        }
+        Ok(())
     }
 }
 

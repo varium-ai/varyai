@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::{
-    Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
+    Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation, ProcessImageFileNameWin32,
+    },
     Win32::{
         Foundation::{
             CloseHandle, GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
@@ -178,6 +180,89 @@ fn owned(process: HANDLE, pid: u32, verbose_app: Option<&str>) -> Result<bool, S
     }
     Ok(own_session == other_session && unsafe { EqualSid(own.User.Sid, other.User.Sid) } != 0)
 }
+
+fn native_image_path(handle: HANDLE, verbose_app: Option<&str>) -> Result<String, String> {
+    let mut required = 0;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            ProcessImageFileNameWin32,
+            ptr::null_mut(),
+            0,
+            &mut required,
+        )
+    };
+    let header = mem::size_of::<UNICODE_STRING>();
+    if required < header as u32 || required > 128 * 1024 {
+        if let Some(app) = verbose_app {
+            log::warn!("[DesktopRestart] windows probe_failed app={app} api=ProcessImageFileNameWin32_size ntstatus=0x{:08x} size={required}", status as u32);
+        }
+        return Err(FAILED.into());
+    }
+    let mut buffer = vec![0usize; (required as usize).div_ceil(mem::size_of::<usize>())];
+    let capacity = buffer.len() * mem::size_of::<usize>();
+    let mut returned = 0;
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            ProcessImageFileNameWin32,
+            buffer.as_mut_ptr().cast(),
+            capacity as u32,
+            &mut returned,
+        )
+    };
+    if status < 0 {
+        if let Some(app) = verbose_app {
+            log::warn!("[DesktopRestart] windows probe_failed app={app} api=ProcessImageFileNameWin32 ntstatus=0x{:08x}", status as u32);
+        }
+        return Err(FAILED.into());
+    }
+    let value = unsafe { &*buffer.as_ptr().cast::<UNICODE_STRING>() };
+    let range = image_string_range(
+        buffer.as_ptr() as usize,
+        capacity,
+        returned as usize,
+        header,
+        value.Buffer as usize,
+        value.Length as usize,
+        value.MaximumLength as usize,
+    )
+    .ok_or(FAILED)?;
+    let units = unsafe {
+        std::slice::from_raw_parts(
+            buffer.as_ptr().cast::<u8>().add(range.start).cast::<u16>(),
+            range.len() / 2,
+        )
+    };
+    String::from_utf16(units).map_err(|_| FAILED.into())
+}
+
+fn image_path(handle: HANDLE, verbose_app: Option<&str>) -> Result<String, String> {
+    query_image_with(
+        || {
+            let mut buffer = vec![0u16; 32768];
+            let mut size = buffer.len() as u32;
+            if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } == 0
+            {
+                log_probe_error(verbose_app, "QueryFullProcessImageNameW", unsafe {
+                    GetLastError()
+                });
+                return Err(FAILED.into());
+            }
+            let units = buffer.get(..size as usize).ok_or(FAILED)?;
+            utf16(units)
+        },
+        || {
+            let result = native_image_path(handle, verbose_app);
+            if result.is_ok() {
+                if let Some(app) = verbose_app {
+                    log::info!("[DesktopRestart] windows image_probe_recovered app={app} api=ProcessImageFileNameWin32");
+                }
+            }
+            result
+        },
+    )
+}
 fn identity(
     handle: HANDLE,
     pid: u32,
@@ -200,21 +285,7 @@ fn identity(
     if !owned(handle, pid, verbose_app)? {
         return Err(FAILED.into());
     }
-    let mut buffer = vec![0u16; 32768];
-    let mut size = buffer.len() as u32;
-    if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) } == 0 {
-        log_probe_error(verbose_app, "QueryFullProcessImageNameW", unsafe {
-            GetLastError()
-        });
-        return Err(FAILED.into());
-    }
-    let image = utf16(&buffer[..size as usize]).inspect_err(|_| {
-        if let Some(app) = verbose_app {
-            log::warn!(
-                "[DesktopRestart] windows probe_failed app={app} api=QueryFullProcessImageNameW_utf16"
-            );
-        }
-    })?;
+    let image = image_path(handle, verbose_app)?;
     let (mut created, mut exited, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),

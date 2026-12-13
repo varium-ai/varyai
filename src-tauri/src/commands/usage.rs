@@ -212,6 +212,8 @@ pub fn get_model_pricing(state: State<'_, AppState>) -> Result<Vec<ModelPricingI
             output_cost_per_million: row.get(3)?,
             cache_read_cost_per_million: row.get(4)?,
             cache_creation_cost_per_million: row.get(5)?,
+            context_tiers: Vec::new(),
+            source: None,
         })
     })?;
 
@@ -220,12 +222,17 @@ pub fn get_model_pricing(state: State<'_, AppState>) -> Result<Vec<ModelPricingI
         pricing.push(row?);
     }
 
+    for entry in &mut pricing {
+        entry.context_tiers =
+            crate::services::model_pricing::read_context_tiers(&conn, &entry.model_id);
+    }
     log::info!("成功获取 {} 条模型定价数据", pricing.len());
     Ok(pricing)
 }
 
 /// 更新模型定价
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn update_model_pricing(
     state: State<'_, AppState>,
     model_id: String,
@@ -234,6 +241,7 @@ pub fn update_model_pricing(
     output_cost: String,
     cache_read_cost: String,
     cache_creation_cost: String,
+    context_tiers: Option<Vec<crate::services::model_pricing::ContextPriceTier>>,
 ) -> Result<(), AppError> {
     crate::services::model_pricing::update_model_pricing(
         &state.db,
@@ -244,6 +252,8 @@ pub fn update_model_pricing(
             output_cost_per_million: output_cost,
             cache_read_cost_per_million: cache_read_cost,
             cache_creation_cost_per_million: cache_creation_cost,
+            context_tiers: context_tiers.unwrap_or_default(),
+            source: Some("manual".into()),
         },
     )?;
     Ok(())
@@ -254,8 +264,13 @@ pub fn update_model_pricing(
 pub fn update_model_pricing_batch(
     state: State<'_, AppState>,
     entries: Vec<ModelPricingInfo>,
+    catalog_sync: Option<bool>,
 ) -> Result<usize, AppError> {
-    crate::services::model_pricing::update_model_pricing_batch(&state.db, entries)
+    if catalog_sync.unwrap_or(false) {
+        crate::services::model_pricing::sync_catalog_pricing(&state.db, entries)
+    } else {
+        crate::services::model_pricing::update_model_pricing_batch(&state.db, entries)
+    }
 }
 
 #[tauri::command]

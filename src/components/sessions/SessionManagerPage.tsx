@@ -1,3 +1,5 @@
+import { CopyButton } from "@/components/ui/copy-button";
+import { copyText } from "@/lib/clipboard";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSessionSearch } from "@/hooks/useSessionSearch";
 import { useTranslation } from "react-i18next";
@@ -6,7 +8,6 @@ import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  Copy,
   RefreshCw,
   Search,
   Play,
@@ -406,13 +407,14 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const handleCopy = useCallback(
     async (text: string, successMessage: string) => {
       try {
-        await navigator.clipboard.writeText(text);
+        await copyText(text);
         toast.success(successMessage);
       } catch (error) {
         toast.error(
           extractErrorMessage(error) ||
             t("common.error", { defaultValue: "Copy failed" }),
         );
+        throw error;
       }
     },
     [t],
@@ -420,7 +422,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
   const handleMessageCopy = useCallback(
     (content: string) => {
-      void handleCopy(
+      return handleCopy(
         content,
         t("sessionManager.messageCopied", { defaultValue: "已复制消息内容" }),
       );
@@ -1502,21 +1504,23 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                           {selectedSession.projectDir && (
                             <Tooltip>
                               <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopy(
+                                <CopyButton
+                                  copyKey={selectedSession.projectDir}
+                                  onCopy={() =>
+                                    handleCopy(
                                       selectedSession.projectDir!,
                                       t("sessionManager.projectDirCopied"),
                                     )
                                   }
                                   className="flex items-center gap-1 hover:text-foreground transition-colors"
+                                  icon={
+                                    <FolderOpen className="size-3 shrink-0" />
+                                  }
                                 >
-                                  <FolderOpen className="size-3" />
                                   <span className="truncate max-w-[200px]">
                                     {getBaseName(selectedSession.projectDir)}
                                   </span>
-                                </button>
+                                </CopyButton>
                               </TooltipTrigger>
                               <TooltipContent
                                 side="bottom"
@@ -1534,21 +1538,23 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                           {selectedSession.sourcePath && (
                             <Tooltip>
                               <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopy(
+                                <CopyButton
+                                  copyKey={selectedSession.sourcePath}
+                                  onCopy={() =>
+                                    handleCopy(
                                       selectedSession.sourcePath!,
                                       t("sessionManager.sourcePathCopied"),
                                     )
                                   }
                                   className="flex items-center gap-1 hover:text-foreground transition-colors"
+                                  icon={
+                                    <FileText className="size-3 shrink-0" />
+                                  }
                                 >
-                                  <FileText className="size-3 shrink-0" />
                                   <span className="font-mono truncate max-w-[200px]">
                                     {getBaseName(selectedSession.sourcePath)}
                                   </span>
-                                </button>
+                                </CopyButton>
                               </TooltipTrigger>
                               <TooltipContent
                                 side="bottom"
@@ -1574,7 +1580,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               <Button
                                 size="sm"
                                 className="gap-1.5"
-                                onClick={() => void handleResume()}
+                                onClick={() =>
+                                  void handleResume().catch(() => {})
+                                }
                                 disabled={!selectedSession.resumeCommand}
                               >
                                 <Play className="size-3.5" />
@@ -1642,14 +1650,18 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7 shrink-0"
-                              onClick={() =>
-                                void handleCopy(
-                                  selectedSession.resumeCommand!,
-                                  t("sessionManager.resumeCommandCopied"),
-                                )
-                              }
+                              asChild
                             >
-                              <Copy className="size-3.5" />
+                              <CopyButton
+                                copyKey={selectedSession.resumeCommand}
+                                aria-label={t("sessionManager.copyCommand")}
+                                onCopy={() =>
+                                  handleCopy(
+                                    selectedSession.resumeCommand!,
+                                    t("sessionManager.resumeCommandCopied"),
+                                  )
+                                }
+                              />
                             </Button>
                           </TooltipTrigger>
                           <TooltipContent>

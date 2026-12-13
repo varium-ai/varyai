@@ -8,6 +8,75 @@ fn fixture(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
 }
 
 #[test]
+fn openclaw_cards_read_reported_costs_and_native_tokens_without_changing_the_journal() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = "agents/main/sessions/fixture.jsonl";
+    let rows = [
+        json!({"type":"session","id":"fixture"}),
+        json!({"type":"message","id":"user","message":{"role":"user","usage":{"cost":{"total":9}}}}),
+        json!({"type":"message","id":"reply","message":{"role":"assistant","model":"fixture-model","usage":{"input":8,"output":3,"cacheRead":2,"cacheWrite":1,"cost":{"total":0.0012}}}}),
+    ];
+    let text = rows
+        .iter()
+        .chain(std::iter::once(&rows[2]))
+        .map(|r| format!("{r}\n"))
+        .collect::<String>();
+    fixture(root, path, &text);
+    let page = list_page(
+        Agent::Openclaw,
+        0,
+        &[(root, store(root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows[0].cost_usd.as_deref(), Some("0.0012"));
+    assert_eq!(page.rows[0].native_usage["fixture-model"].input_tokens, 8);
+    assert_eq!(
+        page.rows[0].native_usage["fixture-model"].cache_read_tokens,
+        2
+    );
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), text);
+    let (files, _) = entries(Agent::Openclaw, root, &store(root).unwrap()).unwrap();
+    let file = &files[0];
+    let home = store(root).unwrap();
+    let mut budget = 1;
+    assert!(openclaw_card_usage(root, &home, file, &mut budget).is_none());
+    for invalid in [
+        text.replace("\"id\":\"fixture\"", "\"id\":\"another\""),
+        format!("{text}{{\"type\":\"session\",\"id\":\"another\"}}\n"),
+        format!("{text}{{\"type\":\"message\",\"sessionId\":\"another\"}}\n"),
+        format!("{text}malformed\n"),
+    ] {
+        fixture(root, path, invalid);
+        let mut budget = MAX_BYTES;
+        assert!(openclaw_card_usage(root, &home, file, &mut budget).is_none());
+    }
+    fixture(root, path, &text);
+    use std::io::Write;
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(text.as_bytes()).unwrap();
+    let compressed = gzip.finish().unwrap();
+    fs::remove_file(root.join(path)).unwrap();
+    fixture(root, &format!("{path}.gz"), &compressed);
+    let page = list_page(
+        Agent::Openclaw,
+        0,
+        &[(root, store(root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows[0].cost_usd.as_deref(), Some("0.0012"));
+    assert_eq!(
+        fs::read(root.join(format!("{path}.gz"))).unwrap(),
+        compressed
+    );
+}
+
+#[test]
 fn native_files_validate_identity_and_never_follow_sibling_paths() {
     let cases = [
         (Agent::Openclaw, "agents/main/sessions/one.jsonl",
@@ -110,6 +179,11 @@ fn sqlite_rows_have_separate_refs_and_edition_scoped_metadata_only_detail() {
         assert_eq!(row.model.as_deref(), Some("Fixture · Provider"));
         let (parsed, _) = load(agent, &root, &home, row, None).unwrap();
         assert!(!parsed.complete && parsed.turns.is_empty());
+        assert_eq!(
+            parsed.turn_count(),
+            None,
+            "{agent:?} index is not a transcript"
+        );
         assert!(load(agent, &root, &home, row, Some(false)).is_err());
         if agent == Agent::Workbuddy {
             assert!(load(Agent::WorkbuddyAi, &root, &home, row, None).is_err());
@@ -193,6 +267,29 @@ fn cowork_reads_assistant_replies_from_short_session_directories() {
 }
 
 #[test]
+fn cowork_usage_reads_only_the_exact_linked_transcript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = store(root).unwrap();
+    let local = "45e50000-0000-4000-8000-000000000001";
+    let cli = "10000000-0000-4000-8000-000000000002";
+    let base = "local-agent-mode-sessions/acct/org";
+    fixture(
+        root,
+        &format!("{base}/local_{local}.json"),
+        serde_json::json!({"sessionId":format!("local_{local}"),"cliSessionId":cli}).to_string(),
+    );
+    fixture(root, &format!("{base}/45e50000/.claude/projects/project/{cli}.jsonl"), serde_json::json!({"sessionId":cli,"type":"assistant","message":{"id":"reply","model":"fixture","usage":{"input_tokens":8,"output_tokens":3,"cache_read_input_tokens":2}}}).to_string());
+    let (rows, _) = entries(Agent::ClaudeDesktop, root, &home).unwrap();
+    let mut budget = MAX_BYTES;
+    let tokens = standard_card_usage(Agent::ClaudeDesktop, &home, &rows[0], &mut budget).unwrap();
+    assert_eq!(tokens["fixture"].input_tokens, 8);
+    assert_eq!(tokens["fixture"].output_tokens, 3);
+    assert_eq!(tokens["fixture"].cache_read_tokens, 2);
+    assert!(standard_card_usage(Agent::ClaudeDesktop, &home, &rows[0], &mut 1).is_none());
+}
+
+#[test]
 fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -270,11 +367,41 @@ fn cowork_uses_embedded_projects_and_workbuddy_files_supersede_index_metadata() 
             load(a, &root, &home, row, None).unwrap().0.turns[0].text,
             "Buddy text"
         );
-        assert!(!recycle_eligible(
+        assert!(recycle_eligible(
             a,
             &rows.iter().find(|r| r.id == "two").unwrap().path
         ));
     }
+}
+
+#[test]
+fn workbuddy_native_archive_state_survives_file_metadata_precedence_in_both_editions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = store(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+    db.execute_batch("CREATE TABLE sessions(id,title,custom_title,deleted_at,status); INSERT INTO sessions VALUES('one','Archived',NULL,-1,'archived'),('neighbor','Neighbor',NULL,-1,'active');").unwrap();
+    fixture(
+        &root,
+        "projects/p/one.jsonl",
+        r#"{"type":"message","sessionId":"one","role":"user","content":"Synthetic archive fixture"}"#,
+    );
+    for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {
+        let rows = entries(agent, &root, &home).unwrap().0;
+        assert!(rows.iter().find(|r| r.id == "one").unwrap().archived);
+        assert!(!rows.iter().find(|r| r.id == "neighbor").unwrap().archived);
+    }
+    db.execute("UPDATE sessions SET status='active' WHERE id='one'", [])
+        .unwrap();
+    assert!(
+        !entries(Agent::Workbuddy, &root, &home)
+            .unwrap()
+            .0
+            .iter()
+            .find(|r| r.id == "one")
+            .unwrap()
+            .archived
+    );
 }
 
 #[test]
@@ -751,6 +878,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 updated: 0,
                 archived: false,
                 trashable: false,
+                cleanup_effect: trash::Effect::Unsupported,
                 model: None,
                 model_alias: recorded.and_then(crate::services::usage_model_labels::history_alias),
                 provider: None,
@@ -760,6 +888,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 cost_credits: None,
                 metrics: Default::default(),
                 native_usage: Default::default(),
+                native_usage_events: None,
                 hermes_audit_scope: None,
                 native_id: "fixture".into(),
                 match_key: None,
@@ -1421,6 +1550,7 @@ fn active_hermes_wal_and_t3_projection_read_only_the_requested_thread() {
         let (p, _) = load(agent, &root, &home, &rows[0], None).unwrap();
         assert_eq!(p.turns.len(), 1);
         assert_eq!(p.turns[0].text, "Visible");
+        assert_eq!(p.turn_count(), Some(1), "{agent:?}");
         let roots = [(root.as_path(), home)];
         for (text, count) in [("visible", 1), ("excluded", 0)] {
             let search = HistorySearch {
@@ -1431,6 +1561,115 @@ fn active_hermes_wal_and_t3_projection_read_only_the_requested_thread() {
             assert_eq!(page.rows.len(), count);
         }
         assert_eq!(fs::read(wal).unwrap(), before);
+    }
+}
+
+#[test]
+fn missing_transcripts_are_unknown_and_existing_empty_projections_are_zero() {
+    for agent in [Agent::Hermes, Agent::T3code] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (filename, index, messages) = if agent == Agent::Hermes {
+            ("state.db", "CREATE TABLE sessions(id,title,cwd); INSERT INTO sessions VALUES('s','Fixture','/p');",
+             "CREATE TABLE messages(session_id,role,content,created_at);")
+        } else {
+            ("state.sqlite", "CREATE TABLE projection_threads(thread_id,title,updated_at,deleted_at); INSERT INTO projection_threads VALUES('s','Fixture',1,NULL);",
+             "CREATE TABLE projection_thread_messages(thread_id,role,text,created_at,message_id);")
+        };
+        let db = rusqlite::Connection::open(root.join(filename)).unwrap();
+        db.execute_batch(index).unwrap();
+        let home = store(&root).unwrap();
+        let row = entries(agent, &root, &home).unwrap().0.pop().unwrap();
+        let read = || load(agent, &root, &home, &row, None).unwrap().0;
+        assert_eq!(read().turn_count(), None, "{agent:?} missing table");
+        db.execute_batch(messages).unwrap();
+        assert_eq!(read().turn_count(), Some(0), "{agent:?} empty table");
+    }
+    for (agent, path, text) in [
+        (
+            Agent::ClaudeDesktop,
+            "claude-code-sessions/acct/org/local_s.json",
+            r#"{"sessionId":"local_s","title":"Fixture"}"#,
+        ),
+        (
+            Agent::Kimi,
+            "sessions/p/s/state.json",
+            r#"{"id":"s","cwd":"/p"}"#,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fixture(&root, path, text);
+        if agent == Agent::Kimi {
+            fixture(&root, "sessions/p/s/agents/main/wire.jsonl", "{}\n");
+        }
+        let home = store(&root).unwrap();
+        let row = entries(agent, &root, &home).unwrap().0.pop().unwrap();
+        if agent == Agent::Kimi {
+            fs::remove_file(root.join("sessions/p/s/agents/main/wire.jsonl")).unwrap();
+        }
+        assert_eq!(
+            load(agent, &root, &home, &row, None)
+                .unwrap()
+                .0
+                .turn_count(),
+            None,
+            "{agent:?}"
+        );
+    }
+}
+
+#[test]
+fn t3_counts_full_native_prompts_for_both_projection_schemas() {
+    for modern in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let db = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
+        let (threads, messages, text) = if modern {
+            (
+                "orchestration_v2_projection_threads",
+                "orchestration_v2_projection_messages",
+                "payload_json",
+            )
+        } else {
+            ("projection_threads", "projection_thread_messages", "text")
+        };
+        let extra = if modern { ",payload_json" } else { "" };
+        let value = if modern { ",'{}'" } else { "" };
+        db.execute_batch(&format!("CREATE TABLE {threads}(thread_id,title,updated_at,deleted_at{extra}); INSERT INTO {threads} VALUES('s','Fixture',1,NULL{value}); CREATE TABLE {messages}(thread_id,role,{text},created_at,message_id);")).unwrap();
+        let home = store(&root).unwrap();
+        let row = entries(Agent::T3code, &root, &home)
+            .unwrap()
+            .0
+            .pop()
+            .unwrap();
+        for count in 0..=2 {
+            let parsed = load(Agent::T3code, &root, &home, &row, None)
+                .unwrap_or_else(|error| panic!("modern={modern} count={count}: {error}"))
+                .0;
+            assert_eq!(parsed.turn_count(), Some(count), "modern={modern}");
+            assert_eq!(parsed.is_short(), count < 2);
+            let content = if modern {
+                r#"{"text":"Fixture"}"#
+            } else {
+                "Fixture"
+            };
+            db.execute(
+                &format!("INSERT INTO {messages} VALUES('s','user',?1,CAST(?2 AS TEXT),CAST(?2 AS TEXT))"),
+                rusqlite::params![content, count],
+            )
+            .unwrap();
+        }
+        db.execute_batch(&format!("DELETE FROM {messages}; INSERT INTO {messages} VALUES('s','user','malformed',1,'bad');")).unwrap();
+        if modern {
+            assert_eq!(
+                load(Agent::T3code, &root, &home, &row, None)
+                    .unwrap()
+                    .0
+                    .turn_count(),
+                None
+            );
+        }
     }
 }
 
@@ -1465,6 +1704,78 @@ fn kimi_main_wire_and_qwen_linear_chat_exclude_internal_and_sibling_content() {
             ["Hello", "Response"]
         );
     }
+}
+
+#[test]
+fn qwen_preview_direct_journals_discover_and_follow_active_content_branch() {
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let home = store(root.path()).unwrap();
+    let path = "projects/p/preview.jsonl";
+    let rows = [
+        json!({"type":"workspace-directories","directories":["/fixture"]}),
+        json!({"type":"runtime-config","model":"configured-model"}),
+        json!({"type":"worktree-state","worktreeSession":null}),
+        json!({"type":"user","uuid":"u","parentUuid":null,"cwd":"/fixture","message":{"role":"user","content":"Synthetic visible question"}}),
+        json!({"type":"attachment","uuid":"meta","parentUuid":"u","attachment":{"text":"Synthetic internal attachment"}}),
+        json!({"type":"assistant","uuid":"a","parentUuid":"meta","message":{"id":"reply","role":"assistant","model":"reported-model","content":[{"type":"thinking","thinking":"Synthetic private reasoning"},{"type":"text","text":"Synthetic visible answer"}],"usage":{"input_tokens":8,"output_tokens":3,"cache_read_input_tokens":2}}}),
+        json!({"type":"user","uuid":"other","parentUuid":null,"message":{"role":"user","content":"Synthetic inactive branch"}}),
+        json!({"type":"active-leaf","leafUuid":"a","explicit":true}),
+        json!({"type":"last-prompt","lastPrompt":"Synthetic internal prompt"}),
+    ];
+    let journal = rows
+        .into_iter()
+        .map(|mut row| {
+            row["sessionId"] = json!("preview");
+            format!("{row}\n")
+        })
+        .collect::<String>();
+    fixture(root.path(), path, &journal);
+    fixture(root.path(), "projects/p/chats/legacy.jsonl", json!({"type":"user","sessionId":"legacy","uuid":"legacy-user","parentUuid":null,"message":{"parts":[{"text":"Legacy question"}]}}).to_string());
+    let (entries, partial) = entries(Agent::Qwen, root.path(), &home).unwrap();
+    assert!(!partial);
+    assert_eq!(entries.len(), 2);
+    let file = entries.iter().find(|file| file.id == "preview").unwrap();
+    assert_eq!(file.model.as_deref(), Some("reported-model"));
+    let (parsed, _) = load(Agent::Qwen, root.path(), &home, file, None).unwrap();
+    assert_eq!(parsed.cwd.as_deref(), Some("/fixture"));
+    assert_eq!(
+        parsed
+            .turns
+            .iter()
+            .map(|turn| turn.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Synthetic visible question", "Synthetic visible answer"]
+    );
+    assert_eq!(parsed.native_prompt_count, Some(1));
+    let mut budget = MAX_BYTES;
+    assert_eq!(
+        files::prompt_title(Agent::Qwen, &home, file, &mut budget).as_deref(),
+        Some("Synthetic visible question")
+    );
+    let mut budget = MAX_BYTES;
+    let usage = standard_usage::card_usage(Agent::Qwen, &home, file, &mut budget).unwrap();
+    assert_eq!(usage["reported-model"].input_tokens, 8);
+    assert_eq!(usage["reported-model"].output_tokens, 3);
+    assert_eq!(fs::read_to_string(root.path().join(path)).unwrap(), journal);
+    assert!(!matches_path(
+        Agent::Qwen,
+        Path::new("projects/p/unrelated/preview.jsonl")
+    ));
+}
+
+#[test]
+fn qwen_direct_journal_rejects_mismatched_session_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let home = store(root.path()).unwrap();
+    fixture(
+        root.path(),
+        "projects/p/preview.jsonl",
+        "{\"type\":\"runtime-config\",\"sessionId\":\"other\"}\n",
+    );
+    let (entries, partial) = entries(Agent::Qwen, root.path(), &home).unwrap();
+    assert!(entries.is_empty());
+    assert!(partial);
 }
 
 #[test]
@@ -1922,8 +2233,12 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
         .pop()
         .unwrap();
     let read = || load(Agent::Zcode, &root, &home, &row, None).unwrap();
-    assert_eq!(read().0.turn_count(), Some(0));
+    assert_eq!(read().0.turn_count(), None);
     assert!(read().0.turns.is_empty());
+    assert_eq!(
+        read().0.body_unavailable,
+        Some("sessionHistory.bodySourceMissing")
+    );
     fs::create_dir_all(base.join("cli/db")).unwrap();
     let db = rusqlite::Connection::open(base.join("cli/db/db.sqlite")).unwrap();
     db.execute_batch(
@@ -1950,8 +2265,8 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
     .unwrap();
     db.execute("UPDATE session SET id='unrelated' WHERE id='sess_one'", [])
         .unwrap();
-    assert!(read().0.is_short());
-    assert_eq!(read().0.turn_count(), Some(0));
+    assert!(!read().0.is_short());
+    assert_eq!(read().0.turn_count(), None);
     db.execute("UPDATE session SET id='sess_one' WHERE id='unrelated'", [])
         .unwrap();
     let (parsed, rev) = read();
@@ -1965,6 +2280,26 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
         [("user", "Question?"), ("assistant", "first\nsecond")]
     );
     let listed = display_row(Agent::Zcode, &root, &home, &row, &mut 0).unwrap();
+    db.execute("UPDATE message SET data=json_set(data,'$.modelId','fixture','$.tokens',json('{\"input\":8,\"output\":3,\"reasoning\":1,\"cache\":{\"read\":2,\"write\":1}}')) WHERE id='a'", []).unwrap();
+    let usage_page = list_page(
+        Agent::Zcode,
+        0,
+        &[(&root, home.try_clone().unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let tokens = &usage_page.rows[0].native_usage["fixture"];
+    assert_eq!(
+        (
+            tokens.input_tokens,
+            tokens.output_tokens,
+            tokens.cache_read_tokens,
+            tokens.cache_creation_tokens
+        ),
+        (8, 4, 2, 1)
+    );
+    assert!(usage_page.rows[0].cost_usd.is_none());
     for (term, expected) in [("second", true), ("reminder", false)] {
         let search = HistorySearch {
             text: term.into(),
@@ -2091,7 +2426,7 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
         (3, "assistant", "Answer"),
         (5, "user", "After reset"),
     ] {
-        let event = json!({"type":"message","id":format!("e{seq}"),"message":{"role":role,"content":[{"type":"text","text":content}]}}).to_string();
+        let event = json!({"type":"message","id":format!("e{seq}"),"message":{"role":role,"content":[{"type":"text","text":content}],"model":"fixture-model","usage":{"input":8,"output":3,"cost":{"total":0.0012}}}}).to_string();
         let packed = (seq == 3).then(|| zstd::encode_all(event.as_bytes(), 1).unwrap());
         db.execute(
             "INSERT INTO transcript_events VALUES('live',?1,?2,?3,1700000000000)",
@@ -2110,6 +2445,11 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "live");
     assert_eq!(rows[0].model.as_deref(), Some("Test model"));
+    let mut budget = MAX_BYTES;
+    let (cost, usage) = openclaw_card_usage(&root, &home, &rows[0], &mut budget).unwrap();
+    assert_eq!(cost.as_deref(), Some("0.0012"));
+    assert_eq!(usage["fixture-model"].input_tokens, 8);
+    assert!(budget < MAX_BYTES);
     let (parsed, _) = load(Agent::Openclaw, &root, &home, &rows[0], None).unwrap();
     assert_eq!(
         parsed
@@ -2154,6 +2494,8 @@ fn openclaw_sqlite_follows_live_session_and_visible_transcript_positions() {
     )
     .unwrap();
     assert!(load(Agent::Openclaw, &root, &home, &rows[0], None).is_err());
+    let mut budget = MAX_BYTES;
+    assert!(openclaw_card_usage(&root, &home, &rows[0], &mut budget).is_none());
 }
 
 #[test]
@@ -2197,6 +2539,23 @@ fn hermes_prices_only_reconciled_main_conversation_model_usage() {
         .unwrap()
         .native_usage
         .is_empty());
+    db.execute(
+        "UPDATE sessions SET estimated_cost_usd=0.25,cost_status='estimated' WHERE id='ok'",
+        [],
+    )
+    .unwrap();
+    let page = list_page(
+        Agent::Hermes,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let priced = page.rows.iter().find(|r| r.native_id == "ok").unwrap();
+    assert_eq!(priced.cost_usd.as_deref(), Some("0.25"));
+    assert_eq!(priced.native_usage["first"].input_tokens, 12);
+    assert_eq!(priced.native_usage["second"].cache_read_tokens, 5);
 }
 
 #[test]
@@ -2470,6 +2829,8 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
     );
     let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
     assert!(detail.turns.is_empty() && !detail.complete);
+    assert_eq!(detail.turn_count(), None);
+    assert_eq!(doubao_account_owner(&home, row).unwrap(), "fixture");
 
     fixture(root.path(), "Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_run/system/trajectory.jsonl",
         "{\"role\":\"user\",\"content\":\"Continued from a local folder\"}\n{\"role\":\"assistant\",\"content\":\"New reply\"}\n");
@@ -2498,4 +2859,16 @@ fn installed_doubao_catalog_counts_without_printing_content() {
         cloud
     );
     assert!(!partial && cloud > 0);
+}
+
+#[test]
+fn t3_native_thread_scope_uses_explicit_codex_binding() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT,payload_json TEXT);").unwrap();
+    conn.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?2)",rusqlite::params!["app-thread",serde_json::json!({"appThreadId":"app-thread","nativeThreadRef":{"driver":"codex","nativeId":"native-thread","strength":"strong"}}).to_string()]).unwrap();
+    assert_eq!(
+        indexes::t3_audit_scope(&conn, "app-thread").as_deref(),
+        Some("t3code_native-thread")
+    );
+    assert!(indexes::t3_audit_scope(&conn, "foreign").is_none());
 }

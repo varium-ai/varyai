@@ -4,7 +4,6 @@ use cap_std::fs::File;
 use std::io::Read;
 
 const SUFFIXES: [&str; 3] = [".zst", ".zstd", ".gz"];
-pub(super) const MAX_STREAM: u64 = 256 * 1024 * 1024;
 
 pub(super) fn logical(path: &Path) -> &Path {
     let Some(name) = path.to_str() else {
@@ -52,9 +51,6 @@ pub(super) fn find(home: &Dir, path: &Path) -> Result<Option<PathBuf>> {
 pub(super) fn reader(file: File, path: &Path, len: u64) -> Result<Box<dyn Read>> {
     if !packed(path) {
         return Ok(Box::new(file.take(len)));
-    }
-    if len > MAX_STREAM {
-        return Err(UNSUPPORTED);
     }
     let input = file.take(len);
     if path.extension().is_some_and(|suffix| suffix == "gz") {
@@ -114,5 +110,21 @@ mod tests {
         archived.truncate(archived.len() - 1);
         std::fs::write(&path, archived).unwrap();
         assert!(prefix(home.open(relative).unwrap(), relative, 8192).is_err());
+    }
+
+    #[test]
+    fn compressed_reader_has_no_total_input_size_cap() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("archive.jsonl");
+        std::fs::write(&file, b"Synthetic conversation\n").unwrap();
+        let path = pack_fixture(&file);
+        let home = Dir::open_ambient_dir(root.path(), cap_std::ambient_authority()).unwrap();
+        let relative = path.strip_prefix(root.path()).unwrap();
+        let mut decoded = Vec::new();
+        reader(home.open(relative).unwrap(), relative, 300 * 1024 * 1024)
+            .unwrap()
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, b"Synthetic conversation\n");
     }
 }

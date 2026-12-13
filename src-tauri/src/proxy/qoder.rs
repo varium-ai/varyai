@@ -272,6 +272,21 @@ pub(crate) async fn handle_custom(
             .observe_direct_history("qoder", &parts.headers, &payload);
     }
     let session = super::security::audit_session_id(&AppType::Qoder, &parts.headers, &payload);
+    if is_model {
+        let protocol = match suffix {
+            "messages" => super::protocol_bridge::Protocol::Anthropic,
+            "responses" => super::protocol_bridge::Protocol::Responses,
+            _ => super::protocol_bridge::Protocol::Chat,
+        };
+        if let Some(metadata) = super::tool_observation::mount::native_metadata(
+            &AppType::Qoder,
+            protocol,
+            &parts.headers,
+            &payload,
+        ) {
+            parts.extensions.insert(metadata);
+        }
+    }
     let mut target = url::Url::parse(
         provider.settings_config["baseUrl"]
             .as_str()
@@ -507,6 +522,9 @@ pub(crate) async fn send_with_dlp(
     let provider_trace = parts
         .extensions
         .remove::<super::native_protocol::ProviderTrace>();
+    let observation = parts
+        .extensions
+        .remove::<super::tool_observation::channel::ResponseMetadata>();
     strip_hop_headers(&mut parts.headers);
     parts.headers.remove(header::CONTENT_LENGTH);
     let uri: http::Uri = target.parse().map_err(|_| invalid())?;
@@ -657,7 +675,15 @@ pub(crate) async fn send_with_dlp(
             );
         }
     }
-    let result = relay_response(response, job, start, gateway_model, provider_trace).await?;
+    let result = relay_response(
+        response,
+        job,
+        start,
+        gateway_model,
+        provider_trace,
+        observation,
+    )
+    .await?;
     Ok(match dlp_attempt {
         Some(attempt)
             if attempt.is_native_chat()
@@ -685,6 +711,7 @@ pub(super) async fn relay_response(
     start: Instant,
     gateway_model: Option<super::gateway::GatewayUpstreamModel>,
     provider_trace: Option<super::native_protocol::ProviderTrace>,
+    observation: Option<super::tool_observation::channel::ResponseMetadata>,
 ) -> Result<Response, ProxyError> {
     use super::intent::trace::{Kind, State};
     let status = response.status();
@@ -710,14 +737,28 @@ pub(super) async fn relay_response(
             trace.0.finish(status.as_u16(), State::Failed);
         }
     }
+    let observation = observation
+        .filter(|_| status.is_success() && (response.is_sse() || response.is_json()))
+        .map(|mut metadata| {
+            metadata.transport = if response.is_sse() {
+                super::tool_observation::channel::Transport::Sse
+            } else {
+                super::tool_observation::channel::Transport::Json
+            };
+            metadata
+        });
     let mut upstream = response.bytes_stream();
     use futures::StreamExt;
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         let mut collector = Collector::default();
+        let mut tap = observation.and_then(super::tool_observation::mount::start_stream);
         while let Some(chunk) = upstream.next().await {
             match chunk {
                 Ok(bytes) => {
+                    if let Some(tap) = tap.as_mut() {
+                        tap.push(&bytes);
+                    }
                     if job.is_some() {
                         collector.push(&bytes);
                     }
@@ -729,6 +770,9 @@ pub(super) async fn relay_response(
                     }
                 }
                 Err(_) => {
+                    if let Some(tap) = tap.as_ref() {
+                        tap.fail();
+                    }
                     if let Some(trace) = &provider_trace {
                         trace.0.finish(status.as_u16(), State::Failed);
                     }

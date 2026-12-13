@@ -1,3 +1,4 @@
+import { RequestCountingNotice } from "@/components/routing/RequestCountingNotice";
 import { getUsageModelDisplayName } from "./modelOptions";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -164,6 +165,7 @@ export function RequestLogTable({
       className="stats-request-log space-y-[var(--workspace-module-gap)]"
       aria-busy={isFetching}
     >
+      <RequestCountingNotice scope="usage" />
       <div className="stats-surface stats-log-filters">
         <div>
           <span>{t("usage.status")}</span>

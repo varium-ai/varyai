@@ -62,6 +62,8 @@ export function ProviderImportDialog({
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sourcePath, setSourcePath] = useState<string>();
+  const [ccSwitchPath, setCcSwitchPath] = useState<string>();
+  const preferredTab = useRef<string>();
   const saving = useRef(false);
   const returnFocus = useRef<HTMLElement | null>(null);
   const allBox = useRef<HTMLInputElement>(null);
@@ -76,9 +78,11 @@ export function ProviderImportDialog({
     setLoading(true);
     setSources([]);
     setChoices({});
-    const request = sourcePath
-      ? providerImportApi.preview(sourcePath)
-      : providerImportApi.preview();
+    const request = ccSwitchPath
+      ? providerImportApi.preview(sourcePath, ccSwitchPath)
+      : sourcePath
+        ? providerImportApi.preview(sourcePath)
+        : providerImportApi.preview();
     void request
       .then((next) => {
         if (!active) return;
@@ -97,10 +101,11 @@ export function ProviderImportDialog({
         setSources(ordered);
         setChoices(initial);
         setTab(
-          (embedded
-            ? ordered.find((source) => source.items.some(pickable))
-            : undefined
-          )?.id ??
+          preferredTab.current ??
+            (embedded
+              ? ordered.find((source) => source.items.some(pickable))
+              : undefined
+            )?.id ??
             ordered[0]?.id ??
             "",
         );
@@ -114,11 +119,18 @@ export function ProviderImportDialog({
     return () => {
       active = false;
     };
-  }, [open, sourcePath, embedded]);
+  }, [open, sourcePath, ccSwitchPath, embedded]);
   const current = sources.find((s) => s.id === tab);
   const mine = current?.items.filter(pickable) ?? [];
   const selected = mine.filter((it) => choices[keyOf(tab, it.reference)]?.on);
   const count = selected.length;
+  const discovered = (source: ProviderImportSource) =>
+    source.detectedCount ?? source.items.length;
+  const addedCount =
+    current?.items.filter((item) => !item.skip && item.status === "same")
+      .length ?? 0;
+  const unavailableCount =
+    current?.items.filter((item) => !!item.skip).length ?? 0;
   useEffect(() => {
     if (allBox.current)
       allBox.current.indeterminate = count > 0 && count < mine.length;
@@ -149,9 +161,11 @@ export function ProviderImportDialog({
       };
     });
     try {
-      const { added, skipped, filteredModels } = sourcePath
-        ? await providerImportApi.import(picks, sourcePath)
-        : await providerImportApi.import(picks);
+      const { added, skipped, filteredModels } = ccSwitchPath
+        ? await providerImportApi.import(picks, sourcePath, ccSwitchPath)
+        : sourcePath
+          ? await providerImportApi.import(picks, sourcePath)
+          : await providerImportApi.import(picks);
       const filtered =
         filteredModels?.filter((entry) => entry.models.length > 0) ?? [];
       const filteredCount = filtered.reduce(
@@ -197,18 +211,26 @@ export function ProviderImportDialog({
     }
   }
   async function browse() {
+    const source = tab;
     setBusy(true);
     try {
       const path = await chooseFile({
         multiple: false,
         filters: [
           {
-            name: "providers.json / logins.json",
-            extensions: ["json"],
+            name:
+              source === "cc-switch"
+                ? "CC Switch (.db / config.json)"
+                : "providers.json / logins.json",
+            extensions: source === "cc-switch" ? ["db", "json"] : ["json"],
           },
         ],
       });
-      if (typeof path === "string") setSourcePath(path);
+      if (typeof path === "string") {
+        preferredTab.current = source;
+        if (source === "cc-switch") setCcSwitchPath(path);
+        else setSourcePath(path);
+      }
     } catch (cause) {
       showProviderError(t, "importProviders", cause);
     } finally {
@@ -287,9 +309,7 @@ export function ProviderImportDialog({
                   />
                   <span>{source.name}</span>
                   <span className="pv-import-count">
-                    {source.found && !source.error
-                      ? source.items.filter(pickable).length
-                      : "–"}
+                    {source.found && !source.error ? discovered(source) : "–"}
                   </span>
                 </button>
               ))}
@@ -305,7 +325,7 @@ export function ProviderImportDialog({
             >
               <div className="pv-import-source">
                 <code title={current.path}>{current.path}</code>
-                {tab === "magpie" && (
+                {(tab === "magpie" || tab === "cc-switch") && (
                   <button
                     type="button"
                     className="pv-import-browse"
@@ -340,6 +360,28 @@ export function ProviderImportDialog({
                   </label>
                 )}
               </div>
+              {tab === "cc-switch" && current.found && !current.error && (
+                <p className="pv-import-note">
+                  {t("providerImport.ccSwitchScope")}
+                </p>
+              )}
+              {current.found && !current.error && discovered(current) > 0 && (
+                <p className="pv-import-note" role="status">
+                  {t("providerImport.sourceSummary", {
+                    detected: discovered(current),
+                    available: mine.length,
+                    added: addedCount,
+                    unavailable: unavailableCount,
+                  })}
+                </p>
+              )}
+              {!!current.excludedGatewayCount && (
+                <p className="pv-import-note">
+                  {t("providerImport.gatewayExcluded", {
+                    count: current.excludedGatewayCount,
+                  })}
+                </p>
+              )}
               {tab === "magpie" && current.found && !current.error && (
                 <p className="pv-import-note">
                   {t("providerImport.magpieScope")}
@@ -349,7 +391,7 @@ export function ProviderImportDialog({
                 <SearchEmptyState title={t("providerImport.missing")} />
               ) : current.error ? (
                 <SearchEmptyState title={t("providerImport.sourceFailed")} />
-              ) : !current.items.length ? (
+              ) : !current.items.length && !current.excludedGatewayCount ? (
                 <SearchEmptyState title={t("providerImport.empty")} />
               ) : (
                 current.items.map((item) => {

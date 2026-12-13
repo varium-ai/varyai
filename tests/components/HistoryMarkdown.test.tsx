@@ -6,6 +6,43 @@ import { settingsApi } from "@/lib/api/settings";
 
 afterEach(() => vi.restoreAllMocks());
 
+it("renders Markdown tables with headers, code, alignment and search highlights", () => {
+  const { container } = render(
+    <HistoryMarkdown
+      text={
+        "| Part | Content | Length |\n| --- | --- | ---: |\n| Prefix | `fixture` | 7 |\n| **Total** | | **7** |"
+      }
+      term="Prefix"
+    />,
+  );
+  const table = screen.getByRole("table");
+  expect(screen.getAllByRole("columnheader")).toHaveLength(3);
+  expect(screen.getAllByRole("row")).toHaveLength(3);
+  expect(table.querySelector("td code")).toHaveTextContent("fixture");
+  expect(table.querySelector("mark")).toHaveTextContent("Prefix");
+  expect(table.parentElement).toHaveClass("history-table-scroll");
+  expect(container.querySelector("th:last-child")).toHaveStyle({
+    textAlign: "right",
+  });
+});
+
+it("preserves literal table syntax in fenced code and blocks unsafe table links", () => {
+  const { container } = render(
+    <HistoryMarkdown
+      text={
+        "```text\n| A | B |\n| --- | --- |\n```\n\n| Link | Value |\n| --- | --- |\n| [Unsafe](javascript:alert(1)) | [Guide](https://example.invalid/guide) |"
+      }
+    />,
+  );
+  expect(container.querySelector("pre")).toHaveTextContent("| A | B |");
+  expect(screen.getAllByRole("table")).toHaveLength(1);
+  expect(screen.queryByRole("link", { name: "Unsafe" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Guide" })).toHaveAttribute(
+    "href",
+    "https://example.invalid/guide",
+  );
+});
+
 it("links plain URLs inline and keeps surrounding punctuation outside the destination", async () => {
   const open = vi.spyOn(settingsApi, "openExternal").mockResolvedValue();
   const { container } = render(
@@ -46,6 +83,21 @@ it("links standalone inline-code URLs while preserving code styling and literal 
     "https://www.baidu.com",
   );
   expect(container.querySelector("a a, pre a")).toBeNull();
+});
+
+it("preserves explicit URL destinations containing CJK punctuation while bounding bare URLs", () => {
+  render(
+    <HistoryMarkdown text="https://example.invalid/path。next [Explicit](https://example.invalid/path，tail) <https://example.invalid/path，tail>" />,
+  );
+  expect(
+    screen.getByRole("link", { name: "https://example.invalid/path" }),
+  ).toHaveAttribute("href", "https://example.invalid/path");
+  for (const name of ["Explicit", "https://example.invalid/path，tail"]) {
+    expect(screen.getByRole("link", { name })).toHaveAttribute(
+      "href",
+      "https://example.invalid/path%EF%BC%8Ctail",
+    );
+  }
 });
 
 it("keeps formatted link labels in their sentence and highlights only visible text", async () => {

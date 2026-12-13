@@ -2,6 +2,176 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn transcript_pages_keep_one_hundred_complete_rounds_including_tool_records() {
+    let mut turns = vec![Turn::text("assistant", "Synthetic greeting", "")];
+    for _ in 0..101 {
+        turns.push(Turn::text("user", "Synthetic question", ""));
+        for _ in 0..45 {
+            turns.push(Turn::text("assistant", "Synthetic tool or reply", ""));
+        }
+    }
+    let end = transcript_page_end(&turns, 0);
+    assert_eq!(end, 1 + 100 * 46);
+    assert_eq!(
+        turns[..end]
+            .iter()
+            .filter(|turn| turn.role == "user")
+            .count(),
+        100
+    );
+    assert_eq!(transcript_page_end(&turns, end), turns.len());
+    assert_eq!(transcript_page_end(&turns, turns.len()), turns.len());
+    assert_eq!(transcript_page_end(&[], 0), 0);
+}
+
+#[test]
+fn codex_completed_assistant_events_recover_text_without_protocol_mirrors() {
+    let id = Uuid::new_v4().to_string();
+    for modern in [false, true] {
+        for export in [None, Some(false), Some(true)] {
+            let answer = if modern {
+                json!({"type":"item_completed","item":{"type":"AgentMessage","id":"answer","content":[{"type":"Text","text":"Synthetic answer"}]}})
+            } else {
+                json!({"type":"agent_message","message":"Synthetic answer"})
+            };
+            let rows = [
+                json!({"type":"session_meta","payload":{"id":id}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic question"}]}}),
+                json!({"timestamp":"2026-12-11T01:00:00Z","type":"event_msg","payload":answer}),
+            ].iter().map(|row| format!("{row}\n")).collect::<String>();
+            let parsed =
+                native::decode_with_export(Agent::Codex, &id, rows.as_bytes(), true, export)
+                    .unwrap();
+            assert_eq!(
+                parsed
+                    .turns
+                    .iter()
+                    .map(|turn| (turn.role.as_str(), turn.text.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("user", "Synthetic question"),
+                    ("assistant", "Synthetic answer")
+                ]
+            );
+            assert!(
+                !parsed.complete,
+                "event recovery must not authorize handoff or export"
+            );
+        }
+    }
+}
+
+#[test]
+fn codex_assistant_event_mirrors_are_deduplicated_in_both_orders() {
+    let id = Uuid::new_v4().to_string();
+    for modern in [false, true] {
+        for event_first in [false, true] {
+            for export in [None, Some(false), Some(true)] {
+                let event = json!({"type":"event_msg","payload":if modern {
+                    json!({"type":"item_completed","item":{"type":"AgentMessage","id":"answer","content":[{"type":"Text","text":"Synthetic answer"}]}})
+                } else {json!({"type":"agent_message","message":"Synthetic answer"})}});
+                let response = json!({"type":"response_item","payload":{"type":"message","id":"answer","role":"assistant","content":[{"type":"output_text","text":"Synthetic answer"}]}});
+                let mut rows = vec![json!({"type":"session_meta","payload":{"id":id}})];
+                rows.extend(if event_first {
+                    [event, response]
+                } else {
+                    [response, event]
+                });
+                let rows = rows
+                    .iter()
+                    .map(|row| format!("{row}\n"))
+                    .collect::<String>();
+                let parsed =
+                    native::decode_with_export(Agent::Codex, &id, rows.as_bytes(), true, export)
+                        .unwrap();
+                assert_eq!(parsed.turns.len(), 1);
+                assert_eq!(parsed.turns[0].text, "Synthetic answer");
+                assert!(parsed.complete);
+            }
+        }
+    }
+}
+
+#[test]
+fn codex_event_identity_preserves_repeated_answers_and_rollback() {
+    let id = Uuid::new_v4().to_string();
+    let mut rows = vec![json!({"type":"session_meta","payload":{"id":id}})];
+    for n in 0..2 {
+        rows.push(json!({"type":"response_item","payload":{"type":"message","role":"user","content":"Synthetic question"}}));
+        if n == 0 {
+            rows.push(json!({"type":"response_item","payload":{"type":"message","id":"other-answer","role":"assistant","content":"Same answer"}}));
+        }
+        rows.push(json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":format!("answer-{n}"),"content":[{"type":"Text","text":"Same answer"}]}}}));
+    }
+    let decode = |rows: &[serde_json::Value]| {
+        let bytes = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        native::decode(Agent::Codex, &id, bytes.as_bytes(), true).unwrap()
+    };
+    assert_eq!(
+        decode(&rows).turns.len(),
+        5,
+        "different IDs must survive identical text"
+    );
+    rows.push(json!({"type":"event_msg","payload":{"type":"thread_rolled_back"}}));
+    rows.push(
+        json!({"type":"event_msg","payload":{"type":"agent_message","message":"Retained answer"}}),
+    );
+    let parsed = decode(&rows);
+    assert_eq!(parsed.turns.len(), 1);
+    assert_eq!(parsed.turns[0].text, "Retained answer");
+    assert!(!parsed.complete);
+}
+
+#[test]
+fn codex_event_reader_ignores_reasoning_tools_and_arbitrary_fields() {
+    let id = Uuid::new_v4().to_string();
+    let rows = [
+        json!({"type":"session_meta","payload":{"id":id}}),
+        json!({"type":"event_msg","payload":{"type":"agent_reasoning","message":"Hidden reasoning"}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","content":[{"type":"Text","text":"Hidden tool"}]}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"a","content":[{"type":"Unknown","text":"Hidden unknown"},{"type":"Text","text":"Visible answer"}],"metadata":{"text":"Hidden metadata"}}}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"bad","content":{}}}}),
+    ].iter().map(|row| format!("{row}\n")).collect::<String>();
+    let parsed = native::decode(Agent::Codex, &id, rows.as_bytes(), true).unwrap();
+    assert_eq!(parsed.turns.len(), 1);
+    assert_eq!(parsed.turns[0].text, "Visible answer");
+    assert!(!parsed.complete);
+}
+
+#[test]
+fn codex_legacy_event_deduplication_is_scoped_to_each_user_message() {
+    let id = Uuid::new_v4().to_string();
+    let mut rows = vec![json!({"type":"session_meta","payload":{"id":id}})];
+    for n in 0..2 {
+        rows.push(json!({"type":"response_item","payload":{"type":"message","role":"user","content":"Synthetic question"}}));
+        rows.push(
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":"Same answer"}}),
+        );
+        if n == 0 {
+            rows.push(json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"Same answer"}}));
+        }
+    }
+    let bytes = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    let parsed = native::decode(Agent::Codex, &id, bytes.as_bytes(), true).unwrap();
+    assert_eq!(parsed.turns.len(), 4);
+    assert_eq!(
+        parsed
+            .turns
+            .iter()
+            .filter(|turn| turn.role == "assistant")
+            .count(),
+        2
+    );
+    assert!(!parsed.complete);
+}
+
+#[test]
 fn bosagent_history_reads_omp_titles_active_branches_and_usage_without_writes() {
     let agent: Agent = serde_json::from_str("\"bosagent\"").unwrap();
     for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
@@ -1478,5 +1648,593 @@ fn bosagent_prefers_desktop_title_and_projects_only_current_sdk_input() {
         let (fallback, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
         assert_eq!(fallback.title.as_deref(), Some(prompt));
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+}
+
+#[test]
+#[ignore = "reads a user-authorized fresh native session without reporting its content"]
+fn inspect_fresh_native_session_usage_without_content() {
+    let agent_name = std::env::var("VARY_FRESH_USAGE_AGENT").unwrap();
+    let id = std::env::var("VARY_FRESH_USAGE_SESSION").unwrap();
+    let agent = Agent::ALL
+        .into_iter()
+        .find(|a| a.gateway_id() == agent_name)
+        .unwrap();
+    let mut offset = 0;
+    loop {
+        let page = list(agent, offset, None).unwrap();
+        if let Some(row) = page.rows.into_iter().find(|r| r.native_id == id) {
+            let grant = Grant::acquire(agent).unwrap();
+            let parsed = snapshot(&store(&grant.root).unwrap(), &grant, &row.reference)
+                .unwrap()
+                .parsed;
+            let metrics = usage::HistoryMetrics::native(&row.native_usage);
+            assert!(
+                !metrics.is_empty(),
+                "fresh native history must expose recorded tokens"
+            );
+            assert!(parsed.turns.iter().any(|t| t.role == "assistant"));
+            eprintln!(
+                "{}",
+                json!({"agent":agent_name,"metrics":metrics,"nativeUsd":row.cost_usd,"readable":true})
+            );
+            return;
+        }
+        offset = page.next.expect("fresh session must be discoverable");
+    }
+}
+
+/// Opt-in read-only inventory audit. Never write message bodies or titles to reports.
+#[test]
+#[ignore = "read-only short selection audit; requires existing user grants"]
+fn inspect_all_granted_short_selections_without_content() {
+    let output = PathBuf::from(std::env::var_os("VARY_SHORT_AUDIT_OUTPUT").unwrap());
+    assert!(output.is_absolute());
+    let mut reports = Vec::new();
+    for agent in Agent::ALL {
+        if std::env::var("VARY_SHORT_AUDIT_AGENT").is_ok_and(|filter| filter != agent.gateway_id())
+        {
+            continue;
+        }
+        eprintln!("Short audit starting {}", agent.gateway_id());
+        let mut offset = 0;
+        let mut rows = Vec::new();
+        let mut partial = false;
+        let mut error = None;
+        loop {
+            match list(agent, offset, None) {
+                Ok(page) => {
+                    partial |= page.partial;
+                    rows.extend(page.rows);
+                    match page.next {
+                        Some(next) if next > offset => offset = next,
+                        Some(_) => {
+                            error = Some("nonAdvancingPage");
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+                Err(reason) => {
+                    error = Some(reason);
+                    break;
+                }
+            }
+        }
+        let eligible = rows.iter().filter(|row| row.trashable).collect::<Vec<_>>();
+        let scan = if eligible.is_empty() {
+            None
+        } else {
+            Some(trash::short_selection(
+                agent,
+                eligible.iter().map(|row| row.reference.clone()).collect(),
+            ))
+        };
+        let scan = scan.map(|result| result.map(|value| serde_json::to_value(value).unwrap()));
+        let mut comparisons = Vec::new();
+        if error.is_none() && !rows.is_empty() {
+            let selected = scan
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|s| s["matches"].as_array())
+                .into_iter()
+                .flatten()
+                .map(|r| r["key"].as_str().unwrap())
+                .collect::<HashSet<_>>();
+            let grant = Grant::acquire(agent).unwrap();
+            let home = store(&grant.root).unwrap();
+            for row in &rows {
+                // Load the complete native snapshot once. Re-reading it for
+                // every detail page would repeatedly decompress large journals.
+                let parsed = snapshot(&home, &grant, &row.reference).map(|s| s.parsed);
+                let (users, complete, body_error, count, countable, paginated) = match parsed {
+                    Ok(parsed) => (
+                        parsed.turns.iter().filter(|t| t.role == "user").count(),
+                        parsed.complete,
+                        None,
+                        parsed.turn_count(),
+                        parsed.countable_history,
+                        parsed.paginated,
+                    ),
+                    Err(reason) => (0, false, Some(reason), None, false, false),
+                };
+                let picked = selected.contains(row.reference.key.as_str());
+                // A complete visible transcript is an independent lower-bound
+                // check; incomplete previews do not prove a short total count.
+                let mismatch = complete && body_error.is_none() && users >= 2 && picked;
+                comparisons.push(json!({"key":row.reference.key,"eligible":row.trashable,"selected":picked,"visibleUsers":users,"complete":complete,"bodyError":body_error,"nativeCount":count,"countable":countable,"paginated":paginated,"falsePositive":mismatch,"selectionMismatch":count.is_some_and(|n| (row.trashable && n<2)!=picked)}));
+            }
+        }
+        let report = json!({"agent":agent.gateway_id(),"rows":rows.len(),"partial":partial,"listError":error,"scan":scan,"comparisons":comparisons});
+        eprintln!(
+            "Short audit {}: rows={} selected={} skipped={} mismatches={}",
+            agent.gateway_id(),
+            rows.len(),
+            report["scan"]["Ok"]["matches"]
+                .as_array()
+                .map_or(0, Vec::len),
+            report["scan"]["Ok"]["skippedUnverified"],
+            comparisons
+                .iter()
+                .filter(|r| r["falsePositive"] == true)
+                .count()
+        );
+        reports.push(report);
+        crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&reports).unwrap())
+            .unwrap();
+    }
+    assert!(reports.iter().all(|r| r["comparisons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["falsePositive"] != true && row["selectionMismatch"] != true)));
+}
+
+/// Opt-in read-only inventory audit. Never write message bodies or titles to reports.
+#[test]
+#[ignore = "read-only TRAE native bridge audit; requires existing grants and connected clients"]
+fn inspect_trae_native_short_selections_without_content() {
+    use crate::services::trae_bridge::shared::{Client, Edition};
+    let output = PathBuf::from(std::env::var_os("VARY_SHORT_TRAE_AUDIT_OUTPUT").unwrap());
+    let mut reports = Vec::new();
+    for agent in [Agent::Trae, Agent::TraeIntl] {
+        let client = Client(Edition::parse(agent.gateway_id()).unwrap());
+        let inventory = match client.history(None) {
+            Ok(value) => value,
+            Err(_) => {
+                reports.push(json!({"agent":agent.gateway_id(),"nativeConnected":false}));
+                continue;
+            }
+        };
+        let mut transcripts = Vec::new();
+        let mut expected = HashMap::new();
+        for session in inventory["sessions"].as_array().unwrap() {
+            let id = session["id"].as_str().unwrap();
+            if let Ok(value) = client.history(Some(id)) {
+                let count = (value["complete"] == true).then(|| {
+                    value["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|m| m["role"] == "user")
+                        .count()
+                });
+                expected.insert(id.to_owned(), count);
+                transcripts.push((id.to_owned(), value));
+            }
+        }
+        sources::readonly::trae_fixtures::with(agent, inventory, transcripts, || {
+            let page = list(agent, 0, None).unwrap();
+            let scan = trash::short_selection(
+                agent,
+                page.rows
+                    .iter()
+                    .filter(|r| r.trashable)
+                    .map(|r| r.reference.clone())
+                    .collect(),
+            )
+            .unwrap();
+            let picked = serde_json::to_value(scan).unwrap();
+            let keys = picked["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["key"].as_str().unwrap())
+                .collect::<HashSet<_>>();
+            let mut checked = 0;
+            for row in &page.rows {
+                if let Some(Some(count)) = expected.get(&row.native_id) {
+                    assert_eq!(keys.contains(row.reference.key.as_str()), *count < 2);
+                    checked += 1;
+                }
+            }
+            reports.push(json!({"agent":agent.gateway_id(),"nativeConnected":true,"rows":page.rows.len(),"verifiedNative":checked,"selected":keys.len(),"skipped":picked["skippedUnverified"],"partial":page.partial}));
+        });
+    }
+    crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&reports).unwrap())
+        .unwrap();
+    for report in reports {
+        eprintln!("{report}");
+    }
+}
+
+/// Opt-in read-only inventory audit. Never write message bodies or titles to reports.
+#[test]
+#[ignore = "requires user-authorized local native history and an output path"]
+fn inspect_all_granted_history_bodies_and_usage() {
+    let output = PathBuf::from(std::env::var_os("VARY_HISTORY_AUDIT_OUTPUT").unwrap());
+    assert!(output.is_absolute());
+    let mut reports = Vec::new();
+    for agent in Agent::ALL {
+        let mut entries = Vec::new();
+        let mut offset = 0;
+        let mut partial = false;
+        let mut list_error = None;
+        loop {
+            let page = match list(agent, offset, None) {
+                Ok(page) => page,
+                Err(error) => {
+                    list_error = Some(error);
+                    break;
+                }
+            };
+            partial |= page.partial;
+            for row in page.rows {
+                let mut cursor = 0;
+                let mut messages = 0;
+                let mut visible = 0;
+                let mut user = 0;
+                let mut assistant = 0;
+                let mut complete = false;
+                let mut error = None;
+                loop {
+                    match detail(
+                        Reference {
+                            agent,
+                            key: row.reference.key.clone(),
+                        },
+                        cursor,
+                    ) {
+                        Ok(page) => {
+                            complete = page.complete;
+                            for message in page.messages {
+                                messages += 1;
+                                if !message.text.trim().is_empty() || message.images > 0 {
+                                    visible += 1;
+                                    user += usize::from(message.role == "user");
+                                    assistant += usize::from(message.role == "assistant");
+                                }
+                            }
+                            match page.next {
+                                Some(next) if next > cursor => cursor = next,
+                                Some(_) => {
+                                    error = Some("nonAdvancingPage");
+                                    break;
+                                }
+                                None => break,
+                            }
+                        }
+                        Err(reason) => {
+                            error = Some(reason);
+                            break;
+                        }
+                    }
+                }
+                entries.push(json!({"key":row.reference.key,"messages":messages,"visible":visible,"users":user,"assistants":assistant,"complete":complete,"error":error,"nativeUsd":row.cost_usd.is_some(),"nativeCredits":row.cost_credits.is_some(),"nativeTokens":!usage::HistoryMetrics::native(&row.native_usage).is_empty()}));
+            }
+            reports.push(json!({"agent":agent.gateway_id(),"rows":entries,"partial":partial,"listError":list_error}));
+            crate::config::atomic_write_private(
+                &output,
+                &serde_json::to_vec_pretty(&reports).unwrap(),
+            )
+            .unwrap();
+            let saved = reports.pop().unwrap();
+            entries = serde_json::from_value(saved["rows"].clone()).unwrap();
+            match page.next {
+                Some(next) if next > offset => offset = next,
+                Some(_) => {
+                    list_error = Some("nonAdvancingPage");
+                    break;
+                }
+                None => break,
+            }
+        }
+        eprintln!(
+            "History audit {}: rows={} body_failures={} partial={} list_error={:?}",
+            agent.gateway_id(),
+            entries.len(),
+            entries
+                .iter()
+                .filter(|r| r["visible"] == 0 || !r["error"].is_null())
+                .count(),
+            partial,
+            list_error
+        );
+        reports.push(json!({"agent":agent.gateway_id(),"rows":entries,"partial":partial,"listError":list_error}));
+        crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&reports).unwrap())
+            .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires a private prior inventory report and explicit local history consent"]
+fn inspect_history_body_failures_without_content() {
+    let input = PathBuf::from(std::env::var_os("VARY_HISTORY_AUDIT_OUTPUT").unwrap());
+    let audit: serde_json::Value = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let mut failures = vec![];
+    for source in audit.as_array().unwrap() {
+        let agent = Agent::ALL
+            .into_iter()
+            .find(|a| a.gateway_id() == source["agent"].as_str().unwrap())
+            .unwrap();
+        let Ok(grant) = Grant::acquire(agent) else {
+            continue;
+        };
+        for row in source["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["visible"] == 0 || !r["error"].is_null())
+        {
+            let reference = Reference {
+                agent,
+                key: row["key"].as_str().unwrap().into(),
+            };
+            let mut found = None;
+            for root in std::iter::once(&grant.root).chain(&grant.additional_roots) {
+                let home = store(root).unwrap();
+                let Ok(file) = locate(&home, root, &reference) else {
+                    continue;
+                };
+                let loaded = load_snapshot(agent, root, &home, &file, None);
+                let mut types = std::collections::BTreeMap::<String, usize>::new();
+                if let Ok((bytes, _)) = read(&home, &file.path, MAX_BYTES) {
+                    for line in bytes.split(|b| *b == b'\n') {
+                        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) {
+                            let kind = v["type"].as_str().unwrap_or("untyped");
+                            if kind.len() < 64
+                                && kind
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || "_/-".contains(c))
+                            {
+                                *types.entry(kind.into()).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+                found = Some(
+                    json!({"agent":agent.gateway_id(),"key":reference.key,"bytes":home.symlink_metadata(&file.path).ok().map(|m|m.len()),"packed":compression::packed(&file.path),"recordTypes":types,"parsed":loaded.as_ref().ok().map(|(p,_)|json!({"turns":p.turns.len(),"records":p.records,"complete":p.complete})),"error":loaded.err()}),
+                );
+                break;
+            }
+            failures.push(found.unwrap_or_else(
+                || json!({"agent":agent.gateway_id(),"key":reference.key,"error":"notLocated"}),
+            ));
+        }
+    }
+    let output = input.with_file_name("vary-native-history-body-failures.json");
+    crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&failures).unwrap())
+        .unwrap();
+    eprintln!(
+        "Classified {} body failures without message content",
+        failures.len()
+    );
+}
+
+#[test]
+#[ignore = "reads existing signed-in native history with existing grants and consent only"]
+fn inspect_desktop_history_fallbacks_without_content() {
+    use rusqlite::{Connection, OpenFlags};
+    use std::sync::{atomic::AtomicU64, Arc, Mutex};
+    let input = PathBuf::from(std::env::var_os("VARY_HISTORY_AUDIT_OUTPUT").unwrap());
+    let audit: serde_json::Value = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = Arc::new(crate::database::Database {
+        conn: Mutex::new(
+            Connection::open_with_flags(
+                crate::config::get_app_config_dir().join("varyai.db"),
+                flags,
+            )
+            .unwrap(),
+        ),
+        extension_conn: None,
+        routing_generation: AtomicU64::new(0),
+    });
+    let mut results = vec![];
+    for source in audit.as_array().unwrap() {
+        let Some(agent) = Agent::ALL
+            .into_iter()
+            .find(|a| a.gateway_id() == source["agent"].as_str().unwrap())
+        else {
+            continue;
+        };
+        if !matches!(agent, Agent::DoubaoWork | Agent::Trae | Agent::TraeIntl) {
+            continue;
+        }
+        let Ok(grant) = Grant::acquire(agent) else {
+            continue;
+        };
+        if matches!(agent, Agent::Trae | Agent::TraeIntl) {
+            use crate::services::trae_bridge::shared::{Client, Edition};
+            let client = Client(Edition::parse(agent.gateway_id()).unwrap());
+            let inventory = client.history(None).unwrap();
+            for session in inventory["sessions"].as_array().unwrap() {
+                let id = session["id"].as_str().unwrap();
+                let page = client.history(Some(id));
+                let count = page
+                    .as_ref()
+                    .ok()
+                    .and_then(|p| p["messages"].as_array())
+                    .map_or(0, |messages| {
+                        messages
+                            .iter()
+                            .filter(|m| m["text"].as_str().is_some_and(|s| !s.trim().is_empty()))
+                            .count()
+                    });
+                results.push(json!({"agent":agent.gateway_id(),"key":digest(id.as_bytes()),"visible":count,"complete":page.as_ref().is_ok_and(|p|p["complete"]==true),"error":page.err().map(|_|"nativeBridgeUnavailable")}));
+            }
+            crate::config::atomic_write_private(
+                &input.with_file_name("vary-native-history-desktop-fallbacks.json"),
+                &serde_json::to_vec_pretty(&results).unwrap(),
+            )
+            .unwrap();
+            continue;
+        }
+        let home = store(&grant.root).unwrap();
+        // Restarting a native client can change its source-path reference. Use
+        // the current list rather than treating a stale audit key as data loss.
+        let mut current = vec![];
+        let mut offset = 0;
+        loop {
+            let page = list(agent, offset, None).unwrap();
+            current.extend(page.rows);
+            match page.next {
+                Some(next) if next > offset => offset = next,
+                _ => break,
+            }
+        }
+        for row in current {
+            let reference = row.reference;
+            let file = locate(&home, &grant.root, &reference).unwrap();
+            let mut count = 0;
+            let mut complete = false;
+            let mut error = None;
+            if agent == Agent::DoubaoWork {
+                let mut cursor = None;
+                for _ in 0..1000 {
+                    let page = tauri::async_runtime::block_on(doubao_account::read(
+                        reference.clone(),
+                        cursor.clone(),
+                        db.clone(),
+                    ));
+                    match page {
+                        Ok(page) => {
+                            let page = serde_json::to_value(page).unwrap();
+                            count += page["messages"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|m| {
+                                    m["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                                        || m["images"].as_u64().unwrap_or(0) > 0
+                                })
+                                .count();
+                            complete = page["complete"] == true;
+                            match page["next"].as_str() {
+                                Some(next) if cursor.as_deref() != Some(next) => {
+                                    cursor = Some(next.into())
+                                }
+                                Some(_) => {
+                                    error = Some("nonAdvancingPage");
+                                    break;
+                                }
+                                None => break,
+                            }
+                        }
+                        Err(reason) => {
+                            error = Some(reason);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                use crate::services::trae_bridge::shared::{Client, Edition};
+                match Client(Edition::parse(agent.gateway_id()).unwrap()).history(Some(&file.id)) {
+                    Ok(page) => {
+                        count = page["messages"].as_array().map_or(0, |messages| {
+                            messages
+                                .iter()
+                                .filter(|m| {
+                                    m["text"].as_str().is_some_and(|s| !s.trim().is_empty())
+                                })
+                                .count()
+                        });
+                        complete = page["complete"] == true;
+                    }
+                    Err(_) => error = Some("nativeBridgeUnavailable"),
+                }
+            }
+            results.push(json!({"agent":agent.gateway_id(),"key":reference.key,"visible":count,"complete":complete,"error":error}));
+            crate::config::atomic_write_private(
+                &input.with_file_name("vary-native-history-desktop-fallbacks.json"),
+                &serde_json::to_vec_pretty(&results).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+    eprintln!(
+        "Desktop fallback audit: {} sessions, {} readable",
+        results.len(),
+        results
+            .iter()
+            .filter(|r| r["visible"].as_u64().unwrap_or(0) > 0)
+            .count()
+    );
+}
+
+#[test]
+#[ignore = "read-only native continuation audit; requires existing user grants"]
+fn inspect_native_continuation_entrypoints_without_content() {
+    let output = PathBuf::from(std::env::var_os("VARY_CONTINUATION_AUDIT_OUTPUT").unwrap());
+    let mut report = vec![];
+    for agent in Agent::ALL {
+        let mut offset = 0;
+        let mut selected = None;
+        let mut list_error = None;
+        loop {
+            let page = match list(agent, offset, None) {
+                Ok(page) => page,
+                Err(error) => {
+                    list_error = Some(error);
+                    break;
+                }
+            };
+            for row in page.rows {
+                let d = match detail(row.reference.clone(), 0) {
+                    Ok(d) => d,
+                    Err(_) => continue,
+                };
+                if selected.is_none() || (d.original_scope.is_some() && !d.messages.is_empty()) {
+                    let target = handoff::Target::for_source(agent);
+                    let result = target.and_then(|target| {
+                        d.original_scope.as_ref().map(|scope| {
+                            action(Action {
+                                reference: row.reference.clone(),
+                                revision: d
+                                    .continuation_revision
+                                    .clone()
+                                    .unwrap_or_else(|| d.revision.clone()),
+                                target,
+                                target_scope: scope.clone(),
+                                open: false,
+                                desktop: false,
+                                allow_partial: false,
+                                terminal: None,
+                            })
+                        })
+                    });
+                    selected = Some(
+                        json!({"key":row.reference.key,"messages":d.messages.len(),"complete":d.complete,"originalScope":d.original_scope.is_some(),"commandPreview":d.command_preview.is_some(),"desktop":d.desktop_available,"terminals":d.terminals,"targets":d.targets,"originalCommand":result.map(|r|r.map(|receipt|!receipt.command.is_empty()).map_err(str::to_owned)),"unavailable":d.handoff_unavailable}),
+                    );
+                    if d.original_scope.is_some() && !d.messages.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if selected
+                .as_ref()
+                .is_some_and(|s| s["originalScope"] == true)
+                || handoff::Target::for_source(agent).is_none()
+            {
+                break;
+            }
+            match page.next {
+                Some(next) if next > offset => offset = next,
+                _ => break,
+            }
+        }
+        report.push(json!({"agent":agent.gateway_id(),"listedError":list_error,"entry":selected}));
+        crate::config::atomic_write_private(&output, &serde_json::to_vec_pretty(&report).unwrap())
+            .unwrap();
     }
 }

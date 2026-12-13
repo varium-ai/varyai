@@ -1,6 +1,7 @@
 use crate::config::{atomic_write, get_app_config_dir};
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
+pub use crate::proxy::usage::calculator::ContextPriceTier;
 use rusqlite::{params, Transaction};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
+pub(crate) const CONTEXT_TIER_PREFIX: &str = "model_pricing_context_v1:";
 
 const MODEL_PRICING_FILE_NAME: &str = "model-pricing.json";
 const MODEL_PRICING_FILE_VERSION: u32 = 1;
@@ -36,6 +38,10 @@ pub struct ModelPricingInfo {
     pub output_cost_per_million: String,
     pub cache_read_cost_per_million: String,
     pub cache_creation_cost_per_million: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_tiers: Vec<ContextPriceTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,10 +103,25 @@ impl Default for ModelPricingFile {
 pub struct ModelsDevSyncState {
     pub config: ModelsDevSyncConfig,
     pub config_path: String,
+    pub missing_model_ids: Vec<String>,
 }
 
 pub fn model_pricing_file_path() -> PathBuf {
     get_app_config_dir().join(MODEL_PRICING_FILE_NAME)
+}
+
+pub(crate) fn read_context_tiers(
+    conn: &rusqlite::Connection,
+    model: &str,
+) -> Vec<ContextPriceTier> {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key=?1",
+        [format!("{CONTEXT_TIER_PREFIX}{model}")],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|v| serde_json::from_str(&v).ok())
+    .unwrap_or_default()
 }
 
 fn normalize_decimal(label: &str, value: &str) -> Result<String, AppError> {
@@ -140,6 +161,30 @@ fn normalize_pricing(entry: ModelPricingInfo) -> Result<ModelPricingInfo, AppErr
         ));
     }
 
+    let mut tiers = entry.context_tiers;
+    tiers.sort_by_key(|t| t.above);
+    let mut previous = 0;
+    for tier in &mut tiers {
+        if tier.above <= previous || tier.above > 9_007_199_254_740_991 {
+            return Err(AppError::Config("Invalid context pricing threshold".into()));
+        }
+        previous = tier.above;
+        tier.input_cost_per_million =
+            normalize_decimal("tier input", &tier.input_cost_per_million)?;
+        tier.output_cost_per_million =
+            normalize_decimal("tier output", &tier.output_cost_per_million)?;
+        tier.cache_read_cost_per_million =
+            normalize_decimal("tier cache read", &tier.cache_read_cost_per_million)?;
+        tier.cache_creation_cost_per_million =
+            normalize_decimal("tier cache write", &tier.cache_creation_cost_per_million)?;
+    }
+    if entry
+        .source
+        .as_deref()
+        .is_some_and(|s| !matches!(s, "manual" | "modelsDev"))
+    {
+        return Err(AppError::Config("Invalid pricing source".into()));
+    }
     Ok(ModelPricingInfo {
         model_id,
         display_name,
@@ -153,6 +198,8 @@ fn normalize_pricing(entry: ModelPricingInfo) -> Result<ModelPricingInfo, AppErr
             "cache_creation_cost",
             &entry.cache_creation_cost_per_million,
         )?,
+        context_tiers: tiers,
+        source: entry.source,
     })
 }
 
@@ -241,7 +288,11 @@ fn upsert_pricing(
     transaction: &Transaction<'_>,
     entry: &ModelPricingInfo,
 ) -> Result<usize, AppError> {
-    transaction
+    let key = format!("{CONTEXT_TIER_PREFIX}{}", entry.model_id);
+    let value = serde_json::to_string(&entry.context_tiers)
+        .map_err(|_| AppError::Config("Invalid context pricing".into()))?;
+    let tiers_changed = transaction.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",params![key,value])?;
+    let changed = transaction
         .execute(
             "INSERT INTO model_pricing (
                 model_id, display_name, input_cost_per_million, output_cost_per_million,
@@ -267,7 +318,8 @@ fn upsert_pricing(
                 entry.cache_creation_cost_per_million
             ],
         )
-        .map_err(|error| AppError::Database(format!("更新模型定价失败: {error}")))
+        .map_err(|error| AppError::Database(format!("更新模型定价失败: {error}")))?;
+    Ok(usize::from(changed > 0 || tiers_changed > 0))
 }
 
 fn apply_file_to_database(
@@ -285,6 +337,10 @@ fn apply_file_to_database(
         deleted += transaction.execute(
             "DELETE FROM model_pricing WHERE model_id = ?1",
             params![model_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM settings WHERE key=?1",
+            [format!("{CONTEXT_TIER_PREFIX}{model_id}")],
         )?;
     }
     transaction.commit()?;
@@ -320,9 +376,21 @@ pub fn get_models_dev_sync_state(db: &Database) -> Result<ModelsDevSyncState, Ap
         .lock()
         .map_err(|error| AppError::Config(format!("模型定价文件锁失败: {error}")))?;
     let file = load_or_create_file_unlocked()?;
+    let conn = lock_conn!(db.conn);
+    let mut stmt=conn.prepare("SELECT DISTINCT COALESCE(NULLIF(pricing_model,''),model) FROM proxy_request_logs WHERE created_at>?1 AND (input_tokens>0 OR output_tokens>0) ORDER BY created_at DESC LIMIT 100")?;
+    let candidates = stmt
+        .query_map([chrono::Utc::now().timestamp() - 86400], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let missing_model_ids = candidates
+        .into_iter()
+        .filter(|m| crate::services::usage_stats::find_model_pricing(&conn, m).is_none())
+        .collect();
     Ok(ModelsDevSyncState {
         config: file.models_dev_sync,
         config_path: model_pricing_file_path().display().to_string(),
+        missing_model_ids,
     })
 }
 
@@ -364,6 +432,7 @@ fn update_model_pricing_batch_inner(
     db: &Database,
     entries: Vec<ModelPricingInfo>,
     backfill_all: bool,
+    catalog_only: bool,
 ) -> Result<usize, AppError> {
     if entries.is_empty() {
         return Ok(0);
@@ -380,6 +449,7 @@ fn update_model_pricing_batch_inner(
         .collect::<Vec<_>>();
 
     sync_local_model_pricing(db)?;
+    let mut changed_ids = Vec::new();
     let changed = {
         let _file_guard = file_lock()
             .lock()
@@ -390,6 +460,17 @@ fn update_model_pricing_batch_inner(
             .into_iter()
             .map(|entry| (entry.model_id.clone(), entry))
             .collect::<BTreeMap<_, _>>();
+        let entries = entries
+            .iter()
+            .filter(|entry| {
+                !catalog_only
+                    || !file.deleted_model_ids.contains(&entry.model_id)
+                        && file_models
+                            .get(&entry.model_id)
+                            .is_none_or(|old| old.source.as_deref() == Some("modelsDev"))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         let updated_ids = entries
             .iter()
             .map(|entry| entry.model_id.clone())
@@ -405,7 +486,11 @@ fn update_model_pricing_batch_inner(
         let transaction = conn.transaction()?;
         let mut changed = 0;
         for entry in &entries {
-            changed += upsert_pricing(&transaction, entry)?;
+            let count = upsert_pricing(&transaction, entry)?;
+            changed += count;
+            if count > 0 {
+                changed_ids.push(entry.model_id.clone());
+            }
         }
         write_file_unlocked(&file)?;
         transaction.commit()?;
@@ -418,25 +503,38 @@ fn update_model_pricing_batch_inner(
                 log::warn!("批量更新模型定价后回填历史用量成本失败: {error}");
             }
         } else {
-            for model_id in model_ids {
-                if let Err(error) = db.backfill_missing_usage_costs_for_model(&model_id) {
+            for model_id in &model_ids {
+                if let Err(error) = db.backfill_missing_usage_costs_for_model(model_id) {
                     log::warn!("模型定价更新后回填历史用量成本失败 (model_id={model_id}): {error}");
                 }
             }
+        }
+        for model in &changed_ids {
+            db.reprice_model_estimates(model)?;
         }
     }
     Ok(changed)
 }
 
 pub fn update_model_pricing(db: &Database, entry: ModelPricingInfo) -> Result<usize, AppError> {
-    update_model_pricing_batch_inner(db, vec![entry], false)
+    update_model_pricing_batch_inner(db, vec![entry], false, false)
 }
 
 pub fn update_model_pricing_batch(
     db: &Database,
     entries: Vec<ModelPricingInfo>,
 ) -> Result<usize, AppError> {
-    update_model_pricing_batch_inner(db, entries, true)
+    update_model_pricing_batch_inner(db, entries, true, false)
+}
+
+pub fn sync_catalog_pricing(
+    db: &Database,
+    mut entries: Vec<ModelPricingInfo>,
+) -> Result<usize, AppError> {
+    for entry in &mut entries {
+        entry.source = Some("modelsDev".into());
+    }
+    update_model_pricing_batch_inner(db, entries, true, true)
 }
 
 pub fn delete_model_pricing(db: &Database, model_id: &str) -> Result<(), AppError> {
@@ -466,6 +564,10 @@ pub fn delete_model_pricing(db: &Database, model_id: &str) -> Result<(), AppErro
         "DELETE FROM model_pricing WHERE model_id = ?1",
         params![model_id],
     )?;
+    transaction.execute(
+        "DELETE FROM settings WHERE key=?1",
+        [format!("{CONTEXT_TIER_PREFIX}{model_id}")],
+    )?;
     write_file_unlocked(&file)?;
     transaction.commit()?;
     Ok(())
@@ -475,6 +577,75 @@ pub fn delete_model_pricing(db: &Database, model_id: &str) -> Result<(), AppErro
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    #[test]
+    #[ignore = "applies an explicitly reviewed local price file to the authorized live database"]
+    fn apply_reviewed_local_pricing_and_backfill() {
+        let path =
+            PathBuf::from(std::env::var_os("VARY_REVIEWED_PRICING_FILE").expect("reviewed input"));
+        let entries: Vec<ModelPricingInfo> =
+            serde_json::from_slice(&fs::read(path).expect("read input")).expect("pricing rows");
+        assert!(!entries.is_empty());
+        let database_path = get_app_config_dir().join("varyai.db");
+        assert!(database_path.is_file());
+        // Open existing storage without startup migrations, seeding or pruning.
+        let conn = rusqlite::Connection::open_with_flags(
+            &database_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .expect("existing database");
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .expect("busy timeout");
+        let db = Database {
+            conn: Mutex::new(conn),
+            extension_conn: None,
+            routing_generation: std::sync::atomic::AtomicU64::new(0),
+        };
+        let before: i64 = db
+            .conn
+            .lock()
+            .expect("lock")
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE CAST(total_cost_usd AS REAL)>0",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        let count = entries.len();
+        let changed =
+            update_model_pricing_batch(&db, entries.clone()).expect("apply reviewed prices");
+        if std::env::var("VARY_ENABLE_REVIEWED_PRICE_SYNC").as_deref() == Ok("1") {
+            let mut config = get_models_dev_sync_state(&db).expect("sync state").config;
+            config.auto_sync_enabled = true;
+            for entry in &entries {
+                let key = format!("openai/{}", entry.model_id);
+                if !config.selected_model_keys.contains(&key) {
+                    config.selected_model_keys.push(key);
+                }
+            }
+            save_models_dev_sync_config(&db, config).expect("enable authorized refresh");
+            record_models_dev_sync_result(&db, Some(chrono::Utc::now().timestamp_millis()), None)
+                .expect("record catalog refresh");
+        }
+        let after: i64 = db
+            .conn
+            .lock()
+            .expect("lock")
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE CAST(total_cost_usd AS REAL)>0",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(
+            update_model_pricing_batch(&db, entries).expect("idempotent update"),
+            0
+        );
+        eprintln!(
+            "Reviewed price update: entries={count}, changed={changed}, newly_priced_usage_rows={}",
+            after - before
+        );
+    }
 
     fn with_test_home(test: impl FnOnce(&Database, &PathBuf)) {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -499,7 +670,61 @@ mod tests {
             output_cost_per_million: "5".to_string(),
             cache_read_cost_per_million: "0.1".to_string(),
             cache_creation_cost_per_million: "1.5".to_string(),
+            context_tiers: Vec::new(),
+            source: None,
         }
+    }
+
+    #[test]
+    #[serial]
+    fn catalog_tiers_reprice_history_and_preserve_manual_overrides() {
+        with_test_home(|db, _| {
+            let mut entry = sample_pricing();
+            entry.source = Some("modelsDev".into());
+            entry.context_tiers = vec![ContextPriceTier {
+                above: 272000,
+                input_cost_per_million: "4".into(),
+                output_cost_per_million: "15".into(),
+                cache_read_cost_per_million: "0.2".into(),
+                cache_creation_cost_per_million: "5".into(),
+            }];
+            {
+                let conn = db.conn.lock().unwrap();
+                conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,input_tokens,output_tokens,total_cost_usd,status_code,latency_ms,created_at,input_token_semantics) VALUES('tier-fixture','fixture','codex','custom-model',300000,10,'0.1',200,0,1,2)",[]).unwrap();
+            }
+            assert_eq!(sync_catalog_pricing(db, vec![entry.clone()]).unwrap(), 1);
+            let pricing = {
+                let conn = db.conn.lock().unwrap();
+                crate::services::usage_stats::find_model_pricing(&conn, "vendor/custom-model")
+                    .unwrap()
+            };
+            assert_eq!(pricing.context_tiers.len(), 1);
+            let cost: String = db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id='tier-fixture'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cost, "1.200150");
+            assert_eq!(sync_catalog_pricing(db, vec![entry.clone()]).unwrap(), 0);
+            entry.source = Some("manual".into());
+            entry.input_cost_per_million = "9".into();
+            update_model_pricing(db, entry.clone()).unwrap();
+            entry.input_cost_per_million = "1".into();
+            assert_eq!(sync_catalog_pricing(db, vec![entry]).unwrap(), 0);
+            assert_eq!(db.conn.lock().unwrap().query_row("SELECT input_cost_per_million FROM model_pricing WHERE model_id='custom-model'",[],|r|r.get::<_,String>(0)).unwrap(),"9");
+            delete_model_pricing(db, "custom-model").unwrap();
+            assert_eq!(sync_catalog_pricing(db, vec![sample_pricing()]).unwrap(), 0);
+            assert!(crate::services::usage_stats::find_model_pricing(
+                &db.conn.lock().unwrap(),
+                "custom-model"
+            )
+            .is_none());
+        });
     }
 
     #[test]

@@ -59,3 +59,8 @@ it("explains missing cache creation instead of displaying N/A or measured zero",
   expect(screen.getByText("usage.cacheCreationNotReported")).toBeVisible();
   expect(screen.queryByText("N/A")).not.toBeInTheDocument();
 });
+
+it("explains source-record counts beside usage totals", () => {
+  render(<UsageHero range={{ preset: "today" }} refreshIntervalMs={0} />);
+  expect(screen.getByText("requestCounting.usageHint")).toBeVisible();
+});

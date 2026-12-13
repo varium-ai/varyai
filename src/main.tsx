@@ -28,7 +28,7 @@ import {
 } from "./lib/frontendLogger";
 import {
   MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
-  syncModelsDevPricingOnStartup,
+  startModelsDevPricingRefresh,
 } from "./lib/modelsDevAutoSync";
 import { initializeWindowActivity } from "@/lib/windowActivity";
 import { desktopFontPlatform } from "@/lib/platform";
@@ -154,25 +154,29 @@ async function bootstrap() {
     </React.StrictMode>,
   );
 
-  if (!panel)
-    void syncModelsDevPricingOnStartup()
-      .then((result) => {
+  if (!panel) {
+    const stop = startModelsDevPricingRefresh(
+      (result) => {
         if (!result.skipped) {
-          return Promise.all([
-            queryClient.invalidateQueries({ queryKey: ["usage"] }),
-            queryClient.invalidateQueries({
-              queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
-            }),
-          ]);
+          for (const key of [
+            ["usage"],
+            ["native-history"],
+            ["history-route-observations"],
+            MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
+          ]) {
+            void queryClient.invalidateQueries({ queryKey: key });
+          }
         }
-      })
-      .catch((error) => {
-        // 离线或 models.dev 暂时不可用不应阻塞应用启动。
-        reportFrontendError("models_dev_startup_sync", error);
+      },
+      (error) => {
+        reportFrontendError("models_dev_recurring_sync", error);
         void queryClient.invalidateQueries({
           queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
         });
-      });
+      },
+    );
+    window.addEventListener("beforeunload", stop, { once: true });
+  }
 }
 
 void bootstrap();

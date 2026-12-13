@@ -20,6 +20,17 @@ Schema collection scans at most 1,024 total catalog entries, including expanded 
 
 WorkBuddy and WorkBuddy AI native `Bash` calls use separate trusted client schema references with a required string `command` field. Their shell calls use the same rule engine and command lists as Pi and Codex, while retaining the original WorkBuddy edition in event records. This does not register arbitrary OpenAI tools or WorkBuddy PowerShell semantics. A command is only warned about when an enabled rule or blacklist matches; `kubectl delete` is not an implicit Kubernetes destructive-operation rule. An explicit `kubectl delete` prefix blacklist can cover dry-run test commands without executing them during rule preview.
 
+Dedicated native provider routes also mount the bounded response observer. Kimi,
+Qwen, ZCode, DeepSeek Harness and Qoder custom providers observe original Chat,
+Responses and Anthropic JSON/SSE before DLP response restoration. Protocol
+conversion carries the trusted client/schema and optional client-owned session
+into the upstream observer and does not observe the converted reply twice.
+Hermes conversion retains the same identity. Successful responses are observed
+only when their actual content type declares JSON or SSE. A queue failure or
+transport fault never rewrites or blocks forwarding. A proposed shell call is
+recorded independently of whether the native client later permits execution;
+permission denial and tool-result errors do not erase proposal evidence.
+
 Qoder CN native `Bash` calls follow the same bounded schema validation and retain `qoder` as their event client. Kimi Code's native `Shell` and Qwen Code's `run_shell_command` also register required string `command` schemas and preserve their respective client identities. Shared-route registration also covers ZCode `Bash`, DeepSeek Harness `bash`, managed T3 Codex `exec_command`/`shell_command`, OpenCode `shell`/legacy `bash`, OpenClaw `exec`, Hermes `terminal` and Grok Build terminal tool/preset aliases. Each requires its own client schema reference and validated native input definition. Other Agent identities do not automatically inherit semantics merely because they use an OpenAI-compatible protocol or a similar tool name. The [full Agent coverage ledger](../qa/agent-feature-coverage.md) records the remaining gaps and distinguishes implementation from native acceptance; the overall feature is incomplete.
 
 TRAE CN and International use separate warning-only native `PreToolUse` hooks for `RunCommand`, independent of text DLP and model routing. Edition-bound local credentials prevent cross-edition attribution. Only VaryAI's unchanged owned Hook entries are removed when consent or collection is disabled; existing user Hooks and native permission policies are preserved. Hook execution has a bounded observation timeout and returns no allow/deny decision. Client Hook settings or sandbox restrictions can prevent delivery and require native acceptance.

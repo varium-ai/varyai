@@ -70,6 +70,7 @@ export function PricingEditModal({
         outputCost: formData.outputCost,
         cacheReadCost: formData.cacheReadCost,
         cacheCreationCost: formData.cacheCreationCost,
+        contextTiers: isNew ? [] : model.contextTiers,
       });
 
       toast.success(
@@ -131,6 +132,37 @@ export function PricingEditModal({
             <Globe className="mr-1.5 h-4 w-4" />
             {t("usage.importFromModelsDev", "从 models.dev 导入")}
           </Button>
+        </div>
+      )}
+
+      {!!model.contextTiers?.length && (
+        <div className="mb-6 space-y-3 text-sm">
+          <p className="text-muted-foreground">{t("usage.contextTierHint")}</p>
+          {model.contextTiers.map((tier) => (
+            <div
+              key={tier.above}
+              className="space-y-1 border-l-2 border-border pl-3"
+            >
+              <p className="font-medium">
+                {t("usage.contextTierAbove", { count: tier.above })}
+              </p>
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                {(
+                  [
+                    ["usage.inputCost", tier.inputCostPerMillion],
+                    ["usage.outputCost", tier.outputCostPerMillion],
+                    ["usage.cacheReadCost", tier.cacheReadCostPerMillion],
+                    ["usage.cacheWriteCost", tier.cacheCreationCostPerMillion],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">{t(label)}</dt>
+                    <dd>${value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          ))}
         </div>
       )}
 

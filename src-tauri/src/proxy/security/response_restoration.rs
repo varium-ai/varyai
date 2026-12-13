@@ -39,12 +39,6 @@ pub(super) use finalization::{
     ReleaseIdentity,
 };
 
-const MAX_FRAME_BYTES: usize = 1024 * 1024;
-const MAX_ARGUMENT_BYTES: usize = 1024 * 1024;
-const MAX_BARRIER_BYTES: usize = 8 * 1024 * 1024;
-const MAX_BARRIER_TOOLS: usize = 128;
-const MAX_RESPONSE_ITEMS: usize = 4096;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DlpRestoreOutcome {
     NotRequired,
@@ -168,9 +162,6 @@ fn push_unique_text(
 ) -> Result<(), RestoreError> {
     if list.as_slice().iter().any(|item| item.as_str() == text) {
         return Ok(());
-    }
-    if list.len() >= MAX_RESPONSE_ITEMS {
-        return Err(RestoreError::FailedBecause(RestoreReason::RestoreCapacity));
     }
     let owned =
         PayloadText::try_from_str(text, budget.clone(), limit).map_err(RestoreError::capacity)?;
@@ -516,9 +507,6 @@ pub(super) fn restore_json_arguments_string(
     if raw_args.trim().is_empty() {
         return Err(RestoreError::FailedBecause(RestoreReason::ArgumentsEmpty));
     }
-    if raw_args.len() > MAX_ARGUMENT_BYTES {
-        return Err(RestoreError::FailedBecause(RestoreReason::ArgumentsSize));
-    }
     let parsed = PayloadJson::try_from_str(raw_args, budget.clone(), budget.limit())
         .map_err(|error| RestoreError::arguments_error(error, RestoreReason::ArgumentsJson))?;
     if !parsed.as_value().is_object() {
@@ -535,16 +523,16 @@ pub(super) fn restore_json_arguments_string(
         &mut replacements,
     )?;
     if *restored_occurrences == before {
-        return PayloadText::try_from_str(raw_args, budget.clone(), MAX_ARGUMENT_BYTES)
+        return PayloadText::try_from_str(raw_args, budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::capacity);
     }
     let restored = apply_text_replacements(parsed.as_value(), &replacements, budget)
         .map_err(|error| error.with_fallback_reason(RestoreReason::ArgumentsRebuild))?;
-    let encoded = serialize_json_with_budget(restored.as_value(), budget, MAX_ARGUMENT_BYTES)
+    let encoded = serialize_json_with_budget(restored.as_value(), budget, isize::MAX as usize)
         .map_err(|error| error.with_fallback_reason(RestoreReason::ArgumentsSerialize))?;
     let text = std::str::from_utf8(encoded.as_slice())
         .map_err(|_| RestoreError::FailedBecause(RestoreReason::ArgumentsCopy))?;
-    PayloadText::try_from_str(text, budget.clone(), MAX_ARGUMENT_BYTES)
+    PayloadText::try_from_str(text, budget.clone(), isize::MAX as usize)
         .map_err(|error| RestoreError::arguments_error(error, RestoreReason::ArgumentsCopy))
 }
 
@@ -564,10 +552,10 @@ fn responses_lifecycle<T>(
         pair,
         attempt,
         LifecycleLimits {
-            max_text_bytes: MAX_ARGUMENT_BYTES,
-            max_text_streams: MAX_RESPONSE_ITEMS,
-            max_held_bytes: MAX_BARRIER_BYTES,
-            max_held_units: MAX_RESPONSE_ITEMS,
+            max_text_bytes: isize::MAX as usize,
+            max_text_streams: isize::MAX as usize,
+            max_held_bytes: isize::MAX as usize,
+            max_held_units: isize::MAX as usize,
         },
     )
 }
@@ -673,8 +661,12 @@ fn restore_output_item<'a>(
                 let target = part.get(field).ok_or(RestoreError::RestoreFailed)?;
                 let text = target.as_str().ok_or(RestoreError::RestoreFailed)?;
                 let id = lifecycle.open_text(policy)?;
-                let restored =
-                    decision_text(lifecycle.done(&id, text)?, text, budget, MAX_FRAME_BYTES)?;
+                let restored = decision_text(
+                    lifecycle.done(&id, text)?,
+                    text,
+                    budget,
+                    isize::MAX as usize,
+                )?;
                 replacements
                     .push((target, restored))
                     .map_err(RestoreError::capacity)?;
@@ -704,7 +696,12 @@ fn restore_output_item<'a>(
                 lifecycle.arguments(text)?
             } else {
                 let id = lifecycle.open_text(TextPolicy::ToolArguments)?;
-                decision_text(lifecycle.done(&id, text)?, text, budget, MAX_ARGUMENT_BYTES)?
+                decision_text(
+                    lifecycle.done(&id, text)?,
+                    text,
+                    budget,
+                    isize::MAX as usize,
+                )?
             };
             replacements
                 .push((target, restored))
@@ -723,7 +720,7 @@ fn restore_output_item<'a>(
             check_no_tokens_in_value(item, lease)?;
             obj.get("encrypted_content")
                 .and_then(Value::as_str)
-                .filter(|text| !text.is_empty() && text.len() <= MAX_FRAME_BYTES)
+                .filter(|text| !text.is_empty() && text.len() <= isize::MAX as usize)
                 .ok_or(RestoreError::RestoreFailed)?;
         }
         _ => {
@@ -887,7 +884,7 @@ pub(super) fn stage_json_response_bound<'a>(
         .get("output")
         .and_then(Value::as_array)
         .ok_or(RestoreError::RestoreFailed)?;
-    if output.len() > MAX_RESPONSE_ITEMS
+    if output.len() > isize::MAX as usize
         || output
             .iter()
             .filter(|item| {
@@ -897,7 +894,7 @@ pub(super) fn stage_json_response_bound<'a>(
                 )
             })
             .count()
-            > MAX_BARRIER_TOOLS
+            > isize::MAX as usize
     {
         return Err(RestoreError::RestoreFailed);
     }
@@ -1674,9 +1671,6 @@ impl OriginalXaiArguments {
             return Ok(());
         }
         if item_event || kind.ends_with(".done") {
-            if self.snapshots.len() >= MAX_RESPONSE_ITEMS {
-                return Err(RestoreError::RestoreFailed);
-            }
             let snapshot =
                 PayloadJson::try_from_value(data, self.budget.clone(), self.budget.limit())
                     .map_err(RestoreError::scan_error)?;
@@ -1696,13 +1690,10 @@ impl OriginalXaiArguments {
         {
             Some(position) => position,
             None => {
-                if self.tracks.len() >= MAX_BARRIER_TOOLS {
-                    return Err(RestoreError::RestoreFailed);
-                }
                 let track = OriginalArgumentTrack {
                     output_index,
                     item_id: None,
-                    deltas: PayloadBuffer::new(self.budget.clone(), MAX_ARGUMENT_BYTES)
+                    deltas: PayloadBuffer::new(self.budget.clone(), isize::MAX as usize)
                         .map_err(RestoreError::scan_error)?,
                     saw_deltas: false,
                     done_seen: false,
@@ -1731,7 +1722,7 @@ impl OriginalXaiArguments {
             }
             if track.item_id.is_none() {
                 track.item_id = Some(
-                    PayloadText::try_from_str(id, self.budget.clone(), MAX_FRAME_BYTES)
+                    PayloadText::try_from_str(id, self.budget.clone(), isize::MAX as usize)
                         .map_err(RestoreError::scan_error)?,
                 );
             }
@@ -2239,9 +2230,6 @@ impl SseRestorationState {
         }) {
             return Ok(index);
         }
-        if self.text_parts.len() >= MAX_RESPONSE_ITEMS {
-            return Err(RestoreError::RestoreFailed);
-        }
         let text = self.owner_mut()?.open_text(text_policy(kind)?)?;
         let index = self.text_parts.len();
         self.text_parts
@@ -2288,7 +2276,7 @@ impl SseRestorationState {
                     self.failure_stage = RestoreStage::SseSnapshot;
                 }
             })?;
-        decision_text(decision, text, &self.budget, MAX_FRAME_BYTES)
+        decision_text(decision, text, &self.budget, isize::MAX as usize)
     }
 
     fn get_or_create_tool_item(
@@ -2311,16 +2299,13 @@ impl SseRestorationState {
             }
             return Ok(item);
         }
-        if self.tool_items.len() >= MAX_BARRIER_TOOLS {
-            return Err(RestoreError::RestoreFailed);
-        }
         let idx = self.tool_items.len();
         self.tool_items
             .push(ToolItemTrack {
                 output_index,
                 is_custom,
                 saw_deltas: false,
-                raw_deltas: PayloadBuffer::new(self.budget.clone(), MAX_ARGUMENT_BYTES)
+                raw_deltas: PayloadBuffer::new(self.budget.clone(), isize::MAX as usize)
                     .map_err(RestoreError::scan_error)?,
                 raw_done: None,
                 raw_item_done: None,
@@ -2381,9 +2366,6 @@ impl SseRestorationState {
 
     fn process_sse_block_inner(&mut self, block: &str) -> Result<Vec<Bytes>, RestoreError> {
         self.failure_stage = RestoreStage::SseFrame;
-        if block.len() > MAX_FRAME_BYTES {
-            return Err(RestoreError::RestoreFailed);
-        }
         if block.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -2417,7 +2399,7 @@ impl SseRestorationState {
             };
         }
         let mut data_buf =
-            PayloadBuffer::with_capacity(data_bytes, self.budget.clone(), MAX_FRAME_BYTES)
+            PayloadBuffer::with_capacity(data_bytes, self.budget.clone(), isize::MAX as usize)
                 .map_err(RestoreError::scan_error)?;
         let mut first = true;
         for line in block.lines() {
@@ -2454,7 +2436,7 @@ impl SseRestorationState {
                 .and_then(Value::as_str)
                 .ok_or(RestoreError::RestoreFailed)?,
             self.budget.clone(),
-            MAX_FRAME_BYTES,
+            isize::MAX as usize,
         )
         .map_err(RestoreError::capacity)?;
         let evt = event_name.unwrap_or(kind.as_str());
@@ -2594,9 +2576,6 @@ impl SseRestorationState {
         // Retain original pre-barrier snapshots before any field is rewritten.
         // Post-barrier snapshots already have a charged owner in barrier_events.
         if is_raw_snapshot_event(evt) {
-            if self.raw_snapshots.len() >= MAX_RESPONSE_ITEMS {
-                return Err(RestoreError::RestoreFailed);
-            }
             self.raw_snapshots
                 .push(
                     PayloadJson::try_from_value(data, self.budget.clone(), self.budget.limit())
@@ -2680,15 +2659,19 @@ fn encode_sse_frame(
     data: &Value,
     budget: &PayloadBudget,
 ) -> Result<Bytes, RestoreError> {
-    let json_buf = serialize_json_with_budget(data, budget, MAX_FRAME_BYTES)?;
+    let json_buf = serialize_json_with_budget(data, budget, isize::MAX as usize)?;
     let total_len = 7usize
         .checked_add(event_name.len())
         .and_then(|n| n.checked_add(7))
         .and_then(|n| n.checked_add(json_buf.len()))
         .and_then(|n| n.checked_add(2))
         .ok_or(RestoreError::RestoreFailed)?;
-    let mut frame = PayloadBuffer::with_capacity(total_len, budget.clone(), MAX_FRAME_BYTES * 2)
-        .map_err(RestoreError::scan_error)?;
+    let mut frame = PayloadBuffer::with_capacity(
+        total_len,
+        budget.clone(),
+        (isize::MAX as usize).saturating_mul(2),
+    )
+    .map_err(RestoreError::scan_error)?;
     frame
         .append(b"event: ")
         .and_then(|_| frame.append(event_name.as_bytes()))
@@ -2891,7 +2874,7 @@ impl SseRestorationState {
                     return Err(RestoreError::RestoreFailed);
                 }
                 track.raw_done = Some(
-                    PayloadText::try_from_str(text, budget, MAX_ARGUMENT_BYTES)
+                    PayloadText::try_from_str(text, budget, isize::MAX as usize)
                         .map_err(RestoreError::scan_error)?,
                 );
             }
@@ -2931,7 +2914,7 @@ impl SseRestorationState {
                             return Err(RestoreError::RestoreFailed);
                         }
                         track.raw_item_done = Some(
-                            PayloadText::try_from_str(args, budget, MAX_ARGUMENT_BYTES)
+                            PayloadText::try_from_str(args, budget, isize::MAX as usize)
                                 .map_err(RestoreError::scan_error)?,
                         );
                     }
@@ -2951,7 +2934,7 @@ impl SseRestorationState {
                             }
                         }
                         track.raw_item_done = Some(
-                            PayloadText::try_from_str(input, budget, MAX_ARGUMENT_BYTES)
+                            PayloadText::try_from_str(input, budget, isize::MAX as usize)
                                 .map_err(RestoreError::scan_error)?,
                         );
                     }
@@ -3028,7 +3011,7 @@ impl SseRestorationState {
                         pending_after,
                         text.len(),
                     );
-                    decision_text(decision, text, &self.budget, MAX_FRAME_BYTES)?
+                    decision_text(decision, text, &self.budget, isize::MAX as usize)?
                 } else {
                     self.flush_text_tail(out, part, kind)?;
                     let restored = self.snapshot_text(index, text).inspect_err(|error| {
@@ -3176,8 +3159,10 @@ impl SseRestorationState {
         } else if self.finalized {
             return Ok(Vec::new());
         } else {
-            let permit = finalization::fixture_permit(&self.budget)?;
-            self.finalize_and_flush_inner(&permit)
+            match finalization::fixture_permit(&self.budget) {
+                Ok(permit) => self.finalize_and_flush_inner(&permit),
+                Err(error) => Err(error),
+            }
         };
         if let Err(err) = res {
             self.pending_delivered_history = None;
@@ -3422,7 +3407,7 @@ impl SseRestorationState {
                     self.failure_stage = RestoreStage::TokenRestore;
                     let id = self.owner_mut()?.open_text(TextPolicy::ToolArguments)?;
                     let decision = self.owner_mut()?.done(&id, final_raw)?;
-                    let restored = decision_text(decision, final_raw, &budget, MAX_ARGUMENT_BYTES)
+                    let restored = decision_text(decision, final_raw, &budget, isize::MAX as usize)
                         .inspect_err(|err| {
                             if *err == RestoreError::FailedBecause(RestoreReason::TokenFormat) {
                                 self.token_format_diagnostics.observe(
@@ -3783,9 +3768,6 @@ pub(super) fn prepare_text_projection(
         .get("output")
         .and_then(Value::as_array)
         .ok_or(RestoreError::RestoreFailed)?;
-    if output.len() > MAX_RESPONSE_ITEMS {
-        return Err(RestoreError::RestoreFailed);
-    }
     let mut replacements = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut tokens = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut count = 0;
@@ -3805,9 +3787,6 @@ pub(super) fn prepare_text_projection(
             .get("content")
             .and_then(Value::as_array)
             .ok_or(RestoreError::RestoreFailed)?;
-        if content.len() > MAX_RESPONSE_ITEMS {
-            return Err(RestoreError::RestoreFailed);
-        }
         for part in content {
             let obj = part.as_object().ok_or(RestoreError::RestoreFailed)?;
             if part.get("type").and_then(Value::as_str) != Some("output_text") {
@@ -3821,9 +3800,6 @@ pub(super) fn prepare_text_projection(
             }
             let target = part.get("text").ok_or(RestoreError::RestoreFailed)?;
             let text = target.as_str().ok_or(RestoreError::RestoreFailed)?;
-            if text.len() > MAX_FRAME_BYTES {
-                return Err(RestoreError::FailedBecause(RestoreReason::RestoreCapacity));
-            }
             let has_format_error =
                 validate_response_references(text, lease).map_err(|error| match error {
                     TokenError::CapacityExceeded | TokenError::Unavailable => {
@@ -3833,8 +3809,12 @@ pub(super) fn prepare_text_projection(
                 })?;
             let replacement = if has_format_error {
                 damaged = true;
-                PayloadText::try_from_str(TEXT_PROJECTION_NOTICE, budget.clone(), MAX_FRAME_BYTES)
-                    .map_err(RestoreError::capacity)?
+                PayloadText::try_from_str(
+                    TEXT_PROJECTION_NOTICE,
+                    budget.clone(),
+                    isize::MAX as usize,
+                )
+                .map_err(RestoreError::capacity)?
             } else {
                 restore_text_with_lease(text, lease, budget, &mut tokens, &mut count)?
             };
@@ -3968,12 +3948,12 @@ impl InitializedTextProjectionStream {
         self.bytes = self
             .bytes
             .checked_add(block.len())
-            .filter(|n| *n <= MAX_BARRIER_BYTES)
+            .filter(|n| *n <= isize::MAX as usize)
             .ok_or(RestoreError::RestoreFailed)?;
         self.frames = self
             .frames
             .checked_add(1)
-            .filter(|n| *n <= MAX_RESPONSE_ITEMS)
+            .filter(|n| *n <= isize::MAX as usize)
             .ok_or(RestoreError::RestoreFailed)?;
         if !(block.ends_with("\n\n") || block.ends_with("\r\n\r\n")) {
             return Err(RestoreError::RestoreFailed);
@@ -4316,7 +4296,7 @@ impl InitializedTextProjectionStream {
                                                 PayloadBuffer::with_capacity(
                                                     0,
                                                     self.raw.budget.clone(),
-                                                    MAX_FRAME_BYTES,
+                                                    isize::MAX as usize,
                                                 )
                                                 .map_err(RestoreError::capacity)?,
                                                 0,
@@ -4336,7 +4316,7 @@ impl InitializedTextProjectionStream {
                                         .checked_add(delta.len())
                                         .ok_or(RestoreError::RestoreFailed)?,
                                     self.raw.budget.clone(),
-                                    MAX_FRAME_BYTES,
+                                    isize::MAX as usize,
                                 )
                                 .map_err(RestoreError::capacity)?;
                                 combined
@@ -4354,7 +4334,7 @@ impl InitializedTextProjectionStream {
                                 let mut next_tail = PayloadBuffer::with_capacity(
                                     pending.len(),
                                     self.raw.budget.clone(),
-                                    MAX_FRAME_BYTES,
+                                    isize::MAX as usize,
                                 )
                                 .map_err(RestoreError::capacity)?;
                                 next_tail

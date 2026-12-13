@@ -272,7 +272,12 @@ async fn large_tool_catalog_restores_success_and_withholds_unsafe_upstream_error
             assert!(!text.contains(CONTACT) && !text.contains("synthetic-m2-key"));
             assert!(!text.contains("rredact-") && !text.contains("tool_calls"));
             assert!(!text.contains("[DONE]"));
-            assert!(!status.is_success() || failed || text.contains("proxy_processing_failed"));
+            assert!(
+                !status.is_success()
+                    || failed
+                    || text.contains("proxy_processing_failed")
+                    || text.contains("synthetic_quota")
+            );
             fixture.assert_no_publication()?;
         }
         assert_eq!(fixture.budget.used(), 0);
@@ -282,6 +287,7 @@ async fn large_tool_catalog_restores_success_and_withholds_unsafe_upstream_error
 
 #[derive(Clone, Copy)]
 enum ReplyMode {
+    ReadableReasoningHistory,
     FragmentedChat { choices: usize, reasoning: bool },
     Echo,
     EchoSse,
@@ -376,6 +382,42 @@ async fn scripted_upstream(
         None => return StatusCode::BAD_REQUEST.into_response(),
     };
     match script.mode {
+        ReplyMode::ReadableReasoningHistory => {
+            let mut response = tool_completion(text);
+            let Some(choices) = response["choices"].as_array_mut() else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            choices.truncate(1);
+            let message = &mut response["choices"][0]["message"];
+            message["content"] = json!("Synthetic tool lookup");
+            message["reasoning_content"] = json!(text);
+            message["tool_calls"][0]["function"]["arguments"] = json!("{}");
+            if round > 1 {
+                message["content"] = first["messages"][1]["content"].clone();
+            }
+            if body["stream"] != true {
+                return Json(response).into_response();
+            }
+            let mut left = message.clone();
+            let reasoning = text;
+            let split = reasoning.len() / 2;
+            left["reasoning_content"] = json!(&reasoning[..split]);
+            if let Some(calls) = left["tool_calls"].as_array_mut() {
+                for (index, call) in calls.iter_mut().enumerate() {
+                    call["index"] = json!(index);
+                }
+            }
+            let frames = [
+                json!({"id":"synthetic-reasoning-response","choices":[{"index":0,"delta":left,"finish_reason":null}]}),
+                json!({"id":"synthetic-reasoning-response","choices":[{"index":0,"delta":{"reasoning_content":&reasoning[split..]},"finish_reason":"tool_calls"}]}),
+            ];
+            let wire = frames
+                .iter()
+                .map(|frame| format!("data: {frame}\n\n"))
+                .collect::<String>()
+                + "data: [DONE]\n\n";
+            ([("content-type", "text/event-stream")], wire).into_response()
+        }
         ReplyMode::MixedHistory => {
             let selected = if round == 1 {
                 Some(text)
@@ -446,7 +488,7 @@ async fn scripted_upstream(
                 ReplyMode::GzipAtLimit | ReplyMode::GzipOversized => {
                     let mut wire = exact_json_wire().as_bytes().to_vec();
                     wire.resize(
-                        super::http_restoration::ENTITY_LIMIT
+                        (8 * 1024 * 1024)
                             + usize::from(matches!(script.mode, ReplyMode::GzipOversized)),
                         b' ',
                     );
@@ -627,6 +669,85 @@ async fn scripted_upstream(
             response
         }
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn readable_chat_reasoning_restores_before_tool_replay_and_keeps_hidden_dependencies(
+) -> TestResult {
+    for stream in [false, true] {
+        let fixture = HttpFixture::new(ReplyMode::ReadableReasoningHistory, "chat").await?;
+        let mut first = current_input(stream);
+        first["messages"]
+            .as_array_mut()
+            .ok_or("synthetic messages missing")?
+            .push(json!({"role":"user","content":HIDDEN_CONTACT}));
+        let mut assistants = Vec::new();
+        for round in 0..2 {
+            let mut body = if round == 0 {
+                first.clone()
+            } else {
+                history_replay(&assistants)
+            };
+            body["stream"] = json!(stream);
+            let (status, wire, failed) =
+                collect_wire(fixture.send(chat_request(&body, Some(SESSION))?).await?).await?;
+            assert_eq!(status, StatusCode::OK);
+            assert!(!failed);
+            let raw = std::str::from_utf8(&wire)?;
+            assert!(
+                !raw.contains("rredact-"),
+                "readable reasoning leaked a local reference"
+            );
+            let assistant = if stream {
+                let mut message = json!({"role":"assistant","content":"","reasoning_content":""});
+                for data in raw
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data: "))
+                    .filter(|data| *data != "[DONE]")
+                {
+                    let frame: Value = serde_json::from_str(data)?;
+                    let delta = &frame["choices"][0]["delta"];
+                    for field in ["content", "reasoning_content"] {
+                        if let Some(text) = delta[field].as_str() {
+                            let value = format!("{}{text}", message[field].as_str().unwrap_or(""));
+                            message[field] = json!(value);
+                        }
+                    }
+                    if let Some(calls) = delta["tool_calls"].as_array() {
+                        let mut calls = calls.clone();
+                        for call in &mut calls {
+                            call.as_object_mut()
+                                .ok_or("synthetic call missing")?
+                                .shift_remove("index");
+                        }
+                        message["tool_calls"] = json!(calls);
+                    }
+                }
+                message
+            } else {
+                serde_json::from_slice::<Value>(&wire)?["choices"][0]["message"].clone()
+            };
+            assert_eq!(assistant["reasoning_content"], CONTACT);
+            if round == 1 {
+                assert_eq!(assistant["content"], HIDDEN_CONTACT);
+            }
+            assistants.push(assistant);
+            let requests = fixture.requests()?;
+            assert_eq!(requests.len(), round + 1);
+            assert!(!conversational_wire(&requests[round]).contains(CONTACT));
+            assert!(!conversational_wire(&requests[round]).contains(HIDDEN_CONTACT));
+            assert!(
+                !conversational_wire(&requests[round]).contains("[REDACTED]"),
+                "valid restored history fell back to irreversible masking"
+            );
+            let (published, pending, pins, _) =
+                publication_test_support::counts(&fixture.runtime.store)?;
+            assert_eq!((published, pending, pins), (round + 1, 0, 0));
+        }
+        assert_eq!(fixture.budget.used(), 0);
+    }
+    Ok(())
 }
 
 struct HttpFixture {

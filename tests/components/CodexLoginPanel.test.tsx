@@ -1,5 +1,5 @@
 import { selectAppOption } from "../utils/appSelect";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { CodexLoginPanel } from "@/components/providers/CodexLoginPanel";
 it("shows the complete inline browser login panel and wires its actions", () => {
@@ -107,4 +107,83 @@ it("keeps a custom proxy editable when a restarted login panel mounts", () => {
     screen.getByRole("button", { name: "codexBrowser.applyProxy" }),
   );
   expect(onProxy).toHaveBeenCalledWith("http://127.0.0.1:7891");
+});
+
+it.each([
+  "Claude",
+  "ChatGPT / Codex",
+  "ChatGPT API",
+  "GitHub Copilot",
+  "Gemini CLI",
+  "Antigravity",
+  "Grok",
+  "WorkBuddy",
+  "WorkBuddy AI",
+])(
+  "confirms %s authorization-link copying only when the write resolves",
+  async (providerName) => {
+    let finish!: () => void;
+    const onCopy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const view = render(
+      <CodexLoginPanel
+        providerName={providerName}
+        mode="browser"
+        url="https://example.invalid/authorize"
+        onCopy={onCopy}
+        onReopen={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "common.copy" });
+    fireEvent.click(button);
+    expect(button).not.toHaveAttribute("data-copied");
+    await act(async () => finish());
+    expect(
+      screen.getByRole("button", { name: "common.copied" }),
+    ).toHaveAttribute("data-copied", "true");
+    view.rerender(
+      <CodexLoginPanel
+        providerName={providerName}
+        mode="browser"
+        url="https://example.invalid/new-attempt"
+        onCopy={onCopy}
+        onReopen={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "common.copy" }),
+    ).not.toHaveAttribute("data-copied");
+  },
+);
+
+it("keeps device-code and authorization-link copy feedback independent", async () => {
+  render(
+    <CodexLoginPanel
+      mode="device"
+      code="SYNTHETIC"
+      url="https://example.invalid/device"
+      onCopy={async () => {}}
+      onCodeCopy={async () => {}}
+      onCancel={vi.fn()}
+      onReopen={vi.fn()}
+    />,
+  );
+  await act(async () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "subscriptionLogin.copyCode" }),
+    ),
+  );
+  expect(
+    screen.getByRole("button", { name: "common.copy" }),
+  ).not.toHaveAttribute("data-copied");
+  expect(screen.getByRole("button", { name: "common.copied" })).toHaveAttribute(
+    "data-copied",
+    "true",
+  );
 });

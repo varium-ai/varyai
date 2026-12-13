@@ -9,7 +9,7 @@ use axum::{extract::OriginalUri, routing::post, Json, Router};
 fn reply(protocol: Protocol, text: &str, stream: bool, id: &str) -> Response {
     let complete = match protocol {
         Protocol::Chat => {
-            json!({"id":id,"object":"chat.completion","model":"exact-model","choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})
+            json!({"id":id,"object":"chat.completion","model":"exact-model","choices":[{"index":0,"message":{"role":"assistant","content":text,"reasoning_content":text},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})
         }
         Protocol::Responses => {
             json!({"id":id,"object":"response","status":"completed","model":"exact-model","output":[{"id":"synthetic-message","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":text,"annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}})
@@ -27,7 +27,7 @@ fn reply(protocol: Protocol, text: &str, stream: bool, id: &str) -> Response {
     let event = |name: &str, value: Value| format!("event: {name}\ndata: {value}\n\n");
     let data = |value: Value| format!("data: {value}\n\n");
     let frames = match protocol {
-        Protocol::Chat => format!("{}{}data: [DONE]\n\n", data(json!({"id":id,"object":"chat.completion.chunk","model":"exact-model","choices":[{"index":0,"delta":{"role":"assistant","content":text},"finish_reason":null}]})), data(json!({"id":id,"object":"chat.completion.chunk","model":"exact-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}))),
+        Protocol::Chat => format!("{}{}data: [DONE]\n\n", data(json!({"id":id,"object":"chat.completion.chunk","model":"exact-model","choices":[{"index":0,"delta":{"role":"assistant","content":text,"reasoning_content":text},"finish_reason":null}]})), data(json!({"id":id,"object":"chat.completion.chunk","model":"exact-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}))),
         Protocol::Responses => event("response.completed", json!({"type":"response.completed","response":complete})),
         Protocol::Anthropic => [
             event("message_start",json!({"type":"message_start","message":{"id":id,"type":"message","role":"assistant","model":"exact-model","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":0}}})),
@@ -285,6 +285,13 @@ async fn matrix(protocol: Protocol, official: bool) -> Result<(), Box<dyn std::e
                     continue;
                 }
                 let current_policy = crate::proxy::security::get_security_runtime();
+                if protocol == Protocol::Chat && !official {
+                    assert!(
+                        !text.contains("rredact-"),
+                        "{app}: readable Chat reasoning must be restored before delivery"
+                    );
+                    assert!(text.contains("reasoning_content"));
+                }
                 assert!(
                     text.contains(if followup {
                         "Synthetic safe followup"

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   getModelsDevSyncConfig,
@@ -21,6 +21,8 @@ vi.mock("@/lib/api/usage", () => ({
 import {
   MODELS_DEV_STARTUP_SYNC_INTERVAL_MS,
   syncModelsDevPricing,
+  startModelsDevPricingRefresh,
+  MODELS_DEV_CHECK_INTERVAL_MS,
 } from "@/lib/modelsDevAutoSync";
 
 const state = {
@@ -36,6 +38,7 @@ const state = {
 };
 
 describe("syncModelsDevPricing", () => {
+  afterEach(() => vi.useRealTimers());
   beforeEach(() => {
     vi.clearAllMocks();
     updateModelPricingBatch.mockResolvedValue(2);
@@ -110,13 +113,16 @@ describe("syncModelsDevPricing", () => {
     const result = await syncModelsDevPricing();
 
     expect(updateModelPricingBatch).toHaveBeenCalledTimes(1);
-    expect(updateModelPricingBatch).toHaveBeenCalledWith([
-      expect.objectContaining({ modelId: "gpt-5", inputCostPerMillion: "1" }),
-      expect.objectContaining({
-        modelId: "custom-model",
-        inputCostPerMillion: "0.5",
-      }),
-    ]);
+    expect(updateModelPricingBatch).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({ modelId: "gpt-5", inputCostPerMillion: "1" }),
+        expect.objectContaining({
+          modelId: "custom-model",
+          inputCostPerMillion: "0.5",
+        }),
+      ],
+      true,
+    );
     expect(result).toMatchObject({
       skipped: false,
       selected: 2,
@@ -163,9 +169,10 @@ describe("syncModelsDevPricing", () => {
 
     await syncModelsDevPricing();
 
-    expect(updateModelPricingBatch).toHaveBeenCalledWith([
-      expect.objectContaining({ modelId: "custom-model" }),
-    ]);
+    expect(updateModelPricingBatch).toHaveBeenCalledWith(
+      [expect.objectContaining({ modelId: "custom-model" })],
+      true,
+    );
   });
 
   it("uses the latest selection for a forced sync even when automatic sync is disabled", async () => {
@@ -183,9 +190,10 @@ describe("syncModelsDevPricing", () => {
     const result = await syncModelsDevPricing(state, true);
 
     expect(result.skipped).toBe(false);
-    expect(updateModelPricingBatch).toHaveBeenCalledWith([
-      expect.objectContaining({ modelId: "custom-model" }),
-    ]);
+    expect(updateModelPricingBatch).toHaveBeenCalledWith(
+      [expect.objectContaining({ modelId: "custom-model" })],
+      true,
+    );
   });
 
   it("persists the last error without replacing the previous success time", async () => {
@@ -195,5 +203,50 @@ describe("syncModelsDevPricing", () => {
 
     await expect(syncModelsDevPricing()).rejects.toThrow("offline");
     expect(recordModelsDevSyncResult).toHaveBeenCalledWith(null, "offline");
+  });
+
+  it("keeps an enabled catalog fresh while the renderer stays open and cleans up", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2030-01-01"));
+    getModelsDevSyncConfig.mockResolvedValue(state);
+    const stop = startModelsDevPricingRefresh(vi.fn(), vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    getModelsDevSyncConfig.mockResolvedValue({
+      ...state,
+      config: { ...state.config, lastSyncAt: Date.now() },
+    });
+    await vi.advanceTimersByTimeAsync(MODELS_DEV_CHECK_INTERVAL_MS);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(MODELS_DEV_STARTUP_SYNC_INTERVAL_MS);
+    expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(1);
+    stop();
+    const calls = getModelsDevSyncConfig.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(MODELS_DEV_CHECK_INTERVAL_MS);
+    window.dispatchEvent(new Event("focus"));
+    expect(getModelsDevSyncConfig).toHaveBeenCalledTimes(calls);
+  });
+
+  it("refreshes missing model prices after six hours without waiting a full day", async () => {
+    getModelsDevSyncConfig.mockResolvedValue({
+      ...state,
+      missingModelIds: ["gpt-5"],
+      config: { ...state.config, lastSyncAt: Date.now() - 7 * 3600000 },
+    });
+    const result = await syncModelsDevPricing();
+    expect(result.skipped).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+  it("backs off repeated focus retries after failure and keeps the old catalog", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2032-01-01"));
+    getModelsDevSyncConfig.mockResolvedValue(state);
+    vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+    await expect(syncModelsDevPricing()).rejects.toThrow("offline");
+    expect((await syncModelsDevPricing()).skipped).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(updateModelPricingBatch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(MODELS_DEV_CHECK_INTERVAL_MS);
+    expect((await syncModelsDevPricing()).skipped).toBe(false);
   });
 });

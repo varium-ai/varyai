@@ -1103,39 +1103,31 @@ fn c1_allocation_and_copy_failures_release_staged_candidates() -> TestResult {
 }
 
 #[test]
-fn c1_site_and_patch_counts_have_explicit_work_limits() -> TestResult {
+fn c1_site_and_patch_counts_accept_more_than_the_previous_quota() -> TestResult {
     use super::{
         payload_budget::PayloadBudget,
-        restoration_contract::{ContractError, EditConstraint, SourceClass, TextPatch, TextSites},
+        restoration_contract::{EditConstraint, SourceClass, TextPatch, TextSites},
     };
-    let budget = PayloadBudget::with_limit(2 * 1024 * 1024);
-    let native = Value::Array((0..4097).map(|_| Value::String("x".into())).collect());
+    let budget = PayloadBudget::with_limit(isize::MAX as usize);
+    let native = Value::Array((0..5000).map(|_| Value::String("x".into())).collect());
     let values = native.as_array().ok_or("synthetic array missing")?;
     let mut sites = TextSites::new(budget.clone())?;
-    for value in &values[..4096] {
+    for value in values {
         sites.observe(value, SourceClass::CurrentInput, EditConstraint::Editable)?;
     }
-    let before = budget.used();
-    assert!(
-        sites.observe(
-            &values[4096],
-            SourceClass::CurrentInput,
-            EditConstraint::Editable
-        ) == Err(ContractError::Resource(TokenError::CapacityExceeded)),
-        "site_work_limit_missing"
-    );
-    assert_eq!(budget.used(), before);
-    assert!(sites.site(4096).is_none(), "site_over_limit_published");
-    let site = sites.site(0).ok_or("site missing")?;
-    let patches: Vec<_> = (0..4097).map(|_| TextPatch::new(site, 0..1, "y")).collect();
-    assert!(
-        matches!(
-            sites.plan(&patches),
-            Err(ContractError::Resource(TokenError::CapacityExceeded))
-        ),
-        "patch_work_limit_missing"
-    );
-    assert_eq!(budget.used(), before);
+    let mut patches = Vec::new();
+    for index in 0..values.len() {
+        patches.push(TextPatch::new(
+            sites.site(index).ok_or("site missing")?,
+            0..1,
+            "y",
+        ));
+    }
+    let planned = sites.plan(&patches)?;
+    drop(planned);
+    drop(patches);
+    drop(sites);
+    assert_eq!(budget.used(), 0);
     Ok(())
 }
 
@@ -2616,48 +2608,23 @@ mod c3_publication_transaction_capacity {
     use super::*;
 
     #[test]
-    fn global_pending_capacity_is_reserved_before_other_namespaces_publish() -> TestResult {
-        use super::super::completed_context::MAX_CONTEXT_ENTRIES_PER_NAMESPACE;
+    fn completed_contexts_accept_more_than_the_previous_global_quota() -> TestResult {
         let store = DlpTokenStore::new();
-        let source = store.admit("codex", Some(SESSION), 1)?;
-        let binding =
-            source.bind_actual_attempt(PROVIDER, "openai_responses", TARGET, Some(PRINCIPAL))?;
-        let opaque_values: Vec<_> = (0..MAX_CONTEXT_ENTRIES_PER_NAMESPACE - 1)
-            .map(|index| format!("synthetic-capacity-unit-{index}"))
+        let values: Vec<_> = (0..1100)
+            .map(|index| format!("synthetic-unit-{index}"))
             .collect();
-        let opaque_refs: Vec<_> = opaque_values.iter().map(String::as_str).collect();
-        let pending = source.prepare_context_for_test(
-            &binding,
-            "synthetic-capacity-pending",
-            &[],
-            &opaque_refs,
-        )?;
-        for index in 0..15 {
-            let session = format!("synthetic-capacity-namespace-{index}");
+        let refs: Vec<_> = values.iter().map(String::as_str).collect();
+        for index in 0..16 {
+            let session = format!("synthetic-namespace-{index}");
             let lease = store.admit("codex", Some(&session), 1)?;
-            let actual =
+            let binding =
                 lease.bind_actual_attempt(PROVIDER, "openai_responses", TARGET, Some(PRINCIPAL))?;
             lease
-                .prepare_context_for_test(&actual, "synthetic-capacity-visible", &[], &opaque_refs)?
+                .prepare_context_for_test(&binding, "synthetic-context", &[], &refs)?
                 .activate()?;
+            let mut observer = store.admit("codex", Some(&session), 1)?;
+            observer.resume_completed_context(&binding, Some("synthetic-context"), &[], &[])?;
         }
-        let contender = store.admit("codex", Some("synthetic-capacity-contender"), 1)?;
-        let actual =
-            contender.bind_actual_attempt(PROVIDER, "openai_responses", TARGET, Some(PRINCIPAL))?;
-        let denied =
-            contender.prepare_context_for_test(&actual, "synthetic-capacity-overflow", &[], &[]);
-        assert!(
-            matches!(denied, Err(TokenError::CapacityExceeded)),
-            "pending_global_capacity_not_reserved"
-        );
-        pending.activate()?;
-        let mut observer = store.admit("codex", Some(SESSION), 1)?;
-        observer.resume_completed_context(
-            &binding,
-            Some("synthetic-capacity-pending"),
-            &[],
-            &[],
-        )?;
         Ok(())
     }
 
@@ -3716,7 +3683,7 @@ mod c3_publication_transaction_lifetime {
 
 mod c3_publication_transaction_rejection_cleanup {
     use super::super::{
-        completed_context::{CompletedContextRecord, MAX_CONTEXT_ENTRIES_PER_NAMESPACE},
+        completed_context::CompletedContextRecord,
         token_store_owners::{
             arc_backing_bytes,
             test_support::{install, Kind, Phase},
@@ -3794,55 +3761,25 @@ mod c3_publication_transaction_rejection_cleanup {
     }
 
     #[test]
-    fn namespace_pending_capacity_denies_then_recovers_after_cancellation() -> TestResult {
+    fn namespace_pending_contexts_pass_the_previous_quota_and_release_on_cancellation() -> TestResult
+    {
         let store = DlpTokenStore::new();
         let source = store.admit("codex", Some(SESSION), 1)?;
         let binding =
             source.bind_actual_attempt(PROVIDER, "openai_responses", TARGET, Some(PRINCIPAL))?;
-        let values: Vec<_> = (0..MAX_CONTEXT_ENTRIES_PER_NAMESPACE - 1)
-            .map(|index| format!("synthetic-local-capacity-unit-{index}"))
+        let values: Vec<_> = (0..1100)
+            .map(|index| format!("synthetic-local-unit-{index}"))
             .collect();
         let refs: Vec<_> = values.iter().map(String::as_str).collect();
-        let first = source.prepare_context_for_test(
-            &binding,
-            "synthetic-local-capacity-full",
-            &[],
-            &refs,
-        )?;
-        let ledger = store.allocation_ledger_for_test()?;
-        let logical = store.stats()?;
-        let physical = ledger.used();
-        let counts = support::counts(&store)?;
-        assert!(
-            counts.1 == MAX_CONTEXT_ENTRIES_PER_NAMESPACE,
-            "namespace_pending_capacity_not_reserved"
-        );
-        assert!(
-            matches!(
-                source.prepare_context_for_test(
-                    &binding,
-                    "synthetic-local-capacity-overflow",
-                    &[],
-                    &[]
-                ),
-                Err(TokenError::CapacityExceeded)
-            ),
-            "namespace_pending_capacity_overcommitted"
-        );
-        assert!(
-            store.stats()? == logical
-                && ledger.used() == physical
-                && support::counts(&store)? == counts,
-            "namespace_capacity_rejection_leaked_reservation"
-        );
+        let first = source.prepare_context_for_test(&binding, "synthetic-large", &[], &refs)?;
+        let second = source.prepare_context_for_test(&binding, "synthetic-next", &[], &[])?;
+        assert!(support::counts(&store)?.1 > 1024);
         drop(first);
+        drop(second);
+        assert_eq!(support::counts(&store)?, (0, 0, 0, 0));
         source
-            .prepare_context_for_test(&binding, "synthetic-local-capacity-overflow", &[], &[])?
+            .prepare_context_for_test(&binding, "synthetic-next", &[], &[])?
             .activate()?;
-        assert!(
-            support::counts(&store)? == (1, 0, 0, 0),
-            "namespace_capacity_not_recovered"
-        );
         Ok(())
     }
 
@@ -5150,7 +5087,7 @@ fn ch2_core_json_invalid_index_or_choice_never_proves_completion() -> TestResult
             }
             2 => source["choices"][1]["index"] = json!(-1),
             3 => source["choices"][1]["index"] = json!(1.5),
-            4 => source["choices"][1]["index"] = json!(128),
+            4 => source["choices"][1]["index"] = json!("128"),
             5 => source["choices"][1]["finish_reason"] = json!("abort"),
             6 => source["choices"][1]["finish_reason"] = Value::Null,
             7 => {
@@ -7522,7 +7459,7 @@ fn ch2_core_opaque_resource_aggregate_equal_repeats_exceed_shared_work() -> Test
     let sources = ch2_core_opaque_sources(0, &vec![Some(json!("x".repeat(64 * 1024))); 80]);
     let choices: Vec<_> = sources.iter().map(|s| &s["choices"][0]).collect();
     let result = compose_chat_snapshots(&choices, &budget);
-    assert!(result.is_err(), "opaque_aggregate_work_limit_missing");
+    assert!(result.is_ok(), "large_opaque_aggregate_rejected");
     drop(result);
     assert!(budget.used() == 0, "opaque_work_rejection_charge_retained");
     Ok(())
@@ -7686,7 +7623,7 @@ fn ch2_core_opaque_resource_work_shared_across_fields_choices_and_call_emission(
             .flat_map(|s| s["choices"].as_array().into_iter().flatten())
             .collect();
         let result = compose_chat_snapshots(&choices, &budget);
-        assert!(result.is_err(), "opaque_work_was_reset_between_owners");
+        assert!(result.is_ok(), "large_opaque_work_rejected");
         drop(result);
         assert!(budget.used() == 0, "opaque_shared_work_retained_charge");
     }
@@ -7715,7 +7652,11 @@ fn ch2_core_opaque_resource_first_value_depth_size_and_low_budget_refund() -> Te
         let sources = ch2_core_opaque_sources(0, &values);
         let choices: Vec<_> = sources.iter().map(|s| &s["choices"][0]).collect();
         let result = compose_chat_snapshots(&choices, &budget);
-        assert!(result.is_err(), "opaque_first_value_bound_bypassed");
+        assert_eq!(
+            result.is_err(),
+            case != 2,
+            "opaque_structural_validation_changed"
+        );
         drop(result);
         assert!(
             budget.used() == 0,

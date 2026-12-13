@@ -25,14 +25,14 @@ const INVALID_CHECKPOINT: &str = "Invalid checkpoint";
 
 /// Identity and destination are opaque hashes, never credentials or endpoint URLs.
 #[derive(Serialize, Deserialize, Clone)]
-pub(super) struct Context {
+pub(crate) struct Context {
     pub identity: String,
     pub alias: String,
     pub destination: String,
 }
 
 // Deliberately no Debug implementation: the cipher owns the private key.
-pub(super) struct Store {
+pub(crate) struct Store {
     cipher: ChaCha20Poly1305,
 }
 
@@ -47,7 +47,7 @@ impl Store {
     }
 
     /// Read or atomically publish a private key. Run outside request forwarding.
-    pub(super) fn load_or_create(path: &Path) -> Result<Self, &'static str> {
+    pub(crate) fn load_or_create(path: &Path) -> Result<Self, &'static str> {
         if let Some(store) = read_key(path)? {
             return Ok(store);
         }
@@ -96,7 +96,7 @@ impl Store {
         read_key(path)?.ok_or(KEY_ERROR)
     }
 
-    pub(super) fn seal(&self, context: &Context, summary: &str) -> Result<String, &'static str> {
+    pub(crate) fn seal(&self, context: &Context, summary: &str) -> Result<String, &'static str> {
         validate_summary(summary)?;
         let aad = associated_data(context)?;
         let mut nonce = [0; NONCE_BYTES];
@@ -123,7 +123,7 @@ impl Store {
         Ok(seal)
     }
 
-    pub(super) fn open(&self, context: &Context, seal: &str) -> Result<String, &'static str> {
+    pub(crate) fn open(&self, context: &Context, seal: &str) -> Result<String, &'static str> {
         if seal.len() > MAX_SEAL_BYTES {
             return Err(INVALID_CHECKPOINT);
         }

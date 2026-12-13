@@ -134,6 +134,7 @@ export const usageApi = {
     outputCost: string,
     cacheReadCost: string,
     cacheCreationCost: string,
+    contextTiers?: import("@/types/usage").ContextPriceTier[],
   ): Promise<void> => {
     return invoke("update_model_pricing", {
       modelId,
@@ -142,11 +143,18 @@ export const usageApi = {
       outputCost,
       cacheReadCost,
       cacheCreationCost,
+      ...(contextTiers ? { contextTiers } : {}),
     });
   },
 
-  updateModelPricingBatch: async (entries: ModelPricing[]): Promise<number> => {
-    return invoke("update_model_pricing_batch", { entries });
+  updateModelPricingBatch: async (
+    entries: ModelPricing[],
+    catalogSync = false,
+  ): Promise<number> => {
+    return invoke("update_model_pricing_batch", {
+      entries,
+      ...(catalogSync ? { catalogSync } : {}),
+    });
   },
 
   getModelsDevSyncConfig: async (): Promise<ModelsDevSyncState> => {

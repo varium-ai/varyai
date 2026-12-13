@@ -310,6 +310,25 @@ fn next_id(prefix: &str, at: i64, sequence: &mut u64) -> String {
     format!("{prefix}_{sequence:012x}{}", &random[..14])
 }
 
+fn supported_version(output: &str) -> Result<&str> {
+    let version = output
+        .trim()
+        .strip_prefix("opencode ")
+        .unwrap_or(output.trim());
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let mut parts = version.split('.');
+    if !matches!(parts.next(), Some("1" | "2"))
+        || parts
+            .next()
+            .is_none_or(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+        || parts.next().is_none()
+        || version.chars().any(char::is_whitespace)
+    {
+        return Err("sessionHistory.openCodeVersionUnsupported");
+    }
+    Ok(version)
+}
+
 fn export(
     version: &str,
     cwd: &str,
@@ -446,42 +465,51 @@ fn export(
     Ok(json!({"info":info,"messages":messages}))
 }
 
-#[cfg(windows)]
-fn executable(exe: &Path) -> Result<Command> {
-    use std::os::windows::process::CommandExt;
+#[cfg(any(windows, test))]
+const CLI_UNSUPPORTED: &str = "sessionHistory.openCodeLauncherUnsupported";
+
+#[cfg(any(windows, test))]
+fn windows_executable(
+    exe: &Path,
+    node_runtime: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Command> {
     let ext = exe.extension().and_then(OsStr::to_str).unwrap_or("");
-    let mut cmd = if ext.eq_ignore_ascii_case("exe") {
+    let cmd = if ext.eq_ignore_ascii_case("exe") {
         Command::new(exe)
     } else if ext.eq_ignore_ascii_case("cmd")
         && exe
             .file_stem()
             .is_some_and(|s| s.eq_ignore_ascii_case("opencode"))
     {
-        // npm's batch wrapper passes arguments through cmd.exe a second time. Run
-        // its official JS entry point with Node and pass every argument literally.
-        let dir = exe.parent().ok_or(UNSUPPORTED)?;
+        // Bypass npm's batch interpreter so arguments reach either official
+        // package entry point literally, including paths with shell metacharacters.
+        let dir = exe.parent().ok_or(CLI_UNSUPPORTED)?;
         let modules = if dir.ends_with(".bin") {
-            dir.parent().ok_or(UNSUPPORTED)?.to_owned()
+            dir.parent().ok_or(CLI_UNSUPPORTED)?.to_owned()
         } else {
             dir.join("node_modules")
         };
-        let js = modules.join("opencode-ai/bin/opencode");
+        let bin = modules.join("opencode-ai").join("bin");
+        let native = bin.join("opencode.exe");
+        if native.is_file() {
+            return Ok(Command::new(native));
+        }
+        let js = bin.join("opencode");
         if !js.is_file() {
-            return Err(UNSUPPORTED);
+            return Err(CLI_UNSUPPORTED);
         }
         let sibling = dir.join("node.exe");
         let node = if sibling.is_file() {
             sibling
         } else {
-            crate::commands::reward_node_runtime().ok_or(UNSUPPORTED)?
+            node_runtime().ok_or(CLI_UNSUPPORTED)?
         };
         let mut cmd = Command::new(node);
         cmd.arg(js);
         cmd
     } else {
-        return Err(UNSUPPORTED);
+        return Err(CLI_UNSUPPORTED);
     };
-    cmd.creation_flags(0x08000000);
     Ok(cmd)
 }
 
@@ -496,7 +524,12 @@ fn command(
         return Err(UNSUPPORTED);
     }
     #[cfg(windows)]
-    let mut cmd = executable(exe)?;
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = windows_executable(exe, crate::commands::reward_node_runtime)?;
+        cmd.creation_flags(0x08000000);
+        cmd
+    };
     #[cfg(not(windows))]
     let mut cmd = Command::new(exe);
     cmd.env_clear();
@@ -614,7 +647,7 @@ pub(super) fn write(
     let mut probe = cmd()?;
     probe.arg("--version");
     let version = run(probe, Duration::from_secs(10), false)?;
-    let version = version.trim();
+    let version = supported_version(&version)?;
     let model = if version.starts_with("1.") {
         preferred_model(cwd_path, cmd()?)?
     } else {
@@ -650,6 +683,20 @@ mod tests {
 
     const ID: &str = "ses_0123456789abcdefABCDEFGHIJ";
     const IMAGE: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+    #[test]
+    fn installed_version_banner_selects_the_native_import_schema() {
+        for (banner, expected) in [
+            ("1.19.5\n", "1.19.5"),
+            ("opencode v2.3.2\n", "2.3.2"),
+            ("v2.0.18", "2.0.18"),
+        ] {
+            assert_eq!(supported_version(banner), Ok(expected));
+        }
+        for banner in ["3.0.0", "unknown", "opencode v2.3.2 extra", "2..3"] {
+            assert!(supported_version(banner).is_err());
+        }
+    }
 
     fn fixture(source: Agent, cwd: &str) -> Vec<Turn> {
         let mut user = Turn::text("user", "Fixture prompt", "2026-01-01T00:00:00Z");
@@ -914,7 +961,6 @@ mod tests {
         assert_eq!(settings(dir.path()), Err(UNSUPPORTED));
     }
 
-    #[cfg(windows)]
     #[test]
     fn npm_shim_arguments_bypass_the_batch_interpreter() {
         let tmp = tempfile::tempdir().unwrap();
@@ -924,13 +970,70 @@ mod tests {
         fs::write(&js, []).unwrap();
         let node = prefix.join("node.exe");
         fs::write(&node, []).unwrap();
-        let mut cmd = executable(&prefix.join("opencode.cmd")).unwrap();
+        let mut cmd = windows_executable(&prefix.join("opencode.cmd"), || None).unwrap();
         let cwd = r"C:\projects\space & %PATH% (literal)";
         cmd.args(["session", "import", "--standalone", "--directory", cwd]);
         assert_eq!(cmd.get_program(), node.as_os_str());
         assert_eq!(cmd.get_args().next().map(Path::new), Some(js.as_path()));
         assert_eq!(cmd.get_args().last(), Some(OsStr::new(cwd)));
-        assert!(executable(&prefix.join("unexpected.bat")).is_err());
+        assert_eq!(
+            windows_executable(&prefix.join("unexpected.bat"), || None).unwrap_err(),
+            CLI_UNSUPPORTED
+        );
+    }
+
+    #[test]
+    fn npm_native_entry_point_works_without_node_in_global_and_local_layouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        for local in [false, true] {
+            let prefix = tmp.path().join(if local {
+                "local & (tools)"
+            } else {
+                "global & (tools)"
+            });
+            let modules = prefix.join("node_modules");
+            let dir = if local { modules.join(".bin") } else { prefix };
+            let native = modules.join("opencode-ai").join("bin").join("opencode.exe");
+            fs::create_dir_all(native.parent().unwrap()).unwrap();
+            fs::write(&native, []).unwrap();
+            // Prefer the current native entry even if an old JS entry remains.
+            fs::write(native.with_file_name("opencode"), []).unwrap();
+            let mut cmd = windows_executable(&dir.join("opencode.cmd"), || None).unwrap();
+            let args = ["import", r"C:\fixture & %PATH% (literal)\transfer.json"];
+            cmd.args(args);
+            assert_eq!(cmd.get_program(), native.as_os_str());
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), args.map(OsStr::new));
+        }
+    }
+
+    #[test]
+    fn missing_npm_entries_and_node_report_launcher_errors_without_exposing_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shim = tmp.path().join("opencode.cmd");
+        assert_eq!(
+            windows_executable(&shim, || None).unwrap_err(),
+            CLI_UNSUPPORTED
+        );
+        let js = tmp
+            .path()
+            .join("node_modules")
+            .join("opencode-ai")
+            .join("bin")
+            .join("opencode");
+        fs::create_dir_all(js.parent().unwrap()).unwrap();
+        fs::write(&js, []).unwrap();
+        assert_eq!(
+            windows_executable(&shim, || None).unwrap_err(),
+            CLI_UNSUPPORTED
+        );
+        let node = tmp.path().join("runtime/node.exe");
+        let cmd = windows_executable(&shim, || Some(node.clone())).unwrap();
+        assert_eq!(cmd.get_program(), node.as_os_str());
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), [js.as_os_str()]);
+        let exe = tmp.path().join("native/opencode.exe");
+        let cmd = windows_executable(&exe, || None).unwrap();
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        assert_eq!(cmd.get_args().count(), 0);
     }
 
     #[test]

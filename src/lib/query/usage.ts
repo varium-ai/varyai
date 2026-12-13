@@ -316,6 +316,7 @@ export function useUpdateModelPricing() {
       outputCost: string;
       cacheReadCost: string;
       cacheCreationCost: string;
+      contextTiers?: import("@/types/usage").ContextPriceTier[];
     }) =>
       usageApi.updateModelPricing(
         params.modelId,
@@ -324,6 +325,7 @@ export function useUpdateModelPricing() {
         params.outputCost,
         params.cacheReadCost,
         params.cacheCreationCost,
+        params.contextTiers,
       ),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: usageKeys.all });

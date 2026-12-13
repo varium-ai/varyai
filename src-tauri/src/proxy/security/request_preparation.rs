@@ -22,9 +22,6 @@ use super::{
     tokenization::{DlpRequestLease, TokenError},
 };
 
-const MAX_ITEMS: usize = isize::MAX as usize;
-const MAX_ENCODED_BYTES: usize = isize::MAX as usize;
-
 /// Inspection provenance for immutable client input, never restoration or execution authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RequestHistoryClassification {
@@ -157,9 +154,6 @@ fn classify_request_history_impl(
         allow_image: bool,
     ) -> Result<(), TokenError> {
         let parts = value.as_array().ok_or(TokenError::ContextUnavailable)?;
-        if parts.len() > MAX_ITEMS {
-            return Err(TokenError::CapacityExceeded);
-        }
         for part in parts {
             let kind = part
                 .get("type")
@@ -204,9 +198,6 @@ fn classify_request_history_impl(
     let Some(items) = body.get("input").and_then(Value::as_array) else {
         return Ok(RequestHistoryClassification::UnknownPassthrough);
     };
-    if items.len() > MAX_ITEMS {
-        return Err(TokenError::CapacityExceeded);
-    }
     let mut calls = PayloadVec::new(budget.clone())?;
     let mut outputs = PayloadVec::new(budget.clone())?;
     let has_calls = items.iter().any(|item| {
@@ -370,13 +361,14 @@ pub(super) fn prepare_observed_request<T>(
     mut validate: impl FnMut(&Value, &[u8], &[&str]) -> Result<T, TokenError>,
 ) -> Result<DlpPreparedRequest<T>, PlanError> {
     lease.require_native_request_scope(observation.client())?;
-    if restore_rule_ids.len() > MAX_ITEMS || historical_tokens.len() > MAX_ITEMS {
+    if restore_rule_ids.len() > isize::MAX as usize || historical_tokens.len() > isize::MAX as usize
+    {
         return Err(TokenError::CapacityExceeded.into());
     }
     let budget = observation.budget();
     let native = observation.native();
     let sites = observation.sites();
-    let mut remaining_work = MAX_NATIVE_SITE_WORK;
+    let mut remaining_work = isize::MAX as usize;
     let mut require_member = |node: &Value| -> Result<(), TokenError> {
         native_site_candidate(native, node, native, 0, &mut remaining_work)?
             .map(|_| ())
@@ -430,7 +422,7 @@ pub(super) fn prepare_observed_request<T>(
             }
             match_count = match_count
                 .checked_add(1)
-                .filter(|count| *count <= MAX_ITEMS)
+                .filter(|count| *count <= isize::MAX as usize)
                 .ok_or(TokenError::CapacityExceeded)?;
             protective_block |= found.action == EffectiveAction::Block;
             if !found.range.is_empty() {
@@ -465,9 +457,6 @@ pub(super) fn prepare_observed_request<T>(
             .any(|known: &PayloadText| known.as_str() == reference)
         {
             return Ok(());
-        }
-        if dependencies.len() >= MAX_ITEMS {
-            return Err(TokenError::CapacityExceeded);
         }
         dependencies.push(copy_text(reference, budget.clone())?)
     };
@@ -527,9 +516,9 @@ pub(super) fn prepare_observed_request<T>(
                 native,
                 replacements.as_slice(),
                 budget.clone(),
-                MAX_ENCODED_BYTES,
+                isize::MAX as usize,
             )?;
-            let mut remaining_work = MAX_NATIVE_SITE_WORK;
+            let mut remaining_work = isize::MAX as usize;
             for index in 0..sites.len() {
                 let site = sites.site(index).ok_or(TokenError::RedactionFailed)?;
                 let text = native_site_candidate(
@@ -585,7 +574,6 @@ pub(super) fn prepare_observed_request<T>(
 }
 
 // Bound identity searches without allocating a diagnostic path or native-value index.
-const MAX_NATIVE_SITE_WORK: usize = 4 * 1024 * 1024;
 fn native_site_candidate<'candidate>(
     source: &Value,
     target: &Value,
@@ -697,7 +685,8 @@ pub(super) fn prepare_codex_request_with_history<T>(
     mut validate: impl FnMut(&Value, &[u8], &[&str]) -> Result<T, TokenError>,
 ) -> Result<DlpPreparedRequest<T>, PlanError> {
     lease.require_responses_request_scope()?;
-    if restore_rule_ids.len() > MAX_ITEMS || historical_tokens.len() > MAX_ITEMS {
+    if restore_rule_ids.len() > isize::MAX as usize || historical_tokens.len() > isize::MAX as usize
+    {
         return Err(TokenError::CapacityExceeded.into());
     }
     let carriers = CodexRequestCarriers::from_body_with_budget(body, budget.clone())?;
@@ -739,7 +728,7 @@ pub(super) fn prepare_codex_request_with_history<T>(
             }
             match_count = match_count
                 .checked_add(1)
-                .filter(|count| *count <= MAX_ITEMS)
+                .filter(|count| *count <= isize::MAX as usize)
                 .ok_or(TokenError::CapacityExceeded)?;
             if found.range.is_empty() {
                 if found.action == EffectiveAction::Block {
@@ -776,9 +765,6 @@ pub(super) fn prepare_codex_request_with_history<T>(
             .any(|known: &PayloadText| known.as_str() == reference)
         {
             return Ok(());
-        }
-        if dependencies.len() >= MAX_ITEMS {
-            return Err(TokenError::CapacityExceeded);
         }
         dependencies.push(copy_text(reference, budget.clone())?)
     };
@@ -892,7 +878,7 @@ impl Write for SizeWriter {
         self.0 = self
             .0
             .checked_add(bytes.len())
-            .filter(|size| *size <= MAX_ENCODED_BYTES)
+            .filter(|size| *size <= isize::MAX as usize)
             .ok_or_else(|| io::Error::other("request capacity exceeded"))?;
         Ok(bytes.len())
     }
@@ -938,7 +924,7 @@ pub(super) fn encode_candidate(
     let mut size = SizeWriter(0);
     serde_json::to_writer(&mut size, body).map_err(|_| TokenError::CapacityExceeded)?;
     let mut writer = PayloadWriter {
-        encoded: PayloadBuffer::with_capacity(size.0, budget, MAX_ENCODED_BYTES)?,
+        encoded: PayloadBuffer::with_capacity(size.0, budget, isize::MAX as usize)?,
         error: None,
     };
     if serde_json::to_writer(&mut writer, body).is_err() {

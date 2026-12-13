@@ -1,3 +1,4 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -15,8 +16,6 @@ import {
   Loader2,
   Github,
   LogOut,
-  Copy,
-  Check,
   ExternalLink,
   Plus,
   X,
@@ -54,7 +53,6 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
   onManageAccounts,
 }) => {
   const { t } = useTranslation();
-  const [copied, setCopied] = React.useState(false);
   const [deploymentType, setDeploymentType] = React.useState<
     "github.com" | "enterprise"
   >("github.com");
@@ -92,13 +90,6 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
   } = useCopilotAuth(effectiveGithubDomain);
 
   // 复制用户码
-  const copyUserCode = async () => {
-    if (deviceCode?.user_code) {
-      await copyText(deviceCode.user_code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    }
-  };
 
   // 处理账号选择
   const handleAccountSelect = (value: string) => {
@@ -430,19 +421,13 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
               <code className="text-2xl font-mono font-bold tracking-wider bg-background px-4 py-2 rounded border">
                 {deviceCode.user_code}
               </code>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                onClick={copyUserCode}
-                title={t("copilot.copyCode", "复制代码")}
-              >
-                {copied ? (
-                  <Check className="h-4 w-4 text-green-500" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </Button>
+              <CopyButton
+                copyKey={deviceCode.user_code}
+                className="inline-flex size-9 items-center justify-center rounded-md hover:bg-accent"
+                aria-label={t("subscriptionLogin.copyCode")}
+                iconSize={16}
+                onCopy={() => copyText(deviceCode.user_code)}
+              />
             </div>
           </div>
 

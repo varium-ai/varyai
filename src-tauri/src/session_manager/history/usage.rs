@@ -2,7 +2,7 @@
 use super::{Agent, Row};
 use crate::database::Database;
 use crate::proxy::intent::trace::{public_model, HistoryObservation, Store};
-use crate::services::usage_stats::{effective_usage_log_filter, find_model_pricing_row};
+use crate::services::usage_stats::effective_usage_log_filter;
 use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -52,10 +52,10 @@ pub(super) fn codex_journal(
     prefix: &[u8],
     whole: bool,
     budget: &mut usize,
-) -> Option<NativeUsage> {
-    use crate::services::session_usage_codex::history_usage;
+) -> Option<Vec<(String, crate::proxy::usage::TokenUsage)>> {
+    use crate::services::session_usage_codex::history_usage_events;
     if whole {
-        return history_usage(&file.path, &file.id, prefix);
+        return history_usage_events(&file.path, &file.id, prefix);
     }
     let len = usize::try_from(home.symlink_metadata(&file.path).ok()?.len()).ok()?;
     if len > super::MAX_BYTES.min(*budget) {
@@ -66,7 +66,25 @@ pub(super) fn codex_journal(
     if !complete {
         return None;
     }
-    history_usage(&file.path, &file.id, &bytes)
+    history_usage_events(&file.path, &file.id, &bytes)
+}
+
+pub(super) fn sum_events(
+    events: &[(String, crate::proxy::usage::TokenUsage)],
+) -> Option<NativeUsage> {
+    let mut totals = NativeUsage::new();
+    for (model, tokens) in events {
+        let total = totals.entry(model.clone()).or_default();
+        total.input_tokens = total.input_tokens.checked_add(tokens.input_tokens)?;
+        total.output_tokens = total.output_tokens.checked_add(tokens.output_tokens)?;
+        total.cache_read_tokens = total
+            .cache_read_tokens
+            .checked_add(tokens.cache_read_tokens)?;
+        total.cache_creation_tokens = total
+            .cache_creation_tokens
+            .checked_add(tokens.cache_creation_tokens)?;
+    }
+    Some(totals)
 }
 
 fn history_pricing(conn: &Connection, model: &str) -> Option<crate::proxy::usage::ModelPricing> {
@@ -91,9 +109,71 @@ pub(super) fn estimate(
         .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
             let mapped = history_key(model).and_then(|key| direct_models.get(&key));
             let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
+            if !pricing.context_tiers.is_empty() {
+                return None;
+            }
             sum.checked_add(CostCalculator::calculate(tokens, &pricing, Decimal::ONE).total_cost)
         })
         .map(|sum| sum.normalize().to_string())
+}
+
+fn estimate_events(
+    conn: &Connection,
+    events: &[(String, crate::proxy::usage::TokenUsage)],
+    direct_models: &HashMap<String, String>,
+) -> Option<String> {
+    if events.is_empty() {
+        return None;
+    }
+    events
+        .iter()
+        .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
+            let mapped = history_key(model).and_then(|key| direct_models.get(&key));
+            let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
+            sum.checked_add(
+                crate::proxy::usage::CostCalculator::calculate(tokens, &pricing, Decimal::ONE)
+                    .total_cost,
+            )
+        })
+        .map(|cost| cost.normalize().to_string())
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    #[test]
+    fn tiered_history_requires_request_boundaries() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO model_pricing VALUES('tier-history','Synthetic','1','2','0.1','1')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", params![
+            format!("{}tier-history", crate::services::model_pricing::CONTEXT_TIER_PREFIX),
+            r#"[{"above":100,"inputCostPerMillion":"4","outputCostPerMillion":"8","cacheReadCostPerMillion":"0.4","cacheCreationCostPerMillion":"4"}]"#
+        ]).unwrap();
+        let request = (
+            "tier-history".to_string(),
+            crate::proxy::usage::TokenUsage {
+                input_tokens: 60,
+                ..Default::default()
+            },
+        );
+        let events = vec![request.clone(), request];
+        let mapping = HashMap::new();
+        assert_eq!(
+            estimate_events(&conn, &events, &mapping).as_deref(),
+            Some("0.00012")
+        );
+        assert_eq!(
+            estimate(&conn, &sum_events(&events).unwrap(), &mapping),
+            None
+        );
+        assert_eq!(estimate_events(&conn, &[], &mapping), None);
+    }
 }
 
 fn prefixed(agent: Agent) -> bool {
@@ -112,14 +192,70 @@ fn prefixed(agent: Agent) -> bool {
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HistoryMetrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_read_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_creation_tokens: Option<u64>,
     cache_hit_rate: Option<f64>,
     cache_saved_usd: Option<String>,
     redactions: u64,
 }
 
 impl HistoryMetrics {
+    pub(super) fn native(usage: &NativeUsage) -> Self {
+        if usage.is_empty() {
+            return Self::default();
+        }
+        let mut totals = [0_u64; 4];
+        for tokens in usage.values() {
+            for (sum, value) in totals.iter_mut().zip([
+                tokens.input_tokens,
+                tokens.output_tokens,
+                tokens.cache_read_tokens,
+                tokens.cache_creation_tokens,
+            ]) {
+                let Some(next) = sum.checked_add(u64::from(value)) else {
+                    return Self::default();
+                };
+                *sum = next;
+            }
+        }
+        let [input, output, read, write] = totals;
+        if totals.iter().all(|v| *v == 0) {
+            return Self::default();
+        }
+        Self {
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            cache_read_tokens: Some(read),
+            cache_creation_tokens: Some(write),
+            cache_hit_rate: (input + read + write > 0)
+                .then(|| read as f64 / (input + read + write) as f64),
+            ..Default::default()
+        }
+    }
+    fn fill_native_tokens(&mut self, usage: &NativeUsage) {
+        if self.input_tokens.is_none() && self.output_tokens.is_none() {
+            let native = Self::native(usage);
+            self.input_tokens = native.input_tokens;
+            self.output_tokens = native.output_tokens;
+            self.cache_read_tokens = native.cache_read_tokens;
+            self.cache_creation_tokens = native.cache_creation_tokens;
+            self.cache_hit_rate = self.cache_hit_rate.or(native.cache_hit_rate);
+        }
+    }
     pub(crate) fn is_empty(&self) -> bool {
-        self.cache_hit_rate.is_none() && self.cache_saved_usd.is_none() && self.redactions == 0
+        self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_creation_tokens.is_none()
+            && self.cache_hit_rate.is_none()
+            && self.cache_saved_usd.is_none()
+            && self.redactions == 0
     }
 }
 
@@ -255,10 +391,12 @@ fn lookup(
     let mut model_alias = None;
     let mut provider = None;
     let mut sum: Option<Decimal> = None;
-    let mut zero_rates = HashMap::new();
     let mut missing = false;
     let mut total_input = 0_u64;
     let mut total_hits = 0_u64;
+    let mut fresh_tokens = 0_u64;
+    let mut output_tokens = 0_u64;
+    let mut write_tokens = 0_u64;
     let mut saved = Some(Decimal::ZERO);
     let mut rates = HashMap::new();
     while let Some(record) = records.next()? {
@@ -280,6 +418,9 @@ fn lookup(
             .saturating_add(hits)
             .saturating_add(writes);
         total_hits = total_hits.saturating_add(hits);
+        fresh_tokens = fresh_tokens.saturating_add(fresh);
+        output_tokens = output_tokens.saturating_add(record.get::<_, u64>(11)?);
+        write_tokens = write_tokens.saturating_add(writes);
         if hits > 0 {
             let input_cost = record.get::<_, String>(7)?.parse::<Decimal>().ok();
             let read_cost = record.get::<_, String>(8)?.parse::<Decimal>().ok();
@@ -317,10 +458,7 @@ fn lookup(
         let amount = record.get::<_, String>(1)?.parse::<Decimal>().ok();
         let priced = match amount {
             Some(v) if v > Decimal::ZERO => Some(v),
-            Some(v)
-                if v.is_zero()
-                    && record.get::<_, Option<String>>(12)?.as_deref() == Some("codex_session") =>
-            {
+            Some(v) if v.is_zero() => {
                 let name = record
                     .get::<_, Option<String>>(2)?
                     .filter(|s| !s.is_empty())
@@ -336,6 +474,17 @@ fn lookup(
                     .entry(name.clone())
                     .or_insert_with(|| history_pricing(conn, &name))
                     .as_ref()
+                    .filter(|pricing| {
+                        tokens.has_billable_tokens()
+                            || [
+                                pricing.input_cost_per_million,
+                                pricing.output_cost_per_million,
+                                pricing.cache_read_cost_per_million,
+                                pricing.cache_creation_cost_per_million,
+                            ]
+                            .iter()
+                            .all(Decimal::is_zero)
+                    })
                     .zip(
                         record
                             .get::<_, String>(6)?
@@ -347,22 +496,6 @@ fn lookup(
                         crate::proxy::usage::CostCalculator::calculate(&tokens, p, multiplier)
                             .total_cost
                     })
-            }
-            Some(v) if v.is_zero() => {
-                let name: Option<String> = record.get(2)?;
-                name.filter(|n| !n.is_empty())
-                    .filter(|n| {
-                        *zero_rates.entry(n.clone()).or_insert_with(|| {
-                            find_model_pricing_row(conn, n).ok().flatten().is_some_and(
-                                |(a, b, c, d)| {
-                                    [a, b, c, d]
-                                        .iter()
-                                        .all(|s| s.parse::<Decimal>() == Ok(Decimal::ZERO))
-                                },
-                            )
-                        })
-                    })
-                    .map(|_| Decimal::ZERO)
             }
             _ => None,
         };
@@ -381,6 +514,10 @@ fn lookup(
         model,
         model_alias,
         metrics: HistoryMetrics {
+            input_tokens: (total_input > 0 || output_tokens > 0).then_some(fresh_tokens),
+            output_tokens: (total_input > 0 || output_tokens > 0).then_some(output_tokens),
+            cache_read_tokens: (total_input > 0 || output_tokens > 0).then_some(total_hits),
+            cache_creation_tokens: (total_input > 0 || output_tokens > 0).then_some(write_tokens),
             cache_hit_rate: (total_input > 0).then(|| total_hits as f64 / total_input as f64),
             cache_saved_usd: saved
                 .filter(|v| total_hits > 0 && *v > Decimal::ZERO)
@@ -597,9 +734,16 @@ pub(crate) fn native(
                 row.cost_usd = usage.cost.or(row.cost_usd.take());
             }
             if row.cost_usd.is_none() {
-                row.cost_usd = estimate(&conn, &row.native_usage, &direct_models);
+                row.cost_usd = if let Some(events) = &row.native_usage_events {
+                    estimate_events(&conn, events, &direct_models)
+                } else {
+                    estimate(&conn, &row.native_usage, &direct_models)
+                };
             }
         }
+    }
+    for row in rows.iter_mut() {
+        row.metrics.fill_native_tokens(&row.native_usage);
     }
     let labels = resolved_labels(
         db,
@@ -714,6 +858,48 @@ pub(crate) fn gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unpriced_recorded_tokens_are_available_for_every_agent_without_fabricated_cost() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        for agent in Agent::ALL {
+            conn.execute("DELETE FROM proxy_request_logs", []).unwrap();
+            conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,latency_ms,status_code,created_at,input_token_semantics) VALUES('fixture','fixture',?1,'fixture','unpriced-usage-fixture',100,25,20,10,0,200,1,2)", [agent.gateway_id()]).unwrap();
+            let row = lookup(&conn, agent, "key", Some("fixture"), &[], true).unwrap();
+            let metrics = serde_json::to_value(row.metrics).unwrap();
+            assert_eq!(metrics["inputTokens"], 100, "{agent:?}");
+            assert_eq!(metrics["outputTokens"], 25, "{agent:?}");
+            assert_eq!(metrics["cacheReadTokens"], 20, "{agent:?}");
+            assert_eq!(metrics["cacheCreationTokens"], 10, "{agent:?}");
+            assert!(row.cost.is_none(), "{agent:?}");
+            let absent = lookup(&conn, agent, "key", Some("absent"), &[], true).unwrap();
+            assert!(absent.metrics.is_empty(), "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn zero_ledger_costs_recover_known_prices_for_every_agent_without_guessing_variants() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute("INSERT INTO model_pricing(model_id,display_name,input_cost_per_million,output_cost_per_million,cache_read_cost_per_million,cache_creation_cost_per_million) VALUES('fixture-recovery','Fixture','1','2','0.5','3')", []).unwrap();
+        for agent in Agent::ALL {
+            conn.execute("DELETE FROM proxy_request_logs", []).unwrap();
+            conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,pricing_model,input_tokens,output_tokens,cache_read_tokens,cost_multiplier,latency_ms,status_code,created_at,input_token_semantics) VALUES('fixture','fixture',?1,'session','response-model','fixture-recovery',100,10,20,'2',0,200,1,2)", [agent.gateway_id()]).unwrap();
+            let row = lookup(&conn, agent, "key", Some("session"), &[], true).unwrap();
+            assert_eq!(row.cost.as_deref(), Some("0.00026"), "{agent:?}");
+            conn.execute(
+                "UPDATE proxy_request_logs SET pricing_model='unpriced-fixture-fp8'",
+                [],
+            )
+            .unwrap();
+            assert!(lookup(&conn, agent, "key", Some("session"), &[], true)
+                .unwrap()
+                .cost
+                .is_none());
+        }
+        assert!(history_pricing(&conn, "zai-org/GLM-5.2-FP8").is_none());
+    }
+
     #[test]
     fn history_model_labels_use_retained_codex_ownership_and_exact_fallbacks() {
         use crate::services::usage_model_labels::UsageModelLabel;

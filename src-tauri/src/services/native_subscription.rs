@@ -895,18 +895,41 @@ async fn finish_oauth(
     flow_id: &str,
     login_client: &reqwest::Client,
 ) -> Result<AccountSummary, String> {
-    let query = tokio::select! {
-        manual = &mut pending.manual => manual.map_err(|_| FAILED)?,
+    let (query, socket) = tokio::select! {
+        manual = &mut pending.manual => (manual.map_err(|_| FAILED)?, None),
         automatic = receive_callback(&pending.listener, pending.path, &pending.state) => automatic?,
     };
     pending.callback.sender.lock().await.take();
-    finish_oauth_query(provider, pending, query, target, flow_id, login_client).await
+    let result = finish_oauth_query(provider, pending, query, target, flow_id, login_client).await;
+    if let Some(mut socket) = socket {
+        let detail = match result.as_ref().err().map(String::as_str) {
+            None => "Your account was added to Vary AI. You can close this tab.",
+            Some(EXPIRED) => {
+                "Authorization was denied or expired. Return to Vary AI to sign in again."
+            }
+            Some("nativeSubscription.directAccessRequired") => {
+                "This account did not grant ChatGPT API access. Return to Vary AI to retry."
+            }
+            Some("nativeSubscription.identityMismatch") => {
+                "The signed-in account does not match the account being updated."
+            }
+            _ => "The account could not be added. Return to Vary AI to retry.",
+        };
+        let response = super::subscription_login_page::response(result.is_ok(), detail, false);
+        // A closed browser must not change an already committed account result.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            socket.write_all(response.as_bytes()),
+        )
+        .await;
+    }
+    result
 }
 async fn receive_callback(
     listener: &tokio::net::TcpListener,
     path: &str,
     state: &str,
-) -> Result<HashMap<String, String>, String> {
+) -> Result<(HashMap<String, String>, Option<tokio::net::TcpStream>), String> {
     loop {
         let (mut socket, peer) = listener.accept().await.map_err(|_| FAILED)?;
         if !peer.ip().is_loopback() {
@@ -934,15 +957,16 @@ async fn receive_callback(
             .and_then(|s| s.strip_prefix("GET "))
             .and_then(|s| s.split_whitespace().next())
             .and_then(|s| valid_callback(s, path, state));
-        let message = if query.is_some() {
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nVary AI received the sign-in. Return to Vary AI to check the result."
-        } else {
-            "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid sign-in callback."
-        };
-        let _ = socket.write_all(message.as_bytes()).await;
         if let Some(query) = query {
-            return Ok(query);
+            return Ok((query, Some(socket)));
         }
+        let message = super::subscription_login_page::response(
+            false,
+            "Invalid sign-in callback. Return to Vary AI to retry.",
+            true,
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(3), socket.write_all(message.as_bytes()))
+            .await;
     }
 }
 async fn finish_oauth_query(
@@ -2501,6 +2525,53 @@ mod tests {
             assert_eq!(google_plan(&value).as_deref(), Some(expected));
         }
     }
+    #[tokio::test]
+    async fn browser_callbacks_show_terminal_failure_for_each_local_provider(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for provider in [
+            SubscriptionProvider::ChatgptApi,
+            SubscriptionProvider::GeminiCli,
+            SubscriptionProvider::Antigravity,
+        ] {
+            for params in [
+                "error=access_denied&error_description=synthetic-private",
+                "unrecognized=synthetic-private",
+            ] {
+                let pending = prepare_oauth(provider).await?;
+                let address = pending.listener.local_addr()?;
+                let path = pending.path;
+                let state = pending.state.clone();
+                let client = reqwest::Client::builder().no_proxy().build()?;
+                let task = tokio::spawn(async move {
+                    finish_oauth(provider, pending, None, "synthetic-flow", &client).await
+                });
+                let client = reqwest::Client::builder().no_proxy().build()?;
+                let invalid = client
+                    .get(format!("http://{address}{path}?state=wrong&code=synthetic"))
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await?;
+                assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+                assert!(invalid.text().await?.contains("Sign-in didn't finish"));
+                let response = client
+                    .get(format!("http://{address}{path}?state={state}&{params}"))
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await?;
+                assert_eq!(
+                    response.headers()["content-type"],
+                    "text/html; charset=utf-8"
+                );
+                let body = response.text().await?;
+                assert!(body.contains("Sign-in didn't finish"));
+                assert!(!body.contains("synthetic-private"));
+                assert!(!body.contains("You're signed in"));
+                assert!(task.await?.is_err());
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn pasted_google_callback_is_bound_to_the_active_attempt_and_accepted_once(
     ) -> Result<(), Box<dyn std::error::Error>> {

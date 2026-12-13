@@ -30,6 +30,7 @@ it("opens completed request metadata without exposing upstream errors or inputs"
       <RoutingRequestHistory />
     </QueryClientProvider>,
   );
+  expect(screen.getByText("requestCounting.usageHint")).toBeVisible();
   fireEvent.click(await screen.findByRole("button", { name: /group\/shared/ }));
   expect(screen.getByText("actual-model")).toBeInTheDocument();
   expect(screen.getByText("Synthetic")).toBeInTheDocument();

@@ -1,9 +1,8 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
-  Check,
-  Copy,
   ExternalLink,
   Loader2,
   LogOut,
@@ -37,7 +36,6 @@ export const XaiOAuthSection: React.FC<XaiOAuthSectionProps> = ({
   onAccountSelect,
 }) => {
   const { t } = useTranslation();
-  const [copied, setCopied] = React.useState(false);
   const {
     accounts,
     defaultAccountId,
@@ -58,13 +56,6 @@ export const XaiOAuthSection: React.FC<XaiOAuthSectionProps> = ({
   } = useXaiOauth();
 
   const usableAccounts = accounts.filter((account) => !account.requires_reauth);
-
-  const copyUserCode = async () => {
-    if (!deviceCode?.user_code) return;
-    await copyText(deviceCode.user_code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2_000);
-  };
 
   const remove = (accountId: string, event: React.MouseEvent) => {
     event.preventDefault();
@@ -246,18 +237,13 @@ export const XaiOAuthSection: React.FC<XaiOAuthSectionProps> = ({
               <code className="rounded border bg-background px-4 py-2 font-mono text-2xl font-bold tracking-wider">
                 {deviceCode.user_code}
               </code>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                onClick={copyUserCode}
-              >
-                {copied ? (
-                  <Check className="h-4 w-4 text-green-500" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </Button>
+              <CopyButton
+                copyKey={deviceCode.user_code}
+                className="inline-flex size-9 items-center justify-center rounded-md hover:bg-accent"
+                aria-label={t("subscriptionLogin.copyCode")}
+                iconSize={16}
+                onCopy={() => copyText(deviceCode.user_code)}
+              />
             </div>
           </div>
           <div className="text-center">

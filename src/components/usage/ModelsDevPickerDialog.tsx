@@ -131,6 +131,7 @@ export function ModelsDevPickerDialog({
         outputCost: formatPrice(selected.output),
         cacheReadCost: formatPrice(selected.cacheRead),
         cacheCreationCost: formatPrice(selected.cacheWrite),
+        contextTiers: selected.contextTiers,
       });
 
       toast.success(

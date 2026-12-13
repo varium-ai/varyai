@@ -2015,6 +2015,7 @@ struct PricingInfo {
     output: rust_decimal::Decimal,
     cache_read: rust_decimal::Decimal,
     cache_creation: rust_decimal::Decimal,
+    context_tiers: Vec<crate::services::model_pricing::ContextPriceTier>,
 }
 
 impl Database {
@@ -2037,6 +2038,14 @@ impl Database {
         conn: &Connection,
         only_model_id: Option<&str>,
     ) -> Result<u64, AppError> {
+        Self::backfill_costs_on_conn(conn, only_model_id, false)
+    }
+
+    fn backfill_costs_on_conn(
+        conn: &Connection,
+        only_model_id: Option<&str>,
+        reprice: bool,
+    ) -> Result<u64, AppError> {
         const BASE_SQL: &str =
             "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
                         cost_multiplier,
@@ -2051,7 +2060,12 @@ impl Database {
                     OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
 
         let mut logs = {
-            let mut stmt = conn.prepare(BASE_SQL)?;
+            let sql = if reprice {
+                BASE_SQL.replace("CAST(total_cost_usd AS REAL) <= 0", "1=1")
+            } else {
+                BASE_SQL.to_owned()
+            };
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], row_to_request_log_detail)?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
@@ -2062,7 +2076,35 @@ impl Database {
         // 历史成本要等下次全量回填才更新。误纳无害——查不到价的行会被跳过。
         if let Some(model_id) = only_model_id {
             let target = model_pricing_candidates(model_id);
-            logs.retain(|log| log_pricing_scope_matches(log, &target));
+            logs.retain(|log| {
+                if reprice {
+                    let model = log
+                        .pricing_model
+                        .as_deref()
+                        .filter(|m| !is_placeholder_pricing_model(m))
+                        .or_else(|| {
+                            if is_placeholder_pricing_model(&log.model) {
+                                log.request_model.as_deref()
+                            } else {
+                                Some(log.model.as_str())
+                            }
+                        });
+                    matches!(
+                        log.data_source.as_deref().unwrap_or("proxy"),
+                        "proxy"
+                            | "codex_session"
+                            | "session_log"
+                            | "gemini_session"
+                            | "grok_session"
+                    ) && model.is_some_and(|m| {
+                        model_pricing_candidates(m)
+                            .iter()
+                            .any(|c| target.contains(c))
+                    })
+                } else {
+                    log_pricing_scope_matches(log, &target)
+                }
+            });
         }
 
         if logs.is_empty() {
@@ -2076,8 +2118,14 @@ impl Database {
         let mut updated = 0u64;
         let mut pricing_cache = HashMap::new();
         for log in &mut logs {
+            let old = log.total_cost_usd.clone();
+            if reprice {
+                log.total_cost_usd = "0".into();
+            }
             if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)? {
                 updated += 1;
+            } else {
+                log.total_cost_usd = old;
             }
         }
         tx.commit()
@@ -2088,6 +2136,11 @@ impl Database {
         }
 
         Ok(updated)
+    }
+
+    pub(crate) fn reprice_model_estimates(&self, model_id: &str) -> Result<u64, AppError> {
+        let conn = lock_conn!(self.conn);
+        Self::backfill_costs_on_conn(&conn, Some(model_id), true)
     }
 
     /// 尝试为单条 log 回填成本字段。返回是否实际写入（true=已 UPDATE，false=跳过）。
@@ -2141,6 +2194,25 @@ impl Database {
                 // v12 and earlier: input included cache reads but excluded cache writes.
                 (log.input_tokens as u64).saturating_sub(log.cache_read_tokens as u64)
             };
+        let base = ModelPricing {
+            input_cost_per_million: pricing.input,
+            output_cost_per_million: pricing.output,
+            cache_read_cost_per_million: pricing.cache_read,
+            cache_creation_cost_per_million: pricing.cache_creation,
+            context_tiers: pricing.context_tiers,
+        };
+        let tier = base.for_prompt(
+            billable_input_tokens
+                + u64::from(log.cache_read_tokens)
+                + u64::from(log.cache_creation_tokens),
+        );
+        let pricing = PricingInfo {
+            input: tier.input_cost_per_million,
+            output: tier.output_cost_per_million,
+            cache_read: tier.cache_read_cost_per_million,
+            cache_creation: tier.cache_creation_cost_per_million,
+            context_tiers: Vec::new(),
+        };
         let input_cost =
             rust_decimal::Decimal::from(billable_input_tokens) * pricing.input / million;
         let output_cost =
@@ -2206,6 +2278,9 @@ impl Database {
                 .map_err(|e| AppError::Database(format!("解析缓存读取价格失败: {e}")))?,
             cache_creation: rust_decimal::Decimal::from_str(&cache_creation)
                 .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
+            context_tiers: find_model_pricing(conn, model)
+                .map(|p| p.context_tiers)
+                .unwrap_or_default(),
         };
 
         cache.insert(model.to_string(), pricing.clone());
@@ -2441,29 +2516,34 @@ impl Database {
 }
 
 pub(crate) fn find_model_pricing(conn: &Connection, model_id: &str) -> Option<ModelPricing> {
-    find_model_pricing_row(conn, model_id)
-        .ok()
-        .flatten()
-        .and_then(|(input, output, cache_read, cache_creation)| {
-            ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation).ok()
-        })
+    let (matched_id, input, output, cache_read, cache_creation) =
+        find_model_pricing_entry(conn, model_id).ok().flatten()?;
+    let mut pricing =
+        ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation).ok()?;
+    pricing.context_tiers = crate::services::model_pricing::read_context_tiers(conn, &matched_id);
+    Some(pricing)
 }
 
 pub(crate) fn find_model_pricing_row(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    let candidates = model_pricing_candidates(model_id);
-    if candidates.is_empty() {
-        return Ok(None);
-    }
+    Ok(find_model_pricing_entry(conn, model_id)?
+        .map(|(_, input, output, read, write)| (input, output, read, write)))
+}
 
+type PricingEntry = (String, String, String, String, String);
+
+fn find_model_pricing_entry(
+    conn: &Connection,
+    model_id: &str,
+) -> Result<Option<PricingEntry>, AppError> {
+    let candidates = model_pricing_candidates(model_id);
     for candidate in &candidates {
         if let Some(row) = query_model_pricing_exact(conn, candidate)? {
             return Ok(Some(row));
         }
     }
-
     for candidate in &candidates {
         if should_try_pricing_prefix_match(candidate) {
             if let Some(row) = query_model_pricing_prefix(conn, candidate)? {
@@ -2471,7 +2551,6 @@ pub(crate) fn find_model_pricing_row(
             }
         }
     }
-
     Ok(None)
 }
 
@@ -2507,9 +2586,9 @@ pub(crate) fn is_placeholder_pricing_model(model_id: &str) -> bool {
 fn query_model_pricing_exact(
     conn: &Connection,
     model_id: &str,
-) -> Result<Option<(String, String, String, String)>, AppError> {
+) -> Result<Option<PricingEntry>, AppError> {
     conn.query_row(
-        "SELECT input_cost_per_million, output_cost_per_million,
+        "SELECT model_id, input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
          WHERE model_id = ?1",
@@ -2520,6 +2599,7 @@ fn query_model_pricing_exact(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         },
     )
@@ -2530,10 +2610,10 @@ fn query_model_pricing_exact(
 fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
-) -> Result<Option<(String, String, String, String)>, AppError> {
+) -> Result<Option<PricingEntry>, AppError> {
     let pattern = format!("{model_id}-%");
     conn.query_row(
-        "SELECT input_cost_per_million, output_cost_per_million,
+        "SELECT model_id, input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
          WHERE model_id LIKE ?1
@@ -2546,6 +2626,7 @@ fn query_model_pricing_prefix(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         },
     )
@@ -2773,6 +2854,87 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_tiers_follow_the_matched_price_row() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        for model in ["gpt-tier-pro", "gpt-tier-pro-preview"] {
+            conn.execute(
+                "INSERT INTO model_pricing VALUES(?1,?1,'1','2','0.1','1')",
+                [model],
+            )?;
+        }
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2)",
+            params![
+                format!("{}gpt-tier-pro-preview", crate::services::model_pricing::CONTEXT_TIER_PREFIX),
+                r#"[{"above":100,"inputCostPerMillion":"4","outputCostPerMillion":"8","cacheReadCostPerMillion":"0.4","cacheCreationCostPerMillion":"4"}]"#
+            ],
+        )?;
+        assert!(find_model_pricing(&conn, "gpt-tier-pro")
+            .unwrap()
+            .context_tiers
+            .is_empty());
+        conn.execute(
+            "DELETE FROM model_pricing WHERE model_id='gpt-tier-pro'",
+            [],
+        )?;
+        let pricing = find_model_pricing(&conn, "vendor/gpt-tier-pro").unwrap();
+        assert_eq!(pricing.context_tiers.len(), 1);
+        assert_eq!(
+            pricing.for_prompt(101).input_cost_per_million,
+            rust_decimal::Decimal::from(4)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn repricing_preserves_native_bills_and_authoritative_model_selection() -> Result<(), AppError>
+    {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing VALUES('reprice-fixture','Synthetic','2','4','0.2','2')",
+                [],
+            )?;
+            for source in [
+                "proxy",
+                "codex_session",
+                "session_log",
+                "gemini_session",
+                "grok_session",
+                "pi_session",
+                "opencode_session",
+            ] {
+                conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,input_tokens,total_cost_usd,status_code,latency_ms,created_at,data_source) VALUES(?1,'fixture','claude','reprice-fixture',1000000,'9',200,0,1,?1)", [source])?;
+            }
+            conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,pricing_model,input_tokens,total_cost_usd,status_code,latency_ms,created_at) VALUES('authoritative','fixture','claude','reprice-fixture','unpriced-billing-model',1000000,'7',200,0,1)", [])?;
+        }
+        assert_eq!(db.reprice_model_estimates("reprice-fixture")?, 5);
+        let conn = lock_conn!(db.conn);
+        for (id, expected) in [
+            ("proxy", "2.000000"),
+            ("codex_session", "2.000000"),
+            ("session_log", "2.000000"),
+            ("gemini_session", "2.000000"),
+            ("grok_session", "2.000000"),
+            ("pi_session", "9"),
+            ("opencode_session", "9"),
+            ("authoritative", "7"),
+        ] {
+            assert_eq!(
+                conn.query_row(
+                    "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id=?1",
+                    [id],
+                    |r| r.get::<_, String>(0)
+                )?,
+                expected
+            );
+        }
+        Ok(())
+    }
 
     fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
         match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {

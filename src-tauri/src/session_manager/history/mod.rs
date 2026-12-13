@@ -1,3 +1,4 @@
+mod codex_events;
 mod compression;
 mod desktop;
 pub(crate) mod doubao_account;
@@ -88,6 +89,7 @@ pub struct Row {
     updated: u64,
     archived: bool,
     trashable: bool,
+    cleanup_effect: trash::Effect,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub model_gateway: Option<&'static str>,
@@ -102,6 +104,8 @@ pub struct Row {
     #[serde(skip)]
     native_usage: usage::NativeUsage,
     #[serde(skip)]
+    native_usage_events: Option<Vec<(String, crate::proxy::usage::TokenUsage)>>,
+    #[serde(skip)]
     hermes_audit_scope: Option<String>,
     pub native_id: String,
     pub match_key: Option<String>,
@@ -112,7 +116,7 @@ pub struct Page {
     next: Option<usize>,
     partial: bool,
 }
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Message {
     role: String,
     text: String,
@@ -121,6 +125,7 @@ pub struct Message {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detail {
+    body_unavailable: Option<&'static str>,
     desktop_available: bool,
     targets: Vec<handoff::OptionInfo>,
     command_preview: Option<String>,
@@ -409,13 +414,21 @@ fn list_page(
             Err(_) => partial = true,
         };
     }
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes) && !rows.is_empty() {
+    if matches!(
+        agent,
+        Agent::Workbuddy | Agent::WorkbuddyAi | Agent::Hermes | Agent::T3code | Agent::Zcode
+    ) && !rows.is_empty()
+    {
         for (index, (root, home)) in roots.iter().enumerate() {
             let scoped = rows
                 .iter_mut()
                 .zip(&candidates)
                 .filter_map(|(row, (i, _))| (*i == index).then_some(row));
-            if agent == Agent::Hermes {
+            if agent == Agent::Zcode {
+                sources::readonly::zcode_usage(root, home, scoped);
+            } else if agent == Agent::T3code {
+                sources::readonly::t3_metadata(root, home, scoped);
+            } else if agent == Agent::Hermes {
                 sources::readonly::hermes_metadata(root, home, scoped);
             } else {
                 sources::readonly::workbuddy_credits(agent, root, home, scoped);
@@ -465,6 +478,7 @@ fn display_row(
     let mut model = f.model.as_deref().and_then(usage::recorded_model);
     let (mut cost_usd, mut cost_credits) = (None, None);
     let mut native_usage = usage::NativeUsage::new();
+    let mut native_usage_events = None;
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
@@ -488,11 +502,12 @@ fn display_row(
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
         } else if expanded_whole {
-            native_usage =
-                usage::codex_journal(home, f, &tail, true, metadata_budget).unwrap_or_default();
+            native_usage_events = usage::codex_journal(home, f, &tail, true, metadata_budget);
         } else if whole || !compression::packed(&f.path) {
-            native_usage =
-                usage::codex_journal(home, f, &b, whole, metadata_budget).unwrap_or_default();
+            native_usage_events = usage::codex_journal(home, f, &b, whole, metadata_budget);
+        }
+        if let Some(events) = &native_usage_events {
+            native_usage = usage::sum_events(events).unwrap_or_default();
         }
         (parsed.title, parsed.cwd)
     } else if agent == Agent::Bosagent {
@@ -513,8 +528,15 @@ fn display_row(
         title = sources::readonly::prompt_title(agent, home, f, metadata_budget);
     }
     if matches!(agent, Agent::Pi | Agent::Omp | Agent::Bosagent) {
-        (model, cost_usd) =
-            sources::pi::card_usage(agent, home, f, metadata_budget).unwrap_or_default();
+        model = sources::pi::card_usage(agent, home, f, metadata_budget)
+            .unwrap_or_default()
+            .0;
+        if let Ok((cost, tokens)) = sources::pi::billing(agent, home, f, metadata_budget) {
+            cost_usd = cost;
+            native_usage = tokens;
+        } else {
+            cost_usd = None;
+        }
     }
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
         (cost_usd, cost_credits) =
@@ -530,6 +552,14 @@ fn display_row(
     if let Some(estimated) = sources::readonly::standard_card_usage(agent, home, f, metadata_budget)
     {
         native_usage = estimated;
+    }
+    if agent == Agent::Openclaw {
+        if let Some((cost, tokens)) =
+            sources::readonly::openclaw_card_usage(root, home, f, metadata_budget)
+        {
+            cost_usd = cost;
+            native_usage = tokens;
+        }
     }
     let mut provider = None;
     let mut provider_alias = None;
@@ -559,6 +589,7 @@ fn display_row(
         metrics: Default::default(),
         cost_credits,
         native_usage,
+        native_usage_events,
         hermes_audit_scope: None,
         reference: Reference {
             agent,
@@ -571,6 +602,7 @@ fn display_row(
         updated: f.modified,
         archived: f.archived,
         trashable: trash::eligible(agent, f),
+        cleanup_effect: trash::effect(agent, root, f),
     })
 }
 
@@ -672,14 +704,36 @@ fn load_journal(
     Ok((parsed, revision))
 }
 
+const TRANSCRIPT_ROUNDS_PER_PAGE: usize = 100;
+
+fn transcript_page_end(turns: &[Turn], offset: usize) -> usize {
+    let mut rounds = 0;
+    for (index, turn) in turns.iter().enumerate().skip(offset) {
+        if turn.role == "user" {
+            if rounds == TRANSCRIPT_ROUNDS_PER_PAGE {
+                return index;
+            }
+            rounds += 1;
+        }
+    }
+    turns.len()
+}
+
 pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let grant = Grant::acquire(r.agent)?;
     let s = snapshot(&store(&grant.root)?, &grant, &r)?;
-    let end = offset.saturating_add(40);
+    let end = transcript_page_end(&s.parsed.turns, offset);
     let next = (end < s.parsed.turns.len()).then_some(end);
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
     let turn_count = s.parsed.turn_count();
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
+    let body_unavailable = s.parsed.body_unavailable.or_else(|| {
+        s.parsed.turns.is_empty().then_some(match r.agent {
+            Agent::Claude if s.parsed.complete => "sessionHistory.bodyNoConversation",
+            Agent::DoubaoWork => "sessionHistory.doubaoNoLocalTranscript",
+            _ => "sessionHistory.bodyNotRecorded",
+        })
+    });
     let continuation_revision =
         if offset == 0 && complete && has_user && handoff::Target::for_source(r.agent).is_some() {
             Some(s.continuation_revision(s.parsed.turns.len())?)
@@ -691,7 +745,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         .turns
         .into_iter()
         .skip(offset)
-        .take(40)
+        .take(end.saturating_sub(offset))
         .map(|t| Message {
             role: t.role,
             text: t.text.chars().take(65536).collect(),
@@ -738,6 +792,7 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     grant.finish(|| {
         trash::ensure_visible(&grant, &s.file.id)?;
         Ok(Detail {
+            body_unavailable,
             desktop_available,
             targets,
             command_preview,

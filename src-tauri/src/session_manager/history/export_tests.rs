@@ -297,7 +297,10 @@ fn adjacent_blocks_share_redaction_context_and_legacy_tool_bodies_stay_private()
     ] {
         let text = fixture.markdown(false).unwrap();
         assert!(!text.contains("split-fixture-value") && !text.contains("legacy-private-body"));
-        assert_eq!(fixture.markdown(true), Err(UNSUPPORTED));
+        assert_eq!(
+            fixture.markdown(true),
+            Err("sessionHistory.exportMenu.incomplete")
+        );
     }
 }
 
@@ -307,7 +310,7 @@ fn rejects_oversize_entries_and_malformed_conversation_records() {
     let too_long = "s".repeat(crate::services::tool_risk::sanitize::MAX_SOURCE_BYTES + 1);
     assert_eq!(
         Fixture::new(Agent::Codex, &[meta(), msg("first"), msg(&too_long)]).markdown(false),
-        Err(UNSUPPORTED)
+        Err("sessionHistory.exportMenu.tooLarge")
     );
     let mut broken = claude("a", Some("q"), "assistant", json!("orphan"));
     broken.as_object_mut().unwrap().remove("uuid");
@@ -317,7 +320,7 @@ fn rejects_oversize_entries_and_malformed_conversation_records() {
             &[claude("q", None, "user", json!("valid")), broken]
         )
         .markdown(false),
-        Err(UNSUPPORTED)
+        Err("sessionHistory.exportMenu.unsupported")
     );
 }
 
@@ -358,7 +361,10 @@ fn verified_paginated_projection_must_match_the_complete_native_file() {
             [],
         )
         .unwrap();
-    assert_eq!(f.markdown(false), Err(UNSUPPORTED));
+    assert_eq!(
+        f.markdown(false),
+        Err("sessionHistory.exportMenu.incomplete")
+    );
 }
 
 #[test]

@@ -184,9 +184,11 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
         }
     }
     if file.path == Path::new(NATIVE_SOURCE) {
-        return Err(UNSUPPORTED);
+        return Err("sessionHistory.bodyNativeDisconnected");
     }
-    indexes::load_log(home, file)
+    let (mut parsed, revision) = indexes::load_log(home, file)?;
+    parsed.body_unavailable = Some("sessionHistory.bodyNativeDisconnected");
+    Ok((parsed, revision))
 }
 
 fn project(file: &FileEntry, snapshot: Value) -> Result<(native::Parsed, String)> {
@@ -292,6 +294,25 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["Question", "Answer"]
             );
+        }
+    }
+
+    #[test]
+    fn unavailable_history_reports_the_native_connection_reason_in_both_editions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = store(tmp.path()).unwrap();
+        for agent in [Agent::Trae, Agent::TraeIntl] {
+            let file = entry(
+                agent,
+                tmp.path(),
+                "0123456789abcdef01234567".into(),
+                NATIVE_SOURCE.into(),
+                0,
+            );
+            assert!(matches!(
+                load(agent, &home, &file),
+                Err("sessionHistory.bodyNativeDisconnected")
+            ));
         }
     }
 }

@@ -1550,7 +1550,7 @@ fn reversible_completion_tool_owners_enforce_limits_and_release_on_cancel_or_fai
         tools.observe(&json!([call(index)]), &budget).unwrap();
     }
     assert!(tools.finish(true, &budget).is_ok());
-    assert!(tools.observe(&json!([call(128)]), &budget).is_err());
+    assert!(tools.observe(&json!([call(128)]), &budget).is_ok());
     assert!(budget.used() > 0);
     drop(tools);
     assert_eq!(budget.used(), 0);
@@ -1569,7 +1569,7 @@ fn reversible_completion_tool_owners_enforce_limits_and_release_on_cancel_or_fai
     assert!(tools.finish(true, &budget).is_ok());
     assert!(tools
         .observe(&json!([{"index":0,"function":{"arguments":" "}}]), &budget)
-        .is_err());
+        .is_ok());
     drop(tools);
     assert_eq!(budget.used(), 0);
     let mut tools = AnthropicTools::new(budget.clone()).unwrap();
@@ -4188,12 +4188,11 @@ async fn reversible_restore_diagnostic_reasons_are_fixed_and_survive_http_sse() 
         RestoreError::FailedBecause(super::restore_diagnostics::RestoreReason::TokenFormat),
     ));
     {
-        let (text, reason) = (token.repeat(4097), "restore_capacity");
-        let err =
+        let text = token.repeat(4097);
+        assert!(
             restore_text_with_lease(&text, &lease, &budget, &mut references, &mut occurrences)
-                .err()
-                .unwrap();
-        cases.push((reason, err));
+                .is_ok()
+        );
     }
     let tiny = PayloadBudget::with_limit(1);
     let mut tiny_references = PayloadVec::new(tiny.clone()).unwrap();
@@ -4209,7 +4208,6 @@ async fn reversible_restore_diagnostic_reasons_are_fixed_and_survive_http_sse() 
     cases.push(("restore_capacity", err));
     for (args, reason) in [
         (" ".to_string(), "arguments_empty"),
-        (" ".repeat(1024 * 1024 + 1) + "{}", "arguments_size"),
         (format!("{{\"{private_marker}\":"), "arguments_json"),
         ("{\"x\":1,\"x\":2}".to_string(), "arguments_json"),
         ("[]".to_string(), "arguments_shape"),
@@ -4375,10 +4373,11 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
             None,
         )
         .unwrap();
+    let budget = PayloadBudget::with_limit(4 * 1024 * 1024);
     let mut state = SseRestorationState::new(
         lease,
         binding,
-        PayloadBudget::with_limit(4 * 1024 * 1024),
+        budget.clone(),
         ArgumentNormalizationMode::Exact,
     )
     .unwrap();
@@ -4405,8 +4404,10 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
             }]
         }}),
     )).unwrap().is_empty());
+    let blocker = budget.reserve(budget.limit() - budget.used()).unwrap();
     let failure = state.finalize_and_flush(true).unwrap_err();
     let stage = state.failure_stage();
+    drop(blocker);
     assert_eq!(state.finalize_and_flush(true).unwrap_err(), failure);
     assert_eq!(state.process_sse_block(&event(
         "response.completed", json!({"response": {"id": "synthetic-failed", "status": "completed", "output": []}}),
@@ -4416,7 +4417,7 @@ fn reversible_restore_diagnostic_reason_stays_sticky_behind_tool_barrier() {
     let text = std::str::from_utf8(&frame).unwrap();
     assert!(failure
         .message_at(stage)
-        .contains("[stage=token_restore reason=restore_capacity]"));
+        .contains("reason=restore_capacity]"));
     assert!(text.contains("proxy_processing_failed"));
     assert!(text.contains("The local proxy could not process the request. Please retry."));
     assert!(!text.contains("[stage="));
@@ -4787,14 +4788,15 @@ mod text_fallback_stream_tests {
         drop(stream);
         assert_eq!(budget.used(), 0);
         let (_store, mut stream, budget) = fixture();
-        assert!(stream.push_frame(&"x".repeat(1024 * 1024 + 1)).is_err());
+        let heartbeat = format!(":{}\n\n", "x".repeat(1024 * 1024 + 1));
+        assert!(stream.push_frame(&heartbeat).is_ok());
         drop(stream);
         assert_eq!(budget.used(), 0);
         let (_store, mut stream, _budget) = fixture();
         for _ in 0..4096 {
             assert!(stream.push_frame(": heartbeat\n\n").is_ok());
         }
-        assert!(stream.push_frame(": heartbeat\n\n").is_err());
+        assert!(stream.push_frame(": heartbeat\n\n").is_ok());
     }
     #[test]
     fn text_fallback_sse_preserves_undamaged_delta_sequence() {
@@ -5144,7 +5146,7 @@ mod text_fallback_stream_tests {
         for _ in 0..8 {
             assert!(stream.push_frame(&heartbeat).is_ok());
         }
-        assert!(stream.push_frame(":\n\n").is_err());
+        assert!(stream.push_frame(":\n\n").is_ok());
         drop(stream);
         assert_eq!(budget.used(), 0);
 
@@ -5154,7 +5156,10 @@ mod text_fallback_stream_tests {
             assert!(push(&mut stream, &delta));
         }
         let extra = json!({"type":"response.output_text.delta", "output_index":0,"content_index":0,"item_id":"msg_projection","delta":"x"});
+        assert!(push(&mut stream, &extra));
+        let blocker = budget.reserve(budget.limit() - budget.used()).unwrap();
         assert!(!push(&mut stream, &extra));
+        drop(blocker);
         drop(stream);
         assert_eq!(budget.used(), 0);
     }
@@ -5373,7 +5378,14 @@ mod token_format_diagnostic_sink_tests {
             let output = std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "proxy::security::reversible_completion_tests::token_format_diagnostic_sink_tests::token_format_diagnostic_sink_is_bounded_once_and_observational", "--nocapture"])
                 .env(CHILD, "1").output()?;
-            assert!(output.status.success(), "isolated token-format diagnostic assertions failed; synthetic fixture output suppressed");
+            if !output.status.success() {
+                let checkpoint = String::from_utf8_lossy(&output.stderr)
+                    .lines()
+                    .find_map(|line| line.strip_prefix("synthetic_checkpoint_line="))
+                    .and_then(|line| line.parse::<u32>().ok())
+                    .unwrap_or(0);
+                panic!("isolated diagnostic fixture failed at source line {checkpoint}; payload suppressed");
+            }
             let report = String::from_utf8_lossy(&output.stdout);
             assert!(
                 report.contains("running 1 test") && report.contains("1 passed; 0 failed"),
@@ -5381,6 +5393,11 @@ mod token_format_diagnostic_sink_tests {
             );
             return Ok(());
         }
+        std::panic::set_hook(Box::new(|info| {
+            if let Some(location) = info.location() {
+                eprintln!("synthetic_checkpoint_line={}", location.line());
+            }
+        }));
         log::set_logger(&LOGGER).map_err(|_| "isolated diagnostic logger unavailable")?;
         log::set_max_level(log::LevelFilter::Warn);
         let malformed = [
@@ -5728,7 +5745,7 @@ mod token_format_diagnostic_sink_tests {
             drop(state);
             assert_eq!(budget.used(), 0);
         }
-        // JSON validation, independent completion evidence and frame limits still fail closed.
+        // JSON validation, independent completion evidence and allocation failures still fail closed.
         let (mut invalid_json, _, budget) = state();
         let before = count();
         invalid_json.process_sse_block(&completed(json!([{
@@ -5758,11 +5775,20 @@ mod token_format_diagnostic_sink_tests {
         }
         let (mut capacity, _, budget) = state();
         let before = count();
-        assert!(
-            capacity.process_sse_block(&" ".repeat(1024 * 1024 + 1))
-                == Err(RestoreError::RestoreFailed)
-        );
-        sticky_error(&mut capacity, RestoreError::RestoreFailed);
+        let blocked = budget
+            .reserve(budget.limit() - budget.used())
+            .map_err(|_| "synthetic allocation reservation unexpectedly refused")?;
+        let failure = capacity
+            .process_sse_block(&event("response.refusal.delta", json!({"delta":"safe"})))
+            .err()
+            .ok_or("synthetic allocation denial was ignored")?;
+        assert!(matches!(
+            failure,
+            RestoreError::RestoreFailed
+                | RestoreError::FailedBecause(RestoreReason::RestoreCapacity)
+        ));
+        drop(blocked);
+        sticky_error(&mut capacity, failure);
         assert_eq!(
             count(),
             before,

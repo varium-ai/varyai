@@ -1,3 +1,5 @@
+import { CopyButton } from "@/components/ui/copy-button";
+import { copyText } from "@/lib/clipboard";
 import { useState, useEffect } from "react";
 import {
   Activity,
@@ -376,22 +378,21 @@ export function ProxyPanel({ onToggleProxy, isProxyPending }: ProxyPanelProps) {
                   <code className="flex-1 text-sm bg-background px-3 py-2 rounded border border-border/60">
                     {formatAddressForUrl(status.address, status.port)}
                   </code>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      navigator.clipboard.writeText(
-                        formatAddressForUrl(status.address, status.port),
-                      );
-                      toast.success(
-                        t("proxy.panel.addressCopied", {
-                          defaultValue: "地址已复制",
-                        }),
-                        { closeButton: true },
-                      );
-                    }}
-                  >
-                    {t("common.copy")}
+                  <Button asChild size="sm" variant="outline">
+                    <CopyButton
+                      copyKey={formatAddressForUrl(status.address, status.port)}
+                      onCopy={async () => {
+                        await copyText(
+                          formatAddressForUrl(status.address, status.port),
+                        );
+                        toast.success(t("proxy.panel.addressCopied"), {
+                          closeButton: true,
+                        });
+                      }}
+                      onCopyError={() => toast.error(t("common.error"))}
+                    >
+                      {t("common.copy")}
+                    </CopyButton>
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground mt-2">

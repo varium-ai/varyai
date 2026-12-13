@@ -17,9 +17,6 @@ use super::{
 };
 use serde_json::{Number, Value};
 
-const FRAME_LIMIT: usize = 1024 * 1024;
-const ARGUMENT_LIMIT: usize = 1024 * 1024;
-
 pub(crate) struct NativeSseCompletion {
     legacy_completed: bool,
     completed: bool,
@@ -98,7 +95,7 @@ impl NativeSseCompletion {
     }
 
     fn raw_frame(&mut self, raw: &str, budget: &PayloadBudget) -> Result<(), TokenError> {
-        if raw.len() > FRAME_LIMIT || self.pending_raw.is_some() || self.pending_done {
+        if raw.len() > isize::MAX as usize || self.pending_raw.is_some() || self.pending_done {
             return Err(TokenError::RedactionFailed);
         }
         let mut event_name: Option<&str> = None;
@@ -130,7 +127,8 @@ impl NativeSseCompletion {
                 Err(TokenError::RedactionFailed)
             };
         }
-        let mut data = PayloadBuffer::with_capacity(data_bytes, budget.clone(), FRAME_LIMIT)?;
+        let mut data =
+            PayloadBuffer::with_capacity(data_bytes, budget.clone(), isize::MAX as usize)?;
         let mut first = true;
         for line in raw.lines() {
             let trimmed = line.trim_start();
@@ -672,14 +670,13 @@ fn validate_chat_json_response(
         .and_then(Value::as_array)
         .ok_or(TokenError::RedactionFailed)?;
     if native_chat {
-        if choices.is_empty() || choices.len() > 128 {
+        if choices.is_empty() {
             return Err(TokenError::RedactionFailed);
         }
         for (position, choice) in choices.iter().enumerate() {
             let index = choice
                 .get("index")
                 .and_then(Value::as_u64)
-                .filter(|index| *index < 128)
                 .ok_or(TokenError::RedactionFailed)?;
             if choices[..position]
                 .iter()
@@ -743,7 +740,7 @@ pub(super) fn validate_chat_message(
     let tool_reason = matches!(reason, Some("tool_calls" | "function_call"));
     if let Some(tools) = message.get("tool_calls").filter(|v| !v.is_null()) {
         let tools = tools.as_array().ok_or(TokenError::RedactionFailed)?;
-        if tools.is_empty() || tools.len() > 128 || !tool_reason {
+        if tools.is_empty() || !tool_reason {
             return Err(TokenError::RedactionFailed);
         }
         for (idx, tool) in tools.iter().enumerate() {
@@ -775,7 +772,7 @@ pub(super) fn validate_chat_message(
             let args = func
                 .get("arguments")
                 .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty() && s.len() <= ARGUMENT_LIMIT)
+                .filter(|s| !s.trim().is_empty() && s.len() <= isize::MAX as usize)
                 .ok_or(TokenError::RedactionFailed)?;
             let parsed = PayloadJson::try_from_str(args, budget.clone(), budget.limit())?;
             if !parsed.as_value().is_object() {
@@ -875,9 +872,6 @@ fn validate_anthropic_json_response(
             }
             Some("tool_use") => {
                 tool_count += 1;
-                if tool_count > 128 {
-                    return Err(TokenError::RedactionFailed);
-                }
                 let id = block
                     .get("id")
                     .and_then(Value::as_str)
@@ -926,7 +920,7 @@ fn validate_gemini_json_response(
     let candidates = obj
         .get("candidates")
         .and_then(Value::as_array)
-        .filter(|candidates| !candidates.is_empty() && candidates.len() <= 128)
+        .filter(|candidates| !candidates.is_empty())
         .ok_or(TokenError::RedactionFailed)?;
     for (candidate_index, candidate) in candidates.iter().enumerate() {
         let candidate = candidate.as_object().ok_or(TokenError::RedactionFailed)?;
@@ -964,7 +958,6 @@ pub(super) fn validate_gemini_content(
     let parts = content
         .get("parts")
         .and_then(Value::as_array)
-        .filter(|parts| parts.len() <= 128)
         .ok_or(TokenError::RedactionFailed)?;
     for part in parts {
         let part = part.as_object().ok_or(TokenError::RedactionFailed)?;
@@ -1056,7 +1049,7 @@ fn validate_compact_json_response(body: &Value) -> Result<(), TokenError> {
                 if !item_obj
                     .get("encrypted_content")
                     .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty() && s.len() <= FRAME_LIMIT)
+                    .is_some_and(|s| !s.is_empty() && s.len() <= isize::MAX as usize)
                 {
                     return Err(TokenError::RedactionFailed);
                 }
@@ -1128,8 +1121,8 @@ pub(super) fn permits_chat_argument_normalization(
     };
     if raw.trim().is_empty()
         || normalized.trim().is_empty()
-        || raw.len() > ARGUMENT_LIMIT
-        || normalized.len() > ARGUMENT_LIMIT
+        || raw.len() > isize::MAX as usize
+        || normalized.len() > isize::MAX as usize
     {
         return Ok(false);
     }
@@ -1200,8 +1193,8 @@ pub(super) fn permits_xai_argument_normalization(
 ) -> Result<bool, TokenError> {
     if original.trim().is_empty()
         || normalized.trim().is_empty()
-        || original.len() > ARGUMENT_LIMIT
-        || normalized.len() > ARGUMENT_LIMIT
+        || original.len() > isize::MAX as usize
+        || normalized.len() > isize::MAX as usize
     {
         return Ok(false);
     }

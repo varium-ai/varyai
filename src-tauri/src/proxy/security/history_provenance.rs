@@ -13,19 +13,13 @@ use super::{
 use serde_json::Value;
 use std::sync::{Mutex, OnceLock};
 
-const RESPONSE_BYTES: usize = 256 * 1024;
-const NAMESPACE_BYTES: usize = 1024 * 1024;
-pub(super) const GLOBAL_BYTES: usize = 8 * 1024 * 1024;
-const MAX_NODES: usize = 4096;
-const RECORD_SLOTS: usize = 3;
-const TRACE_BYTES: usize = 16 * 1024;
-const MAPPING_BYTES: usize = 32 * 1024;
+pub(super) const GLOBAL_BYTES: usize = isize::MAX as usize;
 
 // This optional plane is shared by every store; initialization failure stays closed.
 static GLOBAL_ALLOCATION: OnceLock<Result<StoreAllocationLedger, TokenError>> = OnceLock::new();
 pub(super) fn global_history_allocation() -> Result<StoreAllocationLedger, TokenError> {
     GLOBAL_ALLOCATION
-        .get_or_init(|| StoreAllocationLedger::new(0, GLOBAL_BYTES))
+        .get_or_init(|| StoreAllocationLedger::new(GLOBAL_BYTES, GLOBAL_BYTES))
         .as_ref()
         .cloned()
         .map_err(|error| *error)
@@ -53,7 +47,9 @@ impl NamespaceLedger {
                 metadata: StoreAllocationLedger::control_bytes().ok()?,
             })
             .ok()?;
-        let ledger = StoreAllocationLedger::new(0, NAMESPACE_BYTES).ok()?;
+        let ledger =
+            StoreAllocationLedger::child(global.clone(), isize::MAX as usize, isize::MAX as usize)
+                .ok()?;
         let backing = ledger
             .reserve(AllocationCharge {
                 plaintext: 0,
@@ -139,7 +135,7 @@ impl Permit {
 }
 
 pub(super) struct HistoryNamespace {
-    records: Mutex<[Option<RecordPin>; RECORD_SLOTS]>,
+    records: Mutex<StoreVec<Option<RecordPin>>>,
     ledger: NamespaceLedger,
     global: StoreAllocationLedger,
 }
@@ -148,7 +144,7 @@ impl HistoryNamespace {
         let ledger = NamespaceLedger::new(global.clone())?;
         SharedAllocation::new(
             Self {
-                records: Mutex::new(std::array::from_fn(|_| None)),
+                records: Mutex::new(StoreVec::new(global.clone(), isize::MAX as usize)),
                 ledger,
                 global: global.clone(),
             },
@@ -162,7 +158,7 @@ impl HistoryNamespace {
         response: &Value,
     ) -> Option<PendingDeliveredHistory> {
         let items = response.get("output")?.as_array()?;
-        if items.is_empty() || items.len() > MAX_NODES || !items.iter().all(supported_item) {
+        if items.is_empty() || !items.iter().all(supported_item) {
             return None;
         }
         // Preflight reads the original tree without creating a serialized copy.
@@ -178,12 +174,18 @@ impl HistoryNamespace {
         for item in items {
             preflight(item, 0, &mut nodes, &mut footprint)?;
         }
-        if footprint > RESPONSE_BYTES {
+        if footprint > isize::MAX as usize {
             return None;
         }
-        let permit = Permit::new(self, RESPONSE_BYTES)?;
-        let ledger = StoreAllocationLedger::new(RESPONSE_BYTES, RESPONSE_BYTES).ok()?;
-        let mut frozen = StoreVec::with_capacity(items.len(), ledger.clone(), MAX_NODES).ok()?;
+        let permit = Permit::new(self, 0)?;
+        let ledger = StoreAllocationLedger::child(
+            self.ledger.0.get().ok()?.ledger.clone(),
+            isize::MAX as usize,
+            isize::MAX as usize,
+        )
+        .ok()?;
+        let mut frozen =
+            StoreVec::with_capacity(items.len(), ledger.clone(), isize::MAX as usize).ok()?;
         for item in items {
             frozen
                 .push_without_growth(FrozenValue::copy(item, &ledger)?)
@@ -194,13 +196,20 @@ impl HistoryNamespace {
             .plaintext
             .checked_add(used.metadata)?
             .checked_add(super::token_store_owners::arc_backing_bytes::<HistoryRecord>().ok()?)?
-            > RESPONSE_BYTES
+            > isize::MAX as usize
         {
             return None;
         }
         let record = RecordPin::new(HistoryRecord {
             items: frozen,
             binding: binding.clone(),
+            _control: ledger
+                .reserve(AllocationCharge {
+                    plaintext: 0,
+                    metadata: super::token_store_owners::arc_backing_bytes::<HistoryRecord>()
+                        .ok()?,
+                })
+                .ok()?,
             _ledger: ledger,
             _permit: permit,
         })?;
@@ -215,18 +224,20 @@ impl HistoryNamespace {
             Err(_) => return Err(pending),
         };
         // The caller destroys displaced backing after releasing store state.
-        let displaced = records[RECORD_SLOTS - 1].take();
-        for index in (1..RECORD_SLOTS).rev() {
-            records[index] = records[index - 1].take();
+        if records.push(Some(pending.record.clone())).is_err() {
+            return Err(pending);
         }
-        records[0] = Some(pending.record);
+        let displaced = None;
         Ok(RetiredHistory { _record: displaced })
     }
     #[cfg(test)]
     pub(super) fn evict_records_for_test(&self) -> Result<(), TokenError> {
         let retired = {
             let mut records = self.records.lock().map_err(|_| TokenError::Unavailable)?;
-            std::mem::replace(&mut *records, std::array::from_fn(|_| None))
+            std::mem::replace(
+                &mut *records,
+                StoreVec::new(self.global.clone(), isize::MAX as usize),
+            )
         };
         drop(retired);
         Ok(())
@@ -239,23 +250,24 @@ impl HistoryNamespace {
         request: &'a Value,
     ) -> Option<DlpHistoryProjection<'a>> {
         let items = request.get("input")?.as_array()?;
-        if items.len() > MAX_NODES {
-            return None;
-        }
         // This permit covers the inline pin array and its temporary copies too.
         let permit = Permit::new(self, 2048)?;
         let records = self.records.lock().ok()?;
-        let mut pins = std::array::from_fn(|_| None);
-        for (slot, record) in pins.iter_mut().zip(records.iter()) {
+        let mut pins =
+            StoreVec::with_capacity(records.len(), self.global.clone(), isize::MAX as usize)
+                .ok()?;
+        for record in records.as_slice() {
+            let mut slot = None;
             if let Some(record) = record {
                 let issued = &record.get().ok()?.binding;
                 if binding.is_none_or(|actual| same_binding(issued, actual)) {
-                    *slot = Some(record.clone());
+                    slot = Some(record.clone());
                 }
             }
+            pins.push_without_growth(slot).ok()?;
         }
         drop(records);
-        for pin in &mut pins {
+        for pin in pins.as_mut_slice() {
             if pin.as_ref().is_some_and(|record| {
                 !record
                     .get()
@@ -266,7 +278,7 @@ impl HistoryNamespace {
         }
         // Exact items may prove inspection leaves. A recorded tool identity only
         // preserves completion dependencies; it never proves changed text.
-        let matched = pins.iter().flatten().any(|pin| {
+        let matched = pins.as_slice().iter().flatten().any(|pin| {
             pin.get().is_ok_and(|record| {
                 record.items.as_slice().iter().any(|frozen| {
                     items.iter().any(|item| {
@@ -307,12 +319,13 @@ impl FrozenValue {
             Value::Null => Self::Null,
             Value::Bool(value) => Self::Bool(*value),
             Value::Number(value) => Self::Number(value.clone()),
-            Value::String(value) => {
-                Self::String(StoreText::try_from_str(value, ledger.clone(), RESPONSE_BYTES).ok()?)
-            }
+            Value::String(value) => Self::String(
+                StoreText::try_from_str(value, ledger.clone(), isize::MAX as usize).ok()?,
+            ),
             Value::Array(values) => {
                 let mut owned =
-                    StoreVec::with_capacity(values.len(), ledger.clone(), MAX_NODES).ok()?;
+                    StoreVec::with_capacity(values.len(), ledger.clone(), isize::MAX as usize)
+                        .ok()?;
                 for value in values {
                     owned.push_without_growth(Self::copy(value, ledger)?).ok()?;
                 }
@@ -320,11 +333,13 @@ impl FrozenValue {
             }
             Value::Object(values) => {
                 let mut owned =
-                    StoreVec::with_capacity(values.len(), ledger.clone(), MAX_NODES).ok()?;
+                    StoreVec::with_capacity(values.len(), ledger.clone(), isize::MAX as usize)
+                        .ok()?;
                 for (key, value) in values {
                     owned
                         .push_without_growth((
-                            StoreText::try_from_str(key, ledger.clone(), RESPONSE_BYTES).ok()?,
+                            StoreText::try_from_str(key, ledger.clone(), isize::MAX as usize)
+                                .ok()?,
                             Self::copy(value, ledger)?,
                         ))
                         .ok()?;
@@ -391,7 +406,7 @@ impl FrozenValue {
 }
 fn preflight(value: &Value, depth: usize, nodes: &mut usize, bytes: &mut usize) -> Option<()> {
     *nodes = nodes.checked_add(1)?;
-    if depth > 64 || *nodes > MAX_NODES {
+    if depth > 64 {
         return None;
     }
     let extra = match value {
@@ -419,7 +434,7 @@ fn preflight(value: &Value, depth: usize, nodes: &mut usize, bytes: &mut usize) 
         }
         _ => (),
     }
-    (*bytes <= RESPONSE_BYTES).then_some(())
+    (*bytes <= isize::MAX as usize).then_some(())
 }
 fn supported_item(item: &Value) -> bool {
     let Some(kind) = item.get("type").and_then(Value::as_str) else {
@@ -471,6 +486,7 @@ fn same_binding(a: &ActualAttemptBinding, b: &ActualAttemptBinding) -> bool {
 }
 struct HistoryRecord {
     items: StoreVec<FrozenValue>,
+    _control: AllocationReservation,
     binding: ActualAttemptBinding,
     _ledger: StoreAllocationLedger,
     _permit: Permit,
@@ -526,7 +542,7 @@ pub(crate) struct DlpHistoryProjection<'a> {
     request: &'a Value,
     origin: Option<&'a Value>,
     store: DlpTokenStore,
-    records: [Option<RecordPin>; RECORD_SLOTS],
+    records: StoreVec<Option<RecordPin>>,
     namespace: NamespaceLedger,
     global: StoreAllocationLedger,
     _permit: Permit,
@@ -595,7 +611,7 @@ impl DlpHistoryProjection<'_> {
     /// A recorded tool identity keeps its mandatory completion checks even if its text changes.
     /// Message-only inspection provenance does not create a dependency for unrelated calls.
     pub(super) fn has_recorded_call_identity(&self, item: &Value) -> bool {
-        self.records.iter().flatten().any(|record| {
+        self.records.as_slice().iter().flatten().any(|record| {
             record.get().is_ok_and(|record| {
                 self.store.history_binding_live(&record.binding)
                     && record
@@ -623,7 +639,7 @@ impl DlpHistoryProjection<'_> {
         }) {
             return None;
         }
-        for record in self.records.iter().flatten() {
+        for record in self.records.as_slice().iter().flatten() {
             if !self.store.history_binding_live(&record.get().ok()?.binding) {
                 continue;
             }
@@ -675,7 +691,7 @@ impl MetadataOwner {
         }
         let charge = AllocationCharge {
             plaintext: 0,
-            metadata: bytes,
+            metadata: 0,
         };
         let global_charge = global.reserve(charge).ok()?;
         let ns_charge = namespace.reserve(charge).ok()?;
@@ -684,7 +700,12 @@ impl MetadataOwner {
             _global: global_charge,
         };
         let owner = Self {
-            ledger: StoreAllocationLedger::new(plaintext_limit, bytes).ok()?,
+            ledger: StoreAllocationLedger::child(
+                namespace.0.get().ok()?.ledger.clone(),
+                plaintext_limit,
+                bytes,
+            )
+            .ok()?,
             _permit: permit,
         };
         #[cfg(test)]
@@ -704,9 +725,9 @@ pub(crate) struct DlpHistoryTrace {
 }
 impl DlpHistoryTrace {
     fn new(namespace: NamespaceLedger, global: StoreAllocationLedger) -> Option<Self> {
-        let owner = MetadataOwner::new(namespace, global, TRACE_BYTES)?;
+        let owner = MetadataOwner::new(namespace, global, isize::MAX as usize)?;
         Some(Self {
-            entries: StoreVec::new(owner.ledger.clone(), MAX_NODES),
+            entries: StoreVec::new(owner.ledger.clone(), isize::MAX as usize),
             valid: true,
             failed: false,
             _owner: owner,
@@ -834,9 +855,9 @@ pub(crate) struct DlpHistoryMapping {
 }
 impl DlpHistoryMapping {
     fn new(namespace: NamespaceLedger, global: StoreAllocationLedger) -> Option<Self> {
-        let owner = MetadataOwner::new(namespace.clone(), global.clone(), MAPPING_BYTES)?;
+        let owner = MetadataOwner::new(namespace.clone(), global.clone(), isize::MAX as usize)?;
         Some(Self {
-            entries: StoreVec::new(owner.ledger.clone(), MAX_NODES),
+            entries: StoreVec::new(owner.ledger.clone(), isize::MAX as usize),
             chat_targets: None,
             namespace,
             global,
@@ -864,9 +885,6 @@ impl DlpHistoryMapping {
     }
     fn capture_chat_targets(&self, outbound: &Value) -> Option<ChatTargetSnapshot> {
         let messages = outbound.get("messages")?.as_array()?;
-        if messages.len() > MAX_NODES {
-            return None;
-        }
         let selected = |index: usize| {
             self.entries.as_slice().iter().flatten().any(|(target, _)| {
                 matches!(*target,
@@ -896,11 +914,12 @@ impl DlpHistoryMapping {
         let owner = MetadataOwner::with_plaintext_limit(
             self.namespace.clone(),
             self.global.clone(),
-            RESPONSE_BYTES,
-            RESPONSE_BYTES,
+            isize::MAX as usize,
+            isize::MAX as usize,
         )?;
         let ledger = owner.ledger.clone();
-        let mut frozen = StoreVec::with_capacity(count, ledger.clone(), MAX_NODES).ok()?;
+        let mut frozen =
+            StoreVec::with_capacity(count, ledger.clone(), isize::MAX as usize).ok()?;
         for (index, message) in messages
             .iter()
             .enumerate()
@@ -911,7 +930,7 @@ impl DlpHistoryMapping {
                 .ok()?;
         }
         let used = ledger.used();
-        if used.plaintext.checked_add(used.metadata)? > RESPONSE_BYTES {
+        if used.plaintext.checked_add(used.metadata)? > isize::MAX as usize {
             return None;
         }
         Some(ChatTargetSnapshot {
@@ -1168,26 +1187,31 @@ pub(crate) mod history_allocation_test_support {
 mod allocation_tests {
     use super::{
         history_allocation_test_support::fail_metadata_after, MetadataOwner, NamespaceLedger,
-        StoreAllocationLedger, TokenError, GLOBAL_BYTES, TRACE_BYTES,
+        StoreAllocationLedger, TokenError, GLOBAL_BYTES,
     };
 
     #[test]
     fn history_provenance_metadata_failure_hook_reserves_nothing_and_restores_scope(
     ) -> Result<(), TokenError> {
-        let global = StoreAllocationLedger::new(0, GLOBAL_BYTES)?;
+        let global = StoreAllocationLedger::new(GLOBAL_BYTES, GLOBAL_BYTES)?;
         let namespace = NamespaceLedger::new(global.clone()).ok_or(TokenError::Unavailable)?;
         let baseline = global.used();
         {
             let _guard = fail_metadata_after(1);
-            let owner = MetadataOwner::new(namespace.clone(), global.clone(), TRACE_BYTES)
+            let owner = MetadataOwner::new(namespace.clone(), global.clone(), isize::MAX as usize)
                 .ok_or(TokenError::Unavailable)?;
             let held = global.used();
-            assert!(MetadataOwner::new(namespace.clone(), global.clone(), TRACE_BYTES).is_none());
+            assert!(
+                MetadataOwner::new(namespace.clone(), global.clone(), isize::MAX as usize)
+                    .is_none()
+            );
             assert_eq!(global.used(), held);
             drop(owner);
             assert_eq!(global.used(), baseline);
         }
-        assert!(MetadataOwner::new(namespace.clone(), global.clone(), TRACE_BYTES).is_some());
+        assert!(
+            MetadataOwner::new(namespace.clone(), global.clone(), isize::MAX as usize).is_some()
+        );
         assert_eq!(global.used(), baseline);
         Ok(())
     }
@@ -1195,25 +1219,33 @@ mod allocation_tests {
     #[test]
     fn history_provenance_metadata_failure_hook_is_nested_and_thread_local(
     ) -> Result<(), TokenError> {
-        let global = StoreAllocationLedger::new(0, GLOBAL_BYTES)?;
+        let global = StoreAllocationLedger::new(GLOBAL_BYTES, GLOBAL_BYTES)?;
         let namespace = NamespaceLedger::new(global.clone()).ok_or(TokenError::Unavailable)?;
         let outer = fail_metadata_after(0);
         {
             let _inner = fail_metadata_after(1);
-            assert!(MetadataOwner::new(namespace.clone(), global.clone(), TRACE_BYTES).is_some());
-            assert!(MetadataOwner::new(namespace.clone(), global.clone(), TRACE_BYTES).is_none());
+            assert!(
+                MetadataOwner::new(namespace.clone(), global.clone(), isize::MAX as usize)
+                    .is_some()
+            );
+            assert!(
+                MetadataOwner::new(namespace.clone(), global.clone(), isize::MAX as usize)
+                    .is_none()
+            );
         }
-        assert!(MetadataOwner::new(namespace.clone(), global.clone(), TRACE_BYTES).is_none());
+        assert!(
+            MetadataOwner::new(namespace.clone(), global.clone(), isize::MAX as usize).is_none()
+        );
         let thread_namespace = namespace.clone();
         let thread_global = global.clone();
         let allocated = std::thread::spawn(move || {
-            MetadataOwner::new(thread_namespace, thread_global, TRACE_BYTES).is_some()
+            MetadataOwner::new(thread_namespace, thread_global, isize::MAX as usize).is_some()
         })
         .join()
         .map_err(|_| TokenError::Unavailable)?;
         assert!(allocated);
         drop(outer);
-        assert!(MetadataOwner::new(namespace, global, TRACE_BYTES).is_some());
+        assert!(MetadataOwner::new(namespace, global, isize::MAX as usize).is_some());
         Ok(())
     }
 

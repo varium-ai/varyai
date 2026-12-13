@@ -27,10 +27,6 @@ use std::{
     time::Duration,
 };
 
-const LIMIT: usize = 1024 * 1024;
-const MAX_PATTERNS: usize = 4096;
-const MAX_NODES: usize = 4096;
-const WORK_LIMIT: usize = 32 * 1024 * 1024;
 const REDACTED: &str = "[REDACTED]";
 
 #[cfg(test)]
@@ -124,10 +120,11 @@ impl ErrorCredentials {
                 if raw.is_empty() {
                     continue;
                 }
-                if values.len() >= 32 {
-                    return Err(TokenError::CapacityExceeded);
-                }
-                values.push(PayloadText::try_from_str(raw, budget.clone(), 64 * 1024)?)?;
+                values.push(PayloadText::try_from_str(
+                    raw,
+                    budget.clone(),
+                    isize::MAX as usize,
+                )?)?;
             }
         }
         Ok(Self { values })
@@ -197,7 +194,8 @@ struct Work(AtomicUsize);
 impl Work {
     fn charge(&self, bytes: usize) -> Result<(), TokenError> {
         try_update_usize(&self.0, Ordering::Relaxed, Ordering::Relaxed, |used| {
-            used.checked_add(bytes).filter(|next| *next <= WORK_LIMIT)
+            used.checked_add(bytes)
+                .filter(|next| *next <= isize::MAX as usize)
         })
         .map(|_| ())
         .map_err(|_| TokenError::CapacityExceeded)
@@ -249,15 +247,12 @@ impl<'a> Safety<'a> {
         self.pattern_bytes = self
             .pattern_bytes
             .checked_add(raw.len())
-            .filter(|size| *size <= LIMIT)
+            .filter(|size| *size <= isize::MAX as usize)
             .ok_or(TokenError::CapacityExceeded)?;
-        if self.patterns.len() >= MAX_PATTERNS {
-            return Err(TokenError::CapacityExceeded);
-        }
         self.patterns.push(PayloadText::try_from_str(
             raw,
             self.context.budget.clone(),
-            LIMIT,
+            isize::MAX as usize,
         )?)
     }
     fn variants(&mut self, raw: &str) -> Result<(), TokenError> {
@@ -287,8 +282,11 @@ impl<'a> Safety<'a> {
             &general_purpose::URL_SAFE,
             &general_purpose::URL_SAFE_NO_PAD,
         ] {
-            let mut scratch =
-                PayloadBuffer::with_capacity(capacity, self.context.budget.clone(), LIMIT)?;
+            let mut scratch = PayloadBuffer::with_capacity(
+                capacity,
+                self.context.budget.clone(),
+                isize::MAX as usize,
+            )?;
             let mut input = [0u8; 3];
             for chunk in raw.as_bytes().chunks(3) {
                 input[..chunk.len()].copy_from_slice(chunk);
@@ -308,7 +306,7 @@ impl<'a> Safety<'a> {
                     .checked_mul(3)
                     .ok_or(TokenError::CapacityExceeded)?,
                 self.context.budget.clone(),
-                LIMIT,
+                isize::MAX as usize,
             )?;
             for byte in raw.bytes() {
                 if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
@@ -353,7 +351,7 @@ impl<'a> Safety<'a> {
                 let mut decoded = PayloadBuffer::with_capacity(
                     encoded.len(),
                     self.context.budget.clone(),
-                    LIMIT,
+                    isize::MAX as usize,
                 )?;
                 for chunk in encoded.as_bytes().chunks(4) {
                     let mut output = [0u8; 3];
@@ -374,8 +372,11 @@ impl<'a> Safety<'a> {
     }
     fn url_component(&mut self, raw: &str) -> Result<(), TokenError> {
         self.secret(raw)?;
-        let mut decoded =
-            PayloadBuffer::with_capacity(raw.len(), self.context.budget.clone(), LIMIT)?;
+        let mut decoded = PayloadBuffer::with_capacity(
+            raw.len(),
+            self.context.budget.clone(),
+            isize::MAX as usize,
+        )?;
         let mut bytes = raw.bytes();
         while let Some(byte) = bytes.next() {
             let byte = if byte == b'%' {
@@ -427,7 +428,8 @@ impl<'a> Safety<'a> {
     fn private_text(&mut self, raw: &str, depth: usize) -> Result<(), TokenError> {
         self.variants(raw)?;
         if raw.trim_start().starts_with(['{', '[']) {
-            let parsed = PayloadJson::try_from_str(raw, self.context.budget.clone(), LIMIT)?;
+            let parsed =
+                PayloadJson::try_from_str(raw, self.context.budget.clone(), isize::MAX as usize)?;
             self.source(parsed.as_value(), true, depth + 1, SourcePosition::Private)?;
         }
         for part in raw.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
@@ -445,7 +447,7 @@ impl<'a> Safety<'a> {
         position: SourcePosition,
     ) -> Result<(), TokenError> {
         self.nodes += 1;
-        if depth > 64 || self.nodes > MAX_NODES {
+        if depth > 64 || self.nodes > isize::MAX as usize {
             return Err(TokenError::CapacityExceeded);
         }
         self.work.charge(1)?;
@@ -589,8 +591,11 @@ impl<'a> Safety<'a> {
             return Ok(());
         }
         self.work.charge(text.len())?;
-        let mut decoded =
-            PayloadText::with_capacity(text.len(), self.context.budget.clone(), LIMIT)?;
+        let mut decoded = PayloadText::with_capacity(
+            text.len(),
+            self.context.budget.clone(),
+            isize::MAX as usize,
+        )?;
         let mut cursor = 0;
         let mut copied = 0;
         while cursor < text.len() {
@@ -702,7 +707,7 @@ impl<'a> Safety<'a> {
                     let mut decoded = PayloadBuffer::with_capacity(
                         raw.len(),
                         self.context.budget.clone(),
-                        LIMIT,
+                        isize::MAX as usize,
                     )?;
                     let valid = if percent {
                         let mut bytes = raw.bytes();
@@ -764,9 +769,6 @@ impl<'a> Safety<'a> {
         self.work.charge(text.len().max(1))?;
         let mut ranges = PayloadVec::new(self.context.budget.clone())?;
         let mut add = |range: Range<usize>| {
-            if ranges.len() >= 4096 {
-                return Err(TokenError::CapacityExceeded);
-            }
             if !range.is_empty() {
                 ranges.push(range)?;
             }
@@ -794,9 +796,6 @@ impl<'a> Safety<'a> {
         let direct = self.apply_ranges(text, &mut ranges)?;
         let mut encoded = PayloadVec::new(self.context.budget.clone())?;
         let mut add_encoded = |range: Range<usize>| {
-            if encoded.len() >= 4096 {
-                return Err(TokenError::CapacityExceeded);
-            }
             if !range.is_empty() {
                 encoded.push(range)?;
             }
@@ -825,7 +824,8 @@ impl<'a> Safety<'a> {
                     .ok_or(TokenError::CapacityExceeded)?,
             )
             .ok_or(TokenError::CapacityExceeded)?;
-        let mut result = PayloadText::with_capacity(capacity, self.context.budget.clone(), LIMIT)?;
+        let mut result =
+            PayloadText::with_capacity(capacity, self.context.budget.clone(), isize::MAX as usize)?;
         let mut cursor = 0;
         for range in ranges.as_slice() {
             if range.end <= cursor {
@@ -958,7 +958,7 @@ impl std::io::Write for SizeWriter {
         self.0 = self
             .0
             .checked_add(bytes.len())
-            .filter(|size| *size <= LIMIT)
+            .filter(|size| *size <= isize::MAX as usize)
             .ok_or_else(|| std::io::Error::other("error_body_capacity"))?;
         Ok(bytes.len())
     }
@@ -972,7 +972,7 @@ fn encode_checked(
 ) -> Result<PayloadBuffer, TokenError> {
     let mut count = SizeWriter(0);
     serde_json::to_writer(&mut count, value).map_err(|_| TokenError::RedactionFailed)?;
-    let mut wire = PayloadBuffer::with_capacity(count.0, budget.clone(), LIMIT)?;
+    let mut wire = PayloadBuffer::with_capacity(count.0, budget.clone(), isize::MAX as usize)?;
     serde_json::to_writer(BufferWriter(&mut wire), value)
         .map_err(|_| TokenError::RedactionFailed)?;
     if wire.len() != count.0 {
@@ -1022,14 +1022,15 @@ pub(super) async fn read_error(
                 .map_err(|_| "body_read_or_decode_failed")?;
         let raw = guarded
             .response
-            .bytes_with_limit(LIMIT)
+            .bytes_with_limit(isize::MAX as usize)
             .await
             .map_err(|_| "body_limit_or_read_failed")?;
         let text = std::str::from_utf8(&raw).map_err(|_| "body_encoding_failed")?;
         let safety = Safety::build(&context).map_err(|_| "body_safety_failed")?;
         let wire = if text.trim_start().starts_with(['{', '[']) {
-            let parsed = PayloadJson::try_from_str(text, context.budget.clone(), LIMIT)
-                .map_err(|_| "body_json_failed")?;
+            let parsed =
+                PayloadJson::try_from_str(text, context.budget.clone(), isize::MAX as usize)
+                    .map_err(|_| "body_json_failed")?;
             encode_checked(
                 &CheckedValue {
                     value: parsed.as_value(),

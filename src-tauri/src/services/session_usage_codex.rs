@@ -801,6 +801,7 @@ fn parse_codex_file(
 }
 
 // Imported and unsynced history must agree on model switches, cumulative snapshots and cache reads.
+#[cfg(test)]
 pub(crate) fn history_usage(
     file_path: &Path,
     id: &str,
@@ -828,6 +829,36 @@ pub(crate) fn history_usage(
         total.output_tokens = total.output_tokens.checked_add(delta.output)?;
     }
     Some(totals)
+}
+
+pub(crate) fn history_usage_events(
+    file_path: &Path,
+    id: &str,
+    bytes: &[u8],
+) -> Option<Vec<(String, TokenUsage)>> {
+    let parsed = parse_codex_reader(bytes, file_path, Some(id.to_owned())).ok()?;
+    if parsed.meta_thread_id.as_deref() != Some(id)
+        || !matches!(parsed.parent, ParentResolution::None)
+        || !parsed.standalone_history
+    {
+        return None;
+    }
+    parsed
+        .token_events
+        .into_iter()
+        .filter(|e| !e.delta.is_zero())
+        .map(|e| {
+            Some((
+                e.model,
+                TokenUsage {
+                    input_tokens: e.delta.input.checked_sub(e.delta.cached_input)?,
+                    output_tokens: e.delta.output,
+                    cache_read_tokens: e.delta.cached_input,
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect()
 }
 
 fn parse_codex_reader(

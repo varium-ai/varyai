@@ -360,16 +360,26 @@ impl CodexOAuthManager {
                         let reply = if valid {
                             let status = manager.wait_browser_login(&flow_id).await;
                             if status.as_ref().is_ok_and(|status| status.status == "done") {
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nYou're signed in. Your account was added to Vary AI. You can close this tab.".to_owned()
+                                crate::services::subscription_login_page::response(
+                                    true,
+                                    "Your account was added to Vary AI. You can close this tab.",
+                                    false,
+                                )
                             } else {
                                 let detail = status
                                     .ok()
                                     .map(|s| failure_message(&s))
                                     .unwrap_or_else(|| "Return to Vary AI to retry.".into());
-                                format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nSign-in didn't finish. {detail}")
+                                crate::services::subscription_login_page::response(
+                                    false, &detail, false,
+                                )
                             }
                         } else {
-                            "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nInvalid sign-in callback.".into()
+                            crate::services::subscription_login_page::response(
+                                false,
+                                "Invalid sign-in callback. Return to Vary AI to retry.",
+                                true,
+                            )
                         };
                         let _ = socket.write_all(reply.as_bytes()).await;
                         if valid {
@@ -677,6 +687,13 @@ impl CodexOAuthManager {
 }
 
 fn failure_message(status: &BrowserLoginStatus) -> String {
+    if let Some(code) = status
+        .diagnostic
+        .as_ref()
+        .and_then(|diagnostic| diagnostic.code)
+    {
+        return format!("ChatGPT sign-in: {code}");
+    }
     let message = match status.error.as_deref() {
         Some("codexBrowser.tokenRejected") => "ChatGPT refused the sign-in request.",
         Some("codexBrowser.networkFailed") => "Could not reach ChatGPT. Check the selected proxy.",
@@ -691,19 +708,7 @@ fn failure_message(status: &BrowserLoginStatus) -> String {
         Some("codexBrowser.expired") => "This sign-in expired.",
         _ => "Return to Vary AI to retry.",
     };
-    match &status.diagnostic {
-        Some(diagnostic) => format!(
-            "{message} Stage: {}. HTTP: {}. Code: {}.",
-            diagnostic.stage,
-            diagnostic
-                .http_status
-                .map(|s| s.to_string())
-                .as_deref()
-                .unwrap_or("none"),
-            diagnostic.code.unwrap_or("none")
-        ),
-        None => message.into(),
-    }
+    message.into()
 }
 
 #[cfg(test)]
@@ -1208,7 +1213,14 @@ mod exchange_tests {
                 Some(&serde_json::json!(401))
             );
             assert!(!public.to_string().contains("synthetic-private-text"));
-            assert!(reply.contains("HTTP: 401"));
+            assert!(
+                reply.contains("Content-Type: text/html; charset=utf-8")
+                    || reply.contains("<!doctype html>")
+            );
+            assert!(reply.contains("Sign-in didn't finish"));
+            if public.pointer("/diagnostic/code").is_some() {
+                assert!(reply.contains("ChatGPT sign-in: invalid_grant"));
+            }
             assert!(!reply.contains("synthetic-private-text"));
             assert!(manager.list_accounts().await.is_empty());
             manager.cancel_browser_login(&flow.id).await;

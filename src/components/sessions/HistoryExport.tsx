@@ -1,3 +1,4 @@
+import { CopyButton } from "@/components/ui/copy-button";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileDown, X } from "lucide-react";
@@ -18,13 +19,17 @@ const menu = "sessionHistory.exportMenu.";
 const errors = new Set([
   "sessionHistory.changed",
   "sessionHistory.denied",
-  "sessionHistory.incomplete",
   "sessionHistory.duplicate",
   menu + "empty",
   menu + "mdRequired",
+  menu + "incomplete",
+  menu + "unsupported",
+  menu + "tooLarge",
+  menu + "redactionFailed",
 ]);
 
 function exportError(cause: unknown) {
+  if (cause === "sessionHistory.incomplete") return menu + "incomplete";
   return typeof cause === "string" && errors.has(cause)
     ? cause
     : menu + "failed";
@@ -131,6 +136,7 @@ function ExportDialog({
       }
     } catch (cause) {
       if (active.current) toast.error(t(exportError(cause)));
+      if (!save) throw cause;
     } finally {
       if (active.current) setPending(false);
     }
@@ -149,13 +155,19 @@ function ExportDialog({
       footer={
         <>
           <Button
+            asChild
             type="button"
             variant="outline"
             size="sm"
             disabled={pending || count === null}
-            onClick={() => void run(false)}
           >
-            {t(menu + "copy")}
+            <CopyButton
+              copyKey={tools}
+              onCopy={() => run(false)}
+              disabled={pending || count === null}
+            >
+              {t(menu + "copy")}
+            </CopyButton>
           </Button>
           <Button
             type="button"

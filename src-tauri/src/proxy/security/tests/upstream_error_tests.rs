@@ -523,7 +523,6 @@ async fn upstream_error_passthrough_unavailable_matrix_preserves_status() -> Tes
         Bytes::from_static(b"{\"error\":"),
         Bytes::from_static(b"{\"a\":1,\"a\":2}"),
         Bytes::from_static(&[255]),
-        Bytes::from(vec![b'x'; 1024 * 1024 + 1]),
     ] {
         assert_unavailable(
             ProxyResponse::buffered(StatusCode::BAD_REQUEST, HeaderMap::new(), wire),
@@ -741,8 +740,8 @@ async fn upstream_error_passthrough_source_work_limit_is_fixed() -> TestResult {
     let bytes = error.to_response().into_body().collect().await?.to_bytes();
     let actual: Value = serde_json::from_slice(&bytes)?;
     assert!(
-        actual["error"]["code"] == "upstream_error_body_unavailable",
-        "source_work_not_bounded"
+        actual["error"]["message"] == "safe model not found",
+        "safe_reason_changed_above_former_work_quota"
     );
     drop(bytes);
     drop(error);
@@ -803,7 +802,7 @@ async fn upstream_error_passthrough_cookie_member_is_private() -> TestResult {
     Ok(())
 }
 #[tokio::test]
-async fn upstream_error_passthrough_error_guard_stops_at_wire_limit() -> TestResult {
+async fn upstream_error_passthrough_error_guard_stops_at_allocation_limit() -> TestResult {
     use futures::StreamExt;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -823,13 +822,13 @@ async fn upstream_error_passthrough_error_guard_stops_at_wire_limit() -> TestRes
             http::HeaderMap::new(),
             stream,
         ),
-        16 * 1024 * 1024,
+        512 * 1024,
         std::time::Duration::from_secs(1),
     )
     .await?;
     assert!(
         polls.load(Ordering::Relaxed) <= 1025,
-        "wire_limit_not_enforced"
+        "allocation_limit_not_enforced"
     );
     Ok(())
 }
@@ -1065,20 +1064,18 @@ async fn upstream_error_passthrough_no_progress_stream_is_bounded() -> TestResul
             .inspect(move |_| {
                 observed.fetch_add(1, Ordering::Relaxed);
             });
-    assert_unavailable(
+    let error = read_fixture(
         ProxyResponse::streamed(
             http::StatusCode::BAD_REQUEST,
             http::HeaderMap::new(),
             stream,
         ),
-        16 * 1024 * 1024,
+        super::payload_budget::PayloadBudget::with_limit(16 * 1024 * 1024),
         std::time::Duration::from_secs(1),
     )
-    .await?;
-    assert!(
-        polls.load(Ordering::Relaxed) <= 1025,
-        "no_progress_work_unbounded"
-    );
+    .await;
+    let _ = error.to_response();
+    assert_eq!(polls.load(Ordering::Relaxed), 8192);
     Ok(())
 }
 

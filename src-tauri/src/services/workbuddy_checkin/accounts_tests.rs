@@ -14,6 +14,40 @@ fn grant(uid: &str, label: &str) -> ManagedAccount {
 }
 
 #[tokio::test]
+async fn protected_native_credentials_keep_the_current_account_identity_without_authorizing_claims()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let auth = dir.path().join("native.info");
+    let original = json!({"account":{"uid":"synthetic-owner","nickname":"Synthetic native account","enterpriseId":"synthetic-enterprise"},"auth":{"accessToken":{"$wbEncrypted":1,"envelope":"synthetic-encrypted"}}}).to_string();
+    std::fs::write(&auth, &original).unwrap();
+    let manager = Manager::with_paths(dir.path().join("checkin.json"), auth.clone());
+    let native_id = Account {
+        uid: "synthetic-owner".into(),
+        access: String::new(),
+        domain: "copilot.tencent.com".into(),
+        enterprise_id: "synthetic-enterprise".into(),
+        label: String::new(),
+        client_version: None,
+        device_token: None,
+        native: true,
+    }
+    .key();
+    let value = serde_json::to_value(manager.accounts().await.unwrap()).unwrap();
+    assert_eq!(value["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(value["accounts"][0]["id"], native_id);
+    assert_eq!(value["accounts"][0]["label"], "Synthetic native account");
+    assert_eq!(
+        value["accounts"][0]["status"]["outcome"],
+        "credentials_protected"
+    );
+    assert!(manager.check_in_for(&native_id).await.is_err());
+    assert_eq!(std::fs::read_to_string(&auth).unwrap(), original);
+    assert!(!value.to_string().contains("synthetic-encrypted"));
+    std::fs::remove_file(&auth).unwrap();
+    assert!(manager.accounts().await.unwrap().accounts.is_empty());
+}
+
+#[tokio::test]
 async fn saved_auto_mode_survives_reopening_without_a_native_account() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let path = dir.path().join("checkin.json");

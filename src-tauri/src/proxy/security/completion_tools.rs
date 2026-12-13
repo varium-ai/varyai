@@ -5,8 +5,6 @@ use super::{
 };
 use serde_json::Value;
 
-const ARGUMENT_LIMIT: usize = 1024 * 1024;
-
 /// Close original tool carriers before conversion can discard unknown siblings.
 /// Argument JSON is a supported payload, not a carrier-key allowlist.
 pub(super) fn chat_tool_carriers_supported(value: &Value, _streaming: bool) -> bool {
@@ -72,7 +70,6 @@ impl ChatTools {
             let index = delta
                 .get("index")
                 .and_then(Value::as_u64)
-                .filter(|index| *index < 128)
                 .ok_or(TokenError::RedactionFailed)? as usize;
             let slot = if self.native {
                 if tools[..position]
@@ -99,7 +96,7 @@ impl ChatTools {
                     name: None,
                     function_type: false,
                     arguments_seen: false,
-                    arguments: PayloadBuffer::new(budget.clone(), ARGUMENT_LIMIT)?,
+                    arguments: PayloadBuffer::new(budget.clone(), isize::MAX as usize)?,
                 })?;
             }
             let tool = self
@@ -216,7 +213,7 @@ impl AnthropicTools {
         block: &Value,
         budget: &PayloadBudget,
     ) -> Result<(), TokenError> {
-        if self.current.is_some() || self.completed_ids.len() >= 128 {
+        if self.current.is_some() {
             return Err(TokenError::RedactionFailed);
         }
         let mut id = None;
@@ -246,7 +243,7 @@ impl AnthropicTools {
             read_tool,
             start_input_nonempty: !input.is_empty(),
             delta_seen: false,
-            arguments: PayloadBuffer::new(budget.clone(), ARGUMENT_LIMIT)?,
+            arguments: PayloadBuffer::new(budget.clone(), isize::MAX as usize)?,
         });
         Ok(())
     }

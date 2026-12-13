@@ -1049,6 +1049,90 @@ fn legacy_load(home: &Dir, file: &FileEntry, s: &mut Snapshot) -> Result<()> {
     Ok(())
 }
 
+pub(in crate::session_manager::history) fn recycle_paths(
+    root: &Path,
+    home: &Dir,
+    file: &FileEntry,
+) -> Result<Vec<PathBuf>> {
+    if selected(root)? != Store::Legacy {
+        return Err(UNSUPPORTED);
+    }
+    // Validate the complete message/part ownership graph before moving any directories.
+    load(Agent::Opencode, root, home, file, None)?;
+    let mut paths = vec![file.path.clone()];
+    for twin in compression::variants(compression::logical(&file.path)) {
+        if twin != file.path && super::super::trash::files::exists(home, &twin)? {
+            let (parent, name) = super::super::trash::files::parent(home, &twin)?;
+            let bytes = read_json(&parent, &name, 1 << 20)?;
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| UNSUPPORTED)?;
+            if value["id"] != file.id {
+                return Err(STALE);
+            }
+            paths.push(twin);
+        }
+    }
+    let messages = Path::new("storage/message").join(&file.id);
+    let mut budget = MAX_ROWS;
+    if let Some(dir) = directory(home, &messages)? {
+        for entry in dir.entries().map_err(|_| FAILED)? {
+            budget = budget.checked_sub(1).ok_or(LIMIT)?;
+            let entry = entry.map_err(|_| FAILED)?;
+            let name = PathBuf::from(entry.file_name());
+            let logical = compression::logical(&name);
+            if logical.extension().is_none_or(|ext| ext != "json") {
+                return Err(UNSUPPORTED);
+            }
+            let mid = logical
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| s.starts_with("msg_") && safe_name(s))
+                .ok_or(UNSUPPORTED)?;
+            let bytes = read_json(&dir, name.to_str().ok_or(STALE)?, MAX_BYTES)?;
+            let message: Value = serde_json::from_slice(&bytes).map_err(|_| UNSUPPORTED)?;
+            if message["id"] != mid || message["sessionID"] != file.id {
+                return Err(STALE);
+            }
+            let path = Path::new("storage/part").join(mid);
+            if let Some(parts) = directory(home, &path)? {
+                for part in parts.entries().map_err(|_| FAILED)? {
+                    budget = budget.checked_sub(1).ok_or(LIMIT)?;
+                    let part = part.map_err(|_| FAILED)?;
+                    let name = PathBuf::from(part.file_name());
+                    let logical = compression::logical(&name);
+                    if logical.extension().is_none_or(|ext| ext != "json") {
+                        return Err(UNSUPPORTED);
+                    }
+                    let pid = logical
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| s.starts_with("prt_") && safe_name(s))
+                        .ok_or(UNSUPPORTED)?;
+                    let bytes = read_json(&parts, name.to_str().ok_or(STALE)?, MAX_BYTES)?;
+                    let part: Value = serde_json::from_slice(&bytes).map_err(|_| UNSUPPORTED)?;
+                    if part["id"] != pid || part["messageID"] != mid || part["sessionID"] != file.id
+                    {
+                        return Err(STALE);
+                    }
+                }
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.push(messages);
+    }
+    let diff = Path::new("storage/session_diff").join(format!("{}.json", file.id));
+    for path in compression::variants(&diff) {
+        if super::super::trash::files::exists(home, &path)? {
+            paths.push(path);
+        }
+    }
+    if selected(root)? != Store::Legacy {
+        return Err(STALE);
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

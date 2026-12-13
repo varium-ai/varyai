@@ -173,6 +173,15 @@ jobs:
       - name: Doubao Work check-in helper tests
         run: pnpm test:doubao-checkin
 
+      - name: WorkBuddy native history lifecycle tests
+        run: pnpm test:workbuddy-history
+
+      - name: Qoder native history helper tests
+        run: pnpm test:qoder-history
+
+      - name: Doubao desktop history helper tests
+        run: pnpm test:doubao-history
+
       - name: Qoder codec tests
         run: pnpm test:qoder-codec
 

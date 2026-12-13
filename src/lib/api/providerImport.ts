@@ -20,6 +20,8 @@ export interface ProviderImportSource {
   path: string;
   found: boolean;
   error?: string | null;
+  detectedCount?: number;
+  excludedGatewayCount?: number;
   items: ProviderImportItem[];
 }
 export interface ProviderImportPick {
@@ -39,13 +41,19 @@ export interface ProviderImportResult {
   filteredModels?: FilteredImportModels[];
 }
 export const providerImportApi = {
-  preview: (sourcePath?: string) =>
+  preview: (sourcePath?: string, ccSwitchPath?: string) =>
     invoke<ProviderImportSource[]>("preview_provider_import", {
       magpiePath: sourcePath,
+      ccSwitchPath,
     }),
-  import: (picks: ProviderImportPick[], sourcePath?: string) =>
+  import: (
+    picks: ProviderImportPick[],
+    sourcePath?: string,
+    ccSwitchPath?: string,
+  ) =>
     invoke<ProviderImportResult>("import_provider_sources", {
       picks,
       magpiePath: sourcePath,
+      ccSwitchPath,
     }),
 };

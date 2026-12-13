@@ -142,7 +142,12 @@ async function apply(pipe, sessionId, plan, verifiedKey) {
   return key;
 }
 
-function spawnDesktop(executable, inherited = process.env, launch = spawn) {
+function spawnDesktop(
+  executable,
+  inherited = process.env,
+  launch = spawn,
+  nativeArguments = [],
+) {
   // Windows Electron checks the presence of ELECTRON_RUN_AS_NODE, even if empty.
   const env = Object.fromEntries(
     Object.entries(inherited).filter(([name]) => {
@@ -150,15 +155,146 @@ function spawnDesktop(executable, inherited = process.env, launch = spawn) {
       return key !== "ELECTRON_RUN_AS_NODE" && key !== "NODE_OPTIONS";
     }),
   );
-  // No TCP inspector. These private pipes live independently of Vary's lifetime.
-  return launch(executable, ["--remote-debugging-pipe"], {
-    stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
-    env,
-    windowsHide: false,
-  });
+  // Use one inspector transport: native lifecycle clients share their verified loopback endpoint.
+  return launch(
+    executable,
+    nativeArguments.length ? [...nativeArguments] : ["--remote-debugging-pipe"],
+    {
+      stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+      env,
+      windowsHide: false,
+    },
+  );
 }
 
-async function run(executable, directory) {
+function nativeBrowserEndpoint(source) {
+  const [port, endpoint] = source.split(/\r?\n/);
+  return /^\d+$/.test(port) &&
+    Number(port) > 0 &&
+    Number(port) <= 65535 &&
+    /^\/devtools\/browser\/[A-Za-z0-9-]+$/.test(endpoint)
+    ? `ws://127.0.0.1:${Number(port)}${endpoint}`
+    : null;
+}
+
+class BrowserPipe {
+  constructor(socket) {
+    this.socket = socket;
+    this.pending = new Map();
+    this.next = 0;
+    socket.addEventListener("message", ({ data }) => {
+      if (typeof data !== "string" || data.length > 1024 * 1024)
+        return this.close();
+      try {
+        const value = JSON.parse(data),
+          task = this.pending.get(value.id);
+        if (!task) return;
+        this.pending.delete(value.id);
+        clearTimeout(task.timer);
+        value.error
+          ? task.reject(Error("model_default_unavailable"))
+          : task.resolve(value.result);
+      } catch {
+        this.close();
+      }
+    });
+    socket.addEventListener("close", () => this.close());
+    socket.addEventListener("error", () => this.close());
+  }
+  call(method, params = {}, sessionId, timeoutMs = 5000) {
+    const id = ++this.next;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(Error("model_default_unavailable"));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.socket.send(
+          JSON.stringify({
+            id,
+            method,
+            params,
+            ...(sessionId ? { sessionId } : {}),
+          }),
+        );
+      } catch {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(Error("model_default_unavailable"));
+      }
+    });
+  }
+  close() {
+    for (const task of this.pending.values()) {
+      clearTimeout(task.timer);
+      task.reject(Error("model_default_unavailable"));
+    }
+    this.pending.clear();
+    if (this.socket.readyState < 2) this.socket.close();
+  }
+}
+
+async function nativeBrowserPipe(child, app) {
+  if (!["workbuddy", "workbuddy-ai"].includes(app))
+    throw Error("model_default_unavailable");
+  const name = app === "workbuddy" ? "WorkBuddy" : "WorkBuddy AI";
+  const base =
+    process.platform === "darwin"
+      ? path.join(require("node:os").homedir(), "Library/Application Support")
+      : process.env.APPDATA;
+  if (!base) throw Error("model_default_unavailable");
+  const file = path.join(base, name, "DevToolsActivePort");
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && child.exitCode === null) {
+    let pipe;
+    try {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.size > 512)
+        throw Error("model_default_unavailable");
+      const endpoint = nativeBrowserEndpoint(fs.readFileSync(file, "utf8"));
+      if (!endpoint) throw Error("model_default_unavailable");
+      const socket = new WebSocket(endpoint);
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          socket.close();
+          reject(Error("model_default_unavailable"));
+        }, 2000);
+        socket.addEventListener(
+          "open",
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+        socket.addEventListener(
+          "error",
+          () => {
+            clearTimeout(timer);
+            reject(Error("model_default_unavailable"));
+          },
+          { once: true },
+        );
+      });
+      pipe = new BrowserPipe(socket);
+      const info = await pipe.call("SystemInfo.getProcessInfo");
+      if (
+        !info.processInfo?.some(
+          (p) => p.type === "browser" && p.id === child.pid,
+        )
+      )
+        throw Error("model_default_unavailable");
+      return pipe;
+    } catch {
+      pipe?.close();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw Error("model_default_unavailable");
+}
+
+async function run(executable, directory, nativeArguments = []) {
   const initial = readPlan(directory),
     resources = resourcesFor(executable);
   if (
@@ -166,7 +302,7 @@ async function run(executable, directory) {
     !fs.statSync(path.join(resources, "app.asar")).isFile()
   )
     throw Error("model_default_unavailable");
-  const child = spawnDesktop(executable);
+  const child = spawnDesktop(executable, process.env, spawn, nativeArguments);
   let alive = true;
   child.on("exit", () => {
     alive = false;
@@ -174,7 +310,9 @@ async function run(executable, directory) {
   child.on("error", () => {
     alive = false;
   });
-  const pipe = new Pipe(child.stdio[3], child.stdio[4]);
+  const pipe = nativeArguments.length
+    ? await nativeBrowserPipe(child, initial.app)
+    : new Pipe(child.stdio[3], child.stdio[4]);
   const sessions = new Map();
   const applied = new Map();
   const preloads = new Map();
@@ -270,7 +408,7 @@ async function run(executable, directory) {
   pipe.close();
 }
 if (require.main === module)
-  run(process.argv[2], process.argv[3]).catch(() => {
+  run(process.argv[2], process.argv[3], process.argv.slice(4)).catch(() => {
     process.exitCode = 1;
   });
 module.exports = {
@@ -280,4 +418,6 @@ module.exports = {
   apply,
   resourcesFor,
   spawnDesktop,
+  BrowserPipe,
+  nativeBrowserEndpoint,
 };

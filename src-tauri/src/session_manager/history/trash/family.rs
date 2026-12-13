@@ -24,6 +24,7 @@ pub(super) fn owned(
     let mut budget = 64 << 20;
     let mut selected_seen = false;
     let mut ids = HashMap::<String, usize>::new();
+    let mut invalid_codex_ids = HashSet::new();
     let mut unassigned = Vec::new();
     for path in paths {
         let folder = path.parent().ok_or(STALE)?;
@@ -98,18 +99,26 @@ pub(super) fn owned(
             Agent::Codex => {
                 let meta = &header["payload"];
                 let id = meta["id"].as_str().ok_or(STALE)?;
-                if header["type"] != "session_meta"
-                    || !canonical_id(id)
-                    || !compression::logical(&path)
-                        .file_stem()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(id))
-                {
+                if header["type"] != "session_meta" || !canonical_id(id) {
                     return Err(STALE);
                 }
                 let parent = meta
                     .pointer("/source/subagent/thread_spawn/parent_thread_id")
                     .and_then(Value::as_str);
+                if !compression::logical(&path)
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(id))
+                {
+                    // Old editor journals can keep a copied header under a new
+                    // filename. They are never mutation targets. An ambiguous
+                    // selected/owned identity must still fail closed.
+                    if path == selected.path || id == selected.id || parent.is_some() {
+                        return Err(STALE);
+                    }
+                    invalid_codex_ids.insert(id.to_owned());
+                    continue;
+                }
                 (id, parent)
             }
             _ => return Err(UNSUPPORTED),
@@ -158,6 +167,9 @@ pub(super) fn owned(
     let mut seen = HashSet::from([selected.id.clone()]);
     let mut i = 0;
     while i < result.len() {
+        if invalid_codex_ids.contains(&result[i].0) {
+            return Err(STALE);
+        }
         if ids.get(&result[i].0) != Some(&1) {
             return Err("sessionHistory.duplicate");
         }

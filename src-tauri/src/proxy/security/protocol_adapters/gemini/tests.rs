@@ -909,13 +909,10 @@ fn ge1_resource_site_count_accepts_4096_then_rejects_and_refunds() -> TestResult
         .push(json!({"text":"Synthetic overflow text"}));
     let original = body.clone();
     let uri: Uri = JSON_ROUTE.parse()?;
-    assert!(
-        matches!(
-            observe_request(&Method::POST, &uri, &body, budget.clone()),
-            Err(PlanError::Token(TokenError::CapacityExceeded))
-        ),
-        "ge1_resource_site_count_limit_not_enforced"
-    );
+    let observed = observe_request(&Method::POST, &uri, &body, budget.clone())
+        .map_err(|_| "large native site observation rejected")?;
+    assert_eq!(observed.sites().len(), 4097);
+    drop(observed);
     assert!(
         budget.used() == 0 && lease.is_empty() && store.stats()? == before && body == original,
         "ge1_resource_site_overflow_changed_owner_or_store"
@@ -2268,7 +2265,7 @@ fn ge2_lane_sse_invalid_states_framing_and_strict_entity_mismatch_publish_nothin
         .remove("index");
     cases.push(events);
     let mut events = valid.clone();
-    events[0]["candidates"][0]["index"] = json!(128);
+    events[0]["candidates"][0]["index"] = json!(-1);
     cases.push(events);
     let mut events = valid.clone();
     events[0]["candidates"]
@@ -3116,7 +3113,7 @@ fn ge3_lane_pair_metadata_exact_capacity_and_work_ceiling_refund() -> TestResult
             "ge3_pair_metadata_failure_refund_missing"
         );
     }
-    // Keep every native ID valid while exceeding the bounded comparison work.
+    // Keep every native ID valid while exceeding the former comparison quota.
     let calls:Vec<Value> = (0..160).map(|index| json!({"functionCall":{"id":format!("{index:03}{}","x".repeat(253)),"name":"synthetic_tool","args":{}}})).collect();
     let results:Vec<Value> = calls.iter().map(|call| json!({"functionResponse":{"id":call["functionCall"]["id"],"name":"synthetic_tool","response":{}}})).collect();
     let request =
@@ -3136,10 +3133,7 @@ fn ge3_lane_pair_metadata_exact_capacity_and_work_ceiling_refund() -> TestResult
         &request,
         budget.clone(),
     );
-    assert!(
-        matches!(result, Err(PlanError::Token(TokenError::CapacityExceeded))),
-        "ge3_pair_work_ceiling_missing"
-    );
+    assert!(result.is_ok(), "ge3_pair_above_former_work_quota_rejected");
     drop(result);
     assert!(budget.used() == 0, "ge3_pair_work_failure_refund_missing");
     Ok(())

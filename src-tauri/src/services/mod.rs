@@ -90,3 +90,4 @@ pub(crate) mod provider_icons;
 pub(crate) mod provider_import;
 
 pub(crate) mod native_subscription;
+pub(crate) mod subscription_login_page;

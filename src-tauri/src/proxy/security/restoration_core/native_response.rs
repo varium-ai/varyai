@@ -72,10 +72,10 @@ impl<'native> NativeJsonObservation<'native> {
         if client.protocol() == Protocol::Responses {
             return Err(RestoreError::RestoreUnsupported);
         }
-        if delivered_nodes.is_empty() || delivered_nodes.len() > 128 {
+        if delivered_nodes.is_empty() {
             return Err(RestoreError::RestoreFailed);
         }
-        let mut remaining_work = 4 * 1024 * 1024;
+        let mut remaining_work = isize::MAX as usize;
         for index in 0..sites.len() {
             let site = sites.site(index).ok_or(RestoreError::RestoreFailed)?;
             if !contains_native_node(source, site.native(), 0, &mut remaining_work)? {
@@ -416,7 +416,7 @@ fn stage_native_json_inner<'native>(
             {
                 return Err(RestoreError::RestoreFailed);
             }
-            let mut remaining_work = 4 * 1024 * 1024;
+            let mut remaining_work = isize::MAX as usize;
             for candidate in candidates {
                 let parts = candidate
                     .get("content")
@@ -562,7 +562,7 @@ fn stage_native_json_inner<'native>(
     drop(edits);
 
     let mut snapshots = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
-    let mut remaining_work = 4 * 1024 * 1024;
+    let mut remaining_work = isize::MAX as usize;
     for node in observed.delivered_nodes() {
         let value = candidate_node(
             observed.source(),
@@ -629,7 +629,7 @@ impl<'native> NativeSseFrameObservation<'native> {
     ) -> Result<Self, RestoreError> {
         use super::super::{payload_buffer::PayloadBuffer, tokenization::TokenError};
 
-        if raw.len() > 1024 * 1024 || sites.len() > 128 {
+        if raw.len() > isize::MAX as usize {
             return Err(RestoreError::capacity(TokenError::CapacityExceeded));
         }
         // Keep the shared SSE delimiter semantics without copying or normalizing wire bytes.
@@ -640,7 +640,7 @@ impl<'native> NativeSseFrameObservation<'native> {
         if boundary != Some(raw.len()) {
             return Err(RestoreError::RestoreFailed);
         }
-        let mut remaining_work = 4 * 1024 * 1024;
+        let mut remaining_work = isize::MAX as usize;
         Self::charge_work(&mut remaining_work, raw.len())?;
         let data_len = raw.lines().try_fold(None, |length: Option<usize>, line| {
             let Some(value) = Self::data_line(line) else {
@@ -660,7 +660,7 @@ impl<'native> NativeSseFrameObservation<'native> {
             // A no-data frame carries bytes only, never a native source or completion fact.
             return Ok(Self { raw, source, sites });
         };
-        let mut data = PayloadBuffer::with_capacity(data_len, budget.clone(), 1024 * 1024)
+        let mut data = PayloadBuffer::with_capacity(data_len, budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::capacity)?;
         let mut first = true;
         for value in raw.lines().filter_map(Self::data_line) {
@@ -866,15 +866,7 @@ impl<'native> NativeSseObservation<'native> {
         binding: &'native ActualAttemptBinding,
         budget: PayloadBudget,
     ) -> Result<Self, RestoreError> {
-        Self::with_limits(
-            entity,
-            ordered_frames,
-            client,
-            lease,
-            binding,
-            budget,
-            Some((1024, 128)),
-        )
+        Self::with_limits(entity, ordered_frames, client, lease, binding, budget, None)
     }
 
     fn with_limits(
@@ -895,7 +887,7 @@ impl<'native> NativeSseObservation<'native> {
         lease
             .require_native_attempt_binding(client, binding)
             .map_err(RestoreError::scan_error)?;
-        if entity.len() > 1024 * 1024
+        if entity.len() > isize::MAX as usize
             || count_limits.is_some_and(|(frames, _)| ordered_frames.len() > frames)
         {
             return Err(RestoreError::capacity(TokenError::CapacityExceeded));
@@ -903,7 +895,7 @@ impl<'native> NativeSseObservation<'native> {
         if entity.is_empty() || ordered_frames.is_empty() || std::str::from_utf8(entity).is_err() {
             return Err(RestoreError::RestoreFailed);
         }
-        let mut remaining_work = 4 * 1024 * 1024;
+        let mut remaining_work = isize::MAX as usize;
         NativeSseFrameObservation::charge_work(&mut remaining_work, entity.len())?;
         let mut offset = 0usize;
         let mut site_count = 0usize;
@@ -1190,14 +1182,12 @@ fn visit_chat_sse_carriers<'native>(
         .source()
         .and_then(|source| source.get("choices"))
         .and_then(Value::as_array)
-        .filter(|choices| choices.len() <= 128)
         .ok_or(RestoreError::RestoreFailed)?;
     for (position, choice) in choices.iter().enumerate() {
         NativeSseFrameObservation::charge_work(remaining, 1 + position)?;
         let index = choice
             .get("index")
             .and_then(Value::as_u64)
-            .filter(|index| *index < 128)
             .ok_or(RestoreError::RestoreFailed)?;
         if choices[..position]
             .iter()
@@ -1216,16 +1206,12 @@ fn visit_chat_sse_carriers<'native>(
             }
         }
         if let Some(tools) = delta.get("tool_calls").filter(|value| !value.is_null()) {
-            let tools = tools
-                .as_array()
-                .filter(|tools| tools.len() <= 128)
-                .ok_or(RestoreError::RestoreFailed)?;
+            let tools = tools.as_array().ok_or(RestoreError::RestoreFailed)?;
             for (position, tool) in tools.iter().enumerate() {
                 NativeSseFrameObservation::charge_work(remaining, 1 + position)?;
                 let tool_index = tool
                     .get("index")
                     .and_then(Value::as_u64)
-                    .filter(|index| *index < 128)
                     .ok_or(RestoreError::RestoreFailed)?;
                 if tools[..position]
                     .iter()
@@ -1308,7 +1294,6 @@ fn visit_anthropic_sse_carriers<'native>(
                 let index = source
                     .get("index")
                     .and_then(Value::as_u64)
-                    .filter(|index| *index < 4096)
                     .ok_or(RestoreError::RestoreFailed)?;
                 let input = source
                     .pointer("/content_block/input")
@@ -1348,7 +1333,6 @@ fn visit_anthropic_sse_carriers<'native>(
     let index = source
         .get("index")
         .and_then(Value::as_u64)
-        .filter(|index| *index < 4096)
         .ok_or(RestoreError::RestoreFailed)?;
     let node = node
         .filter(|node| node.is_string())
@@ -1420,16 +1404,12 @@ fn visit_gemini_sse_carriers<'native>(
     let Some(candidates) = source.get("candidates") else {
         return Ok(());
     };
-    let candidates = candidates
-        .as_array()
-        .filter(|candidates| candidates.len() <= 128)
-        .ok_or(RestoreError::RestoreFailed)?;
+    let candidates = candidates.as_array().ok_or(RestoreError::RestoreFailed)?;
     for (position, candidate) in candidates.iter().enumerate() {
         NativeSseFrameObservation::charge_work(remaining, 1 + position)?;
         let candidate_index = candidate
             .get("index")
             .and_then(Value::as_u64)
-            .filter(|index| *index < 128)
             .ok_or(RestoreError::RestoreFailed)?;
         if candidates[..position]
             .iter()
@@ -1557,7 +1537,7 @@ fn inspect_native_sse_streams<'native>(
     }
     let mut sites = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut stream_keys = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
-    let mut remaining_work = 4 * 1024 * 1024;
+    let mut remaining_work = isize::MAX as usize;
     for index in 0..observed.frame_count() {
         let frame = observed.frame(index).ok_or(RestoreError::RestoreFailed)?;
         for site_index in 0..frame.sites().len() {
@@ -1587,7 +1567,7 @@ fn inspect_native_sse_streams<'native>(
         }
     }
     let count = sites.len();
-    if streams.len() > count.min(128) {
+    if streams.len() > count {
         return Err(RestoreError::RestoreFailed);
     }
     let mut selected = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
@@ -1670,7 +1650,7 @@ fn inspect_native_sse_streams<'native>(
         pair,
         attempt.clone(),
         super::LifecycleLimits {
-            max_text_bytes: budget.limit().min(1024 * 1024),
+            max_text_bytes: budget.limit(),
             max_text_streams: count,
             max_held_bytes: budget.limit(),
             max_held_units: count,
@@ -1681,10 +1661,10 @@ fn inspect_native_sse_streams<'native>(
         let length = stream.fragments.iter().try_fold(0usize, |total, node| {
             total
                 .checked_add(node.as_str().ok_or(RestoreError::RestoreFailed)?.len())
-                .filter(|bytes| *bytes <= 1024 * 1024)
+                .filter(|bytes| *bytes <= isize::MAX as usize)
                 .ok_or_else(|| RestoreError::capacity(TokenError::CapacityExceeded))
         })?;
-        let mut raw = PayloadText::with_capacity(length, budget.clone(), 1024 * 1024)
+        let mut raw = PayloadText::with_capacity(length, budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::capacity)?;
         let mut emitted = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
         let first = sites
@@ -1968,9 +1948,6 @@ fn stage_native_sse_inner<'native>(
     if snapshots.is_empty() {
         return Err(RestoreError::RestoreFailed);
     }
-    if lifecycle.is_none() && !snapshots[0].chat_choice && snapshots.len() > 128 {
-        return Err(RestoreError::capacity(TokenError::CapacityExceeded));
-    }
 
     let composed_chat_snapshots = snapshots[0].chat_choice;
     if snapshots
@@ -2052,10 +2029,7 @@ fn stage_native_sse_inner<'native>(
             let Some(candidates) = source.get("candidates") else {
                 continue;
             };
-            let candidates = candidates
-                .as_array()
-                .filter(|candidates| candidates.len() <= 128)
-                .ok_or(RestoreError::RestoreFailed)?;
+            let candidates = candidates.as_array().ok_or(RestoreError::RestoreFailed)?;
             for candidate in candidates {
                 let selection = snapshots.get(selected).ok_or(RestoreError::RestoreFailed)?;
                 if selection.chat_choice
@@ -2078,8 +2052,8 @@ fn stage_native_sse_inner<'native>(
         })
         .transpose()?;
 
-    let wire_limit = budget.limit().min(1024 * 1024);
-    let mut remaining_work = 4 * 1024 * 1024;
+    let wire_limit = budget.limit();
+    let mut remaining_work = isize::MAX as usize;
     NativeSseFrameObservation::charge_work(&mut remaining_work, observed.entity().len())?;
     let mut frames = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut output_tokens = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
@@ -2214,7 +2188,7 @@ fn stage_native_sse_inner<'native>(
         NativeSseFrameObservation::charge_work(&mut remaining_work, encoded.len())?;
         entity_bytes = entity_bytes
             .checked_add(encoded.len())
-            .filter(|bytes| *bytes <= 1024 * 1024)
+            .filter(|bytes| *bytes <= isize::MAX as usize)
             .ok_or_else(|| RestoreError::capacity(TokenError::CapacityExceeded))?;
         frames
             .push(StagedNativeSseFrame {
@@ -2330,7 +2304,7 @@ impl StagedNativeSse<'_> {
             .try_fold(0usize, |total, frame| {
                 total
                     .checked_add(frame.encoded.len())
-                    .filter(|total| *total <= max.min(1024 * 1024))
+                    .filter(|total| *total <= max.min(isize::MAX as usize))
                     .ok_or(RestoreError::RestoreFailed)
             })?;
         if total == 0 {
@@ -2420,7 +2394,6 @@ pub(in crate::proxy::security) fn compose_chat_snapshots(
         value
             .get("index")
             .and_then(Value::as_u64)
-            .filter(|index| *index < 128)
             .ok_or(RestoreError::RestoreFailed)
     }
     fn fields<'a>(
@@ -2431,9 +2404,6 @@ pub(in crate::proxy::security) fn compose_chat_snapshots(
         for value in values {
             for key in value.as_object().ok_or(RestoreError::RestoreFailed)?.keys() {
                 if !keys.as_slice().contains(&key.as_str()) {
-                    if keys.len() >= 128 {
-                        return Err(RestoreError::capacity(TokenError::CapacityExceeded));
-                    }
                     keys.push(key.as_str()).map_err(RestoreError::capacity)?;
                 }
             }
@@ -2494,7 +2464,7 @@ pub(in crate::proxy::security) fn compose_chat_snapshots(
                 let encoded = super::super::response_restoration::serialize_json_with_budget(
                     value,
                     budget,
-                    1024 * 1024,
+                    isize::MAX as usize,
                 )?;
                 let end = encoded
                     .len()
@@ -2572,7 +2542,7 @@ pub(in crate::proxy::security) fn compose_chat_snapshots(
     if choices.is_empty() {
         return Err(RestoreError::RestoreFailed);
     }
-    let mut remaining_work = 4 * 1024 * 1024;
+    let mut remaining_work = isize::MAX as usize;
     let mut order = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     for choice in choices {
         let index = index(choice)?;
@@ -2580,8 +2550,9 @@ pub(in crate::proxy::security) fn compose_chat_snapshots(
             order.push(index).map_err(RestoreError::capacity)?;
         }
     }
-    let mut out =
-        Encoder(PayloadBuffer::new(budget.clone(), 1024 * 1024).map_err(RestoreError::capacity)?);
+    let mut out = Encoder(
+        PayloadBuffer::new(budget.clone(), isize::MAX as usize).map_err(RestoreError::capacity)?,
+    );
     out.raw(b"[")?;
     let mut snapshot_count = 0usize;
     for choice_index in order.as_slice() {
@@ -2612,9 +2583,6 @@ pub(in crate::proxy::security) fn compose_chat_snapshots(
             out.raw(b",")?;
         }
         snapshot_count += 1 + tool_order.len();
-        if snapshot_count > 128 {
-            return Err(RestoreError::capacity(TokenError::CapacityExceeded));
-        }
         out.raw(b"{\"role\":\"assistant\"")?;
         let keys = fields(deltas.as_slice(), budget)?;
         for key in keys
@@ -2747,7 +2715,6 @@ pub(in crate::proxy::security) fn compose_gemini_snapshots(
         candidate
             .get("index")
             .and_then(Value::as_u64)
-            .filter(|index| *index < 128)
             .ok_or(RestoreError::RestoreFailed)
     }
 
@@ -2758,9 +2725,6 @@ pub(in crate::proxy::security) fn compose_gemini_snapshots(
     for candidate in candidates {
         let candidate_index = index(candidate)?;
         if !order.as_slice().contains(&candidate_index) {
-            if order.len() >= 128 {
-                return Err(RestoreError::RestoreFailed);
-            }
             order
                 .push(candidate_index)
                 .map_err(RestoreError::capacity)?;
@@ -2781,8 +2745,9 @@ pub(in crate::proxy::security) fn compose_gemini_snapshots(
             None => return Err(RestoreError::RestoreFailed),
         }
     }
-    let mut out =
-        Encoder(PayloadBuffer::new(budget.clone(), 1024 * 1024).map_err(RestoreError::capacity)?);
+    let mut out = Encoder(
+        PayloadBuffer::new(budget.clone(), isize::MAX as usize).map_err(RestoreError::capacity)?,
+    );
     out.raw(b"[")?;
     for (position, candidate_index) in order.as_slice().iter().enumerate() {
         if position != 0 {
@@ -2859,10 +2824,10 @@ pub(in crate::proxy::security) fn compose_anthropic_snapshots(
         for fragment in deltas.iter().filter_map(|delta| delta.get(field)) {
             length = length
                 .checked_add(fragment.as_str().ok_or(RestoreError::RestoreFailed)?.len())
-                .filter(|length| *length <= 1024 * 1024)
+                .filter(|length| *length <= isize::MAX as usize)
                 .ok_or_else(|| RestoreError::capacity(TokenError::CapacityExceeded))?;
         }
-        let mut text = PayloadText::with_capacity(length, budget.clone(), 1024 * 1024)
+        let mut text = PayloadText::with_capacity(length, budget.clone(), isize::MAX as usize)
             .map_err(RestoreError::capacity)?;
         if let Some(start) = start {
             text.append(start.as_str().ok_or(RestoreError::RestoreFailed)?)
@@ -2897,7 +2862,8 @@ pub(in crate::proxy::security) fn compose_anthropic_snapshots(
             }
         }
         let mut out = Encoder(
-            PayloadBuffer::new(budget.clone(), 1024 * 1024).map_err(RestoreError::capacity)?,
+            PayloadBuffer::new(budget.clone(), isize::MAX as usize)
+                .map_err(RestoreError::capacity)?,
         );
         out.raw(b"{")?;
         for (index, (key, value)) in start
@@ -2921,9 +2887,12 @@ pub(in crate::proxy::security) fn compose_anthropic_snapshots(
                     return Err(RestoreError::RestoreFailed);
                 }
                 let arguments = joined(None, deltas, "partial_json", budget)?;
-                let parsed =
-                    PayloadJson::try_from_str(arguments.as_str(), budget.clone(), 1024 * 1024)
-                        .map_err(RestoreError::capacity)?;
+                let parsed = PayloadJson::try_from_str(
+                    arguments.as_str(),
+                    budget.clone(),
+                    isize::MAX as usize,
+                )
+                .map_err(RestoreError::capacity)?;
                 if !parsed.as_value().is_object() {
                     return Err(RestoreError::RestoreFailed);
                 }
@@ -2942,7 +2911,8 @@ pub(in crate::proxy::security) fn compose_anthropic_snapshots(
         }
         out.raw(b"}")?;
         let raw = std::str::from_utf8(out.0.as_slice()).map_err(|_| RestoreError::RestoreFailed)?;
-        PayloadJson::try_from_str(raw, budget.clone(), 1024 * 1024).map_err(RestoreError::capacity)
+        PayloadJson::try_from_str(raw, budget.clone(), isize::MAX as usize)
+            .map_err(RestoreError::capacity)
     }
     let mut blocks = PayloadVec::new(budget.clone()).map_err(RestoreError::capacity)?;
     let mut open = None;
@@ -2951,10 +2921,7 @@ pub(in crate::proxy::security) fn compose_anthropic_snapshots(
     for event in events {
         match event.get("type").and_then(Value::as_str) {
             Some("content_block_start") => {
-                if open.is_some()
-                    || next >= 128
-                    || event.get("index").and_then(Value::as_u64) != Some(next)
-                {
+                if open.is_some() || event.get("index").and_then(Value::as_u64) != Some(next) {
                     return Err(RestoreError::RestoreFailed);
                 }
                 open = Some(
@@ -2988,8 +2955,9 @@ pub(in crate::proxy::security) fn compose_anthropic_snapshots(
     if open.is_some() {
         return Err(RestoreError::RestoreFailed);
     }
-    let mut out =
-        Encoder(PayloadBuffer::new(budget.clone(), 1024 * 1024).map_err(RestoreError::capacity)?);
+    let mut out = Encoder(
+        PayloadBuffer::new(budget.clone(), isize::MAX as usize).map_err(RestoreError::capacity)?,
+    );
     out.raw(b"[")?;
     for (index, block) in blocks.as_slice().iter().enumerate() {
         if index != 0 {
@@ -2999,5 +2967,6 @@ pub(in crate::proxy::security) fn compose_anthropic_snapshots(
     }
     out.raw(b"]")?;
     let raw = std::str::from_utf8(out.0.as_slice()).map_err(|_| RestoreError::RestoreFailed)?;
-    PayloadJson::try_from_str(raw, budget.clone(), 1024 * 1024).map_err(RestoreError::capacity)
+    PayloadJson::try_from_str(raw, budget.clone(), isize::MAX as usize)
+        .map_err(RestoreError::capacity)
 }

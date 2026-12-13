@@ -131,7 +131,7 @@ pub(super) fn capture(agent: Agent, root: &Path, ids: &[String]) -> Result<Vec<C
     let (kind, paths): (_, &[&str]) = match agent {
         Agent::Codex => (Kind::Codex, &["sqlite/codex.db", "sqlite/codex-dev.db"]),
         Agent::Grok => (Kind::Grok, &["session_search.sqlite"]),
-        Agent::Workbuddy | Agent::WorkbuddyAi => (Kind::Workbuddy, &["workbuddy.db"]),
+        // New WorkBuddy receipts use the native lifecycle; retain Kind::Workbuddy only to read legacy manifests.
         _ => return Ok(vec![]),
     };
     let mut result = Vec::new();

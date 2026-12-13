@@ -8,7 +8,7 @@ mod catalog_continuation_tests;
 mod chat_usage;
 #[cfg(test)]
 mod chat_usage_tests;
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod codex_replay;
 mod compaction;
 #[cfg(test)]
@@ -558,6 +558,21 @@ impl Runtime {
         }
     }
     pub(crate) async fn flush_continuations(&self) {
+        let traces = self.traces.clone();
+        let flushed = if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            matches!(
+                runtime
+                    .spawn_blocking(move || traces.flush_daily_counters())
+                    .await,
+                Ok(Ok(()))
+            )
+        } else {
+            // Native profile switching can flush through a synchronous executor.
+            traces.flush_daily_counters().is_ok()
+        };
+        if !flushed {
+            log::warn!("[Routing] daily_counter_flush_unavailable");
+        }
         let store = self
             .continuations
             .read()
@@ -2501,6 +2516,7 @@ async fn execute(
         count_tokens,
         desktop_purpose == Some(super::connections::desktop::Purpose::Probe),
     ) {
+        trace.count_group(&session.group.id);
         record_group_request_async(state.db.clone(), session.group.id.clone());
     }
     let streaming = !count_tokens
