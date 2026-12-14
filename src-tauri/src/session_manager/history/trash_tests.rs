@@ -109,6 +109,8 @@ fn unsupported_native_deletion_still_supports_recycle_restore_and_local_purge() 
             .entries
             .pop()
             .unwrap();
+        assert_eq!(entry.native_reference.as_ref().unwrap().key, reference.key);
+        assert_ne!(entry.reference.key, reference.key);
         assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
         trash::restore(entry.reference).unwrap();
         assert_eq!(list(agent, 0, None).unwrap().rows.len(), 1);

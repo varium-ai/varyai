@@ -3,6 +3,8 @@ mod codex_list;
 #[cfg(test)]
 mod codex_list_tests;
 mod codex_pages;
+#[cfg(test)]
+mod codex_review_tests;
 mod compression;
 mod desktop;
 pub(crate) mod doubao_account;
@@ -183,7 +185,7 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
     let (mut rows, mut partial) = walk_files(home, agent, root)?;
     if agent == Agent::Codex {
         codex_list::filter(home, &mut rows, &mut partial);
-        partial |= codex_pages::group(&mut rows);
+        partial |= codex_pages::group(home, root, &mut rows);
     }
     Ok((rows, partial))
 }
@@ -334,7 +336,7 @@ impl HistorySearch {
             return Ok(true);
         }
         let agent = row.reference.agent;
-        let parsed = if !file.codex_pages.is_empty() {
+        let parsed = if agent == Agent::Codex && codex_pages::uses_pages(file) {
             load_snapshot(agent, root, home, file, None)?.0
         } else if matches!(agent, Agent::Codex | Agent::Claude) {
             let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
@@ -536,7 +538,7 @@ fn build_card(
             return Ok(None);
         }
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
-        if hide_empty && whole && f.codex_pages.is_empty() && confirmed_empty(&parsed) {
+        if hide_empty && whole && !codex_pages::uses_pages(f) && confirmed_empty(&parsed) {
             return Ok(None);
         }
         let mut expanded_whole = false;
@@ -558,6 +560,8 @@ fn build_card(
         model = titles::model(agent, &f.id, &b, &tail);
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
+        } else if codex_pages::uses_pages(f) {
+            native_usage_events = codex_pages::usage(home, root, f, metadata_budget);
         } else if expanded_whole {
             native_usage_events = usage::codex_journal(home, f, &tail, true, metadata_budget);
         } else if whole || !compression::packed(&f.path) {
@@ -758,7 +762,7 @@ fn load_journal(
     export: Option<bool>,
     verifier: &publish::Verification,
 ) -> Result<(native::Parsed, String)> {
-    if agent == Agent::Codex && !file.codex_pages.is_empty() {
+    if agent == Agent::Codex && codex_pages::uses_pages(file) {
         return codex_pages::load(home, file, export, verifier);
     }
     let handle = home.open(&file.path).map_err(|_| STALE)?;

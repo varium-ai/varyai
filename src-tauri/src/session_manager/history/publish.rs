@@ -121,6 +121,51 @@ impl<'a> Verification<'a> {
             .optional()
             .map_err(|_| UNSUPPORTED)
     }
+    pub(super) fn rollout_leaf(&self, id: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let state = self
+            .state
+            .get_or_init(|| state_database(self.root))
+            .as_ref()
+            .map_err(|e| *e)?;
+        let Some(db) = state else { return Ok(None) };
+        let has: bool = db.conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='rollout_path')", [], |row| row.get(0)).map_err(|_| UNSUPPORTED)?;
+        if !has {
+            return Ok(None);
+        }
+        let path: Option<Option<String>> = db
+            .conn
+            .query_row(
+                "SELECT rollout_path FROM threads WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| UNSUPPORTED)?;
+        let Some(path) = path.flatten().filter(|path| !path.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let name = path.rsplit(['/', '\\']).next().ok_or(UNSUPPORTED)?;
+        if let Some((thread, leaf)) = crate::codex_rollout::page_ids(Path::new(name)) {
+            return if thread == id {
+                Ok(Some(leaf.to_owned()))
+            } else {
+                Err(STALE)
+            };
+        }
+        let logical = compression::logical(Path::new(name));
+        let stem = logical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".jsonl"))
+            .filter(|n| n.starts_with("rollout-"))
+            .ok_or(UNSUPPORTED)?;
+        if stem.ends_with(id) {
+            Ok(Some(id.to_owned()))
+        } else {
+            Err(STALE)
+        }
+    }
     pub fn verified(
         &self,
         id: &str,

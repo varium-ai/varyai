@@ -213,3 +213,174 @@ it("keeps another Agent's same-key conversation when ZCode cleanup succeeds", as
     await screen.findByRole("button", { name: /Other Agent/ }),
   ).toBeVisible();
 });
+
+it.each(agents)(
+  "restores %s in the same browser when the recycle receipt has a different key",
+  async (agent) => {
+    const f = await mount(agent);
+    const receipt = { agent, key: "random-recycle-receipt" };
+    let moved = false;
+    const trashList = vi.mocked(historyTrashApi.list);
+    trashList.mockImplementation(async () => ({
+      entries: moved
+        ? [
+            {
+              reference: receipt,
+              nativeReference: f.rows[0].reference,
+              title: "First",
+              project: "/fixture",
+              deletedAt: 1,
+              cleanupEffect: "varyOnly" as const,
+            },
+          ]
+        : [],
+      hiddenMatchKeys: [],
+    }));
+    const restore = vi
+      .spyOn(historyTrashApi, "restore")
+      .mockImplementation(async () => {
+        moved = false;
+      });
+    await screen.findByText("First body");
+    moveFirst();
+    moved = true;
+    await act(async () => f.moveResult.resolve());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /First/ })).toBeNull(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.cleanup.binButton" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "sessionHistory.cleanup.restore",
+      }),
+    );
+    await waitFor(() => expect(restore).toHaveBeenCalledWith(receipt));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", {
+          name: "sessionHistory.cleanup.restore",
+        }),
+      ).toBeNull(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.cleanup.back" }),
+    );
+    expect(await screen.findByRole("button", { name: /First/ })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /First/ }));
+    expect(await screen.findByText("First body")).toBeVisible();
+  },
+);
+
+it.each(["nativeRecycle", "nativeArchive", "varyOnly"] as const)(
+  "restores only the correlated %s entry and retains failed restores",
+  async (cleanupEffect) => {
+    const f = await mount("codex");
+    const receipt = { agent: "codex" as const, key: "different-receipt" };
+    let moved = false;
+    vi.mocked(historyTrashApi.list).mockImplementation(async () => ({
+      entries: moved
+        ? [
+            {
+              reference: receipt,
+              nativeReference: f.rows[0].reference,
+              title: "First",
+              project: "/fixture",
+              deletedAt: 1,
+              cleanupEffect,
+            },
+          ]
+        : [],
+      hiddenMatchKeys: [],
+    }));
+    const restore = vi
+      .spyOn(historyTrashApi, "restore")
+      .mockRejectedValueOnce("sessionHistory.readFailed")
+      .mockImplementationOnce(async () => {
+        moved = false;
+      });
+    moveFirst();
+    moved = true;
+    await act(async () => f.moveResult.resolve());
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.cleanup.binButton" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "sessionHistory.cleanup.restore",
+      }),
+    );
+    await waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("sessionHistory.readFailed")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.cleanup.restore" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", {
+          name: "sessionHistory.cleanup.restore",
+        }),
+      ).toBeNull(),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionHistory.cleanup.back" }),
+    );
+    expect(await screen.findByRole("button", { name: /First/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Second/ })).toBeVisible();
+  },
+);
+
+it("restores one receipt without revealing another cleaned conversation", async () => {
+  const f = await mount("codex");
+  const hidden = new Set<string>();
+  vi.mocked(historyTrashApi.list).mockImplementation(async () => ({
+    entries: f.rows
+      .filter((row) => hidden.has(row.reference.key))
+      .map((row) => ({
+        reference: {
+          agent: "codex" as const,
+          key: `receipt-${row.reference.key}`,
+        },
+        nativeReference: row.reference,
+        title: row.title,
+        project: row.project,
+        deletedAt: 1,
+        cleanupEffect: "varyOnly" as const,
+      })),
+    hiddenMatchKeys: [],
+  }));
+  vi.spyOn(historyTrashApi, "restore").mockImplementation(async (receipt) => {
+    hidden.delete(receipt.key.slice("receipt-".length));
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.cleanup.start" }),
+  );
+  for (const row of f.rows)
+    fireEvent.click(screen.getByRole("checkbox", { name: row.title }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.cleanup.moveCount" }),
+  );
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "common.confirm",
+    }),
+  );
+  for (const row of f.rows) hidden.add(row.reference.key);
+  await act(async () => f.moveResult.resolve());
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.cleanup.binButton" }),
+  );
+  const entries = await screen.findAllByRole("listitem");
+  fireEvent.click(
+    within(
+      entries.find((entry) => within(entry).queryByText("First"))!,
+    ).getByRole("button", { name: "sessionHistory.cleanup.restore" }),
+  );
+  await waitFor(() => expect(screen.queryByText("First")).toBeNull());
+  fireEvent.click(
+    screen.getByRole("button", { name: "sessionHistory.cleanup.back" }),
+  );
+  expect(await screen.findByRole("button", { name: /First/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Second/ })).toBeNull();
+});

@@ -413,15 +413,7 @@ fn thread_id_from_filename(path: &Path) -> Option<String> {
 /// The metadata keeps the logical thread ID while request deduplication uses
 /// the page ID, so both native separators must pass the same identity checks.
 fn leading_thread_id_from_filename(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    let split = stem.len().checked_sub(37)?;
-    if !matches!(stem.as_bytes().get(split), Some(b'_' | b'.')) {
-        return None;
-    }
-    let candidate = stem.get(split.checked_sub(36)?..split)?;
-    uuid::Uuid::parse_str(candidate)
-        .ok()
-        .map(|value| value.hyphenated().to_string())
+    crate::codex_rollout::page_ids(path).map(|(thread, _)| thread.to_owned())
 }
 
 fn explicit_parent_from_meta(payload: &serde_json::Value) -> ParentResolution {

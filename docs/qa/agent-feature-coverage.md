@@ -8396,3 +8396,13 @@ Claude has additional cancellation, native overlap and card-to-detail fallback
 fixtures. macOS and Windows share the implementation; native acceptance on
 either platform and original attachments remain pending. Items 66, 65 and 64
 remain explicit evidence/semantics gaps, and 63 already has a bounded fallback.
+
+
+## PR 148 restore identity and Codex chain review repairs (2026-12-14)
+
+The [explicit per-Agent matrix and verification record](2026-12-14-pr148-review-repairs.md)
+cover mounted-browser restore correlation for every shared history identity and
+Codex CLI/Desktop metadata-aware replacement/page discovery, both separators,
+validated chain usage and recorded bill precedence on shared macOS/Windows code.
+Native adapters and deletion capabilities remain unchanged; native self-tests
+remain unverified separately from synthetic regression and remote CI results.

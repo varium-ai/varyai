@@ -222,6 +222,7 @@ async function continueHistory(action: {
 }
 
 export type HistoryTrashEntry = {
+  nativeReference?: HistoryRef;
   cleanupEffect?: HistoryCleanupEffect;
   reference: HistoryRef;
   title: string | null;

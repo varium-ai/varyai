@@ -119,7 +119,9 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
         if (op.entry.kind === "gateway")
           return gatewayTrashApi.restore(op.entry.reference);
         await historyTrashApi.restore(op.entry.reference);
-        const restored = historyKey(op.entry.reference);
+        const restored = historyKey(
+          op.entry.nativeReference ?? op.entry.reference,
+        );
         setRemoved((previous) => {
           if (currentScope.current !== scope || previous.scope !== scope)
             return previous;
