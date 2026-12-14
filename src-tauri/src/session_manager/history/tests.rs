@@ -13,29 +13,44 @@ fn codex_rollout_pages_follow_bounded_prefixes_and_search_the_reply() {
     let question = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Question"}]}});
     let answer = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Recovered reply"}]}});
     let prefix = format!("{head}\n{question}\n");
-    std::fs::write(folder.join(format!("rollout-2026-{id}.jsonl")),format!("{prefix}{question}\n")).unwrap();
-    head["payload"]["history_base"] = json!({"thread_id":id,"end_ordinal_exclusive":2,"end_byte_offset":prefix.len()});
+    std::fs::write(
+        folder.join(format!("rollout-2026-{id}.jsonl")),
+        format!("{prefix}{question}\n"),
+    )
+    .unwrap();
+    head["payload"]["history_base"] =
+        json!({"thread_id":id,"end_ordinal_exclusive":2,"end_byte_offset":prefix.len()});
     let last = folder.join(format!("rollout-2026-{id}_{page}.jsonl"));
-    std::fs::write(&last,format!("{head}\n{answer}\n")).unwrap();
+    std::fs::write(&last, format!("{head}\n{answer}\n")).unwrap();
     let home = store(root).unwrap();
-    let (entries,partial) = walk(&home,Agent::Codex,root).unwrap();
-    assert_eq!(entries.len(),1);
+    let (entries, partial) = walk(&home, Agent::Codex, root).unwrap();
+    assert_eq!(entries.len(), 1);
     assert!(!partial);
     let file = &entries[0];
-    assert_eq!(file.id,id);
-    let read_chain = || load_snapshot(Agent::Codex,root,&home,file,None).unwrap();
-    let (parsed,revision) = read_chain();
-    assert_eq!(parsed.turns.len(),2);
-    assert_eq!(parsed.turns[1].text,"Recovered reply");
+    assert_eq!(file.id, id);
+    let read_chain = || load_snapshot(Agent::Codex, root, &home, file, None).unwrap();
+    let (parsed, revision) = read_chain();
+    assert_eq!(parsed.turns.len(), 2);
+    assert_eq!(parsed.turns[1].text, "Recovered reply");
     assert!(!parsed.complete);
-    let search = HistorySearch { text:"recovered reply".into(),project:None };
-    let results = list_page(Agent::Codex,0,&[(root,home.try_clone().unwrap())],&trash::Index::new(),Some(&search)).unwrap();
-    assert_eq!(results.rows.len(),1);
-    std::fs::write(&last,format!("{head}\n{answer}\n{question}\n")).unwrap();
-    assert_ne!(read_chain().1,revision);
-    head["payload"]["history_base"]["end_byte_offset"] = json!(prefix.len()-1);
-    std::fs::write(&last,format!("{head}\n{answer}\n")).unwrap();
-    assert!(load_snapshot(Agent::Codex,root,&home,file,None).is_err());
+    let search = HistorySearch {
+        text: "recovered reply".into(),
+        project: None,
+    };
+    let results = list_page(
+        Agent::Codex,
+        0,
+        &[(root, home.try_clone().unwrap())],
+        &trash::Index::new(),
+        Some(&search),
+    )
+    .unwrap();
+    assert_eq!(results.rows.len(), 1);
+    std::fs::write(&last, format!("{head}\n{answer}\n{question}\n")).unwrap();
+    assert_ne!(read_chain().1, revision);
+    head["payload"]["history_base"]["end_byte_offset"] = json!(prefix.len() - 1);
+    std::fs::write(&last, format!("{head}\n{answer}\n")).unwrap();
+    assert!(load_snapshot(Agent::Codex, root, &home, file, None).is_err());
 }
 
 #[test]

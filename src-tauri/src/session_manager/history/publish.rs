@@ -137,27 +137,34 @@ impl<'a> Verification<'a> {
             Err(_) => false,
         }
     }
-    pub(super) fn page_verified(&self, thread: &str, page: &str, records: usize, size: usize, current_size: u64) -> bool {
+    pub(super) fn page_verified(
+        &self,
+        thread: &str,
+        page: &str,
+        records: usize,
+        size: usize,
+        current_size: u64,
+    ) -> bool {
         matches!(self.thread_state(thread), Ok(Some((mode, _))) if mode == "paginated")
             && self.projection_matches(page, records, size, current_size)
     }
     fn projection_matches(&self, id: &str, records: usize, size: usize, current_size: u64) -> bool {
-                let projection = self.projection.get_or_init(|| {
-                    metadata_db::Database::open(&self.root.join("thread_history_1.sqlite"))
-                });
-                let Ok(db) = projection else { return false };
-                let sql = "SELECT next_rollout_ordinal, next_rollout_byte_offset
+        let projection = self.projection.get_or_init(|| {
+            metadata_db::Database::open(&self.root.join("thread_history_1.sqlite"))
+        });
+        let Ok(db) = projection else { return false };
+        let sql = "SELECT next_rollout_ordinal, next_rollout_byte_offset
                            FROM thread_history_projection_state WHERE thread_id=?1";
-                db.conn
-                    .query_row(sql, [id], |r| {
-                        Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
-                    })
-                    .is_ok_and(|(count, end)| {
-                        // The reader pins EOF on open. A live Codex process may already
-                        // have projected later, appended ordinals by the time it finishes.
-                        (count, end) == (records, size)
-                            || (count > records && end > size && end as u64 <= current_size)
-                    })
+        db.conn
+            .query_row(sql, [id], |r| {
+                Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
+            })
+            .is_ok_and(|(count, end)| {
+                // The reader pins EOF on open. A live Codex process may already
+                // have projected later, appended ordinals by the time it finishes.
+                (count, end) == (records, size)
+                    || (count > records && end > size && end as u64 <= current_size)
+            })
     }
 }
 pub(super) fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {
