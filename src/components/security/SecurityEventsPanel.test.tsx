@@ -226,38 +226,41 @@ beforeEach(() => {
   });
 });
 describe("unified security event list", () => {
-  it.each(["security_events", "tool_calls"] as const)(
-    "shows Agent icons in options and selected values and preserves exact application filters in %s",
-    (view) => {
+  it.each(
+    (["security_events", "tool_calls"] as const).flatMap((view) =>
+      [...MANAGED_APP_IDS, "omp"].map((id) => ({
+        view,
+        id,
+        label: id === "omp" ? "oh-my-pi" : getAppLabel(id),
+      })),
+    ),
+  )(
+    "shows $id icons in options and selected values and preserves exact application filters in $view",
+    ({ view, id, label }) => {
       render(<Harness />);
       if (view === "tool_calls")
         fireEvent.click(screen.getByText("securityEvents.toolCallsView"));
-      for (const [id, label] of [
-        ...MANAGED_APP_IDS.map((id) => [id, getAppLabel(id)]),
-        ["omp", "oh-my-pi"],
-      ]) {
-        const trigger = screen.getByRole("combobox", {
-          name: "security.allApps",
-        });
-        fireEvent.click(trigger);
-        expect(
-          screen.queryByRole("option", {
-            name: "security.legacyClaudeCodeApp",
-          }),
-        ).not.toBeInTheDocument();
-        expect(screen.queryByRole("option", { name: "OpenAI" })).toBeNull();
-        expect(screen.queryByRole("option", { name: "GLM" })).toBeNull();
-        const option = screen.getByRole("option", { name: label });
-        const icon = option.querySelector('span[aria-hidden="true"]');
-        expect(icon).not.toBeNull();
-        expect(icon!.querySelector("svg, img")).not.toBeNull();
-        const iconMarkup = icon!.innerHTML;
-        fireEvent.click(option);
-        expect(
-          trigger.querySelector('span[aria-hidden="true"]')?.innerHTML,
-        ).toBe(iconMarkup);
-        expect(latestFilter()).toMatchObject({ view, appType: id });
-      }
+      const trigger = screen.getByRole("combobox", {
+        name: "security.allApps",
+      });
+      fireEvent.click(trigger);
+      expect(
+        screen.queryByRole("option", {
+          name: "security.legacyClaudeCodeApp",
+        }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("option", { name: "OpenAI" })).toBeNull();
+      expect(screen.queryByRole("option", { name: "GLM" })).toBeNull();
+      const option = screen.getByRole("option", { name: label });
+      const icon = option.querySelector('span[aria-hidden="true"]');
+      expect(icon).not.toBeNull();
+      expect(icon!.querySelector("svg, img")).not.toBeNull();
+      const iconMarkup = icon!.innerHTML;
+      fireEvent.click(option);
+      expect(trigger.querySelector('span[aria-hidden="true"]')?.innerHTML).toBe(
+        iconMarkup,
+      );
+      expect(latestFilter()).toMatchObject({ view, appType: id });
       choose("security.allApps", "security.allApps");
       expect(latestFilter().appType).toBeUndefined();
       expect(
