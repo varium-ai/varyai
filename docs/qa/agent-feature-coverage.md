@@ -1,5 +1,42 @@
 # Agent feature coverage
 
+## Routing group history prices (2026-12-14)
+
+Verification over `b2373531` on Darwin arm64, Rust 1.98.1: the new regression failed before implementation and passed afterward across `Agent::ALL` with synthetic usage. `cargo test --lib --manifest-path src-tauri/Cargo.toml -- session_manager::history:: services::usage_model_labels::` passed 216 tests, 27 ignored. Both changed Rust files passed `rustfmt --edition 2021 --check`; repository formatting reported unrelated Gemini test changes. Full CI and per-client checks remain pending. Estimates are calculated when reading history and can change when the preferred member changes; they do not replace recorded charges.
+
+Pre-implementation matrix checked against `APP_IDS`, both backend connection registries and `Agent::ALL`. Shared macOS/Windows history cards retain gateway bills and recorded native costs. For unpriced native counters use the current default plan's first candidate, never a group display name. No changes to forwarding, persisted bills or price formatting. Missing counters or prices retain the existing display. All native desktop/CLI checks are pending; the shared regression uses synthetic counters, not proof of native collection.
+
+| Agent | History entry / adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | CLI journal | Group fallback | Pending |
+| `claude-desktop` | Desktop journal | Group fallback | Pending |
+| `codex` | Desktop and CLI events | Per-event fallback | Pending |
+| `gemini` | Native journal | Group fallback | Pending |
+| `grokbuild` | Grok history | Requires counters | Pending |
+| `opencode` | Desktop and CLI | Preserve native costs | Pending |
+| `openclaw` | SQLite and journals | Group fallback | Pending |
+| `hermes` | SQLite model totals | Require reconciled counters | Pending |
+| `pi` | Native billing | Preserve native costs | Pending |
+| `omp` | Native billing | Preserve native costs | Pending |
+| `workbuddy` | CN history | Preserve credits | Pending |
+| `workbuddy-ai` | International history | Preserve credits | Pending |
+| `qoder` | Native journal | Group fallback | Pending |
+| `doubaowork` | Desktop history | Requires counters | Pending |
+| `trae` | CN desktop | Requires counters | Pending |
+| `trae-intl` | International desktop | Requires counters | Pending |
+| `kimi` | Native journal | Group fallback | Pending |
+| `qwen` | Qwen Code journal | Group fallback | Pending |
+| `zcode` | Native history | Group fallback | Pending |
+| `deepseek-harness` | Native history | Requires counters | Pending |
+| `glm` | Retired | No native history reader | Not applicable |
+| `t3code` | Native history | Group fallback | Pending |
+| `bosagent` | Native billing | Preserve native costs | Pending |
+
+Submission note: committed at the user's request without rerunning tests. The
+previous focused results above do not establish final staged-tree or native
+platform acceptance. Concurrent incomplete Codex pagination work is excluded.
+
+
 ## Duplicate provider import prevention (2026-12-14)
 
 Pre-implementation inventory: `APP_IDS`, backend connection/client registries and

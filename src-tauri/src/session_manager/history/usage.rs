@@ -686,18 +686,13 @@ pub(crate) fn native(
         .flat_map(|row| row.native_usage.keys())
         .filter_map(|key| history_key(key))
         .collect();
-    let mut direct_models = HashMap::new();
+    let mut price_models = HashMap::new();
     for batch in price_keys
         .into_iter()
         .collect::<Vec<_>>()
         .chunks(crate::services::usage_model_labels::MAX_REQUEST_IDS)
     {
-        // Routing group names do not identify the model that served a historical turn.
-        for label in db.get_usage_model_labels(batch).unwrap_or_default() {
-            if !label.provider_name.is_empty() {
-                direct_models.insert(label.id, label.model);
-            }
-        }
+        price_models.extend(db.history_price_models(batch).unwrap_or_default());
     }
     // Matching and browsing remain available when accounting is unavailable.
     for row in rows.iter_mut() {
@@ -735,9 +730,9 @@ pub(crate) fn native(
             }
             if row.cost_usd.is_none() {
                 row.cost_usd = if let Some(events) = &row.native_usage_events {
-                    estimate_events(&conn, events, &direct_models)
+                    estimate_events(&conn, events, &price_models)
                 } else {
-                    estimate(&conn, &row.native_usage, &direct_models)
+                    estimate(&conn, &row.native_usage, &price_models)
                 };
             }
         }
@@ -858,6 +853,96 @@ pub(crate) fn gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn routing_group_history_prefers_bills_then_default_member_for_every_agent() {
+        use crate::session_manager::history::{trash, Reference};
+        let db = Database::memory().unwrap();
+        let store = Store::default();
+        let id = "e44ea5a8-b978-42de-b350-0427d58dfe82";
+        let mut group = serde_json::json!({
+            "id":id,"name":"Fixture group","enabled":true,"revision":1,
+            "members":[{"id":"other","providerId":"fixture","modelId":"fixture-unpriced"},
+                {"id":"preferred","providerId":"fixture","modelId":"fixture-priced"}],
+            "defaultMemberId":"preferred","fallbackMemberIds":[],"rules":[],
+            "intentRecognitionEnabled":false,"classificationBudgetMs":1000
+        });
+        let save = |config: &serde_json::Value| {
+            db.extension_connection().lock().unwrap().execute(
+                "INSERT OR REPLACE INTO intent_routing_groups(id,revision,config) VALUES(?1,1,?2)",
+                params![id, config.to_string()],
+            ).unwrap();
+        };
+        save(&group);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO model_pricing VALUES('fixture-priced','Fixture','1','2','0.5','3')",
+                [],
+            )
+            .unwrap();
+        let alias = format!("vary-auto/{id}");
+        let tokens = crate::proxy::usage::TokenUsage {
+            input_tokens: 100,
+            output_tokens: 10,
+            cache_read_tokens: 20,
+            ..Default::default()
+        };
+        let card = |agent| Row {
+            reference: Reference {
+                agent,
+                key: "fixture".into(),
+            },
+            title: None,
+            project: None,
+            updated: 1,
+            archived: false,
+            trashable: false,
+            cleanup_effect: trash::Effect::Unsupported,
+            model: None,
+            provider: None,
+            model_gateway: None,
+            model_alias: Some(alias.clone()),
+            response_id: None,
+            cost_usd: None,
+            metrics: Default::default(),
+            cost_credits: None,
+            native_usage: HashMap::from([(alias.clone(), tokens.clone())]),
+            native_usage_events: (agent == Agent::Codex)
+                .then(|| vec![(alias.clone(), tokens.clone())]),
+            hermes_audit_scope: None,
+            native_id: "fixture-session".into(),
+            match_key: None,
+        };
+        for agent in Agent::ALL {
+            let mut rows = [card(agent), card(agent)];
+            rows[1].cost_usd = Some("0.05".into());
+            native(&db, &store, agent, &mut rows, None);
+            assert_eq!(rows[0].cost_usd.as_deref(), Some("0.00013"), "{agent:?}");
+            assert_eq!(rows[1].cost_usd.as_deref(), Some("0.05"));
+            db.conn.lock().unwrap().execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,total_cost_usd,latency_ms,status_code,created_at) VALUES(?1,'fixture',?1,'fixture-session','actual','0.07',0,200,1)",[agent.gateway_id()]).unwrap();
+            native(&db, &store, agent, &mut rows, None);
+            assert_eq!(rows[1].cost_usd.as_deref(), Some("0.07"), "{agent:?}");
+        }
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM proxy_request_logs", [])
+            .unwrap();
+        for (field, value) in [
+            ("enabled", serde_json::json!(false)),
+            ("defaultMemberId", serde_json::json!("other")),
+            ("defaultMemberId", serde_json::json!("missing")),
+        ] {
+            group["enabled"] = serde_json::json!(true);
+            group[field] = value;
+            save(&group);
+            let mut rows = [card(Agent::Qwen)];
+            native(&db, &store, Agent::Qwen, &mut rows, None);
+            assert!(rows[0].cost_usd.is_none());
+        }
+    }
+
     #[test]
     fn unpriced_recorded_tokens_are_available_for_every_agent_without_fabricated_cost() {
         let db = Database::memory().unwrap();
