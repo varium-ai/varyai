@@ -1,6 +1,8 @@
 //! Doubao Work task journals and the active desktop sidebar catalog.
 use super::*;
 mod catalog;
+#[cfg(test)]
+mod list_tests;
 mod store;
 
 pub(super) fn account_owner(home: &Dir, file: &FileEntry) -> Result<String> {
@@ -173,6 +175,7 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         if name.to_str().is_some_and(profile) && entry.file_type().map_err(|_| FAILED)?.is_dir() {
             match catalog::read(home, Path::new(&name), &mut scan.remaining) {
                 Ok(Some(catalog)) => {
+                    scan.partial |= !catalog.complete;
                     catalogs.insert(PathBuf::from(&name), catalog);
                 }
                 Ok(None) => (),

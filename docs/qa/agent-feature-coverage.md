@@ -39,6 +39,16 @@ Pre-implementation inventory: APP_IDS and backend connection registries, plus ex
 
 External OMP uses the same preview UI; native adapter unchanged.
 
+## Doubao cached-list completeness (2026-12-14, item 33)
+
+The [per-Agent assessment and fixtures](2026-12-14-doubao-list-completeness.md)
+record all supported identities before implementation. Only Doubao Work's shared
+macOS/Windows profile-list discovery changes: cached lists with more pages or
+unknown completion retain available rows and report partial discovery. Preserve
+archived exclusions, profile/account identity, journals and grants. No account
+pages are fetched and no new native acceptance is claimed.
+
+
 ## ZCode blank default sessions (2026-12-14, item 37)
 
 Pre-implementation scope uses every individual Agent row in the existing
