@@ -177,6 +177,14 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
+    let (mut rows, mut partial) = walk_files(home, agent, root)?;
+    if agent == Agent::Codex {
+        partial |= codex_pages::group(&mut rows);
+    }
+    Ok((rows, partial))
+}
+
+fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
     let mut dirs = match agent {
         Agent::Codex => vec![
             PathBuf::from("sessions"),
@@ -279,9 +287,6 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
         }
     }
     compression::prefer_plain(&mut rows, |row| &row.path);
-    if agent == Agent::Codex {
-        partial |= codex_pages::group(&mut rows);
-    }
     Ok((rows, partial))
 }
 fn canonical_id(s: &str) -> bool {
