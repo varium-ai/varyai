@@ -120,14 +120,184 @@ fn projected_messages(db: &Connection, header: &str, id: &str) -> Result<bool> {
     .map_err(db_error)
 }
 
+fn fallback_title_from_text(text: &str, id: &str) -> Option<String> {
+    titles::usable_prompt(text)
+        .then(|| titles::label(text, id))
+        .flatten()
+}
+
+fn real_user_message(value: &Value) -> bool {
+    value["semantics"]["origin"]
+        .as_str()
+        .is_none_or(|origin| origin.is_empty() || origin == "real_user")
+}
+
+fn session_revert(db: &Connection, id: &str) -> Result<Option<Value>> {
+    if !db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session') WHERE name='revert')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(db_error)?
+    {
+        return Ok(None);
+    }
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT CAST(revert AS TEXT) FROM session WHERE id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let revert: Value = serde_json::from_str(&raw).map_err(|_| UNSUPPORTED)?;
+    Ok((!revert.is_null()).then_some(revert))
+}
+
+fn db_fallback_title_v2(db: &Connection, sid: &str) -> Result<Option<String>> {
+    let sql = "SELECT CASE WHEN length(CAST(data AS BLOB))<=?2 AND json_valid(CAST(data AS TEXT))
+        THEN CAST(data AS TEXT) END
+        FROM session_message WHERE session_id=?1 AND type='user' ORDER BY seq ASC LIMIT ?3";
+    let mut stmt = db.prepare(sql).map_err(db_error)?;
+    let mut rows = stmt
+        .query(rusqlite::params![sid, MAX_BYTES, MAX_ROWS + 1])
+        .map_err(db_error)?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        count += 1;
+        if count > MAX_ROWS {
+            return Ok(None);
+        }
+        let raw: Option<String> = row.get(0).map_err(db_error)?;
+        let Some(value) = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+            continue;
+        };
+        if !real_user_message(&value) {
+            continue;
+        }
+        if let Some(title) = value["text"]
+            .as_str()
+            .and_then(|text| fallback_title_from_text(text, sid))
+        {
+            return Ok(Some(title));
+        }
+    }
+    Ok(None)
+}
+
+fn db_fallback_title_v1(db: &Connection, sid: &str) -> Result<Option<String>> {
+    let revert = session_revert(db, sid)?;
+    let msg_sql =
+        "SELECT id, CASE WHEN length(CAST(data AS BLOB))<=?2 AND json_valid(CAST(data AS TEXT))
+        THEN CAST(data AS TEXT) END AS doc
+        FROM message WHERE session_id=?1 ORDER BY time_created ASC, id ASC LIMIT ?3";
+    let part_sql =
+        "SELECT id, CASE WHEN length(CAST(data AS BLOB))<=?2 AND json_valid(CAST(data AS TEXT))
+        THEN CAST(data AS TEXT) END
+        FROM part WHERE message_id=?1 AND session_id=?3 ORDER BY id ASC LIMIT ?4";
+    let mut messages = db.prepare(msg_sql).map_err(db_error)?;
+    let mut query_parts = db.prepare(part_sql).map_err(db_error)?;
+    let mut rows = messages
+        .query(rusqlite::params![sid, MAX_BYTES, MAX_ROWS + 1])
+        .map_err(db_error)?;
+    let mut msg_count = 0;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        msg_count += 1;
+        if msg_count > MAX_ROWS {
+            return Ok(None);
+        }
+        let mid: String = row.get(0).map_err(db_error)?;
+        let revert_here = revert.as_ref().filter(|r| r["messageID"] == mid);
+        if revert_here.is_some_and(|r| r["partID"].is_null()) {
+            break;
+        }
+        let Some(doc) = row.get::<_, Option<String>>(1).map_err(db_error)? else {
+            if revert_here.is_some() {
+                break;
+            }
+            continue;
+        };
+        let Ok(msg) = serde_json::from_str::<Value>(&doc) else {
+            if revert_here.is_some() {
+                break;
+            }
+            continue;
+        };
+        if field(&msg, "role") != "user" || !real_user_message(&msg) {
+            if revert_here.is_some() {
+                break;
+            }
+            continue;
+        }
+        let mut part_rows = query_parts
+            .query(rusqlite::params![mid, MAX_BYTES, sid, MAX_ROWS + 1])
+            .map_err(db_error)?;
+        let mut text_parts = Vec::new();
+        let mut part_count = 0;
+        let stop_part = revert_here.and_then(|r| r["partID"].as_str());
+        while let Some(part_row) = part_rows.next().map_err(db_error)? {
+            part_count += 1;
+            if part_count > MAX_ROWS {
+                return Ok(None);
+            }
+            let pid: String = part_row.get(0).map_err(db_error)?;
+            if stop_part.is_some_and(|boundary| boundary == pid) {
+                break;
+            }
+            let Some(part_doc) = part_row.get::<_, Option<String>>(1).map_err(db_error)? else {
+                continue;
+            };
+            let Ok(part) = serde_json::from_str::<Value>(&part_doc) else {
+                continue;
+            };
+            if part["synthetic"] == true || part["ignored"] == true {
+                continue;
+            }
+            if field(&part, "type") == "text" {
+                if let Some(text) = part["text"].as_str() {
+                    if !native::runtime_text(text) {
+                        text_parts.push(text.to_owned());
+                    }
+                }
+            }
+        }
+        let joined = text_parts.join("\n");
+        if let Some(title) = fallback_title_from_text(&joined, sid) {
+            return Ok(Some(title));
+        }
+        if revert_here.is_some() {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
 pub(in crate::session_manager::history) fn card_usage(
     root: &Path,
     home: &Dir,
     f: &FileEntry,
 ) -> Result<(Option<String>, Option<String>)> {
+    let (model, cost, _) = card_metadata(root, home, f, false)?;
+    Ok((model, cost))
+}
+
+pub(in crate::session_manager::history) fn card_metadata(
+    root: &Path,
+    home: &Dir,
+    f: &FileEntry,
+    need_title: bool,
+) -> Result<(Option<String>, Option<String>, Option<String>)> {
     let Store::Database(path, _) = selected(root)? else {
         let (parsed, _) = load(Agent::Opencode, root, home, f, None)?;
-        return Ok((parsed.model, None));
+        return Ok((
+            parsed.model,
+            None,
+            need_title.then_some(parsed.title).flatten(),
+        ));
     };
     let header = if f.path == path.join("session_v2").join(&f.id) {
         "session_v2"
@@ -137,7 +307,8 @@ pub(in crate::session_manager::history) fn card_usage(
         return Err(STALE);
     };
     transaction(&path, |db| {
-        let (table, model, condition, order) = if projected_messages(db, header, &f.id)? {
+        let is_projected = projected_messages(db, header, &f.id)?;
+        let (table, model, condition, order) = if is_projected {
             (
                 "session_message",
                 "$.model.modelID",
@@ -167,7 +338,16 @@ pub(in crate::session_manager::history) fn card_usage(
         while let Some(row) = rows.next().map_err(db_error)? {
             count += 1;
             if count > MAX_ROWS {
-                return Ok((model, None));
+                let fallback = if need_title {
+                    if is_projected {
+                        db_fallback_title_v2(db, &f.id)?
+                    } else {
+                        db_fallback_title_v1(db, &f.id)?
+                    }
+                } else {
+                    None
+                };
+                return Ok((model, None, fallback));
             }
             if model.is_none() {
                 let name: Option<String> = row.get(0).map_err(db_error)?;
@@ -181,9 +361,19 @@ pub(in crate::session_manager::history) fn card_usage(
                 total = total.checked_add(value).ok_or(LIMIT)?;
             }
         }
+        let fallback = if need_title {
+            if is_projected {
+                db_fallback_title_v2(db, &f.id)?
+            } else {
+                db_fallback_title_v1(db, &f.id)?
+            }
+        } else {
+            None
+        };
         Ok((
             model,
             (total > rust_decimal::Decimal::ZERO).then(|| total.normalize().to_string()),
+            fallback,
         ))
     })
 }
@@ -252,6 +442,7 @@ struct Snapshot {
     // v1 compaction markers refer back to native message IDs.
     starts: HashMap<String, usize>,
     tails: HashMap<String, String>,
+    fallback_title: Option<String>,
 }
 
 impl Snapshot {
@@ -328,6 +519,7 @@ pub(super) fn load(
         past_revert: false,
         starts: HashMap::new(),
         tails: HashMap::new(),
+        fallback_title: None,
     };
     s.feed(file.key.as_bytes())?;
     match &store {
@@ -345,6 +537,14 @@ pub(super) fn load(
     }
     if selected(root)? != store || (s.revert.is_some() && !s.past_revert) {
         return Err(STALE);
+    }
+    if s.parsed
+        .title
+        .as_deref()
+        .and_then(|t| titles::label(t, &file.id))
+        .is_none()
+    {
+        s.parsed.title = s.fallback_title;
     }
     Ok((s.parsed, format!("{:x}", s.hash.finalize())))
 }
@@ -647,6 +847,18 @@ fn v1_message(
         }
     }
     s.starts.insert(mid.to_owned(), s.parsed.turns.len());
+    if role == "user" && real_user_message(v) && s.fallback_title.is_none() {
+        let text = parts
+            .iter()
+            .filter(|part| {
+                part["type"] == "text" && part["synthetic"] != true && part["ignored"] != true
+            })
+            .filter_map(|part| part["text"].as_str())
+            .filter(|text| !native::runtime_text(text))
+            .collect::<Vec<_>>()
+            .join("\n");
+        s.fallback_title = fallback_title_from_text(&text, field(v, "sessionID"));
+    }
     if role == "user" {
         for marker in parts.iter().filter(|p| p["type"] == "compaction") {
             if let Some(first) = marker["tail_start_id"].as_str() {
@@ -666,6 +878,11 @@ fn v2_message(s: &mut Snapshot, kind: &str, v: &Value, mid: &str, created: i64) 
     let at = at(v, created);
     match kind {
         "user" => {
+            if real_user_message(v) && s.fallback_title.is_none() {
+                s.fallback_title = v["text"]
+                    .as_str()
+                    .and_then(|text| fallback_title_from_text(text, field(v, "sessionID")));
+            }
             let mut blocks = vec![];
             if let Some(text) = v["text"].as_str() {
                 blocks.push(json!({"type":"text","text":text}));
@@ -1939,4 +2156,154 @@ mod tests {
             version.trim()
         );
     }
+
+    #[test]
+    fn missing_title_falls_back_to_first_valid_user_message_in_v2_v1_and_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        // 1. SQLite v2 layout: skips runtime/empty/punctuation user messages, picks first valid one
+        let db_path = root.join("opencode.db");
+        let db = Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER);
+             CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT,type TEXT,seq INTEGER,time_created INTEGER,data TEXT);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_v2 VALUES('ses_v2_missing','','/project',1000,2000)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_message VALUES('m1','ses_v2_missing','user',1,1001,?)",
+            [json!({"id":"m1","sessionID":"ses_v2_missing","type":"user","text":"<system-reminder>ignore</system-reminder>"}).to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_message VALUES('m2','ses_v2_missing','user',2,1002,?)",
+            [
+                json!({"id":"m2","sessionID":"ses_v2_missing","type":"user","text":"   ...   "})
+                    .to_string(),
+            ],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_message VALUES('m3','ses_v2_missing','user',3,1003,?)",
+            [json!({"id":"m3","sessionID":"ses_v2_missing","type":"user","text":"  First valid v2 prompt  "}).to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_v2 VALUES('ses_v2_named','Explicit v2 title','/project',1000,2000)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_message VALUES('m4','ses_v2_named','user',1,1001,?)",
+            [json!({"id":"m4","sessionID":"ses_v2_named","type":"user","text":"Should not overwrite explicit title"}).to_string()],
+        )
+        .unwrap();
+        drop(db);
+
+        let home = store(root).unwrap();
+        let files = list(root, &home);
+        let missing_v2 = files.iter().find(|f| f.id == "ses_v2_missing").unwrap();
+        let named_v2 = files.iter().find(|f| f.id == "ses_v2_named").unwrap();
+
+        let (_, _, fallback_v2) = card_metadata(root, &home, missing_v2, true).unwrap();
+        assert_eq!(fallback_v2.as_deref(), Some("First valid v2 prompt"));
+        let (parsed_v2, _) = load(Agent::Opencode, root, &home, missing_v2, None).unwrap();
+        assert_eq!(parsed_v2.title.as_deref(), Some("First valid v2 prompt"));
+
+        let (_, _, named_fallback) = card_metadata(root, &home, named_v2, false).unwrap();
+        assert_eq!(named_fallback, None);
+        let (parsed_named, _) = load(Agent::Opencode, root, &home, named_v2, None).unwrap();
+        assert_eq!(parsed_named.title.as_deref(), Some("Explicit v2 title"));
+
+        // 2. SQLite v1 layout: skips synthetic/ignored parts and picks first valid user message
+        fs::remove_file(&db_path).unwrap();
+        let db = Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE session(id TEXT PRIMARY KEY,title TEXT,directory TEXT,time_created INTEGER,time_updated INTEGER,revert TEXT);
+             CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,data TEXT);
+             CREATE TABLE part(id TEXT PRIMARY KEY,message_id TEXT,session_id TEXT,data TEXT);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session VALUES('ses_v1_missing',NULL,'/project',1000,2000,NULL)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO message VALUES('msg_1','ses_v1_missing',1001,?)",
+            [json!({"id":"msg_1","sessionID":"ses_v1_missing","role":"user"}).to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO part VALUES('prt_1','msg_1','ses_v1_missing',?)",
+            [json!({"id":"prt_1","messageID":"msg_1","sessionID":"ses_v1_missing","type":"text","synthetic":true,"text":"Synthetic prompt"}).to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO message VALUES('msg_2','ses_v1_missing',1002,?)",
+            [json!({"id":"msg_2","sessionID":"ses_v1_missing","role":"user"}).to_string()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO part VALUES('prt_2','msg_2','ses_v1_missing',?)",
+            [json!({"id":"prt_2","messageID":"msg_2","sessionID":"ses_v1_missing","type":"text","text":"First valid v1 prompt"}).to_string()],
+        )
+        .unwrap();
+        drop(db);
+
+        let home = store(root).unwrap();
+        let files = list(root, &home);
+        let missing_v1 = files.iter().find(|f| f.id == "ses_v1_missing").unwrap();
+        let (_, _, fallback_v1) = card_metadata(root, &home, missing_v1, true).unwrap();
+        assert_eq!(fallback_v1.as_deref(), Some("First valid v1 prompt"));
+        let (parsed_v1, _) = load(Agent::Opencode, root, &home, missing_v1, None).unwrap();
+        assert_eq!(parsed_v1.title.as_deref(), Some("First valid v1 prompt"));
+
+        // 3. Legacy JSON layout
+        fs::remove_file(&db_path).unwrap();
+        let session_dir = root.join("storage/session/proj_1");
+        let msg_dir = root.join("storage/message/ses_legacy_missing");
+        let part_dir = root.join("storage/part/msg_legacy_1");
+        fs::create_dir_all(&session_dir).unwrap();
+        fs::create_dir_all(&msg_dir).unwrap();
+        fs::create_dir_all(&part_dir).unwrap();
+        fs::write(
+            session_dir.join("ses_legacy_missing.json"),
+            json!({"id":"ses_legacy_missing","title":"","directory":"/project","time":{"created":1000,"updated":2000}}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            msg_dir.join("msg_legacy_1.json"),
+            json!({"id":"msg_legacy_1","sessionID":"ses_legacy_missing","role":"user","time":{"created":1001}}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            part_dir.join("prt_legacy_1.json"),
+            json!({"id":"prt_legacy_1","messageID":"msg_legacy_1","sessionID":"ses_legacy_missing","type":"text","text":"First valid legacy prompt"}).to_string(),
+        )
+        .unwrap();
+
+        let home = store(root).unwrap();
+        let files = list(root, &home);
+        let missing_legacy = files.iter().find(|f| f.id == "ses_legacy_missing").unwrap();
+        let (_, _, fallback_legacy) = card_metadata(root, &home, missing_legacy, true).unwrap();
+        assert_eq!(
+            fallback_legacy.as_deref(),
+            Some("First valid legacy prompt")
+        );
+        let (parsed_legacy, _) = load(Agent::Opencode, root, &home, missing_legacy, None).unwrap();
+        assert_eq!(
+            parsed_legacy.title.as_deref(),
+            Some("First valid legacy prompt")
+        );
+    }
 }
+
+#[cfg(test)]
+#[path = "opencode_title_tests.rs"]
+mod title_tests;

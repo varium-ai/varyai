@@ -8184,3 +8184,36 @@ acceptance are recorded separately in [the repair report](2026-12-14-claude-even
 | T3 Code | Existing native adapter | Unchanged | No new native acceptance |
 | BosAgent domestic / international | Existing native adapters | Unchanged | No new native acceptance |
 | Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+## OpenCode missing title fallback (2026-12-14)
+
+Inventory: renderer `APP_IDS`, backend connections and `Agent::ALL`. The entry
+point is shared native history card/detail discovery on macOS and Windows. Only
+OpenCode's v1, v2/shared Desktop header and legacy JSON sources are applicable;
+existing Agent title adapters remain unchanged. Existing stored titles take
+precedence; fallback requires the first usable real-user prompt and excludes
+system origins, blank/runtime text, synthetic/ignored parts and withdrawn turns.
+
+| Agent / edition | Native adapter / entry | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| OpenCode CLI / Desktop | SQLite v1, v2/shared Desktop header, legacy JSON | Card/detail fallback; saved title wins; source read-only | Synthetic card/detail, source preservation, system/blank filtering and revert regressions; native macOS/Windows pending |
+| Claude Code / Desktop Code / Cowork | Existing native adapters | Unchanged | No new native acceptance |
+| Codex CLI / Desktop | Existing rollout adapter | Unchanged | No new native acceptance |
+| Gemini | Existing native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing native adapter | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapter | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native adapter | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+See [verification and limitations](2026-12-14-opencode-title-fallback.md).

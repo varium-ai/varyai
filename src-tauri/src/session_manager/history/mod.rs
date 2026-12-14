@@ -590,9 +590,18 @@ fn build_card(
                 .unwrap_or_default();
     }
     if agent == Agent::Opencode {
-        if let Ok((name, cost)) = sources::opencode::card_usage(root, home, f) {
+        let need_title = title
+            .as_deref()
+            .and_then(|s| titles::label(s, &f.id))
+            .is_none();
+        if let Ok((name, cost, fallback_title)) =
+            sources::opencode::card_metadata(root, home, f, need_title)
+        {
             model = name;
             cost_usd = cost;
+            if need_title {
+                title = fallback_title;
+            }
         }
     }
     if let Some(estimated) = sources::readonly::standard_card_usage(agent, home, f, metadata_budget)
