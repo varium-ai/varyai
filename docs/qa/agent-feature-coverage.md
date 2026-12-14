@@ -8141,3 +8141,36 @@ pricing and persistence, including legacy missing-field behavior on both platfor
 
 The [repair report](2026-12-14-codex-cache-write.md) separates synthetic evidence
 from unverified original Bug attachments and native/platform acceptance.
+
+## Claude Code native error and interruption records (2026-12-14)
+
+Pre-implementation coverage: classify explicit Claude Code native API errors,
+retry errors and exact runtime interruption notices in the consented native
+journal and legacy message reader. Preserve ordinary assistant replies, including
+quoted error text and `<synthetic>` handoff messages. Keep runtime events out of
+user round counts and converted model context; retain them in history and export.
+The parser is shared on macOS and Windows. Synthetic and original-scenario
+acceptance are recorded separately in [the repair report](2026-12-14-claude-events.md).
+
+| Agent / edition | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| Claude Code CLI | Native project JSONL and legacy message reader | Explicit API error and interruption event classification; retry reason display | Five synthetic parser, branch, export and legacy-reader tests plus transcript UI regressions passed; original Bug attachments and native macOS / Windows pending |
+| Claude Desktop Code / Cowork / Chat | Separate desktop reader; Code-owned Claude journals retain their existing ownership restriction | No new desktop format inference | Native acceptance pending |
+| Codex CLI / Desktop | Existing rollout adapter | Unchanged | No new native acceptance |
+| Gemini | Existing native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing native adapter | Unchanged | No new native acceptance |
+| OpenCode CLI / Desktop | Existing native adapters | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged; Claude-like shape does not enable Claude event handling | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapters | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native adapters | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |

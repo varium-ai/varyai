@@ -188,6 +188,8 @@ pub(super) fn markdown(
             "user" => "User",
             "tool" => "Historical tool record",
             "thinking" => "Thinking step",
+            "error" => "API error",
+            "system" => "Runtime notice",
             _ => return Err(EXPORT_UNSUPPORTED),
         };
         let lower = turn.text.to_ascii_lowercase();

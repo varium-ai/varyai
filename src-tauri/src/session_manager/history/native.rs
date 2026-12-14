@@ -441,7 +441,10 @@ pub(super) fn decode_records(
                     }
                 }
                 if !key.is_empty() && v["isSidechain"] != true {
-                    if matches!(kind, "user" | "assistant") {
+                    if matches!(kind, "user" | "assistant")
+                        || (super::super::providers::claude_events::event(&v).is_some()
+                            && field(&v, "parentUuid") == leaf)
+                    {
                         leaf = key.clone();
                         if let Some(cwd) = v["cwd"].as_str() {
                             out.cwd = Some(cwd.into());
@@ -490,6 +493,11 @@ pub(super) fn decode_records(
         }
         for v in chain.into_iter().rev() {
             if v["isMeta"] != true || v["isCompactSummary"] == true {
+                if let Some(event) = super::super::providers::claude_events::event(v) {
+                    out.turns
+                        .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
+                    continue;
+                }
                 let role = field(v, "type");
                 if matches!(role, "user" | "assistant") {
                     let result = &v["toolUseResult"];
@@ -628,3 +636,7 @@ pub(super) fn encode(
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+#[path = "claude_event_tests.rs"]
+mod claude_event_tests;

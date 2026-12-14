@@ -1,4 +1,5 @@
 pub mod claude;
+pub(crate) mod claude_events;
 pub mod codex;
 pub mod deepseek_harness;
 pub mod gemini;
