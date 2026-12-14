@@ -6049,6 +6049,7 @@
     "additionalKey": "其他密钥 {{n}}",
     "keyEnabled": "已启用",
     "keyDisabled": "已停用",
+    "keepOneKeyEnabled": "请至少保留一个已启用的 API Key。",
     "savedKeyHint": "留空保留此密钥；修改在保存供应商后生效。",
     "useKey": "使用{{name}}",
     "copyKey": "复制密钥",

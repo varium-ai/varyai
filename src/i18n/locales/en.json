@@ -6059,6 +6059,7 @@
     "additionalKey": "Additional key {{n}}",
     "keyEnabled": "Enabled",
     "keyDisabled": "Disabled",
+    "keepOneKeyEnabled": "Keep at least one API key enabled.",
     "savedKeyHint": "Leave blank to keep this key. Changes take effect when you save the provider.",
     "useKey": "Use {{name}}",
     "copyKey": "Copy key",

@@ -116,6 +116,42 @@ previous focused results above do not establish final staged-tree or native
 platform acceptance. Concurrent incomplete Codex pagination work is excluded.
 
 
+## Provider key availability toast (2026-12-14)
+
+User-confirmed P1 19 behavior: cancelling the last enabled API key keeps it checked
+and immediately warns. This is an editor guard; the provider enable switch and
+backend tolerance of saved legacy all-off pools remain separate. The existing
+uncommitted implementation was verified rather than replaced. Shared React logic
+applies on macOS/Windows; no native/protocol or forwarding adapter changes.
+
+| Agent / edition | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| Claude Code / Desktop Code / Cowork | Shared API provider editor | Last enabled API key stays checked; non-API sources excluded | Shared primary/backup, removal, restore and auth-source fixtures; native pending |
+| Codex CLI / Desktop | Shared API provider editor | Same guard; Codex account auth excluded | Shared fixtures; native pending |
+| Gemini | Shared API provider editor | Same guard; subscriptions excluded | Shared fixtures; native pending |
+| Grok Build | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| OpenCode CLI / Desktop | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| OpenClaw | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Hermes | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Pi / OMP | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| WorkBuddy China / International | Shared API provider editor | Same guard; subscriptions excluded | Shared fixtures; native pending |
+| Qoder domestic / international / CLI | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Doubao Work | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| TRAE China / International | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Kimi | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Qwen | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| ZCode | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| DeepSeek Harness | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| T3 Code | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| BosAgent domestic / international | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Historical GLM | Compatibility identity outside Agent management | Shared provider data only | No separate native acceptance |
+
+Inventory checked against APP_IDS and backend registries. Focused provider editor
+and upstream suites passed 148 tests. Tests cover one primary key, primary or backup
+as last enabled, normal disabling when another is enabled, deleting the last backup,
+legacy all-off recovery, no warning on provider enable/save and non-API exclusions.
+Four runtime locales carry the warning. See [verification](2026-12-14-last-provider-key.md).
+
 ## Duplicate provider import prevention (2026-12-14)
 
 Pre-implementation inventory: `APP_IDS`, backend connection/client registries and

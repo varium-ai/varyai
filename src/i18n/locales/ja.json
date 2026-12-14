@@ -5975,6 +5975,7 @@
     "additionalKey": "追加キー {{n}}",
     "keyEnabled": "有効",
     "keyDisabled": "無効",
+    "keepOneKeyEnabled": "少なくとも 1 つの API キーを有効なままにしてください。",
     "savedKeyHint": "空欄でこのキーを保持します。変更はプロバイダーの保存時に反映されます。",
     "useKey": "{{name}}を使用",
     "copyKey": "キーをコピー",

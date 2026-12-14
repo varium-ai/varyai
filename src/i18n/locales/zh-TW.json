@@ -5976,6 +5976,7 @@
     "additionalKey": "其他金鑰 {{n}}",
     "keyEnabled": "已啟用",
     "keyDisabled": "已停用",
+    "keepOneKeyEnabled": "請至少保留一個已啟用的 API 金鑰。",
     "savedKeyHint": "留空保留此金鑰；修改在儲存供應商後生效。",
     "useKey": "使用{{name}}",
     "copyKey": "複製金鑰",
