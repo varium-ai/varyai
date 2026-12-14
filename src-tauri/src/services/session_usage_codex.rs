@@ -406,21 +406,16 @@ fn thread_id_from_filename(path: &Path) -> Option<String> {
         .map(|value| value.hyphenated().to_string())
 }
 
-/// 双段文件名（`rollout-…-<threadId>_<rolloutId>.jsonl`）里下划线前的线程
-/// 本体 UUID；单段文件名返回 `None`。
-///
-/// `thread/revert` 为同一线程新建替换 rollout 时产生这种文件名（见
-/// openai/codex#38127）：末段是新生成的 rollout ID，其后的 resume 继续
-/// 向该文件追加。root meta 的 `id` 始终是原线程 ID，一致性校验需同时
-/// 接受两个 UUID。
+/// A continuation filename ends in `<thread>_<page>` or `<thread>.<page>`.
+/// The metadata keeps the logical thread ID while request deduplication uses
+/// the page ID, so both native separators must pass the same identity checks.
 fn leading_thread_id_from_filename(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
-    let len = stem.len();
-    // 布局尾部：…<uuidA>_<uuidB>。uuidB 占 36 字符，其前是 '_'（共 37）
-    if !stem.get(len.checked_sub(37)?..)?.starts_with('_') {
+    let split = stem.len().checked_sub(37)?;
+    if !matches!(stem.as_bytes().get(split), Some(b'_' | b'.')) {
         return None;
     }
-    let candidate = stem.get(len.checked_sub(73)?..len.checked_sub(37)?)?;
+    let candidate = stem.get(split.checked_sub(36)?..split)?;
     uuid::Uuid::parse_str(candidate)
         .ok()
         .map(|value| value.hyphenated().to_string())
@@ -2084,6 +2079,110 @@ mod tests {
             format!("{CODEX_THREAD_REQUEST_ID_PREFIX}:{CHILD_A_ID}:1")
         );
         assert_eq!(session_id, PARENT_ID);
+        Ok(())
+    }
+
+    #[test]
+    fn test_paginated_rollout_separators_import_and_deduplicate_under_original_thread(
+    ) -> Result<(), AppError> {
+        for separator in ['.', '_'] {
+            let db = Database::memory()?;
+            let temp = tempdir().unwrap();
+            let unrelated = rollout_path(temp.path(), CHILD_B_ID);
+            write_jsonl(
+                &unrelated,
+                &[
+                    session_meta(CHILD_B_ID),
+                    turn_context(),
+                    token_count(500, 200, 40),
+                ],
+            );
+            assert_eq!(sync_test_file(&db, &unrelated, &[&unrelated])?.imported, 1);
+            let file = temp.path().join(format!(
+                "rollout-2026-12-14T10-00-00-{PARENT_ID}{separator}{CHILD_A_ID}.jsonl"
+            ));
+            let mut meta = session_meta(PARENT_ID);
+            meta["payload"]["history_mode"] = serde_json::json!("paginated");
+            meta["payload"]["history_base"] = serde_json::json!({
+                "thread_id": PARENT_ID, "end_ordinal_exclusive": 1000, "end_byte_offset": 100000
+            });
+            write_jsonl(
+                &file,
+                &[meta.clone(), turn_context(), token_count(100, 50, 10)],
+            );
+            let imported = sync_test_file(&db, &file, &[&file])?;
+            assert!(!imported.deferred, "native page separator {separator}");
+            assert_eq!(imported.imported, 1);
+            assert_unchanged_codex_file_is_skipped(&db, &file)?;
+            // Rebuild cursors to prove stable request identity independently of
+            // the unchanged-file shortcut, then append a distinct request.
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM session_log_sync", [])?;
+            assert_eq!(sync_test_file(&db, &file, &[&file])?.imported, 0);
+            write_jsonl(
+                &file,
+                &[
+                    meta,
+                    turn_context(),
+                    token_count(100, 50, 10),
+                    token_count_at(200, 80, 30, "2026-07-10T03:00:04Z"),
+                ],
+            );
+            assert_eq!(sync_test_file(&db, &file, &[&file])?.imported, 1);
+            let conn = lock_conn!(db.conn);
+            let stored: (u32, String, u32, u32, u32) = conn.query_row(
+                "SELECT COUNT(*),MIN(session_id),SUM(input_tokens),SUM(cache_read_tokens),SUM(output_tokens) FROM proxy_request_logs WHERE data_source='codex_session' AND session_id=?1",
+                [PARENT_ID], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+            )?;
+            assert_eq!(stored, (2, PARENT_ID.into(), 200, 80, 30));
+            let ids: u32 = conn.query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id IN (?1,?2)",
+                rusqlite::params![
+                    format!("{CODEX_THREAD_REQUEST_ID_PREFIX}:{CHILD_A_ID}:1"),
+                    format!("{CODEX_THREAD_REQUEST_ID_PREFIX}:{CHILD_A_ID}:2")
+                ],
+                |r| r.get(0),
+            )?;
+            assert_eq!(ids, 2);
+            let unrelated_tokens: u32 = conn.query_row(
+                "SELECT SUM(input_tokens) FROM proxy_request_logs WHERE session_id=?1",
+                [CHILD_B_ID],
+                |row| row.get(0),
+            )?;
+            assert_eq!(unrelated_tokens, 500);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_paginated_rollout_separators_reject_unrelated_metadata_without_consuming_cursor(
+    ) -> Result<(), AppError> {
+        for separator in ['.', '_', '-'] {
+            let db = Database::memory()?;
+            let temp = tempdir().unwrap();
+            let file = temp.path().join(format!(
+                "rollout-2026-12-14T10-00-00-{PARENT_ID}{separator}{CHILD_A_ID}.jsonl"
+            ));
+            write_jsonl(
+                &file,
+                &[
+                    session_meta(CHILD_B_ID),
+                    turn_context(),
+                    token_count(100, 50, 10),
+                ],
+            );
+            let result = sync_test_file(&db, &file, &[&file])?;
+            assert!(result.deferred);
+            assert_eq!(result.imported, 0);
+            let conn = lock_conn!(db.conn);
+            let cursors: u32 =
+                conn.query_row("SELECT COUNT(*) FROM session_log_sync", [], |r| r.get(0))?;
+            let records: u32 =
+                conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))?;
+            assert_eq!((cursors, records), (0, 0));
+        }
         Ok(())
     }
 

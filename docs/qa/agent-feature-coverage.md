@@ -1,5 +1,15 @@
 # Agent feature coverage
 
+## Codex page usage identity (2026-12-14, item 52)
+
+The per-Agent matrix and reproduction limits are recorded in
+[Codex paginated usage import](2026-12-14-codex-page-usage.md).
+Codex CLI/Desktop usage import accepts the same dot/underscore continuation
+filename separators as history reading on macOS and Windows. Logical session
+and per-page request identities remain separate; unrelated metadata stays deferred.
+Original attachment, native clients and cross-platform acceptance remain pending.
+
+
 ## Codex paginated history (2026-12-14)
 
 Pre-implementation matrix: use the individual Agent rows under “Routing group history prices” for the history inventory. Only Codex Desktop and CLI use the rollout journal adapter on macOS and Windows. Resolve same-thread page prefixes for list, search, detail and verified export; keep native forks separate. All other rows retain their existing native readers, UI and protocols. Native client verification pending.
