@@ -120,7 +120,7 @@ pub(super) fn detect_spans_with_budget<'a>(
             }
             let regex = rule.regex.as_ref().ok_or(TokenError::RedactionFailed)?;
             for captures in regex.captures_iter(&normalized) {
-                let Some(matched) = captures.get(rule.capture_group.unwrap_or(0)) else {
+                let Some(matched) = rule.sensitive_match(&captures, &normalized) else {
                     continue;
                 };
                 if placeholder(matched.as_str())

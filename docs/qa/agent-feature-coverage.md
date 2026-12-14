@@ -8290,3 +8290,39 @@ preservation. macOS and Windows use the same bounded read-only SQLite query.
 | Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
 
 See [evidence and limitations](2026-12-14-opencode-recorded-cost.md).
+
+## RFC1918 IPv4 validation (2026-12-14)
+
+Pre-implementation matrix checked against APP_IDS and backend connection
+registries. The sandbox, supported request text inspection and redaction share
+one built-in sensitive-match validator. Parse each candidate as IPv4 and require
+RFC1918 private space; reject invalid octets and matches inside longer dotted
+numeric tokens. Preserve rule identity, masks, action overrides and protocol
+payloads. Existing native/protocol adapters and supported text extraction are
+unchanged. Shared Rust implements the same behavior on macOS and Windows.
+
+| Agent | Entry / adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `claude-desktop` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `codex` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `gemini` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `grokbuild` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `opencode` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `openclaw` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `hermes` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `pi` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `workbuddy` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `workbuddy-ai` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `qoder` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `doubaowork` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `trae` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `trae-intl` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `kimi` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `qwen` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `zcode` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `deepseek-harness` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `glm` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `t3code` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `bosagent` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `omp` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |

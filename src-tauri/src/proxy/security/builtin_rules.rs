@@ -26,6 +26,31 @@ pub struct BuiltinRule {
 }
 
 impl BuiltinRule {
+    pub(super) fn sensitive_match<'a>(
+        &self,
+        captures: &regex::Captures<'a>,
+        text: &str,
+    ) -> Option<regex::Match<'a>> {
+        let matched = captures.get(self.capture_group.unwrap_or(0))?;
+        if self.id == "rfc1918_private_ip" {
+            let address = matched.as_str().parse::<std::net::Ipv4Addr>().ok()?;
+            if !address.is_private() {
+                return None;
+            }
+            let text = text.as_bytes();
+            let start = matched.start();
+            let end = matched.end();
+            // Reject four-octet substrings inside longer dotted numeric tokens.
+            if (start >= 2 && text[start - 1] == b'.' && text[start - 2].is_ascii_digit())
+                || (text.get(end) == Some(&b'.')
+                    && text.get(end + 1).is_some_and(u8::is_ascii_digit))
+            {
+                return None;
+            }
+        }
+        Some(matched)
+    }
+
     fn new(
         id: &'static str,
         name: &'static str,
