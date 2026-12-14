@@ -8370,3 +8370,15 @@ unchanged. Shared Rust implements the same behavior on macOS and Windows.
 | `t3code` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
 | `bosagent` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
 | `omp` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+
+## Recycle-bin confirmation scope (2026-12-14)
+
+Before implementation: the full native cleanup matrix above remains authoritative
+for every Agent, edition and platform. Confirmation copy must describe the chosen
+operation without changing any native delete capability, grant, receipt, archive,
+file or gateway cutoff. Vary-only/gateway-only selections clear VaryAI records;
+a mixed selection permanently deletes only its native-capable subset. Existing
+unsupported guards remain in force. Shared React and four locale resources serve
+macOS and Windows. Synthetic locale/scope regressions and temporary backend
+fixtures are required; original Windows 0.5.0 evidence and native acceptance remain
+pending. See [the focused report](2026-12-14-trash-confirmation-scope.md).

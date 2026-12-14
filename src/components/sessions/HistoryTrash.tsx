@@ -246,8 +246,9 @@ export function HistoryTrashView({
       e.kind === "native" && (e.cleanupEffect ?? "varyOnly") === "varyOnly",
   ).length;
   const gatewayOnly = selection.filter((e) => e.kind === "gateway").length;
+  const nativePurgeCount = selection.length - varyOnly - gatewayOnly;
   const purgeLabel = t(
-    varyOnly + gatewayOnly === selection.length
+    nativePurgeCount === 0
       ? "sessionHistory.cleanup.clearVary"
       : "sessionHistory.cleanup.purge",
   );
@@ -406,9 +407,12 @@ export function HistoryTrashView({
           isOpen={selection.length > 0}
           title={purgeLabel}
           message={[
-            t("sessionHistory.cleanup.purgeConfirm", {
-              count: selection.length,
-            }),
+            t(
+              nativePurgeCount > 0
+                ? "sessionHistory.cleanup.purgeConfirm"
+                : "sessionHistory.cleanup.clearVaryConfirm",
+              { count: nativePurgeCount || selection.length },
+            ),
             varyOnly
               ? t("sessionHistory.cleanup.varyOnlyPurge", { count: varyOnly })
               : "",

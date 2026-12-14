@@ -5041,6 +5041,7 @@
       "emptyBin": "ゴミ箱を空にする",
       "purge": "完全に削除",
       "purgeConfirm": "選択した {{count}} 件を完全に削除しますか？元に戻せません。",
+      "clearVaryConfirm": "選択した {{count}} 件の VaryAI 記録を消去しますか？このごみ箱から復元できなくなります。",
       "restore": "プロジェクトに戻す",
       "empty": "ゴミ箱は空です",
       "projectCount": "{{number}} 件",

@@ -5120,6 +5120,7 @@
       "emptyBin": "Empty trash",
       "purge": "Delete forever",
       "purgeConfirm": "Permanently delete the selected entries ({{count}})? This cannot be undone.",
+      "clearVaryConfirm": "Clear the selected VaryAI records ({{count}})? They will no longer be restorable from this recycle bin.",
       "restore": "Restore to project",
       "empty": "Trash is empty",
       "projectCount": "{{number}}",

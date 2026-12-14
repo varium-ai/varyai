@@ -5115,6 +5115,7 @@
       "emptyBin": "清空回收站",
       "purge": "彻底删除",
       "purgeConfirm": "彻底删除选中的 {{count}} 条记录？删除后无法还原。",
+      "clearVaryConfirm": "清理选中的 {{count}} 条 VaryAI 记录？清理后无法再从此回收站还原。",
       "restore": "还原到项目",
       "empty": "回收站为空",
       "projectCount": "{{number}} 个",
