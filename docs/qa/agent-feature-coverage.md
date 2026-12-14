@@ -1,5 +1,15 @@
 # Agent feature coverage
 
+## ZCode blank default sessions (2026-12-14, item 37)
+
+Pre-implementation scope uses every individual Agent row in the existing
+empty-conversation visibility matrix. Only ZCode desktop/CLI task-index reads
+on macOS/Windows change: suppress confirmed absent or empty selected bodies,
+retain real text, attachments and unknown reads, and never delete source rows.
+Temporary SQLite coverage includes two empty defaults and their first-message
+transition. [Verification and limitations](2026-12-14-zcode-orphan-history.md).
+Original attachment and installed-client acceptance remain pending.
+
 ## Cleared conversation selection (2026-12-14, item 48)
 
 Pre-implementation per-Agent coverage and synthetic verification are recorded in

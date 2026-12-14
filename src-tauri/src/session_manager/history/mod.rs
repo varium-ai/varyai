@@ -519,6 +519,17 @@ fn build_card(
     let (mut cost_usd, mut cost_credits) = (None, None);
     let mut native_usage = usage::NativeUsage::new();
     let mut native_usage_events = None;
+    if hide_empty && agent == Agent::Zcode {
+        if let Ok((parsed, _)) = sources::load(agent, root, home, f, None) {
+            if parsed.body_unavailable == Some("sessionHistory.bodySourceMissing")
+                || (parsed.body_unavailable.is_none()
+                    && parsed.native_prompt_count == Some(0)
+                    && parsed.turns.is_empty())
+            {
+                return Ok(None);
+            }
+        }
+    }
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
         if hide_empty && whole && b.is_empty() {
