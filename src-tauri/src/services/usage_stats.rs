@@ -416,6 +416,26 @@ fn cache_inclusive_app_list_sql() -> String {
 }
 
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
+    effective_usage_log_filter_with_status(log_alias, "proxy_dedup.status_code BETWEEN 200 AND 299")
+}
+
+// History shows observed consumption independently of request completion. Keep
+// its source deduplication aligned with the rows admitted by that projection.
+pub(crate) fn history_usage_log_filter(log_alias: &str) -> String {
+    effective_usage_log_filter_with_status(log_alias, &history_usage_status_filter("proxy_dedup"))
+}
+
+pub(crate) fn history_usage_status_filter(alias: &str) -> String {
+    format!(
+        "({alias}.status_code BETWEEN 200 AND 299 OR (
+            COALESCE({alias}.data_source,'proxy')='proxy' AND (
+                {alias}.input_tokens > 0 OR {alias}.output_tokens > 0
+                OR {alias}.cache_read_tokens > 0 OR {alias}.cache_creation_tokens > 0
+                OR CAST({alias}.total_cost_usd AS REAL) > 0)))"
+    )
+}
+
+fn effective_usage_log_filter_with_status(log_alias: &str, proxy_status: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
     let app_type_match =
@@ -430,8 +450,7 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
                 FROM proxy_request_logs proxy_dedup
                 WHERE {proxy_data_source} = 'proxy'
                   AND {app_type_match}
-                  AND proxy_dedup.status_code >= 200
-                  AND proxy_dedup.status_code < 300
+                  AND {proxy_status}
                   AND (
                       proxy_dedup.input_tokens = {log_alias}.input_tokens
                       OR (

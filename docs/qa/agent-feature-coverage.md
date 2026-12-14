@@ -8382,3 +8382,17 @@ unsupported guards remain in force. Shared React and four locale resources serve
 macOS and Windows. Synthetic locale/scope regressions and temporary backend
 fixtures are required; original Windows 0.5.0 evidence and native acceptance remain
 pending. See [the focused report](2026-12-14-trash-confirmation-scope.md).
+
+
+## Observed failed-request consumption in history (2026-12-14)
+
+Shared projection scope and the explicit Agent / edition matrix are recorded in
+[Claude accounting P1 67–63](2026-12-14-claude-accounting-67-63.md). Admit only
+observed failed proxy usage or a positive recorded bill; preserve exact Agent and
+session attribution, native-source deduplication and recorded bill precedence.
+Forwarding, request success classification and native adapters are unchanged.
+All 22 backend history identities have a synthetic projection regression.
+Claude has additional cancellation, native overlap and card-to-detail fallback
+fixtures. macOS and Windows share the implementation; native acceptance on
+either platform and original attachments remain pending. Items 66, 65 and 64
+remain explicit evidence/semantics gaps, and 63 already has a bounded fallback.

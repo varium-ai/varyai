@@ -2,7 +2,7 @@
 use super::{Agent, Row};
 use crate::database::Database;
 use crate::proxy::intent::trace::{public_model, HistoryObservation, Store};
-use crate::services::usage_stats::effective_usage_log_filter;
+use crate::services::usage_stats::{history_usage_log_filter, history_usage_status_filter};
 use rusqlite::{params, Connection};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
@@ -366,12 +366,13 @@ fn lookup(
         }
     }
     let fresh = crate::services::sql_helpers::fresh_input_sql("l");
-    let dedup = effective_usage_log_filter("l");
+    let dedup = history_usage_log_filter("l");
+    let status = history_usage_status_filter("l");
     let mut stmt = conn.prepare_cached(&format!(
         "WITH proxy_request_logs AS (SELECT l.rowid AS log_order,l.* FROM main.proxy_request_logs l
          WHERE (l.session_id IN (SELECT value FROM json_each(?1))
              OR l.request_id IN (SELECT value FROM json_each(?2)))
-           AND l.app_type=?3 AND l.status_code BETWEEN 200 AND 299
+           AND l.app_type=?3 AND {status}
            AND (?4 OR COALESCE(l.data_source,'proxy')='proxy')
            AND (COALESCE(l.data_source,'proxy')='proxy' OR l.session_id=?5)
            ) SELECT l.model,l.total_cost_usd,l.pricing_model,{fresh},l.cache_read_tokens,l.cache_creation_tokens,
@@ -1218,3 +1219,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "claude_accounting_tests.rs"]
+mod claude_accounting_tests;
