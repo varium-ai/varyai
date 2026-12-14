@@ -48,6 +48,7 @@ const CODEX_THREAD_REQUEST_ID_PREFIX: &str = "codex_session:thread-v1";
 struct CumulativeTokens {
     input: u64,
     cached_input: u64,
+    cache_write: u64,
     output: u64,
 }
 
@@ -56,12 +57,13 @@ struct CumulativeTokens {
 struct DeltaTokens {
     input: u32,
     cached_input: u32,
+    cache_write: u32,
     output: u32,
 }
 
 impl DeltaTokens {
     fn is_zero(&self) -> bool {
-        self.input == 0 && self.cached_input == 0 && self.output == 0
+        self.input == 0 && self.cached_input == 0 && self.cache_write == 0 && self.output == 0
     }
 }
 
@@ -69,6 +71,7 @@ impl DeltaTokens {
 struct TokenCountersSignature {
     input: Option<u64>,
     cached_input: Option<u64>,
+    cache_write: Option<u64>,
     output: Option<u64>,
     reasoning_output: Option<u64>,
     total: Option<u64>,
@@ -456,6 +459,9 @@ fn parse_signature_counters(value: Option<&serde_json::Value>) -> Option<TokenCo
             .get("cached_input_tokens")
             .or_else(|| value.get("cache_read_input_tokens"))
             .and_then(serde_json::Value::as_u64),
+        cache_write: value
+            .get("cache_write_input_tokens")
+            .and_then(serde_json::Value::as_u64),
         output: value
             .get("output_tokens")
             .and_then(serde_json::Value::as_u64),
@@ -621,11 +627,13 @@ fn compute_delta(prev: &Option<CumulativeTokens>, current: &CumulativeTokens) ->
         None => DeltaTokens {
             input: current.input as u32,
             cached_input: current.cached_input as u32,
+            cache_write: current.cache_write as u32,
             output: current.output as u32,
         },
         Some(p) => DeltaTokens {
             input: current.input.saturating_sub(p.input) as u32,
             cached_input: current.cached_input.saturating_sub(p.cached_input) as u32,
+            cache_write: current.cache_write.saturating_sub(p.cache_write) as u32,
             output: current.output.saturating_sub(p.output) as u32,
         },
     }
@@ -634,6 +642,7 @@ fn compute_delta(prev: &Option<CumulativeTokens>, current: &CumulativeTokens) ->
 fn update_high_water(high_water: &mut CumulativeTokens, current: &CumulativeTokens) {
     high_water.input = high_water.input.max(current.input);
     high_water.cached_input = high_water.cached_input.max(current.cached_input);
+    high_water.cache_write = high_water.cache_write.max(current.cache_write);
     high_water.output = high_water.output.max(current.output);
 }
 
@@ -644,6 +653,7 @@ fn parse_cumulative_tokens(total_usage: &serde_json::Value) -> Option<Cumulative
         "input_tokens",
         "cached_input_tokens",
         "cache_read_input_tokens",
+        "cache_write_input_tokens",
         "output_tokens",
         "reasoning_output_tokens",
         "total_tokens",
@@ -661,6 +671,10 @@ fn parse_cumulative_tokens(total_usage: &serde_json::Value) -> Option<Cumulative
         cached_input: total_usage
             .get("cached_input_tokens")
             .or_else(|| total_usage.get("cache_read_input_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        cache_write: total_usage
+            .get("cache_write_input_tokens")
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
         output: total_usage
@@ -817,10 +831,14 @@ pub(crate) fn history_usage(
     {
         let delta = event.delta;
         let total = totals.entry(event.model).or_default();
-        total.input_tokens = total
-            .input_tokens
-            .checked_add(delta.input.checked_sub(delta.cached_input)?)?;
+        total.input_tokens = total.input_tokens.checked_add(
+            delta
+                .input
+                .checked_sub(delta.cached_input)?
+                .checked_sub(delta.cache_write)?,
+        )?;
         total.cache_read_tokens = total.cache_read_tokens.checked_add(delta.cached_input)?;
+        total.cache_creation_tokens = total.cache_creation_tokens.checked_add(delta.cache_write)?;
         total.output_tokens = total.output_tokens.checked_add(delta.output)?;
     }
     Some(totals)
@@ -846,9 +864,14 @@ pub(crate) fn history_usage_events(
             Some((
                 e.model,
                 TokenUsage {
-                    input_tokens: e.delta.input.checked_sub(e.delta.cached_input)?,
+                    input_tokens: e
+                        .delta
+                        .input
+                        .checked_sub(e.delta.cached_input)?
+                        .checked_sub(e.delta.cache_write)?,
                     output_tokens: e.delta.output,
                     cache_read_tokens: e.delta.cached_input,
+                    cache_creation_tokens: e.delta.cache_write,
                     ..Default::default()
                 },
             ))
@@ -1035,6 +1058,7 @@ fn parse_codex_reader(
                     DeltaTokens {
                         input: 0,
                         cached_input: 0,
+                        cache_write: 0,
                         output: 0,
                     }
                 } else if let Some(last) = last {
@@ -1044,6 +1068,7 @@ fn parse_codex_reader(
                     DeltaTokens {
                         input: last.input as u32,
                         cached_input: last.cached_input as u32,
+                        cache_write: last.cache_write as u32,
                         output: last.output as u32,
                     }
                 } else if let Some(total) = total.as_ref() {
@@ -1060,6 +1085,11 @@ fn parse_codex_reader(
                 }
                 let delta = DeltaTokens {
                     cached_input: delta.cached_input.min(delta.input),
+                    cache_write: delta.cache_write.min(
+                        delta
+                            .input
+                            .saturating_sub(delta.cached_input.min(delta.input)),
+                    ),
                     ..delta
                 };
                 let nonzero_index = if delta.is_zero() {
@@ -1587,7 +1617,7 @@ fn insert_codex_session_entry_on_conn(
         input_tokens: delta.input,
         output_tokens: delta.output,
         cache_read_tokens: delta.cached_input,
-        cache_creation_tokens: 0,
+        cache_creation_tokens: delta.cache_write,
         created_at,
     };
     if should_skip_session_insert(conn, request_id, &dedup_key)? {
@@ -1608,7 +1638,7 @@ fn insert_codex_session_entry_on_conn(
         input_tokens: delta.input,
         output_tokens: delta.output,
         cache_read_tokens: delta.cached_input,
-        cache_creation_tokens: 0,
+        cache_creation_tokens: delta.cache_write,
         model: Some(model.to_string()),
         message_id: None,
     };
@@ -1657,7 +1687,7 @@ fn insert_codex_session_entry_on_conn(
                 delta.input,
                 delta.output,
                 delta.cached_input,
-                0i64,                // cache_creation_tokens: Codex 日志无此数据
+                delta.cache_write,
                 input_cost,
                 output_cost,
                 cache_read_cost,
@@ -2240,6 +2270,7 @@ mod tests {
     fn test_delta_first_event() {
         let prev = None;
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 17934,
             cached_input: 9600,
             output: 454,
@@ -2254,11 +2285,13 @@ mod tests {
     #[test]
     fn test_delta_subsequent_event() {
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 17934,
             cached_input: 9600,
             output: 454,
         });
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 36722,
             cached_input: 27904,
             output: 804,
@@ -2272,12 +2305,14 @@ mod tests {
     #[test]
     fn test_delta_zero_at_task_boundary() {
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 58346,
             cached_input: 46976,
             output: 1045,
         });
         // task 边界：相同的累计值
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 58346,
             cached_input: 46976,
             output: 1045,
@@ -2290,11 +2325,13 @@ mod tests {
     fn test_delta_saturating_sub() {
         // 异常情况：当前值小于前值（不应发生，但需防护）
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 100,
             cached_input: 50,
             output: 30,
         });
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 80,
             cached_input: 40,
             output: 20,
@@ -3344,6 +3381,7 @@ mod tests {
         }
 
         let delta = DeltaTokens {
+            cache_write: 0,
             input: 10,
             cached_input: 1,
             output: 2,
@@ -3373,6 +3411,7 @@ mod tests {
     fn test_codex_session_duplicate_is_observed_but_still_inserted() -> Result<(), AppError> {
         let db = Database::memory()?;
         let delta = DeltaTokens {
+            cache_write: 0,
             input: 10,
             cached_input: 1,
             output: 2,
@@ -3534,11 +3573,13 @@ mod tests {
     fn test_cached_clamped_to_input() {
         // cached > input 的异常场景应被 min() 钳制
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 100,
             cached_input: 0,
             output: 50,
         });
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 110,       // delta = 10
             cached_input: 80, // delta = 80（异常：大于 input delta）
             output: 60,
@@ -3665,3 +3706,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "session_usage_codex_cache_tests.rs"]
+mod cache_write_tests;

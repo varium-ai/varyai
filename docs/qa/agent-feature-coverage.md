@@ -8108,3 +8108,36 @@ permission, or other Agent adapter. See [evidence and verification](2026-12-14-c
 | T3 Code | Existing native adapter | Unchanged | No new native acceptance |
 | BosAgent domestic / international | Existing native adapter | Unchanged | No new native acceptance |
 | Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+## Codex native cache write accounting (2026-12-14)
+
+Applicability matrix from `APP_IDS`, `Agent::ALL` and backend connections: only
+Codex rollout usage uses this parser. Existing protocol cache semantics and all
+other native adapters remain unchanged. The planned coverage was cumulative and
+per-call fields, replay signatures, bounded counters, native history projection,
+pricing and persistence, including legacy missing-field behavior on both platforms.
+
+| Agent / edition | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| Codex CLI / Desktop | Shared native rollout reader on macOS / Windows | Preserve cache_write_input_tokens through cumulative deltas, signatures, history cache creation, dedup and billing; fresh input excludes read/write | Four synthetic regressions plus full Codex usage module; native macOS / Windows pending |
+| Claude Code / Desktop Code / Cowork | Existing separate native readers | Unchanged | Existing behavior; no new native acceptance |
+| Gemini | Existing native reader | Unchanged | No new native acceptance |
+| Grok Build | Existing native reader | Unchanged | No new native acceptance |
+| OpenCode CLI / Desktop | Existing native readers | Unchanged | No new native acceptance |
+| OpenClaw | Existing native reader | Unchanged | No new native acceptance |
+| Hermes | Existing native reader | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native readers | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native readers | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native reader | Unchanged | No new native acceptance |
+| Doubao Work | Existing account reader | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native readers | Unchanged | No new native acceptance |
+| Kimi | Existing native reader | Unchanged | No new native acceptance |
+| Qwen | Existing native reader | Unchanged | No new native acceptance |
+| ZCode | Existing native reader | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native reader | Unchanged | No new native acceptance |
+| T3 Code | Existing native reader | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native reader | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+The [repair report](2026-12-14-codex-cache-write.md) separates synthetic evidence
+from unverified original Bug attachments and native/platform acceptance.
