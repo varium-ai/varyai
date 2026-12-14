@@ -4394,6 +4394,7 @@
       "regexValidationRequired": "正则保存前须通过后端验证；修改输入会使验证失效。",
       "matched": "匹配",
       "notMatched": "不匹配",
+      "summaryOnly": "仅基于摘要",
       "eventId": "记录 ID",
       "noPreview": "暂无可预览摘要；模式验证已通过。",
       "exactSummaryBlocked": "检测到脱敏或省略标记；请重新输入确认后的完整命令。",

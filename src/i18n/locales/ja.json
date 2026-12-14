@@ -4320,6 +4320,7 @@
       "regexValidationRequired": "正規表現は保存前にバックエンド検証が必要です。入力変更後は再検証してください。",
       "matched": "一致",
       "notMatched": "不一致",
+      "summaryOnly": "概要のみ",
       "eventId": "記録 ID",
       "noPreview": "概要はありません。パターン検証は成功しました。",
       "exactSummaryBlocked": "マスクまたは省略記号が見つかりました。確認済みの完全なコマンドを再入力してください。",

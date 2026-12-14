@@ -4321,6 +4321,7 @@
       "regexValidationRequired": "正則儲存前須通過後端驗證；修改輸入會使驗證失效。",
       "matched": "符合",
       "notMatched": "不符合",
+      "summaryOnly": "僅依據摘要",
       "eventId": "記錄 ID",
       "noPreview": "暫無可預覽摘要；模式驗證已通過。",
       "exactSummaryBlocked": "偵測到遮蔽或省略標記；請重新輸入確認後的完整命令。",

@@ -4395,6 +4395,7 @@
       "regexValidationRequired": "Regex entries require backend validation before saving; changing input invalidates validation.",
       "matched": "Matched",
       "notMatched": "Not matched",
+      "summaryOnly": "Summary only",
       "eventId": "Record ID",
       "noPreview": "No summaries to preview; pattern validation passed.",
       "exactSummaryBlocked": "Redaction or truncation markers detected. Re-enter the verified complete command.",

@@ -1,5 +1,13 @@
 # Agent feature coverage
 
+## Historical command preview localization (items 18 and 8)
+
+The existing complete Agent matrix applies to the shared command-list dialog on
+macOS/Windows. Four runtime language resources now resolve the summary-only
+badge, preserving masked summaries and preview payloads. Real-locale regressions
+and verification limits are recorded in [the report](2026-12-14-command-preview-localization.md).
+No native adapter or privacy projection changed; installed UI acceptance pending.
+
 ## Tool-risk sandbox result invalidation (2026-12-14)
 
 Pre-implementation inventory: APP_IDS and backend connection registries, plus external OMP. Every Agent uses the same manual-preview React fields on macOS and Windows. Editing client, trusted schema reference, tool name or arguments resets the observer and parse error; obsolete success/failure cannot restore a verdict. No native/protocol collection, policy, persistence, session, notification or forwarding logic changes; no tools execute. Four-field and delayed-response regressions passed; native UI acceptance remains pending. See [verification](2026-12-14-sandbox-stale-result.md).
