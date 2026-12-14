@@ -64,6 +64,7 @@
     }
   },
   "security": {
+    "legacyClaudeCodeApp": "Claude Code（舊記錄）",
     "sandboxRunAgain": "輸入已變更，請重新執行偵測。",
     "sandboxRunFailed": "沙箱偵測失敗，請重試。",
     "refreshLogs": "重新整理記錄",
@@ -5157,6 +5158,7 @@
     "user": "你",
     "assistant": "助理",
     "images": "附加圖片：{{count}} 張",
+    "imagesUnavailable": "圖片無法使用：{{count}} 張",
     "denied": "讀取權限已撤銷。",
     "newerMessages": "這段對話有更新，重新整理即可查看最新訊息。",
     "changed": "對話或目錄已變更，請重新整理後繼續。",

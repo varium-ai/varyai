@@ -64,6 +64,7 @@
     }
   },
   "security": {
+    "legacyClaudeCodeApp": "Claude Code（過去の記録）",
     "sandboxRunAgain": "入力が変更されました。もう一度テストを実行してください。",
     "sandboxRunFailed": "サンドボックステストに失敗しました。もう一度お試しください。",
     "refreshLogs": "記録を更新",
@@ -5156,6 +5157,7 @@
     "user": "あなた",
     "assistant": "アシスタント",
     "images": "添付画像：{{count}} 枚",
+    "imagesUnavailable": "表示できない画像：{{count}} 枚",
     "denied": "読み取り権限が取り消されました。",
     "newerMessages": "この会話は更新されました。最新のメッセージを表示するには更新してください。",
     "changed": "会話またはディレクトリが変更されました。更新してから続けてください。",

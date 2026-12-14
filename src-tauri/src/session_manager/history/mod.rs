@@ -6,6 +6,7 @@ pub(crate) mod export;
 #[cfg(test)]
 mod export_tests;
 mod handoff;
+mod images;
 mod journal;
 mod metadata_db;
 mod native;
@@ -121,6 +122,8 @@ pub struct Message {
     role: String,
     text: String,
     images: usize,
+    #[serde(default, rename = "imageUrls", skip_serializing_if = "Vec::is_empty")]
+    image_urls: Vec<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -740,18 +743,19 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
         } else {
             None
         };
-    let messages = s
-        .parsed
-        .turns
-        .into_iter()
-        .skip(offset)
-        .take(end.saturating_sub(offset))
-        .map(|t| Message {
-            role: t.role,
-            text: t.text.chars().take(65536).collect(),
-            images: t.images.len(),
-        })
-        .collect();
+    let image_roots = images::roots(
+        &std::iter::once(grant.root.clone())
+            .chain(grant.additional_roots.iter().cloned())
+            .collect::<Vec<_>>(),
+    );
+    let messages = images::messages(
+        s.parsed
+            .turns
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset)),
+        &image_roots,
+    );
     let cwd = s.parsed.cwd.as_deref().filter(|cwd| safe_cwd(cwd).is_ok());
     let source_target = handoff::Target::for_source(r.agent);
     let original = cwd.and_then(|cwd| {

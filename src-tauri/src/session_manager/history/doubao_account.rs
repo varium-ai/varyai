@@ -177,6 +177,7 @@ mod tests {
                     role: "user".into(),
                     text: "Synthetic prompt".into(),
                     images: 0,
+                    image_urls: Vec::new(),
                 })
                 .collect(),
             next: (!complete).then(|| "20".into()),

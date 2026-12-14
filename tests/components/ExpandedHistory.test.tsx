@@ -2558,3 +2558,25 @@ it("shows gateway-only token consumption in details while keeping its card compa
     ).findByText("42 tokens"),
   ).toBeVisible();
 });
+
+it.each(inventory)(
+  "shows available original raster attachments for %s",
+  async (agent) => {
+    const source = "data:image/png;base64,iVBORw0KGgo=";
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          role: "user",
+          text: "Synthetic image question",
+          images: 1,
+          imageUrls: [source],
+        },
+      ],
+    });
+    transcript(agent);
+    const image = await screen.findByRole("img");
+    expect(image).toHaveAttribute("src", source);
+    expect(screen.getByText("Synthetic image question")).toBeInTheDocument();
+  },
+);

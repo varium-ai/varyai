@@ -111,13 +111,61 @@ function Turn({
               className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
             >
               <HistoryMarkdown text={m.text} term={term} />
-              {m.images > 0 && (
-                <small>{t("sessionHistory.images", { count: m.images })}</small>
+              {!!m.imageUrls?.length && <TranscriptImages urls={m.imageUrls} />}
+              {m.images > (m.imageUrls?.length ?? 0) && (
+                <small>
+                  {t("sessionHistory.imagesUnavailable", {
+                    count: m.images - (m.imageUrls?.length ?? 0),
+                  })}
+                </small>
               )}
             </div>
           </div>
         );
       })}
+    </>
+  );
+}
+
+function TranscriptImages({ urls }: { urls: string[] }) {
+  const { t } = useTranslation();
+  const [selected, setSelected] = useState<string>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (selected) dialog.current?.showModal?.();
+    else dialog.current?.close?.();
+  }, [selected]);
+  const safeUrls = urls.filter((url) =>
+    /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url),
+  );
+  return (
+    <>
+      <div className="history-image-grid">
+        {safeUrls.map((url, index) => (
+          <button
+            type="button"
+            key={index}
+            onClick={() => setSelected(url)}
+            aria-label={t("sessionHistory.images", { count: index + 1 })}
+          >
+            <img
+              src={url}
+              alt={t("sessionHistory.images", { count: index + 1 })}
+              loading="lazy"
+            />
+          </button>
+        ))}
+      </div>
+      <dialog
+        ref={dialog}
+        className="history-image-preview"
+        onClose={() => setSelected(undefined)}
+        onClick={() => setSelected(undefined)}
+      >
+        {selected && (
+          <img src={selected} alt={t("sessionHistory.images", { count: 1 })} />
+        )}
+      </dialog>
     </>
   );
 }

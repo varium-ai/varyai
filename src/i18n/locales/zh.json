@@ -64,6 +64,7 @@
     }
   },
   "security": {
+    "legacyClaudeCodeApp": "Claude Code（旧记录）",
     "sessionId": "会话 ID",
     "sessionUnknown": "会话未知",
     "sessionFilter": "会话筛选",
@@ -5230,6 +5231,7 @@
     "user": "你",
     "assistant": "助手",
     "images": "附带图片：{{count}} 张",
+    "imagesUnavailable": "图片不可用：{{count}} 张",
     "denied": "读取授权已撤销。",
     "newerMessages": "这段对话有更新，刷新可查看最新消息。",
     "changed": "会话或目录已变更，请刷新后再继续。",

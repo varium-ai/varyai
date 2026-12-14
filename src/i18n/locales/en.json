@@ -64,6 +64,7 @@
     }
   },
   "security": {
+    "legacyClaudeCodeApp": "Claude Code (legacy records)",
     "sessionId": "Session ID",
     "sessionUnknown": "Unknown session",
     "sessionFilter": "Session filter",
@@ -5236,6 +5237,7 @@
     "user": "You",
     "assistant": "Assistant",
     "images": "Attached images: {{count}}",
+    "imagesUnavailable": "Images unavailable: {{count}}",
     "denied": "Read access is no longer granted.",
     "newerMessages": "This conversation has changed. Refresh to see the latest messages.",
     "changed": "The session or home changed. Refresh before continuing.",

@@ -26,7 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { UsageDateRangePicker } from "@/components/usage/UsageDateRangePicker";
-import { getAppLabel } from "@/config/appConfig";
+import { APP_IDS, getAppLabel } from "@/config/appConfig";
 import {
   useSecurityEvents,
   useSecurityEventsSummary,
@@ -254,26 +254,14 @@ export function SecurityEventsPanel({
   const dlpVisible =
     filter.view === "security_events" && filter.eventType !== "tool_risk";
   const all = (label: string): Option => ({ value: "all", label: t(label) });
-  const appIds = [
-    "claude",
-    "claude_code",
-    "pi",
-    "claude-desktop",
-    "codex",
-    "gemini",
-    "grokbuild",
-    "opencode",
-    "openclaw",
-    "workbuddy",
-    "workbuddy-ai",
-    "qoder",
-    "doubaowork",
-    "trae",
-    "kimi",
-    "qwen",
-    "zcode",
-    "openai",
-  ];
+  const appLabel = (id: string) => {
+    if (id === "claude_code") return t("security.legacyClaudeCodeApp");
+    if (id === "openai") return "OpenAI";
+    if (id === "omp") return "oh-my-pi";
+    return getAppLabel(id);
+  };
+  // Preserve separately stored compatibility identities alongside the shared inventory.
+  const appIds = [...APP_IDS, "omp", "claude_code", "openai"];
   const categoryOptions = [
     all("security.allRules"),
     ...(dlpVisible
@@ -554,7 +542,7 @@ export function SecurityEventsPanel({
                 all("security.allApps"),
                 ...appIds.map((value) => ({
                   value,
-                  label: value === "openai" ? "OpenAI" : getAppLabel(value),
+                  label: appLabel(value),
                 })),
               ]}
               onChange={(value) =>
@@ -750,7 +738,7 @@ export function SecurityEventsPanel({
                           <td className="px-3 py-3">
                             <span className="block truncate">
                               {event.appType
-                                ? getAppLabel(event.appType)
+                                ? appLabel(event.appType)
                                 : t("securityEvents.notRecorded")}
                             </span>
                           </td>

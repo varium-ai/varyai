@@ -16,6 +16,7 @@ import type {
 } from "@/types/securityEvents";
 import type { UsageRangeSelection } from "@/types/usage";
 import { SecurityEventsPanel } from "./SecurityEventsPanel";
+import { APP_IDS, getAppLabel } from "@/config/appConfig";
 
 const state = vi.hoisted(() => ({
   items: [] as SecurityEvent[],
@@ -212,6 +213,29 @@ beforeEach(() => {
   });
 });
 describe("unified security event list", () => {
+  it.each(["security_events", "tool_calls"] as const)(
+    "offers every registered Agent and preserves exact application filters in %s",
+    (view) => {
+      render(<Harness />);
+      if (view === "tool_calls")
+        fireEvent.click(screen.getByText("securityEvents.toolCallsView"));
+      for (const id of APP_IDS) {
+        choose("security.allApps", getAppLabel(id));
+        expect(latestFilter()).toMatchObject({ view, appType: id });
+      }
+      for (const [id, label] of [
+        ["omp", "oh-my-pi"],
+        ["claude_code", "security.legacyClaudeCodeApp"],
+        ["openai", "OpenAI"],
+      ]) {
+        choose("security.allApps", label);
+        expect(latestFilter()).toMatchObject({ view, appType: id });
+      }
+      choose("security.allApps", "security.allApps");
+      expect(latestFilter().appType).toBeUndefined();
+    },
+  );
+
   it.each([
     ["pi", "synthetic-session"],
     ["pi", "pi_synthetic-session"],
