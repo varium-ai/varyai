@@ -1,5 +1,36 @@
 # Agent feature coverage
 
+## Tool-risk sandbox result invalidation (2026-12-14)
+
+Pre-implementation inventory: APP_IDS and backend connection registries, plus external OMP. Every Agent uses the same manual-preview React fields on macOS and Windows. Editing client, trusted schema reference, tool name or arguments resets the observer and parse error; obsolete success/failure cannot restore a verdict. No native/protocol collection, policy, persistence, session, notification or forwarding logic changes; no tools execute. Four-field and delayed-response regressions passed; native UI acceptance remains pending. See [verification](2026-12-14-sandbox-stale-result.md).
+
+| Agent ID | Entry / native adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `claude-desktop` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `codex` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `gemini` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `grokbuild` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `opencode` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `openclaw` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `hermes` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `pi` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `workbuddy` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `workbuddy-ai` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `qoder` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `doubaowork` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `trae` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `trae-intl` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `kimi` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `qwen` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `zcode` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `deepseek-harness` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `glm` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `t3code` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `bosagent` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+
+External OMP uses the same preview UI; native adapter unchanged.
+
 ## ZCode blank default sessions (2026-12-14, item 37)
 
 Pre-implementation scope uses every individual Agent row in the existing
