@@ -654,3 +654,113 @@ it("explains detected gateway configurations without allowing them to be importe
     screen.getByRole("button", { name: "providerFlow.import" }),
   ).toBeDisabled();
 });
+
+it.each(["magpie", "cc-switch", "claude-code", "codex", "opencode"])(
+  "refreshes %s imports to disable saved configurations and permits reimport after removal",
+  async (id) => {
+    let imported = false;
+    const source = {
+      id,
+      name: id,
+      path: "~/synthetic/providers.json",
+      found: true,
+      items: [
+        {
+          reference: "fixture",
+          fingerprint: "synthetic-digest",
+          name: "Synthetic relay",
+          host: "fixture.example",
+          modelCount: 1,
+          enabled: true,
+          status: "new" as const,
+        },
+      ],
+    };
+    vi.mocked(providerImportApi.preview).mockImplementation(async () => [
+      {
+        ...source,
+        items: source.items.map((item) => ({
+          ...item,
+          status: imported ? ("same" as const) : ("new" as const),
+        })),
+      },
+    ]);
+    vi.mocked(providerImportApi.import).mockImplementation(async () => {
+      imported = true;
+      return { added: 1, skipped: 0 };
+    });
+    const props = { embedded: true, onClose: vi.fn(), onImported: vi.fn() };
+    const view = render(<ProviderImportDialog {...props} open />);
+    const box = await screen.findByRole("checkbox", {
+      name: "Synthetic relay",
+    });
+    expect(box).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerFlow.import" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("checkbox", { name: "Synthetic relay" }),
+      ).toBeDisabled(),
+    );
+    expect(
+      screen.getByRole("button", { name: "providerFlow.import" }),
+    ).toBeDisabled();
+    expect(providerImportApi.import).toHaveBeenCalledTimes(1);
+    imported = false;
+    view.rerender(<ProviderImportDialog {...props} open={false} />);
+    view.rerender(<ProviderImportDialog {...props} open />);
+    expect(
+      await screen.findByRole("checkbox", { name: "Synthetic relay" }),
+    ).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerFlow.import" }),
+    );
+    await waitFor(() =>
+      expect(providerImportApi.import).toHaveBeenCalledTimes(2),
+    );
+  },
+);
+
+it("distinguishes incomplete Magpie API providers from a file with no providers", async () => {
+  let incomplete = true;
+  vi.mocked(providerImportApi.preview).mockImplementation(async () => [
+    {
+      id: "magpie",
+      name: "Magpie",
+      path: "~/synthetic/providers.json",
+      found: true,
+      detectedCount: incomplete ? 1 : 0,
+      items: incomplete
+        ? [
+            {
+              reference: "incomplete",
+              fingerprint: "fixture",
+              name: "Incomplete relay",
+              host: "",
+              modelCount: 1,
+              enabled: true,
+              status: "new",
+              skip: "missingUrl",
+            },
+          ]
+        : [],
+    },
+  ]);
+  const props = { onClose: vi.fn(), onImported: vi.fn() };
+  const view = render(<ProviderImportDialog {...props} open />);
+  expect(
+    await screen.findByRole("checkbox", { name: "Incomplete relay" }),
+  ).toBeDisabled();
+  expect(screen.getByText("providerImport.reasons.missingUrl")).toBeVisible();
+  expect(screen.queryByText("providerImport.empty")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "providerFlow.import" }),
+  ).toBeDisabled();
+  expect(providerImportApi.import).not.toHaveBeenCalled();
+  incomplete = false;
+  view.rerender(<ProviderImportDialog {...props} open={false} />);
+  view.rerender(<ProviderImportDialog {...props} open />);
+  expect(await screen.findByText("providerImport.empty")).toBeVisible();
+  expect(screen.queryByText("providerImport.reasons.missingUrl")).toBeNull();
+});

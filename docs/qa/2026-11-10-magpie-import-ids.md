@@ -1,5 +1,16 @@
 # Magpie provider ID import
 
+## Current duplicate-import behavior (2026-12-14)
+
+The provider-import duplicate policy below has been superseded. All five sources
+(Magpie, CC Switch, Claude Code, Codex and OpenCode) now mark existing equivalent
+configurations as already added and disable selection. Confirmation checks the
+current database again and skips duplicates without changing saved configuration,
+identity or revision. Deleting the provider record makes the source importable
+again; the embedded picker refreshes its preview after an import. New Magpie
+imports continue to retain source IDs. The original ID design and verification
+below remain historical evidence, not the current reimport contract.
+
 ## Scope and behavior
 
 The reported provider ID was an application-generated UUID instead of Magpie's

@@ -1,5 +1,61 @@
 # Agent feature coverage
 
+## Duplicate provider import prevention (2026-12-14)
+
+Pre-implementation inventory: `APP_IDS`, backend connection/client registries and
+all five provider-import sources (Magpie, CC Switch, Claude Code, Codex and
+OpenCode). Source discovery is independent of the consuming Agent. Existing
+identity, endpoint/credential and account matching rules determine duplicates;
+source fingerprints still validate stale or malformed selections. Mark existing
+configurations already added, skip them atomically at confirmation without
+changing saved settings or revisions, and allow import again after the provider
+record is deleted. Refresh embedded previews after import. Preserve source IDs
+for new Magpie entries, source-file immutability, grants and adapters. Shared
+Rust/React paths apply to macOS and Windows. Native acceptance is separate.
+
+Missing-address follow-up before implementation: the same per-Agent/source matrix
+also covers incomplete Magpie API rows. Preserve visible API records without an
+endpoint as unavailable entries (`missingUrl`) and count them as detected;
+reserve the empty state for files without visible providers. Keep genuine saved
+subscription policies and hidden rows separate, reject forged confirmation, and
+leave credentials and source files private and unchanged. Existing four-language
+missing-address messages are reused. Native macOS/Windows verification pending.
+
+| Agent ID | Entry points / adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `claude-desktop` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `codex` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `gemini` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `grokbuild` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `opencode` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `openclaw` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `hermes` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `pi` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `workbuddy` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `workbuddy-ai` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `qoder` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `doubaowork` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `trae` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `trae-intl` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `kimi` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `qwen` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `zcode` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `deepseek-harness` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `glm` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `t3code` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `bosagent` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+
+External OMP consumes shared providers; its native configuration is unchanged.
+
+The 50 focused backend tests passed (one explicitly installed-source test ignored).
+The 28 focused renderer/inventory tests passed. Test-first runs reproduced all
+five stale embedded-preview cases, Magpie duplicate overwrite and missing-address
+records being dropped. Existing four runtime translations provide the missing-URL
+reason. See [provider import correction verification](2026-12-14-provider-import-validation.md)
+for commands, concurrent-tree limits and outstanding checks.
+
+
 ## Installed security filter Agents (2026-12-14)
 
 Pre-implementation inventory checked against APP_IDS and the backend connection

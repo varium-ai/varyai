@@ -47,13 +47,17 @@ pub(super) fn read(path: &Path) -> Result<Vec<Candidate>, String> {
         vec![]
     };
     let mut policies = BTreeMap::new();
-    candidates.retain(|c| {
+    candidates.retain_mut(|c| {
         let id = c.reference.split_once('/').map_or("", |(_, id)| id);
         let p = providers.iter().find(|p| p["id"] == id);
         if p.is_some_and(|p| hidden(&p["hidden"])) { return false; }
         let endpoint = matches!(&c.record.source, UpstreamSource::Api { base_url, .. } if !base_url.is_empty());
-        if !endpoint { policies.insert(id.to_owned(), c.record.clone()); }
-        endpoint
+        let subscription_policy = !endpoint
+            && keys(&c.record).iter().all(|key| key.trim().is_empty())
+            && (id == "codex" || service(id).is_some() || id == "workbuddy");
+        if subscription_policy { policies.insert(id.to_owned(), c.record.clone()); }
+        if !endpoint { c.skip = Some("missingUrl".into()); }
+        true
     });
     let logins = path.with_file_name("logins.json");
     if !logins.exists() {
@@ -81,6 +85,8 @@ pub(super) fn read(path: &Path) -> Result<Vec<Candidate>, String> {
             c.reference
                 .split_once('/')
                 .is_some_and(|(_, id)| id == agent)
+                && (matches!(&c.record.source, UpstreamSource::Api { base_url, .. } if !base_url.is_empty())
+                    || keys(&c.record).iter().any(|key| !key.trim().is_empty()))
         }) {
             continue;
         }
@@ -181,6 +187,15 @@ pub(super) fn read(path: &Path) -> Result<Vec<Candidate>, String> {
         }
         c.skip = (c.subscription.is_none() || !text(row, &["lapsed"]).is_empty())
             .then(|| "reauth".into());
+        if policies.contains_key(&agent) {
+            candidates.retain(|candidate| {
+                candidate.subscription.is_some()
+                    || !candidate
+                        .reference
+                        .split_once('/')
+                        .is_some_and(|(_, id)| id == agent)
+            });
+        }
         candidates.push(c);
     }
     Ok(candidates)
@@ -224,12 +239,7 @@ async fn observe(
                         _ => false,
                     })
             {
-                item.status = if source.public.id == "magpie" {
-                    "new"
-                } else {
-                    "same"
-                }
-                .into();
+                item.status = "same".into();
                 item.existing = Some(existing.name.clone());
             }
         }
