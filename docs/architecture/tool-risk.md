@@ -18,6 +18,19 @@ Observation is a bounded side channel. It must not pause or rewrite ordinary str
 
 Schema collection scans at most 1,024 total catalog entries, including expanded Gemini function declarations. Extension tools count toward this work budget but do not establish built-in semantics. Large supported catalogs retain recognized built-ins without copying tool descriptions or whole schemas. Duplicate aliases (including trimmed Codex aliases), custom namespaces, unsupported argument schemas and per-schema byte/depth overflow still refuse built-in attribution. Catalog overflow disables attribution for that response without interrupting forwarding.
 
+Gemini native `replace` declarations register the required string `file_path`;
+replacement arguments accept the native `instruction`, `old_string`, `new_string`
+and boolean `allow_multiple` fields. The adapter records a file-write proposal
+without retaining those strings. Gemini `web_fetch` declarations with required
+string `prompt` record a network-request proposal with partial semantic coverage
+and an uncertain verdict when applicable rules do not establish a risk hit.
+Natural-language instructions do not establish a literal destination, and URLs
+inside the prompt are not promoted to verified network targets. Existing explicit
+`url` declarations retain their adapter. Both JSON and SSE proposals are recorded
+independently of later client permission denial; neither proposal nor record
+establishes execution. Native-client and OS-notification acceptance remain
+separate from synthetic pipeline verification.
+
 WorkBuddy and WorkBuddy AI native `Bash` calls use separate trusted client schema references with a required string `command` field. Their shell calls use the same rule engine and command lists as Pi and Codex, while retaining the original WorkBuddy edition in event records. This does not register arbitrary OpenAI tools or WorkBuddy PowerShell semantics. A command is only warned about when an enabled rule or blacklist matches; `kubectl delete` is not an implicit Kubernetes destructive-operation rule. An explicit `kubectl delete` prefix blacklist can cover dry-run test commands without executing them during rule preview.
 
 Dedicated native provider routes also mount the bounded response observer. Kimi,

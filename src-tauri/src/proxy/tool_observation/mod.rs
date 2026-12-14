@@ -12,6 +12,9 @@ pub mod parsers;
 pub mod stream;
 pub mod types;
 
+#[cfg(test)]
+mod gemini_schema_tests;
+
 #[allow(unused_imports)]
 pub use types::{
     ContextOrigin, ContextValue, ContractError, Correlation, ExecutionScope, IdentityQuality,

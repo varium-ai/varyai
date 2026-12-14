@@ -196,6 +196,65 @@ as last enabled, normal disabling when another is enabled, deleting the last bac
 legacy all-off recovery, no warning on provider enable/save and non-API exclusions.
 Four runtime locales carry the warning. See [verification](2026-12-14-last-provider-key.md).
 
+## Gemini native edit and fetch proposals (2026-12-14)
+
+Pre-implementation matrix for DEF-SEC-20261211-08, checked against APP_IDS and
+backend connection registries. Gemini replace must register its actual file_path
+schema and accept instruction alongside replacement strings. Native web_fetch
+uses required prompt; record a network proposal with partial semantic coverage
+without inferring a destination from natural-language instructions. Retain the
+previous explicit-url schema where supplied. Test structured JSON and SSE,
+trusted/ambiguous/malformed schemas, enabled/disabled policy, session correlation,
+asynchronous storage and record notifications. Forward bytes and headers remain
+unchanged; no proposed tool is executed. Shared Rust runs on macOS and Windows;
+native client and OS notification acceptance are separate from synthetic tests.
+
+| Agent | Entry / protocol-native adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `claude-desktop` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `codex` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `gemini` | Existing client/native adapters and supported editions on macOS/Windows | Gemini JSON/SSE schema registration and native edit/fetch semantics; shared risk storage/notification UI | Expanded schema/pipeline regressions passed; native replay pending; native acceptance unverified |
+| `grokbuild` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `opencode` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `openclaw` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `hermes` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `pi` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `workbuddy` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `workbuddy-ai` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `qoder` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `doubaowork` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `trae` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `trae-intl` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `kimi` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `qwen` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `zcode` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `deepseek-harness` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `glm` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `t3code` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `bosagent` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+| `omp` | Existing client/native adapters and supported editions on macOS/Windows | Retain existing adapters, collection, policy, storage, session and notification behavior | Existing shared regressions pending final run; native acceptance unverified |
+
+Read-only installed Gemini CLI 0.71.1 declarations corroborate the screenshot
+reported for 0.72.0; no native CLI replay was run. Frontend full suite passed
+6,070 tests; Cargo check and strict Clippy passed. See
+[defect verification](2026-12-14-gemini-native-edit-fetch.md) for remaining native,
+OS-notification and platform acceptance gaps.
+
+The final focused Gemini run passed nine tests before the user requested stopping
+verification. Full library reported 8,500 passed / one installed-Qoder-codec
+failure / 51 ignored; all-target verification was interrupted at user request.
+Further tests, including sandbox invalidation, are deferred for combined testing.
+
+
+P1 26 follow-up verified unchanged Gemini source with the existing compiled
+library: observation 96 passed / 1 native replay ignored, adapters 41 passed,
+Gemini schema/pipeline 2 passed. JSON/SSE proposal persistence and notification
+signal passed; native CLI and OS notification remain pending. Current-tree Cargo
+check/Clippy/fmt and frontend 6,116 tests passed. Complete reused library had
+8,544 passes / unavailable Qoder codec failure / 54 ignored, not full repository
+acceptance; see the linked follow-up report for exact scope and timings.
+
 ## Duplicate provider import prevention (2026-12-14)
 
 Pre-implementation inventory: `APP_IDS`, backend connection/client registries and
