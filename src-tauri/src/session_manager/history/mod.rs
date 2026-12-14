@@ -338,7 +338,13 @@ impl HistorySearch {
         let agent = row.reference.agent;
         let parsed = if agent == Agent::Codex && codex_pages::uses_pages(file) {
             load_snapshot(agent, root, home, file, None)?.0
-        } else if matches!(agent, Agent::Codex | Agent::Claude) {
+        } else if agent == Agent::Codex {
+            let mut reader =
+                journal::Journal::open(home.open(&file.path).map_err(|_| STALE)?, &file.path)?;
+            let found = native::search_records(&file.id, reader.by_ref(), &self.text)?;
+            reader.finish()?;
+            return Ok(found);
+        } else if agent == Agent::Claude {
             let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
             native::decode(agent, &file.id, &bytes, whole)?
         } else {
@@ -892,3 +898,6 @@ fn safe_cwd(cwd: &str) -> Result<&Path> {
     Ok(p)
 }
 pub use publish::{action, Action, Receipt};
+
+#[cfg(test)]
+mod codex_search_tests;

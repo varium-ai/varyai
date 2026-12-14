@@ -59,6 +59,40 @@ remain visible; late detail/list replies cannot restore the cleaned transcript.
 The shared renderer applies on macOS and Windows; native acceptance is pending.
 
 
+## Codex plain-file streaming search (2026-12-14)
+
+Pre-implementation inventory: `APP_IDS`, backend shared/native registries and external OMP. Codex CLI and Desktop on macOS/Windows search native JSONL through the same Rust implementation; all other Agent native/protocol adapters and permission states remain unchanged. Preserve identity checks, hidden-session filtering, visible user/assistant text and list pagination. Paginated chain search retains the existing adapter; unpublished page-chain improvements remain pending. Do not expose tool inputs, reasoning or body excerpts. Scan records without retaining the transcript. Synthetic tests and native acceptance are recorded separately in [verification](2026-12-14-codex-body-search.md).
+
+| Agent ID | Entry points / adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `claude-desktop` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `codex` | CLI/Desktop JSONL (ordinary rollouts) | Stream full visible body; metadata-only results | Tail/identity/list-pagination regressions passed; bounded-memory probes recorded; native macOS/Windows pending |
+| `gemini` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `grokbuild` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `opencode` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `openclaw` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `hermes` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `pi` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `workbuddy` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `workbuddy-ai` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `qoder` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `doubaowork` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `trae` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `trae-intl` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `kimi` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `qwen` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `zcode` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `deepseek-harness` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `glm` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `t3code` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+| `bosagent` | Existing native/protocol search adapter retained | Existing search, permissions and UI retained | Shared history regressions passed; native platform acceptance unverified |
+
+External OMP retains its native search adapter. No new native integration is claimed for any Agent.
+
+
+
+
 ## Codex page usage identity (2026-12-14, item 52)
 
 The per-Agent matrix and reproduction limits are recorded in

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct Parsed {
     pub body_unavailable: Option<&'static str>,
     export_tools: Option<bool>,
+    search_only: bool,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub provider: Option<String>,
@@ -22,6 +23,7 @@ impl Parsed {
     pub(super) fn empty(complete: bool, export_tools: Option<bool>) -> Self {
         Self {
             body_unavailable: None,
+            search_only: false,
             cwd: None,
             title: None,
             provider: None,
@@ -154,6 +156,9 @@ impl Parsed {
         at: &str,
         part: Option<shell::Part>,
     ) {
+        if self.search_only {
+            return;
+        }
         if let Some(tools) = self.export_tools {
             if tools {
                 export::tool(&mut self.turns, kind, name, body);
@@ -339,7 +344,29 @@ pub(super) fn decode_records(
     whole: bool,
     export_tools: Option<bool>,
 ) -> Result<Parsed> {
+    decode_records_mode(agent, id, records, whole, export_tools, None).map(|(parsed, _)| parsed)
+}
+
+pub(super) fn search_records(
+    id: &str,
+    records: impl Iterator<Item = Result<Option<Value>>>,
+    needle: &str,
+) -> Result<bool> {
+    decode_records_mode(Agent::Codex, id, records, true, None, Some(needle)).map(|(_, found)| found)
+}
+
+fn decode_records_mode(
+    agent: Agent,
+    id: &str,
+    records: impl Iterator<Item = Result<Option<Value>>>,
+    whole: bool,
+    export_tools: Option<bool>,
+    search: Option<&str>,
+) -> Result<(Parsed, bool)> {
+    let mut found = false;
+    let mut search_seen_user = false;
     let mut out = Parsed::empty(whole, export_tools);
+    out.search_only = search.is_some();
     let mut nodes = HashMap::new();
     let mut leaf = String::new();
     let mut identity = false;
@@ -384,7 +411,7 @@ pub(super) fn decode_records(
                         }
                         // A checkpoint replaces model context, not the preceding
                         // conversation in the journal. Never replay its duplicate messages.
-                        if !out.turns.iter().any(|turn| turn.role == "user") {
+                        if !search_seen_user && !out.turns.iter().any(|turn| turn.role == "user") {
                             out.complete = false;
                             if let Some(history) = p["replacement_history"].as_array() {
                                 for item in history {
@@ -404,6 +431,8 @@ pub(super) fn decode_records(
                         if field(p, "type") == "thread_rolled_back" {
                             // An unverified branch must not reintroduce withdrawn messages.
                             out.turns.clear();
+                            found = false;
+                            search_seen_user = false;
                             codex_messages = super::codex_events::Messages::default();
                             out.countable_history = false;
                             out.complete = false;
@@ -411,6 +440,16 @@ pub(super) fn decode_records(
                     }
                     "turn_context" | "world_state" | "token_usage_record" => (),
                     _ => out.complete = false,
+                }
+                if let Some(needle) = search {
+                    // Search retains only one decoded record. Mirrored completed
+                    // events contain the same searchable text as their protocol copy.
+                    std::mem::take(&mut codex_messages).finish(&mut out);
+                    for turn in out.turns.drain(..) {
+                        search_seen_user |= turn.role == "user";
+                        found |= matches!(turn.role.as_str(), "user" | "assistant")
+                            && turn.text.to_lowercase().contains(needle);
+                    }
                 }
                 if out.paginated && v["ordinal"].as_u64() != Some(i as u64) {
                     out.complete = false;
@@ -525,7 +564,7 @@ pub(super) fn decode_records(
                 && (agent != Agent::Claude || titles::usable_prompt(&t.text))
         })
         .map(|t| t.text.chars().take(96).collect());
-    Ok(out)
+    Ok((out, found))
 }
 
 pub(super) fn stamp<'a>(at: &'a str, now: &'a str) -> &'a str {
