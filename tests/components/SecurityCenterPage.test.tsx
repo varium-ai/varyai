@@ -23,6 +23,9 @@ import type { ToolRiskRuleSeed } from "@/types/toolRisk";
 import type { RuleMatchResult, SecurityRuleItem } from "@/types/security";
 
 const extraRules = vi.hoisted(() => ({ items: [] as SecurityRuleItem[] }));
+vi.mock("@/components/sessions/useInstalledHistoryAgents", () => ({
+  useInstalledHistoryAgents: () => ({ data: [], isError: false }),
+}));
 const updateBuiltinAction = vi.hoisted(() => vi.fn());
 const testRuleMatch = vi.hoisted(() => vi.fn());
 

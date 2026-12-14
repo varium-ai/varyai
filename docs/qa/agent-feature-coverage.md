@@ -1,5 +1,48 @@
 # Agent feature coverage
 
+## Installed security filter Agents (2026-12-14)
+
+Pre-implementation inventory checked against APP_IDS and the backend connection
+registries. Reuse the shared installed-history inventory, which combines desktop
+and CLI detection and separately detects external OMP. Convert only history ID
+`grok` back to security ID `grokbuild`. Both event views show installed Agents
+with their existing icons. Loading, missing and failed detection must not invent
+installed entries. A removed selected Agent resets to all after successful
+detection. Stored events remain accessible through all applications. Native and
+protocol adapters, security policies and record identities are unchanged.
+
+| Agent | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `claude-desktop` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `codex` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `gemini` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `grokbuild` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `opencode` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `openclaw` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `hermes` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `pi` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `workbuddy` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `workbuddy-ai` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `qoder` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `doubaowork` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `trae` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `trae-intl` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `kimi` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `qwen` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `zcode` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `deepseek-harness` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `t3code` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `bosagent` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `omp` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `glm` | Retired managed identity | No installed-Agent option; historical rows remain readable | Synthetic regression passed |
+| `claude_code` / `openai` | Compatibility record identities, not installed Agents | No independent option; preserve stored rows | Synthetic regression passed |
+
+Verification: focused detection/panel/page suites passed 181 tests; full frontend
+passed 336 files / 6,023 tests. Types, build, formatting and dependency audit
+passed. See [verification details](2026-12-14-installed-security-agents.md).
+Native platform acceptance is unverified; CI monitoring stopped at user request.
+
 ## Security application filter icons (2026-12-14)
 
 Pre-implementation matrix checked against `APP_IDS`, `agent_connections::APPS`

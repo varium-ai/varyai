@@ -16,9 +16,11 @@ import type {
 } from "@/types/securityEvents";
 import type { UsageRangeSelection } from "@/types/usage";
 import { SecurityEventsPanel } from "./SecurityEventsPanel";
-import { APP_IDS, getAppLabel } from "@/config/appConfig";
+import { MANAGED_APP_IDS, getAppLabel } from "@/config/appConfig";
 
 const state = vi.hoisted(() => ({
+  installed: [] as string[] | undefined,
+  installationsError: false,
   items: [] as SecurityEvent[],
   total: 57,
   toolCallsTotal: 57,
@@ -36,6 +38,12 @@ const state = vi.hoisted(() => ({
   reset: vi.fn(),
   clear: vi.fn(),
   legacyQuery: vi.fn(),
+}));
+vi.mock("@/components/sessions/useInstalledHistoryAgents", () => ({
+  useInstalledHistoryAgents: () => ({
+    data: state.installed,
+    isError: state.installationsError,
+  }),
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
@@ -193,6 +201,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 beforeEach(() => {
+  state.installed = [
+    ...MANAGED_APP_IDS.map((id) => (id === "grokbuild" ? "grok" : id)),
+    "omp",
+  ];
+  state.installationsError = false;
   vi.clearAllMocks();
   state.refetch.mockReset();
   state.summaryRefetch.mockReset();
@@ -220,9 +233,8 @@ describe("unified security event list", () => {
       if (view === "tool_calls")
         fireEvent.click(screen.getByText("securityEvents.toolCallsView"));
       for (const [id, label] of [
-        ...APP_IDS.map((id) => [id, getAppLabel(id)]),
+        ...MANAGED_APP_IDS.map((id) => [id, getAppLabel(id)]),
         ["omp", "oh-my-pi"],
-        ["openai", "OpenAI"],
       ]) {
         const trigger = screen.getByRole("combobox", {
           name: "security.allApps",
@@ -233,6 +245,8 @@ describe("unified security event list", () => {
             name: "security.legacyClaudeCodeApp",
           }),
         ).not.toBeInTheDocument();
+        expect(screen.queryByRole("option", { name: "OpenAI" })).toBeNull();
+        expect(screen.queryByRole("option", { name: "GLM" })).toBeNull();
         const option = screen.getByRole("option", { name: label });
         const icon = option.querySelector('span[aria-hidden="true"]');
         expect(icon).not.toBeNull();
@@ -253,6 +267,53 @@ describe("unified security event list", () => {
       ).toBeNull();
     },
   );
+
+  it.each([...MANAGED_APP_IDS, "omp"])(
+    "offers only installed %s and excludes every uninstalled Agent in both views",
+    (id) => {
+      state.installed = [id === "grokbuild" ? "grok" : id];
+      render(<Harness />);
+      for (const view of ["security_events", "tool_calls"]) {
+        if (view === "tool_calls")
+          fireEvent.click(screen.getByText("securityEvents.toolCallsView"));
+        fireEvent.click(
+          screen.getByRole("combobox", { name: "security.allApps" }),
+        );
+        expect(screen.getAllByRole("option")).toHaveLength(2);
+        fireEvent.click(
+          screen.getByRole("option", {
+            name: id === "omp" ? "oh-my-pi" : getAppLabel(id),
+          }),
+        );
+        expect(latestFilter()).toMatchObject({ view, appType: id });
+      }
+    },
+  );
+
+  it.each([undefined, []] as (string[] | undefined)[])(
+    "keeps only all applications when installation inventory is %s",
+    (installed) => {
+      state.installed = installed;
+      render(<Harness />);
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "security.allApps" }),
+      );
+      expect(screen.getAllByRole("option")).toHaveLength(1);
+    },
+  );
+
+  it("keeps a selected filter during detection failure and resets it after successful uninstall detection", () => {
+    const { rerender } = render(<Harness />);
+    choose("security.allApps", "Codex");
+    state.installed = undefined;
+    state.installationsError = true;
+    rerender(<Harness />);
+    expect(latestFilter().appType).toBe("codex");
+    state.installed = [];
+    state.installationsError = false;
+    rerender(<Harness />);
+    expect(latestFilter().appType).toBeUndefined();
+  });
 
   it("labels both current and compatibility audit identities as Claude Code", () => {
     state.items = [dlp, { ...dlp, key: "dlp:8", appType: "claude_code" }];
@@ -387,7 +448,7 @@ describe("unified security event list", () => {
   it("switches views keeping public filters, clearing source-specific ones, and never requests the standalone tool query", () => {
     render(<Harness />);
     choose("securityEvents.source", "securityEvents.dlp");
-    choose("security.allApps", "OpenAI");
+    choose("security.allApps", "Codex");
     choose("security.allRisks", "security.levelHighShort");
     fireEvent.change(
       screen.getByRole("textbox", { name: "security.sessionFilter" }),
@@ -401,7 +462,7 @@ describe("unified security event list", () => {
     expect(latestFilter()).toMatchObject({
       view: "tool_calls",
       eventType: "tool_risk",
-      appType: "openai",
+      appType: "codex",
       riskLevel: "HIGH",
     });
     expect(latestFilter().sessionId).toBeUndefined();
@@ -416,7 +477,7 @@ describe("unified security event list", () => {
     fireEvent.click(screen.getByText("securityEvents.detailsView"));
     expect(latestFilter()).toMatchObject({
       view: "security_events",
-      appType: "openai",
+      appType: "codex",
       riskLevel: "HIGH",
     });
     expect(latestFilter().eventType).toBeUndefined();

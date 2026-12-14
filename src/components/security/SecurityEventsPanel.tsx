@@ -26,8 +26,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { UsageDateRangePicker } from "@/components/usage/UsageDateRangePicker";
-import { APP_IDS, APP_ICON_MAP, getAppLabel } from "@/config/appConfig";
+import { APP_ICON_MAP, getAppLabel } from "@/config/appConfig";
 import ompLogo from "@/assets/agents/oh-my-pi.svg";
+import { useInstalledHistoryAgents } from "@/components/sessions/useInstalledHistoryAgents";
 import {
   useSecurityEvents,
   useSecurityEventsSummary,
@@ -146,6 +147,27 @@ export function SecurityEventsPanel({
   dlpCategories = [],
 }: SecurityEventsPanelProps) {
   const { t, i18n } = useTranslation();
+  const installations = useInstalledHistoryAgents();
+  const installedApps = installations.data?.map((agent) =>
+    agent === "grok" ? "grokbuild" : agent,
+  );
+  useEffect(() => {
+    if (
+      installedApps &&
+      !installations.isError &&
+      filter.appType &&
+      !installedApps.some((agent) => agent === filter.appType)
+    ) {
+      onFilterChange({ ...filter, appType: undefined });
+      onPageChange(1);
+    }
+  }, [
+    installedApps,
+    installations.isError,
+    filter,
+    onFilterChange,
+    onPageChange,
+  ]);
   const [refreshRequest, setRefreshRequest] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const manualRefresh = useRef<{ started: boolean } | null>(null);
@@ -276,24 +298,16 @@ export function SecurityEventsPanel({
     if (id === "omp") return "oh-my-pi";
     return getAppLabel(id);
   };
-  // Preserve separately stored compatibility identities alongside the shared inventory.
-  const appOptions: Option[] = [
-    ...APP_IDS.map((value) => ({
-      value,
-      label: appLabel(value),
-      icon: APP_ICON_MAP[value].icon,
-    })),
-    {
-      value: "omp",
-      label: appLabel("omp"),
-      icon: <img src={ompLogo} width={14} height={14} alt="" />,
-    },
-    {
-      value: "openai",
-      label: appLabel("openai"),
-      icon: APP_ICON_MAP.codex.icon,
-    },
-  ];
+  const appOptions: Option[] = (installedApps ?? []).map((value) => ({
+    value,
+    label: appLabel(value),
+    icon:
+      value === "omp" ? (
+        <img src={ompLogo} width={14} height={14} alt="" />
+      ) : (
+        APP_ICON_MAP[value].icon
+      ),
+  }));
   const categoryOptions = [
     all("security.allRules"),
     ...(dlpVisible
