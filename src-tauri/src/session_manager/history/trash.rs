@@ -114,6 +114,9 @@ pub(super) fn eligible(_agent: Agent, _file: &FileEntry) -> bool {
 }
 
 fn native_eligible(agent: Agent, file: &FileEntry) -> bool {
+    if !file.codex_pages.is_empty() {
+        return false;
+    }
     match agent {
         agent if vary_only(agent) => true,
         Agent::Claude

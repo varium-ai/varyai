@@ -332,7 +332,7 @@ pub(super) fn stream(
     Ok((parsed, revision, size, current_size))
 }
 
-fn decode_records(
+pub(super) fn decode_records(
     agent: Agent,
     id: &str,
     records: impl Iterator<Item = Result<Option<Value>>>,

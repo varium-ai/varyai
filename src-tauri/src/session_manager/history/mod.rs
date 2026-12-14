@@ -1,4 +1,5 @@
 mod codex_events;
+mod codex_pages;
 mod compression;
 mod desktop;
 pub(crate) mod doubao_account;
@@ -146,6 +147,7 @@ pub struct Detail {
 }
 
 struct FileEntry {
+    codex_pages: Vec<PathBuf>,
     id: String,
     path: PathBuf,
     key: String,
@@ -265,6 +267,7 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
             let key =
                 digest(format!("{agent:?}\0{}\0{}", root.display(), path.display()).as_bytes());
             rows.push(FileEntry {
+                codex_pages: Vec::new(),
                 id: id.into(),
                 archived: path.starts_with("archived_sessions"),
                 path,
@@ -276,6 +279,9 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
         }
     }
     compression::prefer_plain(&mut rows, |row| &row.path);
+    if agent == Agent::Codex {
+        partial |= codex_pages::group(&mut rows);
+    }
     Ok((rows, partial))
 }
 fn canonical_id(s: &str) -> bool {
@@ -319,7 +325,9 @@ impl HistorySearch {
             return Ok(true);
         }
         let agent = row.reference.agent;
-        let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
+        let parsed = if !file.codex_pages.is_empty() {
+            load_snapshot(agent, root, home, file, None)?.0
+        } else if matches!(agent, Agent::Codex | Agent::Claude) {
             let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
             native::decode(agent, &file.id, &bytes, whole)?
         } else {
@@ -508,7 +516,7 @@ fn build_card(
             return Ok(None);
         }
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
-        if hide_empty && whole && confirmed_empty(&parsed) {
+        if hide_empty && whole && f.codex_pages.is_empty() && confirmed_empty(&parsed) {
             return Ok(None);
         }
         let mut expanded_whole = false;
@@ -721,6 +729,9 @@ fn load_journal(
     export: Option<bool>,
     verifier: &publish::Verification,
 ) -> Result<(native::Parsed, String)> {
+    if agent == Agent::Codex && !file.codex_pages.is_empty() {
+        return codex_pages::load(home, file, export, verifier);
+    }
     let handle = home.open(&file.path).map_err(|_| STALE)?;
     let (mut parsed, revision, size, current_size) =
         native::stream(handle, &file.path, agent, &file.id, export)?;

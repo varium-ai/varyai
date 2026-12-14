@@ -197,6 +197,7 @@ pub(super) fn card_usage(
     let cli = meta.cli_session_id.as_deref().filter(|s| canonical_id(s))?;
     let read_usage = |source: &Dir, path: PathBuf, budget: &mut usize| {
         let transcript = FileEntry {
+            codex_pages: Vec::new(),
             id: cli.to_owned(),
             path,
             key: String::new(),

@@ -9,6 +9,7 @@ pub(super) mod readonly;
 fn entry(agent: Agent, root: &Path, id: String, path: PathBuf, modified: u64) -> FileEntry {
     let key = digest(format!("{agent:?}\0{}\0{}\0{id}", root.display(), path.display()).as_bytes());
     FileEntry {
+        codex_pages: Vec::new(),
         id,
         path,
         key,

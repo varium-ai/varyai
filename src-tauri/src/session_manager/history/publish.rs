@@ -130,6 +130,18 @@ impl<'a> Verification<'a> {
     ) -> bool {
         match self.thread_state(id) {
             Ok(Some((m, _))) if m == "paginated" && parsed.paginated && parsed.complete => {
+                self.projection_matches(id, parsed.records, size, current_size)
+            }
+            Ok(Some((m, _))) => m == "legacy" && !parsed.paginated,
+            Ok(None) => !parsed.paginated,
+            Err(_) => false,
+        }
+    }
+    pub(super) fn page_verified(&self, thread: &str, page: &str, records: usize, size: usize, current_size: u64) -> bool {
+        matches!(self.thread_state(thread), Ok(Some((mode, _))) if mode == "paginated")
+            && self.projection_matches(page, records, size, current_size)
+    }
+    fn projection_matches(&self, id: &str, records: usize, size: usize, current_size: u64) -> bool {
                 let projection = self.projection.get_or_init(|| {
                     metadata_db::Database::open(&self.root.join("thread_history_1.sqlite"))
                 });
@@ -143,14 +155,9 @@ impl<'a> Verification<'a> {
                     .is_ok_and(|(count, end)| {
                         // The reader pins EOF on open. A live Codex process may already
                         // have projected later, appended ordinals by the time it finishes.
-                        (count, end) == (parsed.records, size)
-                            || (count > parsed.records && end > size && end as u64 <= current_size)
+                        (count, end) == (records, size)
+                            || (count > records && end > size && end as u64 <= current_size)
                     })
-            }
-            Ok(Some((m, _))) => m == "legacy" && !parsed.paginated,
-            Ok(None) => !parsed.paginated,
-            Err(_) => false,
-        }
     }
 }
 pub(super) fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {

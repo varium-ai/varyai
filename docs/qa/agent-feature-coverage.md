@@ -1,5 +1,15 @@
 # Agent feature coverage
 
+## Codex paginated history (2026-12-14)
+
+Pre-implementation matrix: use the individual Agent rows under “Routing group history prices” for the history inventory. Only Codex Desktop and CLI use the rollout journal adapter on macOS and Windows. Resolve same-thread page prefixes for list, search, detail and verified export; keep native forks separate. All other rows retain their existing native readers, UI and protocols. Native client verification pending.
+
+Submission: source and synthetic regression are committed at the user's explicit
+request without running tests, builds or CI. List/search/detail/export and
+cross-platform behavior are unverified on this revision. Grouped pages retain
+VaryAI-only cleanup to avoid deleting a partial native page family.
+
+
 ## Routing group history prices (2026-12-14)
 
 Verification over `b2373531` on Darwin arm64, Rust 1.98.1: the new regression failed before implementation and passed afterward across `Agent::ALL` with synthetic usage. `cargo test --lib --manifest-path src-tauri/Cargo.toml -- session_manager::history:: services::usage_model_labels::` passed 216 tests, 27 ignored. Both changed Rust files passed `rustfmt --edition 2021 --check`; repository formatting reported unrelated Gemini test changes. Full CI and per-client checks remain pending. Estimates are calculated when reading history and can change when the preferred member changes; they do not replace recorded charges.

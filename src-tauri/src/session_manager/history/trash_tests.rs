@@ -473,6 +473,7 @@ fn compacted_histories_and_unpaired_user_events_do_not_qualify_as_short() {
 #[test]
 fn native_recycle_actions_follow_the_source_record() {
     let mut file = FileEntry {
+        codex_pages: Vec::new(),
         id: "fixture".into(),
         key: "key".into(),
         path: PathBuf::from("transcript.jsonl"),
@@ -1149,6 +1150,7 @@ fn hermes_and_openclaw_cleanup_preserves_effects() {
 #[test]
 fn opencode_cleanup_does_not_depend_on_an_installed_cli() {
     let file = FileEntry {
+        codex_pages: Vec::new(),
         id: "ses_0123456789abcdefABCDEFGHIJ".into(),
         key: "synthetic-key".into(),
         path: PathBuf::from("opencode.db/session/ses_0123456789abcdefABCDEFGHIJ"),
