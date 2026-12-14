@@ -114,6 +114,12 @@ pub(crate) fn home(agent: Agent) -> Option<PathBuf> {
 fn doubao_home() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
+        // Windows known-folder APIs do not follow a subprocess LOCALAPPDATA
+        // override. Test builds must never discover the real desktop profile.
+        #[cfg(test)]
+        if std::env::var("CC_SWITCH_TEST_HOME").is_ok_and(|home| !home.trim().is_empty()) {
+            return Some(crate::config::get_home_dir().join("AppData/Local/DoubaoWork/User Data"));
+        }
         // Chromium's "User Data" directory (profiles, the IndexedDB conversation
         // catalog, and the agent-mode workspace) lives under LOCALAPPDATA on
         // Windows, not under Roaming APPDATA.

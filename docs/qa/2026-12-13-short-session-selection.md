@@ -196,3 +196,17 @@ claimed as exact staged-tree validation. Full exact-tree backend compilation and
 integration execution remain a local gap due to disk exhaustion; remote CI must
 validate this submitted revision before acceptance. Native SDK/GUI acceptance
 and Windows native execution remain pending.
+
+
+## Windows CI fixture isolation follow-up
+
+CI run 49199373815 for `7ce23c97` passed frontend/Linux but Windows failed
+`unsupported_native_deletion_still_supports_recycle_restore_and_local_purge` at
+its required `root.starts_with(isolated)` assertion. Job logs show the native
+known-folder API ignored the subprocess LOCALAPPDATA override. The test build's
+Doubao home resolution now uses CC_SWITCH_TEST_HOME/AppData/Local when that
+explicit isolation variable is set; production known-folder behavior is unchanged.
+The original isolation and lifecycle assertions remain intact. This affects the
+Doubao Windows fixture only; the complete per-Agent recycle matrix remains
+applicable. macOS focused regression and Clippy are rerun; Windows execution
+requires the new CI revision and is not inferred from local success.
