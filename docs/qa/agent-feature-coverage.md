@@ -8227,3 +8227,35 @@ system origins, blank/runtime text, synthetic/ignored parts and withdrawn turns.
 | Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
 
 See [verification and limitations](2026-12-14-opencode-title-fallback.md).
+
+## OpenCode recorded-cost projection for long replies (2026-12-14)
+
+Inventory review: renderer `APP_IDS`, backend connections and `Agent::ALL`. This
+repair is confined to the OpenCode native metadata adapter; shared estimation and
+other Agent accounting are untouched. Planned verification covers recorded bills,
+long assistant bodies, all SQLite layouts, invalid/unpriced rows and source
+preservation. macOS and Windows use the same bounded read-only SQLite query.
+
+| Agent / edition | Entry / native adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| OpenCode CLI / Desktop | SQLite v1, v2 and shared Desktop header | Recorded numeric cost remains visible when inline body exceeds 48 KiB; same 24 MiB document bound as details; no invented price | Two new regressions across three layouts plus existing module; native macOS/Windows pending |
+| Claude Code / Desktop Code / Cowork | Existing separate adapters | Unchanged | No new native acceptance |
+| Codex CLI / Desktop | Existing rollout adapter | Unchanged | No new native acceptance |
+| Gemini | Existing native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing native adapter | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapter | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter / separately owned P1 39 | Unchanged by this repair | No new native acceptance |
+| BosAgent domestic / international | Existing native adapter | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+See [evidence and limitations](2026-12-14-opencode-recorded-cost.md).

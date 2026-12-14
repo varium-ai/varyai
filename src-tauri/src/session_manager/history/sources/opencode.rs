@@ -323,14 +323,15 @@ pub(in crate::session_manager::history) fn card_metadata(
                 "time_created",
             )
         };
-        // Read only structured fields for this session. Exclude large blobs and malformed records.
-        let sql = format!("WITH messages AS (SELECT *, CASE WHEN length(data)<=?2 AND json_valid(CAST(data AS TEXT))
+        // Project only metadata, but accept the same bounded native document size
+        // as the detail reader: desktop replies can inline their full content.
+        let sql = format!("WITH messages AS (SELECT *, CASE WHEN length(CAST(data AS BLOB))<=?2 AND json_valid(CAST(data AS TEXT))
             THEN CAST(data AS TEXT) END AS doc FROM {table} WHERE session_id=?1)
             SELECT json_extract(doc,'{model}'), CASE WHEN json_type(doc,'$.cost') IN ('real','integer')
             THEN CAST(json_extract(doc,'$.cost') AS TEXT) END FROM messages WHERE {condition} ORDER BY {order} DESC LIMIT ?3");
         let mut stmt = db.prepare(&sql).map_err(db_error)?;
         let mut rows = stmt
-            .query(rusqlite::params![f.id, HEAD, MAX_ROWS + 1])
+            .query(rusqlite::params![f.id, MAX_BYTES, MAX_ROWS + 1])
             .map_err(db_error)?;
         let mut model = None;
         let mut total = rust_decimal::Decimal::ZERO;
@@ -2307,3 +2308,7 @@ mod tests {
 #[cfg(test)]
 #[path = "opencode_title_tests.rs"]
 mod title_tests;
+
+#[cfg(test)]
+#[path = "opencode_cost_tests.rs"]
+mod cost_tests;
