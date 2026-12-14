@@ -1,4 +1,7 @@
 mod codex_events;
+mod codex_list;
+#[cfg(test)]
+mod codex_list_tests;
 mod codex_pages;
 mod compression;
 mod desktop;
@@ -179,6 +182,7 @@ fn digest(bytes: &[u8]) -> String {
 fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
     let (mut rows, mut partial) = walk_files(home, agent, root)?;
     if agent == Agent::Codex {
+        codex_list::filter(home, &mut rows, &mut partial);
         partial |= codex_pages::group(&mut rows);
     }
     Ok((rows, partial))

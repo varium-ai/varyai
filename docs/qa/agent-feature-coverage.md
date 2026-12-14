@@ -8069,3 +8069,32 @@ Pre-implementation inventory: shared transcript rendering will expose validated 
 | `t3code` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
 | `bosagent` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
 | `omp` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+
+## Codex history list worker classification (2026-12-14)
+
+Inventory and applicability: `APP_IDS` and backend `Agent::ALL` were reviewed before
+changing list classification. This repair is limited to Codex native rollout files;
+it does not change any protocol, proxy, source file, renderer warning, continuation
+permission, or other Agent adapter. See [evidence and verification](2026-12-14-codex-list-warnings.md).
+
+| Agent / edition | Entry and native adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| Codex CLI / Desktop | Shared rollout JSONL, archive and compressed-file reader on macOS / Windows | Valid native subagent sessions are omitted before page grouping; invalid identity, malformed records, unknown record types, read failures and incomplete page groups retain warnings | Synthetic list, corruption, read-failure, compression and pagination regressions; native macOS / Windows acceptance pending |
+| Claude Code / Claude Desktop Code / Cowork | Existing Claude and desktop adapters | Unchanged; no Codex worker exclusion | Existing tests only; no new native acceptance |
+| Gemini | Existing Gemini native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing Grok adapter | Unchanged | No new native acceptance |
+| OpenCode CLI / Desktop | Existing database / JSON adapter | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapter | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native adapter | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
