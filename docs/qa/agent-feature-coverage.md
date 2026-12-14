@@ -1,5 +1,265 @@
 # Agent feature coverage
 
+## Installed security filter Agents (2026-12-14)
+
+Pre-implementation inventory checked against APP_IDS and the backend connection
+registries. Reuse the shared installed-history inventory, which combines desktop
+and CLI detection and separately detects external OMP. Convert only history ID
+`grok` back to security ID `grokbuild`. Both event views show installed Agents
+with their existing icons. Loading, missing and failed detection must not invent
+installed entries. A removed selected Agent resets to all after successful
+detection. Stored events remain accessible through all applications. Native and
+protocol adapters, security policies and record identities are unchanged.
+
+| Agent | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `claude-desktop` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `codex` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `gemini` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `grokbuild` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `opencode` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `openclaw` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `hermes` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `pi` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `workbuddy` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `workbuddy-ai` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `qoder` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `doubaowork` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `trae` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `trae-intl` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `kimi` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `qwen` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `zcode` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `deepseek-harness` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `t3code` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `bosagent` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `omp` | Shared installation API and both event views; native adapters unchanged | Selectable only when installed; preserve icon and exact security ID | Synthetic regression passed; native macOS/Windows unverified |
+| `glm` | Retired managed identity | No installed-Agent option; historical rows remain readable | Synthetic regression passed |
+| `claude_code` / `openai` | Compatibility record identities, not installed Agents | No independent option; preserve stored rows | Synthetic regression passed |
+
+Verification: focused detection/panel/page suites passed 181 tests; full frontend
+passed 336 files / 6,023 tests. Types, build, formatting and dependency audit
+passed. See [verification details](2026-12-14-installed-security-agents.md).
+Native platform acceptance is unverified; CI monitoring stopped at user request.
+
+## Security application filter icons (2026-12-14)
+
+Pre-implementation matrix checked against `APP_IDS`, `agent_connections::APPS`
+and `agent_clients::APPS`. Both security event views use the shared React filter
+on macOS and Windows. Reuse the existing Agent icon map and bundled OMP logo;
+merge the Claude compatibility identity into the Claude Code filter while keeping
+OpenAI separate. Dropdown options and
+the selected value show decorative icons before their labels. The all-apps option
+stays text-only. Native/protocol adapters and policy state keep their existing
+behavior. The follow-up matrix was recorded before implementation: Claude Code
+uses the same name as
+the Agent directory and includes both `claude` and `claude_code` when querying,
+summarizing or clearing selected audit records. Direct legacy API queries remain
+exact. Other Agent query identities remain unchanged. Native UI/platform
+acceptance is separate from synthetic renderer verification.
+
+| Agent | Entry points / native adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Both event views; existing adapters unchanged | Claude Code label and brand icon; include compatibility audit identity | Naming and merge query/summary/clear regressions passed; native macOS/Windows UI unverified |
+| `claude-desktop` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `codex` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `gemini` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `grokbuild` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `opencode` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `openclaw` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `hermes` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `pi` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `workbuddy` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `workbuddy-ai` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `qoder` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `doubaowork` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `trae` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `trae-intl` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `kimi` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `qwen` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `zcode` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `deepseek-harness` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `glm` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `t3code` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `bosagent` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `omp` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `claude_code` | Existing compatibility storage and native adapters | No separate option; display as Claude Code and include in `claude` filter | Merge query/summary/clear regressions passed; native macOS/Windows UI unverified |
+| `openai` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+
+Final frontend verification: 336 files / 5,998 tests passed, together with types,
+renderer build, formatting and dependency audit. Both views cover all 24 options,
+selected icons and compatibility row labels. See the [verification record](2026-12-14-security-app-filter-icons.md)
+for backend and native acceptance status. Final backend format/check/Clippy
+passed; full library 8,495 passed / one installed Qoder codec failure / 51 ignored,
+integrations 164 passed / three profile-bundle failures. Native platform and
+remote CI acceptance remain unverified.
+
+## Empty conversation visibility (2026-12-14)
+
+Verification on Darwin arm64 over `66120588` (Rust 1.98.1, Node 24.11.0, pnpm 10.12.3): `pnpm typecheck` passed. `pnpm test:unit tests/components/ExpandedHistory.test.tsx tests/components/NativeHistoryBrowser.test.tsx` passed 616 tests, including shared empty and image-only fixtures for all 22 active history identities. `cargo test --lib --manifest-path src-tauri/Cargo.toml session_manager::history::` passed 207 tests, 27 ignored. Claude Code temporary journal fixtures verify the metadata-only, incomplete write and first message transitions. Readers returning only card metadata defer filtering until detail is available. Pending entries below refer to native client verification. Full CI was not run.
+
+Pre-implementation inventory: native list and search on macOS and Windows, including desktop/CLI variants. Hide confirmed empty transcripts without deleting files. Keep image-only, partial, unreadable and gateway-only metadata. Protocol and connection adapters are unchanged. Native acceptance is pending for each row.
+
+| Agent | Entry and adapter | UI behavior | Verification |
+| --- | --- | --- | --- |
+| `claude` | Native journal | Skip empty | Pending |
+| `claude-desktop` | Native history | Skip empty | Pending |
+| `codex` | Desktop and CLI journal | Skip empty | Pending |
+| `gemini` | Native history | Skip empty | Pending |
+| `grokbuild` | Grok history | Skip empty | Pending |
+| `opencode` | SQLite and legacy history | Skip empty | Pending |
+| `openclaw` | Journal and SQLite | Skip empty | Pending |
+| `hermes` | Native history | Skip empty | Pending |
+| `pi` | Native journal | Skip empty | Pending |
+| `omp` | Native journal | Skip empty | Pending |
+| `workbuddy` | Native history | Skip empty | Pending |
+| `workbuddy-ai` | Native history | Skip empty | Pending |
+| `qoder` | Native history | Skip empty | Pending |
+| `doubaowork` | Local and desktop SDK | Check both sources | Pending |
+| `trae` | Native history | Skip empty | Pending |
+| `trae-intl` | Native history | Skip empty | Pending |
+| `kimi` | Native history | Skip empty | Pending |
+| `qwen` | Native history | Skip empty | Pending |
+| `zcode` | Native history | Skip empty | Pending |
+| `deepseek-harness` | Native history | Skip empty | Pending |
+| `glm` | Retired | No history entry | Not applicable |
+| `t3code` | Native history | Skip empty | Pending |
+| `bosagent` | Native history | Skip empty | Pending |
+
+## Per-entry recycle-bin operations (2026-12-14)
+
+Pre-implementation matrix checked against `APP_IDS`, `agent_connections::APPS`,
+`agent_clients::APPS` and history identities. Restore and purge share the same
+React implementation on macOS and Windows. Track every concurrent operation by
+record kind, Agent and session key (plus the gateway observation timestamp).
+Disable both actions only for affected entries; keep unrelated entries and back
+navigation available. Empty-trash waits for pending operations to avoid overlapping
+bulk changes. Existing native adapters, access grants, unsupported-delete guards,
+confirmation text and API payloads retain their contracts. A rejected operation
+must release its entry and surface the sanitized error, even when another
+operation has since started. Synthetic UI coverage does not establish native
+adapter or platform acceptance.
+
+| Agent ID | Entry points / native and protocol adapters | Runtime / UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `claude-desktop` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `codex` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `gemini` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `grokbuild` | Grok history identity `grok`; existing native/gateway adapters | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `opencode` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `openclaw` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `hermes` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `pi` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `workbuddy` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `workbuddy-ai` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `qoder` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `doubaowork` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `trae` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `trae-intl` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `kimi` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `qwen` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `zcode` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `deepseek-harness` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `glm` | Historical identity; no native history reader or current HistoryAgent API entry point | Existing compatibility behavior retained | Inventory checked; no native recycle operation available |
+| `t3code` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `bosagent` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+
+External `omp` uses its separate history identity and the same entry-scoped UI;
+synthetic regressions passed on macOS, native macOS/Windows acceptance unverified. Legacy
+`glm` has no native history entry point or current `HistoryAgent` API identity; its
+existing compatibility behavior remains unchanged.
+
+Verification commands, toolchain and outstanding checks are recorded in
+[recycle-bin operation verification](2026-12-14-trash-operation-isolation.md).
+
+## Doubao Work transcript recovery (2026-12-14)
+
+Refresh verification on Darwin arm64 over `66120588` (Node 24.11.0, pnpm 10.12.3): all three appended-turn cases failed before the fix. `pnpm typecheck` and `pnpm test:unit tests/components/ExpandedHistory.test.tsx tests/components/NativeHistoryBrowser.test.tsx tests/components/HistoryAccessPage.test.tsx` passed (627 tests). Desktop acceptance and full CI remain unverified.
+
+Refresh scope before implementation: reuse the per-Agent empty conversation matrix above. Only `doubaowork` has a separate desktop transcript query. On both platforms, list refresh, transcript menu refresh and window focus must reload that active query from the newest page. All other rows keep existing native refresh and permission behavior. No SDK, protocol or forwarding changes. Native verification pending.
+
+Pre-implementation matrix: the per-Agent rows immediately below also apply to this change, with `opencode` unchanged and `doubaowork` using the override here. Checked against `APP_IDS` and desktop connection registrations. No other native reader, CLI, edition, proxy or protocol adapter changes. Native acceptance is pending for all rows.
+
+| Agent | Entry / adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `doubaowork` | macOS and Windows desktop history, local grant and signed-in SDK | Hide confirmed empty main chats, recover earlier pages and typed prompts accompanying attachments | `pnpm test:doubao-history` passed 8 synthetic tests; renderer retry and empty chat checks passed. Both desktop clients unverified. |
+
+## OpenCode split assistant replies (2026-12-14)
+
+Pre-implementation scope: native history on macOS and Windows, including desktop and CLI. The OpenCode SQLite reader alone consumes `session_part`. Existing read grants, protocol adapters, forwarding and UI components remain unchanged. Other rows retain their existing history behavior; no new native acceptance is claimed.
+
+| Agent | Entry / adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `opencode` | Desktop and CLI SQLite v2 | Read ordered assistant parts for empty inline arrays; preserve inline replies and hide reasoning text | macOS storage confirmed; synthetic regression passed; native macOS and Windows UI verification pending |
+| `claude` | Native history | Unchanged | Not retested natively |
+| `claude-desktop` | Native history | Unchanged | Not retested natively |
+| `codex` | Desktop and CLI history | Unchanged | Not retested natively |
+| `gemini` | Native history | Unchanged | Not retested natively |
+| `grokbuild` | Native history | Unchanged | Not retested natively |
+| `openclaw` | Native history | Unchanged | Not retested natively |
+| `hermes` | Native history | Unchanged | Not retested natively |
+| `pi` | Native history | Unchanged | Not retested natively |
+| `omp` | Native history | Unchanged | Not retested natively |
+| `workbuddy` | Native history | Unchanged | Not retested natively |
+| `workbuddy-ai` | Native history | Unchanged | Not retested natively |
+| `qoder` | Native history | Unchanged | Not retested natively |
+| `doubaowork` | Native history | Unchanged | Not retested natively |
+| `trae` | Native history | Unchanged | Not retested natively |
+| `trae-intl` | Native history | Unchanged | Not retested natively |
+| `kimi` | Native history | Unchanged | Not retested natively |
+| `qwen` | Native history | Unchanged | Not retested natively |
+| `zcode` | Native history | Unchanged | Not retested natively |
+| `deepseek-harness` | Native history | Unchanged | Not retested natively |
+| `glm` | Legacy identity | Unchanged | Not retested natively |
+| `t3code` | Native history | Unchanged | Not retested natively |
+| `bosagent` | Native history | Unchanged | Not retested natively |
+
+## Security event application filter inventory (2026-12-14)
+
+Pre-implementation matrix: both event details and all tool calls share one application filter on macOS and Windows. Use APP_IDS for current and historical managed identities; preserve external OMP and existing Claude/OpenAI record identities. This changes selection and labels only. Native adapters, collection, risk policy and stored query identities retain their existing contracts. Native security capture acceptance is separate.
+
+| Agent | Entry points / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `claude-desktop` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `codex` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `gemini` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `grokbuild` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `opencode` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `openclaw` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `hermes` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `pi` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `workbuddy` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `workbuddy-ai` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `qoder` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `doubaowork` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `trae` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `trae-intl` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `kimi` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `qwen` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `zcode` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `deepseek-harness` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `glm` | Historical compatibility ID; shared filter | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `t3code` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `bosagent` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `omp` | Shared event-details/tool-calls filter; native adapters unchanged | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `claude_code` | Existing audit identity; shared filter | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+| `openai` | Existing protocol/audit identity; shared filter | Exact stored ID, selectable independently of workspace visibility | Inventory and exact-ID selection regressions passed in both views; native capture unverified |
+
+
+All 22 registered IDs plus external OMP and the existing `claude_code`/`openai` identities are selectable. APP_IDS is the single managed inventory source; visibility settings do not restrict historical filters. The old Claude identity has a localized label in all four runtime languages. Frontend: 50 focused and 5,881 full-suite tests passed; types, renderer build, formatting and production dependency audit passed. See [verification and scope](2026-12-14-security-app-filter.md).
+
+## Recycle selection independent of native deletion (2026-12-14)
+
+User clarification supersedes the disabled-selection follow-up. Every permitted
+native conversation supports a VaryAI recycle receipt, including Doubao Work,
+T3 and BosAgent. Native deletion capability is explained in the recycle bin,
+not used to disable selection. See the [per-Agent matrix](2026-12-13-short-session-selection.md#recycle-selection-independent-of-native-deletion-2026-12-14).
+Doubao desktop short selection uses account-bound pagination and never infers
+complete totals from a local preview. Native acceptance is tracked separately.
+
 ## Tiered prices and recurring refresh (2026-12-13)
 
 The [pricing coverage matrix](2026-12-13-tiered-pricing-refresh.md) records every
@@ -7610,3 +7870,99 @@ Doubao official desktop persistence now uses per-account private encrypted stora
 New native macOS passes: Gemini CLI, Claude Code CLI, Claude Desktop Code, Codex CLI, Qoder China desktop, ZCode desktop, T3 desktop, BosAgent China desktop, DeepSeek Harness desktop, plus Doubao persistence. Earlier passes for Qwen/Pi/Grok/OpenCode CLI, Kimi, WorkBuddy China and both TRAE desktop editions remain recorded. T3 unique strong native thread mapping and Harness runtime-context recognition now cover their actual native audit ownership paths. Cowork, Codex Desktop, standalone ZCode CLI indexing, unavailable editions/clients and Windows/Linux variants remain explicitly pending in [the updated acceptance matrix](2026-12-11-development-redaction-acceptance.md). No all-Agent or all-platform completion claim is made.
 
 Claude Desktop Cowork/New task was separately exercised through its native local-agent outputs session: reply, audit and matching card/detail badge passed. This supersedes the Cowork pending entry above. Codex Desktop and unavailable editions/clients remain unverified.
+
+## OpenClaw timestamp redaction attribution (2026-12-14)
+
+Pre-implementation inventory against APP_IDS and native history registries. Real official CLI submission through the installed gateway produced a committed redact_restore finding without a native badge link. A transient loopback observer recorded structural booleans and lengths only: native text was exact, while wire user text contained a 29-character timestamp prefix. OpenClaw buildTimestampPrefix/normalizeMessagesForLlmBoundary explicitly keeps storage bare. No request body, credential, or matched plaintext is retained in this report.
+
+| Agent | Entry/adapters/platforms | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `claude-desktop` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `codex` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `gemini` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `grokbuild` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `opencode` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `openclaw` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Normalize only a validated leading native timestamp for audit correlation; preserve request/history bytes and existing badge UI | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `hermes` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `pi` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `workbuddy` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `workbuddy-ai` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `qoder` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `doubaowork` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `trae` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `trae-intl` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `kimi` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `qwen` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `zcode` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `deepseek-harness` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `glm` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `t3code` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+| `bosagent` | Existing desktop/CLI editions and native/protocol adapters; macOS and Windows shared Rust | Retain existing prompt normalization, source adapters and badge behavior; no timestamp stripping | Synthetic regressions added; macOS test-target compilation, strict Clippy and formatting passed; local tests skipped per user instruction; fresh native repaired-build/Windows acceptance pending |
+
+External OMP remains a separate Pi-compatible history identity; GLM remains historical only. Exact prompt fingerprints, ownership grants, time windows, ambiguity rejection, malformed-prefix rejection and audit-only versus redaction eligibility remain enforced. This repair adds no native tool security path or new Agent support.
+
+
+## Active request precedence over account cooldown (2026-12-14)
+
+Matrix recorded before implementation against frontend APP_IDS and backend Agent::ALL. RoutingStage currently renders a credential/model cooldown before a selected streaming request and suppresses its session title/rate. Keep cooldown telemetry intact, but give the selected request that is actively answering precedence over stale or concurrent cooldown observations. Completed selected replies retain their title/rate even when the account subsequently cools down. Unselected/failed candidates still display their own cooldown. No request payload, image handling, account admission, native identity or backend routing behavior changes. Shared renderer serves macOS and Windows.
+
+| Agent | Entry points/native adapters | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `claude-desktop` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `codex` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `gemini` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `grokbuild` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `opencode` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `openclaw` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `hermes` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `pi` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `workbuddy` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `workbuddy-ai` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `qoder` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `doubaowork` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `trae` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `trae-intl` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `kimi` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `qwen` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `zcode` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `deepseek-harness` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `glm` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `t3code` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `bosagent` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+| `omp` | Shared live/replayed route graph; existing desktop/CLI/edition protocol and native title adapters unchanged | Active selected response overrides cooldown; title/rate retained, other candidate cooldowns preserved | Per-APP_IDS plus OMP renderer fixtures added; TypeScript/build/format passed; execution and native macOS/Windows acceptance pending |
+
+The screenshot proves conflicting presentation, not image forwarding failure or a missing native-title binding. Local diagnostic scan did not locate a fixed-field DLP error for the reported turn. Tests will be added without execution per prior user instruction.
+
+Validation: `pnpm typecheck`, `pnpm build:renderer`, scoped Prettier and diff whitespace checks passed on macOS arm64 over `5c0839ed` plus this change. Per user instruction, no test suites were executed. Synthetic fixtures cover the active winner, unselected resting seat and completed response title/rate for every APP_IDS identity plus OMP. Native Codex image+text reproduction and native-title binding remain unverified; no backend payload or cooldown admission change was made.
+
+## Native transcript image display (2026-12-14)
+
+Pre-implementation inventory: shared transcript rendering will expose validated embedded images and resolve explicit user attachment markers from the granted native store or the known Tideport attachment directory. Read-only raster files only, no network loads or arbitrary local paths; missing attachments remain explicit. Request, export and continuation payloads retain their original content.
+
+| Agent | Native entry/adapters | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `claude-desktop` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `codex` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `gemini` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `grokbuild` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `opencode` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `openclaw` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `hermes` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `pi` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `workbuddy` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `workbuddy-ai` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `qoder` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `doubaowork` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `trae` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `trae-intl` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `kimi` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `qwen` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `zcode` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `deepseek-harness` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `glm` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `t3code` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `bosagent` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+| `omp` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |

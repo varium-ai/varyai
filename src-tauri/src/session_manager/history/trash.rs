@@ -62,8 +62,8 @@ pub(super) enum Effect {
 }
 
 pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
-    if !eligible(agent, file) {
-        return Effect::Unsupported;
+    if !native_eligible(agent, file) {
+        return Effect::VaryOnly;
     }
     match agent {
         Agent::Opencode if file.path.starts_with("storage/session") => Effect::NativeRecycle,
@@ -79,14 +79,14 @@ pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
             if workbuddy::capture(root, &file.id).is_ok() {
                 Effect::NativeArchive
             } else {
-                Effect::Unsupported
+                Effect::VaryOnly
             }
         }
         Agent::ClaudeDesktop => {
             match store(root).and_then(|home| claude_desktop::artifacts(&home, file)) {
                 Ok((_, Some(_))) => Effect::NativeArchive,
                 Ok((_, None)) => Effect::NativeRecycle,
-                Err(_) => Effect::Unsupported,
+                Err(_) => Effect::VaryOnly,
             }
         }
         Agent::Kimi if !compression::packed(&file.path) => Effect::NativeArchive,
@@ -109,7 +109,11 @@ fn vary_only(agent: Agent) -> bool {
     )
 }
 
-pub(super) fn eligible(agent: Agent, file: &FileEntry) -> bool {
+pub(super) fn eligible(_agent: Agent, _file: &FileEntry) -> bool {
+    true
+}
+
+fn native_eligible(agent: Agent, file: &FileEntry) -> bool {
     match agent {
         agent if vary_only(agent) => true,
         Agent::Claude
@@ -334,10 +338,12 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             let row = display_row(agent, root, &home, file, &mut 0)?;
             let key = digest(Uuid::new_v4().as_bytes());
             let plan = match effect(agent, root, file) {
-                Effect::Unsupported => return Err(UNSUPPORTED),
+                Effect::Unsupported => None,
                 Effect::VaryOnly => None,
                 Effect::NativeRecycle | Effect::NativeArchive => {
-                    Some(files::plan(&home, root, agent, file, row)?)
+                    // Planning only validates/captures; it has not mutated native data.
+                    // An unavailable adapter must not prevent a local recycle receipt.
+                    files::plan(&home, root, agent, file, row).ok()
                 }
             };
             let mut manifest = None;
@@ -566,6 +572,41 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
 pub(crate) struct ShortSelection {
     matches: Vec<Reference>,
     skipped_unverified: usize,
+}
+
+pub(crate) async fn short_selection_with_desktop(
+    agent: Agent,
+    references: Vec<Reference>,
+    db: std::sync::Arc<crate::database::Database>,
+) -> Result<ShortSelection> {
+    if agent != Agent::DoubaoWork {
+        return tauri::async_runtime::spawn_blocking(move || short_selection(agent, references))
+            .await
+            .map_err(|_| FAILED)?;
+    }
+    let mut matches = Vec::new();
+    let mut skipped_unverified = 0;
+    let mut seen = HashSet::new();
+    for reference in references {
+        if !seen.insert(reference.key.clone()) {
+            continue;
+        }
+        reference.validate(agent)?;
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            super::doubao_account::is_short(reference.clone(), db.clone()),
+        )
+        .await
+        {
+            Ok(Ok(true)) => matches.push(reference),
+            Ok(Ok(false)) => (),
+            _ => skipped_unverified += 1,
+        }
+    }
+    Ok(ShortSelection {
+        matches,
+        skipped_unverified,
+    })
 }
 
 #[cfg(test)]

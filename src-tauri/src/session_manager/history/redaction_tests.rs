@@ -136,7 +136,17 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
         fs::write(&native, &original).unwrap();
         native_originals.push((agent, native, original, id));
     }
+    let openclaw_path = root.join(".openclaw/agents/main/sessions/stamped.jsonl");
+    fs::create_dir_all(openclaw_path.parent().unwrap()).unwrap();
+    let openclaw_original = format!(
+        "{}\n{}\n",
+        json!({"type":"session","id":"stamped"}),
+        json!({"type":"message","timestamp":now,"message":{"role":"user","content":[{"type":"text","text":prompt}]}})
+    );
+    fs::write(&openclaw_path, &openclaw_original).unwrap();
+    native_originals.push((Agent::Openclaw, openclaw_path, openclaw_original, "stamped"));
     for agent in [
+        Agent::Openclaw,
         Agent::Gemini,
         Agent::Omp,
         Agent::DeepseekHarness,
@@ -187,6 +197,9 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
                 {"type":"text","text":"<qwen:user-prompt-submit-context>Fixture setup</qwen:user-prompt-submit-context>"},
                 {"type":"text","text":input}
             ]}]}),
+            AppType::OpenClaw => {
+                json!({"messages":[{"role":"user","content":format!("[Mon 2026-12-14 09:46 GMT+8] {input}")}]})
+            }
             AppType::WorkBuddy | AppType::WorkBuddyAi => {
                 json!({"messages":[{"role":"user","content":format!("<system-reminder>Fixture setup</system-reminder>\n<user_query>{input}</user_query>")}]})
             }
@@ -215,6 +228,7 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
             send(&app, Some(id), prompt, true);
         }
     }
+    send(&AppType::OpenClaw, None, prompt, true);
     send(&AppType::Gemini, None, prompt, true);
     send(&AppType::Qwen, None, prompt, true);
     send(&AppType::WorkBuddy, None, prompt, true);
@@ -979,7 +993,12 @@ fn remaining_native_adapters_correlate_headerless_redactions() {
             }
             _ => unreachable!(),
         };
-        let body = json!({"messages":[{"role":"user","content":prompt}]});
+        let wire_prompt = if agent == Agent::Openclaw {
+            format!("[Mon 2026-12-14 09:46 GMT+8] {prompt}")
+        } else {
+            prompt.to_owned()
+        };
+        let body = json!({"messages":[{"role":"user","content":wire_prompt}]});
         let turn = security::extractor::CurrentTurn::for_agent(&body, agent.gateway_id());
         let mut finding = Finding {
             agent,
@@ -1166,4 +1185,73 @@ fn sdk_envelope_correlation_uses_current_input_without_rewriting_requests() {
         assert_eq!(request_turn(&body, &turn), message_key(prompt));
         assert_eq!(body, before);
     }
+}
+
+#[test]
+fn openclaw_wire_timestamps_match_bare_native_turns_without_mutation() {
+    let prompt = "Synthetic timestamp attribution phone 13800138000";
+    for prefix in [
+        "[Mon 2026-12-14 09:46 GMT+8] ",
+        "[Mon 2026-12-14 01:46 UTC] ",
+        "[Mon 2026-12-14 09:46 Asia/Shanghai] ",
+    ] {
+        for content in [
+            json!(format!("{prefix}{prompt}")),
+            json!([{"type":"text","text":format!("{prefix}{prompt}")}]),
+        ] {
+            for root in ["messages", "input", "contents"] {
+                let mut body = json!({});
+                body[root] = json!([{"role":"user","content":content}]);
+                let original = body.clone();
+                let turn = security::extractor::CurrentTurn::for_agent(&body, "openclaw");
+                assert_eq!(
+                    request_turn_for_agent(&body, &turn, "openclaw"),
+                    message_key(prompt)
+                );
+                for agent in Agent::ALL
+                    .into_iter()
+                    .filter(|agent| *agent != Agent::Openclaw)
+                {
+                    assert_ne!(
+                        request_turn_for_agent(&body, &turn, agent.gateway_id()),
+                        message_key(prompt),
+                        "{agent:?}"
+                    );
+                }
+                assert_eq!(body, original);
+            }
+        }
+    }
+    for prefix in [
+        "[Bog 2026-12-14 09:46 UTC] ",
+        "[Mon 2026-99-14 09:46 UTC] ",
+        "[Mon 2026-12-14 29:46 UTC] ",
+        "[Mon 2026-12-14 09:46 UTC]",
+        "[Mon 2026-12-14 09:46 UTC\n] ",
+    ] {
+        let text = format!("{prefix}{prompt}");
+        let body = json!({"messages":[{"role":"user","content":text}]});
+        let turn = security::extractor::CurrentTurn::for_agent(&body, "openclaw");
+        assert_eq!(
+            request_turn_for_agent(&body, &turn, "openclaw"),
+            message_key(&text)
+        );
+    }
+}
+
+#[test]
+fn openclaw_timestamp_normalization_removes_only_one_valid_envelope() {
+    let prompt = "Synthetic exact input";
+    let once = format!("[Mon 2026-12-14 09:46 UTC] {prompt}");
+    let twice = format!("[Mon 2026-12-14 09:46 UTC] {once}");
+    let body = json!({"messages":[{"role":"user","content":twice}]});
+    let turn = security::extractor::CurrentTurn::for_agent(&body, "openclaw");
+    assert_eq!(
+        request_turn_for_agent(&body, &turn, "openclaw"),
+        message_key(&once)
+    );
+    assert_ne!(
+        request_turn_for_agent(&body, &turn, "openclaw"),
+        message_key(prompt)
+    );
 }

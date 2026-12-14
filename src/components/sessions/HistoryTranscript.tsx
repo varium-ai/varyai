@@ -4,7 +4,6 @@ import { HistoryTranscriptSkeleton } from "./HistoryTranscriptSkeleton";
 import { HistoryScrollPane } from "./HistoryScrollPane";
 import { SelectionCopyMenu } from "./SelectionCopyMenu";
 import { HistoryHighlight } from "./HistoryHighlight";
-import { cleanupEffect, cleanupLabel } from "./historyCleanup";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
 import { HistoryStatus } from "./HistoryStatus";
@@ -112,8 +111,13 @@ function Turn({
               className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
             >
               <HistoryMarkdown text={m.text} term={term} />
-              {m.images > 0 && (
-                <small>{t("sessionHistory.images", { count: m.images })}</small>
+              {!!m.imageUrls?.length && <TranscriptImages urls={m.imageUrls} />}
+              {m.images > (m.imageUrls?.length ?? 0) && (
+                <small>
+                  {t("sessionHistory.imagesUnavailable", {
+                    count: m.images - (m.imageUrls?.length ?? 0),
+                  })}
+                </small>
               )}
             </div>
           </div>
@@ -123,7 +127,51 @@ function Turn({
   );
 }
 
+function TranscriptImages({ urls }: { urls: string[] }) {
+  const { t } = useTranslation();
+  const [selected, setSelected] = useState<string>();
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (selected) dialog.current?.showModal?.();
+    else dialog.current?.close?.();
+  }, [selected]);
+  const safeUrls = urls.filter((url) =>
+    /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url),
+  );
+  return (
+    <>
+      <div className="history-image-grid">
+        {safeUrls.map((url, index) => (
+          <button
+            type="button"
+            key={index}
+            onClick={() => setSelected(url)}
+            aria-label={t("sessionHistory.images", { count: index + 1 })}
+          >
+            <img
+              src={url}
+              alt={t("sessionHistory.images", { count: index + 1 })}
+              loading="lazy"
+            />
+          </button>
+        ))}
+      </div>
+      <dialog
+        ref={dialog}
+        className="history-image-preview"
+        onClose={() => setSelected(undefined)}
+        onClick={() => setSelected(undefined)}
+      >
+        {selected && (
+          <img src={selected} alt={t("sessionHistory.images", { count: 1 })} />
+        )}
+      </dialog>
+    </>
+  );
+}
+
 interface TranscriptProps {
+  onEmpty?: () => void;
   term?: string;
   onTrash: () => void;
   onRefresh: () => void;
@@ -157,6 +205,7 @@ export function HistoryTranscript({
 }
 
 function GrantedTranscript({
+  onEmpty,
   row,
   term,
   store,
@@ -184,13 +233,14 @@ function GrantedTranscript({
     },
   });
   const copyFailed = convertedCopy.isError;
+  const detailKey = [
+    "native-history-detail",
+    store.agent,
+    store.scope,
+    row.reference.key,
+  ] as const;
   const detail = useInfiniteQuery({
-    queryKey: [
-      "native-history-detail",
-      store.agent,
-      store.scope,
-      row.reference.key,
-    ],
+    queryKey: detailKey,
     queryFn: ({ pageParam }) => nativeHistoryApi.read(row.reference, pageParam),
     initialPageParam: 0,
     getNextPageParam: (p) => p.next,
@@ -198,7 +248,7 @@ function GrantedTranscript({
     gcTime: 0,
   });
   const account = useInfiniteQuery({
-    queryKey: ["doubao-desktop-history", store.scope, row.reference.key],
+    queryKey: [...detailKey, "doubao-desktop-history"],
     queryFn: ({ pageParam }) =>
       nativeHistoryApi.readDoubaoAccount(row.reference, pageParam),
     initialPageParam: null as string | null,
@@ -223,6 +273,49 @@ function GrantedTranscript({
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
+  const desktopHistory =
+    row.reference.agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId);
+  useEffect(() => {
+    if (
+      !onEmpty ||
+      !first ||
+      changed ||
+      isFetching ||
+      isError ||
+      hasNextPage ||
+      detail.data?.pages.some((page) => page.messages.length > 0)
+    )
+      return;
+    if (desktopHistory) {
+      if (
+        desktopComplete &&
+        !account.isFetching &&
+        !account.isError &&
+        !account.hasNextPage &&
+        desktopMessages?.length === 0
+      )
+        onEmpty();
+    } else if (
+      (first.complete && !first.bodyUnavailable) ||
+      first.bodyUnavailable === "sessionHistory.bodyNoConversation"
+    ) {
+      onEmpty();
+    }
+  }, [
+    onEmpty,
+    first,
+    changed,
+    isFetching,
+    isError,
+    hasNextPage,
+    detail.data,
+    desktopHistory,
+    desktopComplete,
+    account.isFetching,
+    account.isError,
+    account.hasNextPage,
+    desktopMessages,
+  ]);
   const query = term?.trim().toLowerCase();
   useEffect(() => {
     if (
@@ -443,7 +536,7 @@ function GrantedTranscript({
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
   const messages =
-    desktopMessages ??
+    (desktopMessages?.length ? desktopMessages : undefined) ??
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
       .flatMap((p) => p.messages) ??
@@ -453,8 +546,6 @@ function GrantedTranscript({
     (message) => message.text.trim().length > 0 || message.images > 0,
   );
   const localTranscript = !account.data && hasVisibleTranscript;
-  const desktopHistory =
-    agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId);
   const emptyTranscript =
     !hasVisibleTranscript &&
     !desktopHistory &&
@@ -630,22 +721,11 @@ function GrantedTranscript({
                 {t("sessionHistory.refresh")}
               </DropdownMenuItem>
               <DropdownMenuItem
-                disabled={
-                  disabled ||
-                  !!changed ||
-                  trashBusy ||
-                  cleanupEffect(row) === "unsupported"
-                }
-                title={t(cleanupLabel(cleanupEffect(row)))}
+                disabled={disabled || !!changed || trashBusy}
+                title={t("sessionHistory.cleanup.recycleHint")}
                 onSelect={onTrash}
               >
-                {t(
-                  cleanupEffect(row) === "unsupported"
-                    ? "sessionHistory.cleanup.unsupported"
-                    : cleanupEffect(row) === "varyOnly"
-                      ? "sessionHistory.cleanup.hideOne"
-                      : "sessionHistory.cleanup.moveOne",
-                )}
+                {t("sessionHistory.cleanup.moveOne")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -794,7 +874,9 @@ function GrantedTranscript({
             {t(
               account.isFetchingNextPage
                 ? "common.loading"
-                : "sessionHistory.loadEarlier",
+                : account.isFetchNextPageError
+                  ? "sessionHistory.retryEarlier"
+                  : "sessionHistory.loadEarlier",
             )}
           </button>
         )}

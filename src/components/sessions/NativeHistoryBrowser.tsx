@@ -13,7 +13,6 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { cleanupEffect, cleanupLabel } from "./historyCleanup";
 import { useTranslation } from "react-i18next";
 import {
   nativeHistoryApi,
@@ -191,7 +190,6 @@ function HistoryBrowserContent({
   const [moveSelection, setMoveSelection] = useState<{
     refs: HistoryRef[];
     gateway: GatewayHistoryRef[];
-    unsupported: number;
   } | null>(null);
   const [bin, setBin] = useState(false);
   const [cleaning, setCleaning] = useState(false);
@@ -249,6 +247,7 @@ function HistoryBrowserContent({
   }, [bin, client]);
   const input = useRef<HTMLInputElement>(null);
   const sources = useHistoryRows(stores);
+  const [emptyRows, setEmptyRows] = useState<Map<string, number>>(new Map());
   const term = search.trim().toLowerCase();
   const [debouncedTerm, setDebouncedTerm] = useState("");
   useEffect(() => {
@@ -290,7 +289,9 @@ function HistoryBrowserContent({
         r,
       ]),
     ).values(),
-  ).sort((a, b) => b.updated - a.updated);
+  )
+    .filter((row) => emptyRows.get(historyKey(row.reference)) !== row.updated)
+    .sort((a, b) => b.updated - a.updated);
   const observations = useQuery({
     queryKey: ["history-route-observations"],
     queryFn: nativeHistoryApi.observations,
@@ -357,6 +358,7 @@ function HistoryBrowserContent({
   useEffect(() => {
     if (bin) return;
     const onFocus = () => {
+      setEmptyRows(new Map());
       if (displayedKey) setKey(displayedKey);
       for (const queryKey of [
         "session-history-access",
@@ -469,8 +471,7 @@ function HistoryBrowserContent({
         ? "sessionHistory.unavailable"
         : "sessionHistory.accessNeeded";
   }
-  const trashable = visible.filter((r) => cleanupEffect(r) !== "unsupported");
-  const unsupportedCount = visible.length - trashable.length;
+  const trashable = visible;
   const selected = trashable
     .filter((r) => checked.has(historyKey(r.reference)))
     .map((r) => r.reference);
@@ -478,10 +479,6 @@ function HistoryBrowserContent({
     .filter((o) => checked.has(gatewaySelectionKey(o)))
     .map(({ agent, key, updated }) => ({ agent, key, updated }));
   const selectedCount = selected.length + selectedGateway.length;
-  const selectedVaryOnly = trashable.filter(
-    (r) =>
-      checked.has(historyKey(r.reference)) && cleanupEffect(r) === "varyOnly",
-  ).length;
   function toggle(key: string, selected: boolean) {
     setChecked((prev) => {
       const next = new Set(prev);
@@ -490,7 +487,7 @@ function HistoryBrowserContent({
       return next;
     });
   }
-  const busy = trash.change.isPending;
+  const busy = trash.moving;
   function startCleanup() {
     if (cleaning) {
       endCleanup();
@@ -543,14 +540,10 @@ function HistoryBrowserContent({
       if (selectionVersion.current === version) setScanning(false);
     }
   }
-  function move(
-    refs: HistoryRef[],
-    gateway: GatewayHistoryRef[] = [],
-    unsupported = 0,
-  ) {
+  function move(refs: HistoryRef[], gateway: GatewayHistoryRef[] = []) {
     if (refs.length || gateway.length) {
       trash.change.reset();
-      setMoveSelection({ refs, gateway, unsupported });
+      setMoveSelection({ refs, gateway });
       return;
     }
     applyMove(refs, gateway);
@@ -570,7 +563,6 @@ function HistoryBrowserContent({
   const retrySelection =
     moveSelection && moveError
       ? {
-          unsupported: moveSelection.unsupported,
           refs: moveSelection.refs.filter((ref) =>
             trashable.some(
               (row) => historyKey(row.reference) === historyKey(ref),
@@ -585,40 +577,13 @@ function HistoryBrowserContent({
       : moveSelection;
   const moveCount =
     (retrySelection?.refs.length ?? 0) + (retrySelection?.gateway.length ?? 0);
-  const moveVaryOnly = (retrySelection?.refs ?? []).filter((ref) =>
-    visible.some(
-      (r) =>
-        historyKey(r.reference) === historyKey(ref) &&
-        cleanupEffect(r) === "varyOnly",
-    ),
-  ).length;
-  function cleanupNotice(
-    varyOnly: number,
-    gateway: number,
-    unsupported = unsupportedCount,
-  ) {
-    return [
-      varyOnly
-        ? t("sessionHistory.cleanup.varyOnlySelection", { count: varyOnly })
-        : "",
-      gateway
-        ? t("sessionHistory.cleanup.gatewaySelection", { count: gateway })
-        : "",
-      unsupported
-        ? t("sessionHistory.cleanup.unsupportedSelection", {
-            count: unsupported,
-          })
-        : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-  }
   function closeMove() {
     trash.change.reset();
     setMoveSelection(null);
   }
   async function refresh() {
     if (refreshing) return;
+    setEmptyRows(new Map());
     setRefreshing(true);
     setKey(displayedKey);
     try {
@@ -646,7 +611,8 @@ function HistoryBrowserContent({
         entries={trash.entries}
         loading={trash.pending}
         error={trash.error}
-        busy={busy}
+        busy={trash.busy}
+        isEntryBusy={trash.isEntryBusy}
         onBack={() => setBin(false)}
         onRestore={(entry) => trash.change.mutate({ kind: "restore", entry })}
         onPurge={(entries) => trash.change.mutate({ kind: "purge", entries })}
@@ -878,9 +844,7 @@ function HistoryBrowserContent({
                 <button
                   className="history-control history-trash-danger"
                   disabled={busy || scanning || !selectedCount}
-                  onClick={() =>
-                    move(selected, selectedGateway, unsupportedCount)
-                  }
+                  onClick={() => move(selected, selectedGateway)}
                 >
                   {t("sessionHistory.cleanup.moveCount", {
                     number: selectedCount,
@@ -893,30 +857,21 @@ function HistoryBrowserContent({
                 >
                   {t("sessionHistory.cleanup.clearSelection")}
                 </button>
-                {(trashable.length > 0 || via.length > 0) && (
-                  <button
-                    className="history-control"
-                    disabled={busy || scanning}
-                    onClick={() => void chooseShort()}
-                  >
-                    {t(
-                      scanning
-                        ? "common.loading"
-                        : "sessionHistory.cleanup.short",
-                    )}
-                  </button>
-                )}
+                <button
+                  className="history-control"
+                  disabled={
+                    busy || scanning || (!visible.length && !via.length)
+                  }
+                  onClick={() => void chooseShort()}
+                >
+                  {t(
+                    scanning
+                      ? "common.loading"
+                      : "sessionHistory.cleanup.short",
+                  )}
+                </button>
               </div>
             </div>
-          )}
-          {cleaning &&
-            cleanupNotice(selectedVaryOnly, selectedGateway.length) && (
-              <p className="history-notice" aria-live="polite">
-                {cleanupNotice(selectedVaryOnly, selectedGateway.length)}
-              </p>
-            )}
-          {visible.length > 0 && trashable.length === 0 && (
-            <p className="history-notice">{t("sessionHistory.readOnly")}</p>
           )}
           {cleaning && scanResult && !noShortMatches && (
             <p className="history-notice" role="status">
@@ -997,10 +952,8 @@ function HistoryBrowserContent({
                   {cleaning && (
                     <input
                       type="checkbox"
-                      title={t(cleanupLabel(cleanupEffect(r)))}
-                      disabled={
-                        busy || scanning || cleanupEffect(r) === "unsupported"
-                      }
+                      title={t("sessionHistory.cleanup.recycleHint")}
+                      disabled={busy || scanning}
                       aria-label={historyTitle(t, r)}
                       checked={checked.has(historyKey(r.reference))}
                       onChange={(e) =>
@@ -1033,11 +986,6 @@ function HistoryBrowserContent({
                         </time>
                       )}
                     </span>
-                    {cleaning && (
-                      <small className="block">
-                        {t(cleanupLabel(cleanupEffect(r)))}
-                      </small>
-                    )}
                     {term && !matches(historyTitle(t, r)) && (
                       <span className="history-search-excerpt">
                         {r.project && matches(r.project) ? (
@@ -1153,6 +1101,14 @@ function HistoryBrowserContent({
           {current ? (
             <HistoryTranscript
               key={historyKey(current.reference)}
+              onEmpty={() =>
+                setEmptyRows((previous) =>
+                  new Map(previous).set(
+                    historyKey(current.reference),
+                    current.updated,
+                  ),
+                )
+              }
               row={current}
               term={term}
               onTrash={() => move([current.reference])}
@@ -1209,16 +1165,7 @@ function HistoryBrowserContent({
         title={t("sessionHistory.cleanup.moveOne")}
         message={
           moveCount
-            ? [
-                t("sessionHistory.cleanup.moveConfirm", { count: moveCount }),
-                cleanupNotice(
-                  moveVaryOnly,
-                  retrySelection?.gateway.length ?? 0,
-                  retrySelection?.unsupported ?? 0,
-                ),
-              ]
-                .filter(Boolean)
-                .join(" ")
+            ? t("sessionHistory.cleanup.moveConfirm", { count: moveCount })
             : ""
         }
         pending={busy && moveSelection !== null}

@@ -125,7 +125,9 @@ async function varyaiDoubaoHistory(input) {
               (value) => value?.type === "image",
             ).length;
         }
-      } else if (
+      }
+      if (
+        !texts.length &&
         row.content_type === 1 &&
         typeof row.content === "string" &&
         row.content.length <= 256 * 1024
@@ -145,9 +147,6 @@ async function varyaiDoubaoHistory(input) {
         } catch {
           preserved = false;
         }
-      } else {
-        // Unknown legacy bodies are not proof of visible chat text.
-        preserved = false;
       }
       const text = texts.join("\n");
       if (!text && !images) preserved = false;
@@ -164,7 +163,15 @@ async function varyaiDoubaoHistory(input) {
           images,
         });
     }
-    let next = data.has_more ? String(data.next_index ?? "") : null;
+    const oldest = rows[0]?.index_in_conv;
+    const fallback = rows.every(
+      (message) => String(message.conversation_id) === input.conversationId,
+    )
+      ? oldest
+      : undefined;
+    const next = data.has_more
+      ? String(data.next_index ?? fallback ?? "")
+      : null;
     if (
       next !== null &&
       (!/^\d{1,16}$/.test(next) ||

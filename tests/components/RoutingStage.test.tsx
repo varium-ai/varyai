@@ -194,6 +194,53 @@ it.each(
   },
 );
 
+it.each([...APP_IDS, "omp"])(
+  "prioritizes the active %s reply over cooldown and retains its title and rate",
+  (agent) => {
+    const request = {
+      ...row,
+      agent,
+      sessionTitle: "Synthetic image conversation",
+      outputTokensPerSecond: 42,
+    };
+    const accounts = row.candidates.slice(0, 2).map((candidate) => ({
+      ...candidate.account!,
+      restUntil: now / 1000 + 60,
+    }));
+    const view = show({
+      row: request,
+      now,
+      liveObservations: true,
+      currentAccounts: accounts,
+      animate: true,
+    });
+    const statuses = view.container.querySelectorAll(".rt-seat-status");
+    expect(statuses[0]).toHaveTextContent("routingPage.seatResting");
+    expect(statuses[1]).toHaveTextContent("routingPage.seatAnswering");
+    expect(statuses[1]).not.toHaveTextContent("routingPage.seatResting");
+    expect(statuses[1]).toHaveTextContent("Synthetic image conversation");
+    expect(statuses[1]).toHaveTextContent("routingPage.outputRate");
+    expect(statuses[1].closest("li")).toHaveClass("replying");
+    expect(statuses[1].closest("li")).not.toHaveClass("rest");
+    view.rerender(
+      <RoutingStage
+        row={{ ...request, state: "completed" }}
+        accountName={(candidate) => candidate.providerName}
+        now={now}
+        liveObservations
+        currentAccounts={accounts}
+        animate={false}
+        replay={false}
+        speed={1}
+      />,
+    );
+    const completed = view.container.querySelectorAll(".rt-seat-status")[1];
+    expect(completed).toHaveTextContent("routingPage.seatResting");
+    expect(completed).toHaveTextContent("Synthetic image conversation");
+    expect(completed).toHaveTextContent("routingPage.outputRate");
+  },
+);
+
 it("shows only the winning request's title and output rate, never fallback or account metrics", () => {
   const observed = {
     ...row,

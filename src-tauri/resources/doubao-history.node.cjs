@@ -106,6 +106,49 @@ test("account mismatch and a switch during reading never return message text", a
   assert.equal((await switched.read(input)).outcome, "unavailable");
   assert.equal((await switched.read(input)).reason, "accountMismatch");
 });
+test("attachment-only blocks retain the typed user prompt without duplicating visible blocks", async () => {
+  const question = {
+    ...row(1, 1, ""),
+    content_type: 1,
+    content: JSON.stringify({ text: "Fixture prompt" }),
+    content_block: [
+      { content: { attachment_block: { attachments: [{ type: "file" }] } } },
+    ],
+  };
+  const answer = {
+    ...row(2, 2, "Visible reply"),
+    content_type: 1,
+    content: question.content,
+  };
+  const reader = fixture({
+    response: {
+      code: 0,
+      data: { messages: [answer, question], has_more: false },
+    },
+  });
+  const page = await reader.read(input);
+  assert.equal(page.messages[0].text, "Fixture prompt");
+  assert.equal(page.messages[1].text, "Visible reply");
+});
+
+test("older pages use the oldest safe native index when the SDK omits its cursor", async () => {
+  const reader = fixture({
+    response: {
+      code: 0,
+      data: {
+        messages: [row(2, 12, "Reply"), row(1, 11, "Question")],
+        has_more: true,
+      },
+    },
+  });
+  const page = await reader.read({ ...input, cursor: "20" });
+  assert.equal(page.next, "11");
+  assert.equal(
+    (await reader.read({ ...input, cursor: "11" })).outcome,
+    "unavailable",
+  );
+});
+
 test("pagination validates progress and keeps partial status", async () => {
   const f = fixture({
     response: {

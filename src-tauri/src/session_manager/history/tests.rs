@@ -2,6 +2,32 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn claude_metadata_only_session_appears_after_first_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let folder = root.join("projects/fixture");
+    std::fs::create_dir_all(&folder).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let path = folder.join(format!("{id}.jsonl"));
+    let roots = [(root.as_path(), store(&root).unwrap())];
+    let list_rows = || {
+        list_page(Agent::Claude, 0, &roots, &trash::Index::new(), None)
+            .unwrap()
+            .rows
+    };
+    let metadata = json!({"type":"queue-operation","sessionId":id});
+    std::fs::write(&path, format!("{metadata}\n")).unwrap();
+    assert!(list_rows().is_empty());
+    std::fs::write(&path, format!("{metadata}\n{{")).unwrap();
+    assert_eq!(list_rows().len(), 1);
+    for role in ["user", "assistant"] {
+        let message = json!({"type":role,"sessionId":id,"uuid":"first","message":{"role":role,"content":"Fixture"}});
+        std::fs::write(&path, format!("{metadata}\n{message}\n")).unwrap();
+        assert_eq!(list_rows().len(), 1);
+    }
+}
+
+#[test]
 fn transcript_pages_keep_one_hundred_complete_rounds_including_tool_records() {
     let mut turns = vec![Turn::text("assistant", "Synthetic greeting", "")];
     for _ in 0..101 {
@@ -209,7 +235,8 @@ fn bosagent_history_reads_omp_titles_active_branches_and_usage_without_writes() 
         assert_eq!(row.project.as_deref(), Some("/fixture"));
         assert_eq!(row.model.as_deref(), Some("fixture-model"));
         assert_eq!(row.cost_usd.as_deref(), Some("0.001"));
-        assert!(!row.trashable);
+        assert!(row.trashable);
+        assert_eq!(row.cleanup_effect, trash::Effect::VaryOnly);
         let file = locate(&home, &root, &row.reference).unwrap();
         let (parsed, _) = load_snapshot(agent, &root, &home, &file, None).unwrap();
         assert!(parsed.complete);
@@ -286,7 +313,14 @@ fn list_uses_page_scoped_titles_and_never_substitutes_session_ids() {
     std::fs::create_dir(root.join("sessions")).unwrap();
     for _ in 0..4 {
         let id = Uuid::new_v4().to_string();
-        let bytes = native::encode(Agent::Codex, &id, "/fixture", "fixture", &[]).unwrap();
+        let bytes = native::encode(
+            Agent::Codex,
+            &id,
+            "/fixture",
+            "fixture",
+            &[Turn::text("assistant", "Fixture reply", "")],
+        )
+        .unwrap();
         std::fs::write(root.join(format!("sessions/rollout-{id}.jsonl")), bytes).unwrap();
         ids.push(id);
     }

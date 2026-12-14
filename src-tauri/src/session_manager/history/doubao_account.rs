@@ -71,6 +71,31 @@ fn project(value: Value, cursor: Option<&str>) -> Result<DesktopPage> {
     })
 }
 
+fn prompt_count(page: &DesktopPage, count: usize) -> Option<(usize, bool)> {
+    if !page.preserved {
+        return None;
+    }
+    let count = count.checked_add(page.messages.iter().filter(|m| m.role == "user").count())?;
+    Some((count, count >= 2 || page.complete))
+}
+
+pub(crate) async fn is_short(
+    reference: Reference,
+    db: std::sync::Arc<crate::database::Database>,
+) -> Result<bool> {
+    let mut cursor = None;
+    let mut count = 0;
+    loop {
+        let page = read(reference.clone(), cursor, db.clone()).await?;
+        let (next_count, done) = prompt_count(&page, count).ok_or(ACCOUNT_ERROR)?;
+        count = next_count;
+        if done {
+            return Ok(count < 2);
+        }
+        cursor = Some(page.next.ok_or(ACCOUNT_ERROR)?);
+    }
+}
+
 pub(crate) async fn read(
     reference: Reference,
     cursor: Option<String>,
@@ -144,6 +169,27 @@ pub(crate) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_selection_requires_complete_desktop_history_or_two_confirmed_prompts() {
+        let page = |users: usize, complete: bool, preserved: bool| DesktopPage {
+            messages: (0..users)
+                .map(|_| Message {
+                    role: "user".into(),
+                    text: "Synthetic prompt".into(),
+                    images: 0,
+                    image_urls: Vec::new(),
+                })
+                .collect(),
+            next: (!complete).then(|| "20".into()),
+            complete,
+            preserved,
+        };
+        assert_eq!(prompt_count(&page(1, false, true), 0), Some((1, false)));
+        assert_eq!(prompt_count(&page(0, true, true), 1), Some((1, true)));
+        assert_eq!(prompt_count(&page(1, false, true), 1), Some((2, true)));
+        assert_eq!(prompt_count(&page(0, true, true), 0), Some((0, true)));
+        assert_eq!(prompt_count(&page(1, true, false), 0), None);
+    }
     #[test]
     fn desktop_pages_preserve_text_and_validate_pagination_and_projection() {
         assert!(matches!(

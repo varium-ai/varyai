@@ -58,6 +58,9 @@ fn content_key(value: &Value, gemini: bool) -> Option<ContentFingerprint> {
 }
 
 fn native_prompt<'a>(text: &'a str, actor: &str) -> &'a str {
+    if actor == "openclaw" {
+        return without_openclaw_timestamp(text);
+    }
     if matches!(actor, "workbuddy" | "workbuddy-ai") {
         let mut rest = text.trim();
         while rest.starts_with("<system-reminder>") || rest.starts_with("<system-reminder ") {
@@ -74,6 +77,50 @@ fn native_prompt<'a>(text: &'a str, actor: &str) -> &'a str {
         return text;
     }
     text
+}
+
+// OpenClaw stamps user messages at the LLM boundary while its journal stays bare.
+// This affects correlation only, never inspection or the forwarded/native text.
+fn without_openclaw_timestamp(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix('[') else {
+        return text;
+    };
+    if rest.len() > MAX_TEXT_BYTES {
+        return text;
+    }
+    let Some((stamp, prompt)) = rest.split_once("] ") else {
+        return text;
+    };
+    let Some((day, date_time)) = stamp.split_once(' ') else {
+        return text;
+    };
+    if !matches!(day, "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun") {
+        return text;
+    }
+    let Some((local, zone)) = date_time.split_once(' ').and_then(|(date, rest)| {
+        rest.split_once(' ')
+            .map(|(time, zone)| ((date, time), zone))
+    }) else {
+        return text;
+    };
+    if zone.is_empty()
+        || zone.len() > 64
+        || !zone
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/+-_:".contains(&b))
+        || local.0.len() != 10
+        || local.1.len() != 5
+        || chrono::NaiveDateTime::parse_from_str(
+            &format!("{} {}", local.0, local.1),
+            "%Y-%m-%d %H:%M",
+        )
+        .is_err()
+        || prompt.trim().is_empty()
+    {
+        return text;
+    }
+    prompt
 }
 
 fn native_content_key(value: &Value, gemini: bool, actor: &str) -> Option<ContentFingerprint> {

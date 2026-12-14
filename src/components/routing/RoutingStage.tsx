@@ -757,10 +757,13 @@ export function RoutingStage({
                   const passed = ["context", "images", "paused"].includes(
                     step?.kind ?? "",
                   );
-                  const resting = (observation?.restUntil ?? 0) > observedAt;
                   const answering = chosen === index && active;
                   const answered =
                     chosen === index && trace.state === "completed";
+                  // Credential telemetry can reflect another request or an earlier
+                  // failure. It must not override this request's active response.
+                  const resting =
+                    !answering && (observation?.restUntil ?? 0) > observedAt;
                   const singleKey =
                     supplier?.source.kind === "api" &&
                     Number(
@@ -845,7 +848,7 @@ export function RoutingStage({
                   // Keep the renewal visible when another state takes the status line.
                   const replying = answering && !resting && !passed && !failed;
                   const showResponse =
-                    replying || (answered && !resting && !passed && !failed);
+                    replying || (answered && !passed && !failed);
                   const sessionTitle = showResponse
                     ? trace.sessionTitle?.trim()
                     : undefined;

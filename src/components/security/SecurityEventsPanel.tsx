@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ChevronLeft,
@@ -26,7 +26,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { UsageDateRangePicker } from "@/components/usage/UsageDateRangePicker";
-import { getAppLabel } from "@/config/appConfig";
+import { APP_ICON_MAP, getAppLabel } from "@/config/appConfig";
+import ompLogo from "@/assets/agents/oh-my-pi.svg";
+import { useInstalledHistoryAgents } from "@/components/sessions/useInstalledHistoryAgents";
 import {
   useSecurityEvents,
   useSecurityEventsSummary,
@@ -76,7 +78,7 @@ const auditTableMinWidth = auditColumns.reduce(
   0,
 );
 
-type Option = { value: string; label: string };
+type Option = { value: string; label: string; icon?: ReactNode };
 
 function FilterSelect({
   label,
@@ -96,8 +98,24 @@ function FilterSelect({
       </SelectTrigger>
       <SelectContent>
         {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
+          <SelectItem
+            key={option.value}
+            value={option.value}
+            textValue={option.label}
+          >
+            {option.icon ? (
+              <span className="inline-flex max-w-full min-w-0 items-center gap-2 align-middle">
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center"
+                >
+                  {option.icon}
+                </span>
+                <span className="truncate">{option.label}</span>
+              </span>
+            ) : (
+              option.label
+            )}
           </SelectItem>
         ))}
       </SelectContent>
@@ -129,6 +147,27 @@ export function SecurityEventsPanel({
   dlpCategories = [],
 }: SecurityEventsPanelProps) {
   const { t, i18n } = useTranslation();
+  const installations = useInstalledHistoryAgents();
+  const installedApps = installations.data?.map((agent) =>
+    agent === "grok" ? "grokbuild" : agent,
+  );
+  useEffect(() => {
+    if (
+      installedApps &&
+      !installations.isError &&
+      filter.appType &&
+      !installedApps.some((agent) => agent === filter.appType)
+    ) {
+      onFilterChange({ ...filter, appType: undefined });
+      onPageChange(1);
+    }
+  }, [
+    installedApps,
+    installations.isError,
+    filter,
+    onFilterChange,
+    onPageChange,
+  ]);
   const [refreshRequest, setRefreshRequest] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const manualRefresh = useRef<{ started: boolean } | null>(null);
@@ -254,26 +293,21 @@ export function SecurityEventsPanel({
   const dlpVisible =
     filter.view === "security_events" && filter.eventType !== "tool_risk";
   const all = (label: string): Option => ({ value: "all", label: t(label) });
-  const appIds = [
-    "claude",
-    "claude_code",
-    "pi",
-    "claude-desktop",
-    "codex",
-    "gemini",
-    "grokbuild",
-    "opencode",
-    "openclaw",
-    "workbuddy",
-    "workbuddy-ai",
-    "qoder",
-    "doubaowork",
-    "trae",
-    "kimi",
-    "qwen",
-    "zcode",
-    "openai",
-  ];
+  const appLabel = (id: string) => {
+    if (id === "openai") return "OpenAI";
+    if (id === "omp") return "oh-my-pi";
+    return getAppLabel(id);
+  };
+  const appOptions: Option[] = (installedApps ?? []).map((value) => ({
+    value,
+    label: appLabel(value),
+    icon:
+      value === "omp" ? (
+        <img src={ompLogo} width={14} height={14} alt="" />
+      ) : (
+        APP_ICON_MAP[value].icon
+      ),
+  }));
   const categoryOptions = [
     all("security.allRules"),
     ...(dlpVisible
@@ -550,13 +584,7 @@ export function SecurityEventsPanel({
             <FilterSelect
               label={t("security.allApps")}
               value={filter.appType}
-              options={[
-                all("security.allApps"),
-                ...appIds.map((value) => ({
-                  value,
-                  label: value === "openai" ? "OpenAI" : getAppLabel(value),
-                })),
-              ]}
+              options={[all("security.allApps"), ...appOptions]}
               onChange={(value) =>
                 changeFilter({
                   appType: value === "all" ? undefined : value,
@@ -750,7 +778,7 @@ export function SecurityEventsPanel({
                           <td className="px-3 py-3">
                             <span className="block truncate">
                               {event.appType
-                                ? getAppLabel(event.appType)
+                                ? appLabel(event.appType)
                                 : t("securityEvents.notRecorded")}
                             </span>
                           </td>

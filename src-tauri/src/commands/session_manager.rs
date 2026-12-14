@@ -87,12 +87,11 @@ pub(crate) async fn native_history_trash_purge(
 
 #[tauri::command]
 pub(crate) async fn native_history_short_sessions(
+    state: tauri::State<'_, crate::store::AppState>,
     agent: access::Agent,
     references: Vec<history::Reference>,
 ) -> history::Result<history::trash::ShortSelection> {
-    tauri::async_runtime::spawn_blocking(move || history::trash::short_selection(agent, references))
-        .await
-        .map_err(|_| "sessionHistory.readFailed")?
+    history::trash::short_selection_with_desktop(agent, references, state.db.clone()).await
 }
 
 use crate::proxy::intent::trace::{GatewayBin, GatewayRef, HistoryObservation, Store};

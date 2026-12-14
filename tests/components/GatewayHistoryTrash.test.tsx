@@ -421,7 +421,7 @@ it.each([
       );
       fireEvent.click(
         await screen.findByRole("menuitem", {
-          name: en.sessionHistory.cleanup.hideOne,
+          name: en.sessionHistory.cleanup.moveOne,
         }),
       );
     } else {

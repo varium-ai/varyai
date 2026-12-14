@@ -52,6 +52,61 @@ fn keys(page: &SecurityEventPage) -> Vec<String> {
 }
 
 #[test]
+fn claude_code_filter_includes_compatibility_records_for_list_summary_and_clear() {
+    for enabled in ["true", "false"] {
+        let db = Database::memory().unwrap();
+        db.extension_connection()
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO security_settings VALUES ('enabled', ?1)",
+                [enabled],
+            )
+            .unwrap();
+        for (id, app) in [
+            (1, "claude"),
+            (2, "claude_code"),
+            (3, "claude-desktop"),
+            (4, "codex"),
+        ] {
+            dlp(&db, id, 1000, "redact", "HIGH");
+            tool(&db, id, 1000, Some("risky"), Some("high"));
+            let conn = db.extension_connection().lock().unwrap();
+            conn.execute(
+                "UPDATE security_audit_logs SET app_type=?1 WHERE id=?2",
+                params![app, id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE tool_risk_events SET client_category=?1 WHERE id=?2",
+                params![app, id],
+            )
+            .unwrap();
+        }
+        for view in ["security_events", "tool_calls"] {
+            let f = filter(json!({"view":view,"appType":"claude"}));
+            let page = db.get_security_events(&f, 1, 100).unwrap();
+            assert_eq!(page.total, if view == "tool_calls" { 2 } else { 4 });
+            assert!(page
+                .items
+                .iter()
+                .all(|event| matches!(event.app_type.as_deref(), Some("claude" | "claude_code"))));
+        }
+        let f = filter(json!({"view":"security_events","appType":"claude"}));
+        assert_eq!(db.get_security_events_summary(&f).unwrap().total, 4);
+        let legacy = filter(json!({"view":"security_events","appType":"claude_code"}));
+        assert_eq!(db.get_security_events(&legacy, 1, 100).unwrap().total, 2);
+        assert_eq!(db.clear_security_events(&f).unwrap().deleted_total, 4);
+        assert_eq!(
+            db.get_security_events(&default_filter(), 1, 100)
+                .unwrap()
+                .total,
+            4
+        );
+    }
+}
+
+#[test]
 fn mixed_paging_is_stable_and_ids_are_namespaced() {
     let db = fixture();
     let first = db.get_security_events(&default_filter(), 1, 4).unwrap();

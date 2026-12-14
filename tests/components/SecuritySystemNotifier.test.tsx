@@ -89,7 +89,7 @@ describe("SecuritySystemNotifier", () => {
       "Sensitive Information Tokenized",
     );
     expect(sendMock.mock.calls[0][0].body).toBe(
-      "Claude request detected “rule-1 (HIGH)”. Replaced with local references before sending.",
+      "Claude Code request detected “rule-1 (HIGH)”. Replaced with local references before sending.",
     );
     expect(toastMock.warning.mock.calls[0][1].description).toBe(
       sendMock.mock.calls[0][0].body,
@@ -306,7 +306,7 @@ describe("SecuritySystemNotifier", () => {
       "Sensitive Information Hidden",
       expect.objectContaining({
         description:
-          "Claude request detected “rule-1 (MEDIUM)”. Hidden before sending.",
+          "Claude Code request detected “rule-1 (MEDIUM)”. Hidden before sending.",
         id: expect.any(String),
       }),
     );
@@ -322,7 +322,7 @@ describe("SecuritySystemNotifier", () => {
       "Sensitive Information Detected",
       {
         description:
-          "Claude request detected “rule-3 (LOW)”. Request sent unchanged.",
+          "Claude Code request detected “rule-3 (LOW)”. Request sent unchanged.",
         id: expect.any(String),
         closeButton: true,
       },
@@ -510,7 +510,7 @@ describe("SecuritySystemNotifier", () => {
     await waitFor(() =>
       expect(sendMock).toHaveBeenCalledWith({
         title: "Sensitive Information Detected",
-        body: "Claude request detected “rule-1 (MEDIUM)”. Request sent unchanged.",
+        body: "Claude Code request detected “rule-1 (MEDIUM)”. Request sent unchanged.",
       }),
     );
     expect(requestMock).not.toHaveBeenCalled();

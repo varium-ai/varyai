@@ -135,7 +135,12 @@ export type HistoryDetail = {
   desktopAvailable: boolean;
   terminals: string[];
   commandPreview: string | null;
-  messages: { role: string; text: string; images: number }[];
+  messages: {
+    role: string;
+    text: string;
+    images: number;
+    imageUrls?: string[];
+  }[];
   next: number | null;
   complete: boolean;
   handoffUnavailable?: string | null;
