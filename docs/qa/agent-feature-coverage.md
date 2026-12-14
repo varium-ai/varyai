@@ -1,5 +1,53 @@
 # Agent feature coverage
 
+## Per-entry recycle-bin operations (2026-12-14)
+
+Pre-implementation matrix checked against `APP_IDS`, `agent_connections::APPS`,
+`agent_clients::APPS` and history identities. Restore and purge share the same
+React implementation on macOS and Windows. Track every concurrent operation by
+record kind, Agent and session key (plus the gateway observation timestamp).
+Disable both actions only for affected entries; keep unrelated entries and back
+navigation available. Empty-trash waits for pending operations to avoid overlapping
+bulk changes. Existing native adapters, access grants, unsupported-delete guards,
+confirmation text and API payloads retain their contracts. A rejected operation
+must release its entry and surface the sanitized error, even when another
+operation has since started. Synthetic UI coverage does not establish native
+adapter or platform acceptance.
+
+| Agent ID | Entry points / native and protocol adapters | Runtime / UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `claude-desktop` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `codex` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `gemini` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `grokbuild` | Grok history identity `grok`; existing native/gateway adapters | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `opencode` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `openclaw` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `hermes` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `pi` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `workbuddy` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `workbuddy-ai` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `qoder` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `doubaowork` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `trae` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `trae-intl` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `kimi` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `qwen` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `zcode` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `deepseek-harness` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `glm` | Historical identity; no native history reader or current HistoryAgent API entry point | Existing compatibility behavior retained | Inventory checked; no native recycle operation available |
+| `t3code` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+| `bosagent` | Existing native/gateway history adapters; desktop and CLI where available | Shared entry-scoped restore/purge; preserve access and delete capability guards | Synthetic regressions passed on macOS; native macOS/Windows acceptance unverified |
+
+External `omp` uses its separate history identity and the same entry-scoped UI;
+synthetic regressions passed on macOS, native macOS/Windows acceptance unverified. Legacy
+`glm` has no native history entry point or current `HistoryAgent` API identity; its
+existing compatibility behavior remains unchanged.
+
+Verification commands, toolchain and outstanding checks are recorded in
+[recycle-bin operation verification](2026-12-14-trash-operation-isolation.md).
+
+
 ## OpenCode split assistant replies (2026-12-14)
 
 Pre-implementation scope: native history on macOS and Windows, including desktop and CLI. The OpenCode SQLite reader alone consumes `session_part`. Existing read grants, protocol adapters, forwarding and UI components remain unchanged. Other rows retain their existing history behavior; no new native acceptance is claimed.

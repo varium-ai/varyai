@@ -483,7 +483,7 @@ function HistoryBrowserContent({
       return next;
     });
   }
-  const busy = trash.change.isPending;
+  const busy = trash.moving;
   function startCleanup() {
     if (cleaning) {
       endCleanup();
@@ -606,7 +606,8 @@ function HistoryBrowserContent({
         entries={trash.entries}
         loading={trash.pending}
         error={trash.error}
-        busy={busy}
+        busy={trash.busy}
+        isEntryBusy={trash.isEntryBusy}
         onBack={() => setBin(false)}
         onRestore={(entry) => trash.change.mutate({ kind: "restore", entry })}
         onPurge={(entries) => trash.change.mutate({ kind: "purge", entries })}

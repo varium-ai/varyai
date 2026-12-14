@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   useMutation,
+  useMutationState,
   useQueries,
   useQuery,
   useQueryClient,
@@ -40,8 +41,31 @@ type Change =
   | { kind: "move"; refs: HistoryRef[]; gateway: GatewayHistoryRef[] }
   | { kind: "restore"; entry: BinEntry }
   | { kind: "purge"; entries: BinEntry[] };
+
+function trashEntryKey(entry: BinEntry) {
+  return JSON.stringify([
+    entry.kind,
+    entry.reference.agent,
+    entry.reference.key,
+    entry.kind === "gateway" ? entry.reference.updated : null,
+  ]);
+}
+
 export function useHistoryTrash(stores: HistoryAccess[]) {
   const client = useQueryClient();
+  const mutationKey = ["history-trash-change", useId()];
+  const [changeError, setChangeError] = useState<unknown>(null);
+  const pendingChanges = useMutationState({
+    filters: { mutationKey, exact: true, status: "pending" },
+    select: (mutation) => mutation.state.variables as Change,
+  });
+  const busyEntries = new Set(
+    pendingChanges.flatMap((op) =>
+      op.kind === "move"
+        ? []
+        : (op.kind === "restore" ? [op.entry] : op.entries).map(trashEntryKey),
+    ),
+  );
   const granted = stores.filter((s) => s.granted);
   const queries = useQueries({
     queries: granted.map((s) => ({
@@ -60,6 +84,7 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
   const data = queries.flatMap((q) => (q.data && !q.isError ? [q.data] : []));
   const gatewayBin = gateway.isError ? undefined : gateway.data;
   const change = useMutation({
+    mutationKey,
     mutationFn: async (op: Change) => {
       if (op.kind === "restore") {
         return op.entry.kind === "gateway"
@@ -79,6 +104,9 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
       const results = await Promise.allSettled(jobs);
       for (const result of results)
         if (result.status === "rejected") throw result.reason;
+    },
+    onError: (error, op) => {
+      if (op.kind !== "move") setChangeError(error);
     },
     onSettled: async (_result, _error, op) => {
       const native =
@@ -129,11 +157,15 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
       ),
     ),
     count: readError || pending ? "…" : entries.length,
-    error: readError ?? change.error,
+    error: readError ?? changeError ?? change.error,
     pending,
+    busy: pendingChanges.length > 0,
+    moving: pendingChanges.some((op) => op.kind === "move"),
+    isEntryBusy: (entry: BinEntry) => busyEntries.has(trashEntryKey(entry)),
     change,
     refresh: () => {
       change.reset();
+      setChangeError(null);
       return Promise.all(
         ["native-history-trash", "gateway-history-trash"].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
@@ -146,6 +178,7 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
 export function HistoryTrashView({
   entries,
   busy,
+  isEntryBusy = () => false,
   loading,
   error,
   onBack,
@@ -155,6 +188,7 @@ export function HistoryTrashView({
 }: {
   entries: BinEntry[];
   busy: boolean;
+  isEntryBusy?: (entry: BinEntry) => boolean;
   loading: boolean;
   error: unknown;
   onBack: () => void;
@@ -231,7 +265,7 @@ export function HistoryTrashView({
         ) : null}
         <ul>
           {entries.map((e) => (
-            <li key={e.kind + "/" + historyKey(e.reference)}>
+            <li key={trashEntryKey(e)} aria-busy={isEntryBusy(e) || undefined}>
               <div className="history-trash-content">
                 <small className="history-trash-meta">
                   <span
@@ -284,7 +318,7 @@ export function HistoryTrashView({
               <div className="history-trash-actions">
                 <button
                   className="history-control"
-                  disabled={busy}
+                  disabled={isEntryBusy(e)}
                   onClick={() => onRestore(e)}
                 >
                   {t(
@@ -305,7 +339,7 @@ export function HistoryTrashView({
                       : undefined
                   }
                   disabled={
-                    busy ||
+                    isEntryBusy(e) ||
                     (e.kind === "native" && e.cleanupEffect === "unsupported")
                   }
                   onClick={() => setSelection([e])}
