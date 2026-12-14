@@ -251,7 +251,7 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
   },
 
   claude: {
-    label: "Claude",
+    label: "Claude Code",
     icon: (
       <ProviderIcon icon={APP_ICON_NAME.claude} name="Claude Code" size={14} />
     ),
@@ -444,7 +444,8 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
 };
 
 export function getAppLabel(appId: string): string {
-  return APP_ICON_MAP[appId as AppId]?.label ?? appId;
+  const id = appId === "claude_code" ? "claude" : appId;
+  return APP_ICON_MAP[id as AppId]?.label ?? appId;
 }
 
 export function getWorkspaceAgentLabel(t: TFunction, app: AppId): string {

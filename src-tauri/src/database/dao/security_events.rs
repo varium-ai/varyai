@@ -279,8 +279,13 @@ impl Queries {
             }
         }
         if let Some(app) = &filter.app_type {
-            dlp.bind("app_type = ?", app.clone());
-            tool.bind("client_category = ?", app.clone());
+            if app == "claude" {
+                dlp.and("app_type IN ('claude', 'claude_code')");
+                tool.and("client_category IN ('claude', 'claude_code')");
+            } else {
+                dlp.bind("app_type = ?", app.clone());
+                tool.bind("client_category = ?", app.clone());
+            }
         }
         if let Some(level) = filter.risk_level {
             if level == SecurityEventRiskLevel::High {

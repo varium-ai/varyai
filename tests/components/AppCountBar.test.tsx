@@ -36,7 +36,7 @@ describe("AppCountBar", () => {
     );
 
     const mixed = screen.getByRole("checkbox", {
-      name: "common.enableAllForApp:Claude",
+      name: "common.enableAllForApp:Claude Code",
     });
     expect(mixed).toHaveAttribute("aria-checked", "mixed");
     expect(mixed).toHaveAttribute("data-selection-state", "partial");
@@ -56,7 +56,7 @@ describe("AppCountBar", () => {
     );
 
     const all = screen.getByRole("checkbox", {
-      name: "common.disableAllForApp:Claude",
+      name: "common.disableAllForApp:Claude Code",
     });
     expect(all).toHaveAttribute("aria-checked", "true");
     expect(all).toHaveAttribute("data-selection-state", "all");
@@ -79,7 +79,7 @@ describe("AppCountBar", () => {
     );
 
     const none = screen.getByRole("checkbox", {
-      name: "common.enableAllForApp:Claude",
+      name: "common.enableAllForApp:Claude Code",
     });
     expect(none).toHaveAttribute("aria-checked", "false");
     expect(none).toHaveAttribute("data-selection-state", "none");
@@ -121,7 +121,7 @@ describe("AppCountBar", () => {
     }
 
     const pendingControl = screen.getByRole("checkbox", {
-      name: "common.enableAllForApp:Claude",
+      name: "common.enableAllForApp:Claude Code",
     });
     expect(pendingControl).toHaveAttribute("aria-busy", "true");
     expect(pendingControl.querySelectorAll("span")).toHaveLength(2);

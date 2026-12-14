@@ -70,7 +70,7 @@ describe("RoutingGroupIcon", () => {
         client === "codex"
           ? "Codex"
           : client === "claude"
-            ? "Claude"
+            ? "Claude Code"
             : "Gemini";
       const icon = screen.getByRole("img", { name: label });
       if (client === "claude") {

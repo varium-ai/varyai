@@ -64,7 +64,6 @@
     }
   },
   "security": {
-    "legacyClaudeCodeApp": "Claude Code（舊記錄）",
     "sandboxRunAgain": "輸入已變更，請重新執行偵測。",
     "sandboxRunFailed": "沙箱偵測失敗，請重試。",
     "refreshLogs": "重新整理記錄",
@@ -5086,6 +5085,7 @@
     "manageAccess": "管理讀取權限",
     "agentAccessNeeded": "允許讀取 {{agent}} 的本機目錄後，這裡會列出它的本機對話。",
     "loadEarlier": "載入更早的訊息",
+    "retryEarlier": "載入失敗，重試載入更早的訊息",
     "doubaoReadAccount": "重試讀取",
     "doubaoRefreshAccount": "重新整理正文",
     "doubaoAccountUnavailable": "開啟豆包工作並登入此對話所屬帳號，在「工具 / Agent」中啟用本機連線後重試。",

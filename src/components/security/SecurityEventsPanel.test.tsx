@@ -214,27 +214,53 @@ beforeEach(() => {
 });
 describe("unified security event list", () => {
   it.each(["security_events", "tool_calls"] as const)(
-    "offers every registered Agent and preserves exact application filters in %s",
+    "shows Agent icons in options and selected values and preserves exact application filters in %s",
     (view) => {
       render(<Harness />);
       if (view === "tool_calls")
         fireEvent.click(screen.getByText("securityEvents.toolCallsView"));
-      for (const id of APP_IDS) {
-        choose("security.allApps", getAppLabel(id));
-        expect(latestFilter()).toMatchObject({ view, appType: id });
-      }
       for (const [id, label] of [
+        ...APP_IDS.map((id) => [id, getAppLabel(id)]),
         ["omp", "oh-my-pi"],
-        ["claude_code", "security.legacyClaudeCodeApp"],
         ["openai", "OpenAI"],
       ]) {
-        choose("security.allApps", label);
+        const trigger = screen.getByRole("combobox", {
+          name: "security.allApps",
+        });
+        fireEvent.click(trigger);
+        expect(
+          screen.queryByRole("option", {
+            name: "security.legacyClaudeCodeApp",
+          }),
+        ).not.toBeInTheDocument();
+        const option = screen.getByRole("option", { name: label });
+        const icon = option.querySelector('span[aria-hidden="true"]');
+        expect(icon).not.toBeNull();
+        expect(icon!.querySelector("svg, img")).not.toBeNull();
+        const iconMarkup = icon!.innerHTML;
+        fireEvent.click(option);
+        expect(
+          trigger.querySelector('span[aria-hidden="true"]')?.innerHTML,
+        ).toBe(iconMarkup);
         expect(latestFilter()).toMatchObject({ view, appType: id });
       }
       choose("security.allApps", "security.allApps");
       expect(latestFilter().appType).toBeUndefined();
+      expect(
+        screen
+          .getByRole("combobox", { name: "security.allApps" })
+          .querySelector('span[aria-hidden="true"]'),
+      ).toBeNull();
     },
   );
+
+  it("labels both current and compatibility audit identities as Claude Code", () => {
+    state.items = [dlp, { ...dlp, key: "dlp:8", appType: "claude_code" }];
+    state.items[0] = { ...dlp, appType: "claude" };
+    render(<Harness />);
+    expect(screen.getAllByText("Claude Code")).toHaveLength(2);
+    expect(screen.queryByText("security.legacyClaudeCodeApp")).toBeNull();
+  });
 
   it.each([
     ["pi", "synthetic-session"],

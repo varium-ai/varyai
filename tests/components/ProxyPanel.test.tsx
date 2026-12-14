@@ -75,11 +75,11 @@ describe("ProxyPanel routing applications", () => {
     expect(
       within(routing)
         .getAllByText(
-          /^(Claude|Claude Desktop|Codex|Gemini|Grok Build|WorkBuddy China)$/,
+          /^(Claude Code|Claude Desktop|Codex|Gemini|Grok Build|WorkBuddy China)$/,
         )
         .map((el) => el.textContent),
     ).toEqual([
-      "Claude",
+      "Claude Code",
       "Claude Desktop",
       "Codex",
       "Gemini",
@@ -180,11 +180,13 @@ describe("ProxyPanel routing applications", () => {
     setTakeover.mockRejectedValue("proxy.takeover.setupRequired");
     render(<ProxyPanel onToggleProxy={vi.fn()} isProxyPending={false} />);
     fireEvent.click(
-      within(screen.getByText("Claude").parentElement!).getByRole("switch"),
+      within(screen.getByText("Claude Code").parentElement!).getByRole(
+        "switch",
+      ),
     );
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
-        expect.stringContaining("Claude 配置尚未初始化"),
+        expect.stringContaining("Claude Code 配置尚未初始化"),
       ),
     );
     expect(toast.success).not.toHaveBeenCalled();

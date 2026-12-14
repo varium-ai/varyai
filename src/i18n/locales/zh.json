@@ -64,7 +64,6 @@
     }
   },
   "security": {
-    "legacyClaudeCodeApp": "Claude Code（旧记录）",
     "sessionId": "会话 ID",
     "sessionUnknown": "会话未知",
     "sessionFilter": "会话筛选",
@@ -5159,6 +5158,7 @@
     "manageAccess": "管理读取权限",
     "agentAccessNeeded": "读取 {{agent}} 的本机目录后，这里会列出它的本地对话。",
     "loadEarlier": "加载更早的消息",
+    "retryEarlier": "加载失败，重试加载更早的消息",
     "doubaoReadAccount": "重试读取",
     "doubaoRefreshAccount": "刷新正文",
     "doubaoAccountUnavailable": "打开豆包工作并登录此会话所属账号，在「工具 / Agent」中启用本地连接后重试。",

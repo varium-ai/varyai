@@ -171,6 +171,7 @@ function TranscriptImages({ urls }: { urls: string[] }) {
 }
 
 interface TranscriptProps {
+  onEmpty?: () => void;
   term?: string;
   onTrash: () => void;
   onRefresh: () => void;
@@ -204,6 +205,7 @@ export function HistoryTranscript({
 }
 
 function GrantedTranscript({
+  onEmpty,
   row,
   term,
   store,
@@ -231,13 +233,14 @@ function GrantedTranscript({
     },
   });
   const copyFailed = convertedCopy.isError;
+  const detailKey = [
+    "native-history-detail",
+    store.agent,
+    store.scope,
+    row.reference.key,
+  ] as const;
   const detail = useInfiniteQuery({
-    queryKey: [
-      "native-history-detail",
-      store.agent,
-      store.scope,
-      row.reference.key,
-    ],
+    queryKey: detailKey,
     queryFn: ({ pageParam }) => nativeHistoryApi.read(row.reference, pageParam),
     initialPageParam: 0,
     getNextPageParam: (p) => p.next,
@@ -245,7 +248,7 @@ function GrantedTranscript({
     gcTime: 0,
   });
   const account = useInfiniteQuery({
-    queryKey: ["doubao-desktop-history", store.scope, row.reference.key],
+    queryKey: [...detailKey, "doubao-desktop-history"],
     queryFn: ({ pageParam }) =>
       nativeHistoryApi.readDoubaoAccount(row.reference, pageParam),
     initialPageParam: null as string | null,
@@ -270,6 +273,49 @@ function GrantedTranscript({
   const first = detail.data?.pages[0],
     changed = detail.data?.pages.some((p) => p.revision !== first?.revision);
   const { fetchNextPage, hasNextPage, isFetching, isError } = detail;
+  const desktopHistory =
+    row.reference.agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId);
+  useEffect(() => {
+    if (
+      !onEmpty ||
+      !first ||
+      changed ||
+      isFetching ||
+      isError ||
+      hasNextPage ||
+      detail.data?.pages.some((page) => page.messages.length > 0)
+    )
+      return;
+    if (desktopHistory) {
+      if (
+        desktopComplete &&
+        !account.isFetching &&
+        !account.isError &&
+        !account.hasNextPage &&
+        desktopMessages?.length === 0
+      )
+        onEmpty();
+    } else if (
+      (first.complete && !first.bodyUnavailable) ||
+      first.bodyUnavailable === "sessionHistory.bodyNoConversation"
+    ) {
+      onEmpty();
+    }
+  }, [
+    onEmpty,
+    first,
+    changed,
+    isFetching,
+    isError,
+    hasNextPage,
+    detail.data,
+    desktopHistory,
+    desktopComplete,
+    account.isFetching,
+    account.isError,
+    account.hasNextPage,
+    desktopMessages,
+  ]);
   const query = term?.trim().toLowerCase();
   useEffect(() => {
     if (
@@ -490,7 +536,7 @@ function GrantedTranscript({
   const disabled =
     action.isPending || convertedCopy.isPending || staleSelection;
   const messages =
-    desktopMessages ??
+    (desktopMessages?.length ? desktopMessages : undefined) ??
     detail.data?.pages
       .filter((p) => p.revision === first.revision)
       .flatMap((p) => p.messages) ??
@@ -500,8 +546,6 @@ function GrantedTranscript({
     (message) => message.text.trim().length > 0 || message.images > 0,
   );
   const localTranscript = !account.data && hasVisibleTranscript;
-  const desktopHistory =
-    agent === "doubaowork" && /^\d{1,32}$/.test(row.nativeId);
   const emptyTranscript =
     !hasVisibleTranscript &&
     !desktopHistory &&
@@ -830,7 +874,9 @@ function GrantedTranscript({
             {t(
               account.isFetchingNextPage
                 ? "common.loading"
-                : "sessionHistory.loadEarlier",
+                : account.isFetchNextPageError
+                  ? "sessionHistory.retryEarlier"
+                  : "sessionHistory.loadEarlier",
             )}
           </button>
         )}

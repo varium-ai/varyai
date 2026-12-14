@@ -1,5 +1,89 @@
 # Agent feature coverage
 
+## Security application filter icons (2026-12-14)
+
+Pre-implementation matrix checked against `APP_IDS`, `agent_connections::APPS`
+and `agent_clients::APPS`. Both security event views use the shared React filter
+on macOS and Windows. Reuse the existing Agent icon map and bundled OMP logo;
+merge the Claude compatibility identity into the Claude Code filter while keeping
+OpenAI separate. Dropdown options and
+the selected value show decorative icons before their labels. The all-apps option
+stays text-only. Native/protocol adapters and policy state keep their existing
+behavior. The follow-up matrix was recorded before implementation: Claude Code
+uses the same name as
+the Agent directory and includes both `claude` and `claude_code` when querying,
+summarizing or clearing selected audit records. Direct legacy API queries remain
+exact. Other Agent query identities remain unchanged. Native UI/platform
+acceptance is separate from synthetic renderer verification.
+
+| Agent | Entry points / native adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Both event views; existing adapters unchanged | Claude Code label and brand icon; include compatibility audit identity | Naming and merge query/summary/clear regressions passed; native macOS/Windows UI unverified |
+| `claude-desktop` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `codex` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `gemini` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `grokbuild` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `opencode` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `openclaw` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `hermes` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `pi` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `workbuddy` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `workbuddy-ai` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `qoder` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `doubaowork` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `trae` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `trae-intl` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `kimi` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `qwen` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `zcode` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `deepseek-harness` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `glm` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `t3code` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `bosagent` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `omp` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+| `claude_code` | Existing compatibility storage and native adapters | No separate option; display as Claude Code and include in `claude` filter | Merge query/summary/clear regressions passed; native macOS/Windows UI unverified |
+| `openai` | Both event views; existing adapters unchanged | Brand icon in option and selected value; exact query ID | Synthetic icon/selection regression passed in both views; native macOS/Windows UI unverified |
+
+Final frontend verification: 336 files / 5,998 tests passed, together with types,
+renderer build, formatting and dependency audit. Both views cover all 24 options,
+selected icons and compatibility row labels. See the [verification record](2026-12-14-security-app-filter-icons.md)
+for backend and native acceptance status. Final backend format/check/Clippy
+passed; full library 8,495 passed / one installed Qoder codec failure / 51 ignored,
+integrations 164 passed / three profile-bundle failures. Native platform and
+remote CI acceptance remain unverified.
+
+## Empty conversation visibility (2026-12-14)
+
+Verification on Darwin arm64 over `66120588` (Rust 1.98.1, Node 24.11.0, pnpm 10.12.3): `pnpm typecheck` passed. `pnpm test:unit tests/components/ExpandedHistory.test.tsx tests/components/NativeHistoryBrowser.test.tsx` passed 616 tests, including shared empty and image-only fixtures for all 22 active history identities. `cargo test --lib --manifest-path src-tauri/Cargo.toml session_manager::history::` passed 207 tests, 27 ignored. Claude Code temporary journal fixtures verify the metadata-only, incomplete write and first message transitions. Readers returning only card metadata defer filtering until detail is available. Pending entries below refer to native client verification. Full CI was not run.
+
+Pre-implementation inventory: native list and search on macOS and Windows, including desktop/CLI variants. Hide confirmed empty transcripts without deleting files. Keep image-only, partial, unreadable and gateway-only metadata. Protocol and connection adapters are unchanged. Native acceptance is pending for each row.
+
+| Agent | Entry and adapter | UI behavior | Verification |
+| --- | --- | --- | --- |
+| `claude` | Native journal | Skip empty | Pending |
+| `claude-desktop` | Native history | Skip empty | Pending |
+| `codex` | Desktop and CLI journal | Skip empty | Pending |
+| `gemini` | Native history | Skip empty | Pending |
+| `grokbuild` | Grok history | Skip empty | Pending |
+| `opencode` | SQLite and legacy history | Skip empty | Pending |
+| `openclaw` | Journal and SQLite | Skip empty | Pending |
+| `hermes` | Native history | Skip empty | Pending |
+| `pi` | Native journal | Skip empty | Pending |
+| `omp` | Native journal | Skip empty | Pending |
+| `workbuddy` | Native history | Skip empty | Pending |
+| `workbuddy-ai` | Native history | Skip empty | Pending |
+| `qoder` | Native history | Skip empty | Pending |
+| `doubaowork` | Local and desktop SDK | Check both sources | Pending |
+| `trae` | Native history | Skip empty | Pending |
+| `trae-intl` | Native history | Skip empty | Pending |
+| `kimi` | Native history | Skip empty | Pending |
+| `qwen` | Native history | Skip empty | Pending |
+| `zcode` | Native history | Skip empty | Pending |
+| `deepseek-harness` | Native history | Skip empty | Pending |
+| `glm` | Retired | No history entry | Not applicable |
+| `t3code` | Native history | Skip empty | Pending |
+| `bosagent` | Native history | Skip empty | Pending |
+
 ## Per-entry recycle-bin operations (2026-12-14)
 
 Pre-implementation matrix checked against `APP_IDS`, `agent_connections::APPS`,
@@ -47,6 +131,17 @@ existing compatibility behavior remains unchanged.
 Verification commands, toolchain and outstanding checks are recorded in
 [recycle-bin operation verification](2026-12-14-trash-operation-isolation.md).
 
+## Doubao Work transcript recovery (2026-12-14)
+
+Refresh verification on Darwin arm64 over `66120588` (Node 24.11.0, pnpm 10.12.3): all three appended-turn cases failed before the fix. `pnpm typecheck` and `pnpm test:unit tests/components/ExpandedHistory.test.tsx tests/components/NativeHistoryBrowser.test.tsx tests/components/HistoryAccessPage.test.tsx` passed (627 tests). Desktop acceptance and full CI remain unverified.
+
+Refresh scope before implementation: reuse the per-Agent empty conversation matrix above. Only `doubaowork` has a separate desktop transcript query. On both platforms, list refresh, transcript menu refresh and window focus must reload that active query from the newest page. All other rows keep existing native refresh and permission behavior. No SDK, protocol or forwarding changes. Native verification pending.
+
+Pre-implementation matrix: the per-Agent rows immediately below also apply to this change, with `opencode` unchanged and `doubaowork` using the override here. Checked against `APP_IDS` and desktop connection registrations. No other native reader, CLI, edition, proxy or protocol adapter changes. Native acceptance is pending for all rows.
+
+| Agent | Entry / adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `doubaowork` | macOS and Windows desktop history, local grant and signed-in SDK | Hide confirmed empty main chats, recover earlier pages and typed prompts accompanying attachments | `pnpm test:doubao-history` passed 8 synthetic tests; renderer retry and empty chat checks passed. Both desktop clients unverified. |
 
 ## OpenCode split assistant replies (2026-12-14)
 

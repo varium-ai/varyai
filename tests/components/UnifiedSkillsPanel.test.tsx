@@ -419,7 +419,7 @@ describe("UnifiedSkillsPanel", () => {
       }),
       "Visible Skill",
     );
-    await user.click(screen.getByText("Claude:").closest("button")!);
+    await user.click(screen.getByText("Claude Code:").closest("button")!);
 
     await waitFor(() => {
       expect(bulkToggleSkillAppMock).toHaveBeenCalledWith({
@@ -438,7 +438,7 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    await user.click(screen.getByText("Claude:").closest("button")!);
+    await user.click(screen.getByText("Claude Code:").closest("button")!);
 
     await waitFor(() => {
       expect(bulkToggleSkillAppMock).toHaveBeenCalledWith({
@@ -457,7 +457,7 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    await user.click(screen.getByText("Claude:").closest("button")!);
+    await user.click(screen.getByText("Claude Code:").closest("button")!);
 
     await waitFor(() => {
       expect(bulkToggleSkillAppMock).toHaveBeenCalledWith({
@@ -480,7 +480,7 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
 
     const user = userEvent.setup();
-    await user.click(screen.getByText("Claude:").closest("button")!);
+    await user.click(screen.getByText("Claude Code:").closest("button")!);
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith("common.bulkToggleFailed", {
@@ -601,7 +601,7 @@ describe("UnifiedSkillsPanel", () => {
       expect(onInteractionBlockedChange).toHaveBeenLastCalledWith(true);
       expect(onNavigationBlockedChange).toHaveBeenLastCalledWith(false);
     });
-    expect(screen.getByText("Claude:").closest("button")).toBeDisabled();
+    expect(screen.getByText("Claude Code:").closest("button")).toBeDisabled();
     expect(screen.getByTitle("skills.uninstall")).toBeDisabled();
 
     await act(async () => {
@@ -664,7 +664,7 @@ describe("UnifiedSkillsPanel", () => {
     await userEvent.setup().click(screen.getByTitle("skills.uninstall"));
     await userEvent
       .setup()
-      .click(screen.getByText("Claude:").closest("button")!);
+      .click(screen.getByText("Claude Code:").closest("button")!);
 
     expect(scanUnmanagedMock).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -880,6 +880,8 @@ describe("UnifiedSkillsPanel", () => {
     expect(
       screen.queryByRole("button", { name: "Pi" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Claude" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Claude Code" }),
+    ).toBeInTheDocument();
   });
 });

@@ -247,6 +247,7 @@ function HistoryBrowserContent({
   }, [bin, client]);
   const input = useRef<HTMLInputElement>(null);
   const sources = useHistoryRows(stores);
+  const [emptyRows, setEmptyRows] = useState<Map<string, number>>(new Map());
   const term = search.trim().toLowerCase();
   const [debouncedTerm, setDebouncedTerm] = useState("");
   useEffect(() => {
@@ -288,7 +289,9 @@ function HistoryBrowserContent({
         r,
       ]),
     ).values(),
-  ).sort((a, b) => b.updated - a.updated);
+  )
+    .filter((row) => emptyRows.get(historyKey(row.reference)) !== row.updated)
+    .sort((a, b) => b.updated - a.updated);
   const observations = useQuery({
     queryKey: ["history-route-observations"],
     queryFn: nativeHistoryApi.observations,
@@ -355,6 +358,7 @@ function HistoryBrowserContent({
   useEffect(() => {
     if (bin) return;
     const onFocus = () => {
+      setEmptyRows(new Map());
       if (displayedKey) setKey(displayedKey);
       for (const queryKey of [
         "session-history-access",
@@ -579,6 +583,7 @@ function HistoryBrowserContent({
   }
   async function refresh() {
     if (refreshing) return;
+    setEmptyRows(new Map());
     setRefreshing(true);
     setKey(displayedKey);
     try {
@@ -1096,6 +1101,14 @@ function HistoryBrowserContent({
           {current ? (
             <HistoryTranscript
               key={historyKey(current.reference)}
+              onEmpty={() =>
+                setEmptyRows((previous) =>
+                  new Map(previous).set(
+                    historyKey(current.reference),
+                    current.updated,
+                  ),
+                )
+              }
               row={current}
               term={term}
               onTrash={() => move([current.reference])}

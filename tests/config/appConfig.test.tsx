@@ -1,9 +1,24 @@
-import { describe, expect, it } from "vitest";
-import { isAdditiveAppId } from "@/config/appConfig";
+import { describe, expect, it, vi } from "vitest";
+import {
+  APP_ICON_MAP,
+  getAppLabel,
+  getWorkspaceAgentLabel,
+  isAdditiveAppId,
+} from "@/config/appConfig";
 import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 import zh from "@/i18n/locales/zh.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
+import type { TFunction } from "i18next";
+
+it("uses the same Claude Code name in shared labels and the Agent directory", () => {
+  expect(getAppLabel("claude")).toBe("Claude Code");
+  expect(getAppLabel("claude_code")).toBe("Claude Code");
+  expect(APP_ICON_MAP.claude.label).toBe("Claude Code");
+  expect(
+    getWorkspaceAgentLabel(vi.fn() as unknown as TFunction, "claude"),
+  ).toBe("Claude Code");
+});
 
 describe("tray Agent names", () => {
   it.each(Object.entries({ en, ja, zh, "zh-TW": zhTW }))(

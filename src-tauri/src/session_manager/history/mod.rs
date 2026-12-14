@@ -409,8 +409,9 @@ fn list_page(
                 f.model = model;
             }
         }
-        match display_row(agent, root, home, &f, &mut metadata_budget) {
-            Ok(row) => {
+        match build_card(agent, root, home, &f, &mut metadata_budget, true) {
+            Ok(None) => continue,
+            Ok(Some(row)) => {
                 rows.push(row);
                 candidates.push((index, f));
             }
@@ -478,13 +479,38 @@ fn display_row(
     f: &FileEntry,
     metadata_budget: &mut usize,
 ) -> Result<Row> {
+    build_card(agent, root, home, f, metadata_budget, false)?.ok_or(STALE)
+}
+
+fn confirmed_empty(parsed: &native::Parsed) -> bool {
+    parsed.complete
+        && !parsed.paginated
+        && parsed.body_unavailable.is_none()
+        && parsed.turn_count() == Some(0)
+        && parsed.turns.is_empty()
+}
+
+fn build_card(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    f: &FileEntry,
+    metadata_budget: &mut usize,
+    hide_empty: bool,
+) -> Result<Option<Row>> {
     let mut model = f.model.as_deref().and_then(usage::recorded_model);
     let (mut cost_usd, mut cost_credits) = (None, None);
     let mut native_usage = usage::NativeUsage::new();
     let mut native_usage_events = None;
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
+        if hide_empty && whole && b.is_empty() {
+            return Ok(None);
+        }
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
+        if hide_empty && whole && confirmed_empty(&parsed) {
+            return Ok(None);
+        }
         let mut expanded_whole = false;
         let tail = if whole {
             Vec::new()
@@ -513,13 +539,13 @@ fn display_row(
             native_usage = usage::sum_events(events).unwrap_or_default();
         }
         (parsed.title, parsed.cwd)
-    } else if agent == Agent::Bosagent {
-        let (parsed, _) = sources::load(agent, root, home, f, None)?;
-        (parsed.title, parsed.cwd)
-    } else if let Some(summary) = &f.summary {
+    } else if let Some(summary) = f.summary.as_ref().filter(|_| agent != Agent::Bosagent) {
         summary.clone()
     } else {
         let (parsed, _) = sources::load(agent, root, home, f, None)?;
+        if hide_empty && agent != Agent::DoubaoWork && confirmed_empty(&parsed) {
+            return Ok(None);
+        }
         (parsed.title, parsed.cwd)
     };
     if matches!(agent, Agent::Kimi | Agent::Qwen | Agent::Qoder)
@@ -582,7 +608,7 @@ fn display_row(
     let model_alias = model
         .as_deref()
         .and_then(crate::services::usage_model_labels::history_alias);
-    Ok(Row {
+    Ok(Some(Row {
         model: model.filter(|_| model_alias.is_none()),
         model_alias: model_alias.or(provider_alias),
         response_id,
@@ -606,7 +632,7 @@ fn display_row(
         archived: f.archived,
         trashable: trash::eligible(agent, f),
         cleanup_effect: trash::effect(agent, root, f),
-    })
+    }))
 }
 
 struct Snapshot {
@@ -732,8 +758,8 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
     let body_unavailable = s.parsed.body_unavailable.or_else(|| {
         s.parsed.turns.is_empty().then_some(match r.agent {
-            Agent::Claude if s.parsed.complete => "sessionHistory.bodyNoConversation",
             Agent::DoubaoWork => "sessionHistory.doubaoNoLocalTranscript",
+            _ if confirmed_empty(&s.parsed) => "sessionHistory.bodyNoConversation",
             _ => "sessionHistory.bodyNotRecorded",
         })
     });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ChevronLeft,
@@ -26,7 +26,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { UsageDateRangePicker } from "@/components/usage/UsageDateRangePicker";
-import { APP_IDS, getAppLabel } from "@/config/appConfig";
+import { APP_IDS, APP_ICON_MAP, getAppLabel } from "@/config/appConfig";
+import ompLogo from "@/assets/agents/oh-my-pi.svg";
 import {
   useSecurityEvents,
   useSecurityEventsSummary,
@@ -76,7 +77,7 @@ const auditTableMinWidth = auditColumns.reduce(
   0,
 );
 
-type Option = { value: string; label: string };
+type Option = { value: string; label: string; icon?: ReactNode };
 
 function FilterSelect({
   label,
@@ -96,8 +97,24 @@ function FilterSelect({
       </SelectTrigger>
       <SelectContent>
         {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
+          <SelectItem
+            key={option.value}
+            value={option.value}
+            textValue={option.label}
+          >
+            {option.icon ? (
+              <span className="inline-flex max-w-full min-w-0 items-center gap-2 align-middle">
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center"
+                >
+                  {option.icon}
+                </span>
+                <span className="truncate">{option.label}</span>
+              </span>
+            ) : (
+              option.label
+            )}
           </SelectItem>
         ))}
       </SelectContent>
@@ -255,13 +272,28 @@ export function SecurityEventsPanel({
     filter.view === "security_events" && filter.eventType !== "tool_risk";
   const all = (label: string): Option => ({ value: "all", label: t(label) });
   const appLabel = (id: string) => {
-    if (id === "claude_code") return t("security.legacyClaudeCodeApp");
     if (id === "openai") return "OpenAI";
     if (id === "omp") return "oh-my-pi";
     return getAppLabel(id);
   };
   // Preserve separately stored compatibility identities alongside the shared inventory.
-  const appIds = [...APP_IDS, "omp", "claude_code", "openai"];
+  const appOptions: Option[] = [
+    ...APP_IDS.map((value) => ({
+      value,
+      label: appLabel(value),
+      icon: APP_ICON_MAP[value].icon,
+    })),
+    {
+      value: "omp",
+      label: appLabel("omp"),
+      icon: <img src={ompLogo} width={14} height={14} alt="" />,
+    },
+    {
+      value: "openai",
+      label: appLabel("openai"),
+      icon: APP_ICON_MAP.codex.icon,
+    },
+  ];
   const categoryOptions = [
     all("security.allRules"),
     ...(dlpVisible
@@ -538,13 +570,7 @@ export function SecurityEventsPanel({
             <FilterSelect
               label={t("security.allApps")}
               value={filter.appType}
-              options={[
-                all("security.allApps"),
-                ...appIds.map((value) => ({
-                  value,
-                  label: appLabel(value),
-                })),
-              ]}
+              options={[all("security.allApps"), ...appOptions]}
               onChange={(value) =>
                 changeFilter({
                   appType: value === "all" ? undefined : value,

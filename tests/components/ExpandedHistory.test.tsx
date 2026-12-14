@@ -523,6 +523,146 @@ it.each(inventory)(
   },
 );
 
+it.each(inventory)(
+  "hides confirmed empty %s history and preserves image-only rows",
+  async (agent) => {
+    const empty = row(agent, "Empty fixture");
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [
+        empty,
+        {
+          ...row(agent, "Image fixture"),
+          reference: { agent, key: "image" },
+          updated: 1,
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+    vi.mocked(nativeHistoryApi.read).mockImplementation(async (reference) => ({
+      ...detail,
+      messages:
+        reference.key === "image"
+          ? [{ role: "user", text: "", images: 1 }]
+          : [],
+    }));
+    browse([access(agent)]);
+    await screen.findByRole("button", { name: /Image fixture/ });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: /Empty fixture/ }),
+      ).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: /Image fixture/ })).toBeVisible();
+  },
+);
+
+it("removes a confirmed empty Doubao main chat and keeps another conversation selectable", async () => {
+  const main = { ...row("doubaowork", "豆包"), nativeId: "123", project: null };
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [
+      main,
+      {
+        ...row("doubaowork", "Other chat"),
+        reference: { ...main.reference, key: "other" },
+        updated: 1,
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [],
+  });
+  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockResolvedValue({
+    messages: [],
+    next: null,
+    complete: true,
+    preserved: true,
+  });
+  browse([access("doubaowork")]);
+  await screen.findByRole("button", { name: /Other chat/ });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /豆包/ })).toBeNull(),
+  );
+});
+
+it("retries a failed Doubao page at the same cursor and retains the newest reply", async () => {
+  const account = vi
+    .spyOn(nativeHistoryApi, "readDoubaoAccount")
+    .mockResolvedValueOnce({
+      messages: [{ role: "assistant", text: "Latest reply", images: 0 }],
+      next: "20",
+      complete: false,
+    })
+    .mockRejectedValueOnce("sessionHistory.doubaoAccountUnavailable")
+    .mockResolvedValueOnce({
+      messages: [{ role: "user", text: "Recovered question", images: 0 }],
+      next: null,
+      complete: true,
+    });
+  const selected = { ...row("doubaowork"), nativeId: "123" };
+  mount(
+    <HistoryTranscript
+      row={selected}
+      stores={[access("doubaowork")]}
+      trashBusy={false}
+      onTrash={vi.fn()}
+      onRefresh={vi.fn()}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "sessionHistory.retryEarlier" }),
+  );
+  await screen.findByText("Recovered question");
+  expect(screen.getByText("Latest reply")).toBeVisible();
+  expect(account.mock.calls.map((call) => call[1])).toEqual([null, "20", "20"]);
+});
+
+it.each(["list", "menu", "focus"])(
+  "refreshes appended Doubao messages via %s without a catalog change",
+  async (entry) => {
+    const selected = { ...row("doubaowork"), nativeId: "123" };
+    vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+      rows: [selected],
+      next: null,
+      partial: false,
+    });
+    const original = { role: "user", text: "Original prompt", images: 0 };
+    const account = vi
+      .spyOn(nativeHistoryApi, "readDoubaoAccount")
+      .mockResolvedValueOnce({
+        messages: [original],
+        next: null,
+        complete: true,
+      })
+      .mockResolvedValue({
+        messages: [
+          original,
+          { role: "user", text: "Appended prompt", images: 0 },
+          { role: "assistant", text: "Appended reply", images: 0 },
+        ],
+        next: null,
+        complete: true,
+      });
+    browse([access("doubaowork")]);
+    await screen.findByText("Original prompt");
+    if (entry === "focus") fireEvent(window, new Event("focus"));
+    else if (entry === "list") fireEvent.click(btn("sessionHistory.refresh"));
+    else {
+      fireEvent.keyDown(btn("sessionHistory.cleanup.more"), { key: "Enter" });
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "sessionHistory.refresh" }),
+      );
+    }
+    await screen.findByText("Appended reply");
+    expect(screen.getByText("Appended prompt")).toBeVisible();
+    expect(screen.getByText("Original prompt")).toBeVisible();
+    expect(account).toHaveBeenNthCalledWith(2, selected.reference, null);
+  },
+);
+
 it("automatically reads Doubao desktop text without a CLI action", async () => {
   const account = vi
     .spyOn(nativeHistoryApi, "readDoubaoAccount")
