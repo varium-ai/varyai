@@ -1,5 +1,35 @@
 # Agent feature coverage
 
+## OpenCode split assistant replies (2026-12-14)
+
+Pre-implementation scope: native history on macOS and Windows, including desktop and CLI. The OpenCode SQLite reader alone consumes `session_part`. Existing read grants, protocol adapters, forwarding and UI components remain unchanged. Other rows retain their existing history behavior; no new native acceptance is claimed.
+
+| Agent | Entry / adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `opencode` | Desktop and CLI SQLite v2 | Read ordered assistant parts for empty inline arrays; preserve inline replies and hide reasoning text | macOS storage confirmed; synthetic regression passed; native macOS and Windows UI verification pending |
+| `claude` | Native history | Unchanged | Not retested natively |
+| `claude-desktop` | Native history | Unchanged | Not retested natively |
+| `codex` | Desktop and CLI history | Unchanged | Not retested natively |
+| `gemini` | Native history | Unchanged | Not retested natively |
+| `grokbuild` | Native history | Unchanged | Not retested natively |
+| `openclaw` | Native history | Unchanged | Not retested natively |
+| `hermes` | Native history | Unchanged | Not retested natively |
+| `pi` | Native history | Unchanged | Not retested natively |
+| `omp` | Native history | Unchanged | Not retested natively |
+| `workbuddy` | Native history | Unchanged | Not retested natively |
+| `workbuddy-ai` | Native history | Unchanged | Not retested natively |
+| `qoder` | Native history | Unchanged | Not retested natively |
+| `doubaowork` | Native history | Unchanged | Not retested natively |
+| `trae` | Native history | Unchanged | Not retested natively |
+| `trae-intl` | Native history | Unchanged | Not retested natively |
+| `kimi` | Native history | Unchanged | Not retested natively |
+| `qwen` | Native history | Unchanged | Not retested natively |
+| `zcode` | Native history | Unchanged | Not retested natively |
+| `deepseek-harness` | Native history | Unchanged | Not retested natively |
+| `glm` | Legacy identity | Unchanged | Not retested natively |
+| `t3code` | Native history | Unchanged | Not retested natively |
+| `bosagent` | Native history | Unchanged | Not retested natively |
+
 ## Security event application filter inventory (2026-12-14)
 
 Pre-implementation matrix: both event details and all tool calls share one application filter on macOS and Windows. Use APP_IDS for current and historical managed identities; preserve external OMP and existing Claude/OpenAI record identities. This changes selection and labels only. Native adapters, collection, risk policy and stored query identities retain their existing contracts. Native security capture acceptance is separate.

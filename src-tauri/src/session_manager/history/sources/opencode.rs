@@ -64,15 +64,17 @@ fn transaction<T>(path: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Resu
 
 // During the v1 migration each copied ID belongs to v2. Once it completes,
 // remaining v1 rows are obsolete, including IDs subsequently deleted in v2.
+fn has_table(db: &Connection, name: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [name],
+        |r| r.get::<_, bool>(0),
+    )
+    .map_err(db_error)
+}
+
 fn layouts(db: &Connection) -> Result<Vec<&'static str>> {
-    let table = |name: &str| {
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
-            [name],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(db_error)
-    };
+    let table = |name: &str| has_table(db, name);
     let mut tables = vec![];
     if table("session_v2")? {
         tables.push("session_v2");
@@ -474,6 +476,17 @@ fn db_v1(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
 }
 
 fn db_v2(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
+    let mut parts = if has_table(db, "session_part")? {
+        Some(
+            db.prepare(&format!(
+                "SELECT ordinal,type,{DATA} FROM session_part
+             WHERE session_id=?1 AND message_id=?3 ORDER BY ordinal"
+            ))
+            .map_err(db_error)?,
+        )
+    } else {
+        None
+    };
     let sql = format!(
         "SELECT id,type,seq,time_created,{DATA} FROM session_message
         WHERE session_id=?1 ORDER BY seq"
@@ -488,7 +501,7 @@ fn db_v2(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
         let kind: String = r.get(1).map_err(db_error)?;
         let seq: i64 = r.get(2).map_err(db_error)?;
         let created: i64 = r.get(3).map_err(db_error)?;
-        let v = row_doc(r, 4, &mid, s)?;
+        let mut v = row_doc(r, 4, &mid, s)?;
         check_id(&v, "id", &mid)?;
         check_id(&v, "sessionID", sid)?;
         check_id(&v, "type", &kind)?;
@@ -499,9 +512,53 @@ fn db_v2(db: &Connection, sid: &str, s: &mut Snapshot) -> Result<()> {
         s.feed(kind.as_bytes())?;
         s.feed(&seq.to_be_bytes())?;
         s.feed(&created.to_be_bytes())?;
+        if kind == "assistant" && v["content"].as_array().is_some_and(Vec::is_empty) {
+            if let Some(query) = &mut parts {
+                v["content"] = split_content(query, sid, &mid, s)?;
+            }
+        }
         v2_message(s, &kind, &v, &mid, created)?;
     }
     Ok(())
+}
+
+fn split_content(
+    query: &mut rusqlite::Statement<'_>,
+    session: &str,
+    message: &str,
+    snapshot: &mut Snapshot,
+) -> Result<Value> {
+    let mut rows = query
+        .query(rusqlite::params![session, MAX_BYTES, message])
+        .map_err(db_error)?;
+    let mut content = Vec::new();
+    let mut previous = None;
+    let mut bytes = 0;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let ordinal: i64 = row.get(0).map_err(db_error)?;
+        if ordinal < 0 || previous == Some(ordinal) {
+            return Err(UNSUPPORTED);
+        }
+        previous = Some(ordinal);
+        let kind: String = row.get(1).map_err(db_error)?;
+        let raw = row
+            .get_ref(2)
+            .map_err(db_error)?
+            .as_blob()
+            .map_err(|_| LIMIT)?;
+        bytes += raw.len();
+        if content.len() >= MAX_ROWS || bytes > MAX_BYTES {
+            return Err(LIMIT);
+        }
+        let part = snapshot.record(&ordinal.to_string(), raw)?;
+        if part["type"] != kind {
+            return Err(UNSUPPORTED);
+        }
+        check_id(&part, "messageID", message)?;
+        check_id(&part, "sessionID", session)?;
+        content.push(part);
+    }
+    Ok(Value::Array(content))
 }
 
 fn timestamp(ms: i64) -> String {
@@ -1178,6 +1235,72 @@ mod tests {
             .unwrap()
             .success());
         false
+    }
+
+    #[test]
+    fn desktop_split_assistant_parts_preserve_order_and_session_scope() {
+        if !isolated() {
+            return;
+        }
+        let (dir, home) = fixture();
+        let root = dir.path();
+        let db = Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(V2).unwrap();
+        db.execute_batch("CREATE TABLE session_part(message_id TEXT,session_id TEXT,ordinal INTEGER,type TEXT,data TEXT,PRIMARY KEY(message_id,ordinal))").unwrap();
+        db.execute(
+            "INSERT INTO session_v2 VALUES(?,'title','/project',1,3)",
+            [A],
+        )
+        .unwrap();
+        for (id, kind, seq, data) in [
+            ("q", "user", 1, json!({"text":"Question"})),
+            ("a", "assistant", 2, json!({"content":[]})),
+            (
+                "b",
+                "assistant",
+                3,
+                json!({"content":[{"type":"text","text":"Inline"}]}),
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO session_message VALUES(?,?,?,?,1,?)",
+                params![id, A, kind, seq, data.to_string()],
+            )
+            .unwrap();
+        }
+        for (id, session, ordinal, kind, text) in [
+            ("a", A, 2, "text", "Second"),
+            ("a", A, 0, "reasoning", "Hidden"),
+            ("a", A, 1, "text", "First"),
+            ("a", B, 3, "text", "Other"),
+            ("b", A, 0, "text", "Duplicate"),
+        ] {
+            db.execute(
+                "INSERT INTO session_part VALUES(?,?,?,?,?)",
+                params![
+                    id,
+                    session,
+                    ordinal,
+                    kind,
+                    json!({"type":kind,"text":text}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+        let file = &list(root, &home)[0];
+        let (parsed, _) = load(Agent::Opencode, root, &home, file, None).unwrap();
+        let words: Vec<_> = parsed
+            .turns
+            .iter()
+            .flat_map(|turn| turn.text.split_whitespace())
+            .collect();
+        assert_eq!(words, ["Question", "First", "Second", "Inline"]);
+        db.execute(
+            "UPDATE session_part SET type='text' WHERE ordinal=0 AND message_id='a'",
+            [],
+        )
+        .unwrap();
+        assert!(load(Agent::Opencode, root, &home, file, None).is_err());
     }
 
     #[test]
