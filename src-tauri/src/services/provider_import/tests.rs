@@ -498,7 +498,7 @@ fn provider_backup_import_preserves_models_protocols_and_key_pool_and_deduplicat
         .key
         .is_none());
     assert!(!serde_json::to_string(&saved)?.contains("synthetic"));
-    assert_eq!(preview(&db, &paths)?[4].items[0].status, "new");
+    assert_eq!(preview(&db, &paths)?[4].items[0].status, "same");
     assert!(std::fs::read(&paths.provider_backup)? == before);
     Ok(())
 }
@@ -769,6 +769,59 @@ fn subscription_auth(subject: &str, workspace: &str) -> Value {
     json!({"auth_mode":"chatgpt","tokens":{"id_token":format!("{header}.{payload}."),"access_token":"synthetic-access","refresh_token":"synthetic-refresh","account_id":workspace}})
 }
 
+#[tokio::test]
+async fn magpie_missing_api_endpoints_remain_visible_but_unimportable_and_distinct_from_empty_files(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use std::sync::Arc;
+    let (dir, paths) = fixture()?;
+    let db = Arc::new(Database::memory()?);
+    let manager = Arc::new(CodexOAuthManager::new(dir.path().join("accounts")));
+    write(&paths.provider_backup, json!({"providers":[]}))?;
+    let empty = preview(&db, &paths)?.remove(4);
+    assert_eq!(empty.detected_count, 0);
+    assert!(empty.items.is_empty());
+    for provider in [
+        json!({"id":"incomplete","name":"Incomplete relay","key":"synthetic-key","models":["model"]}),
+        json!({"id":"incomplete","name":"Incomplete relay","models":["model"]}),
+        json!({"id":"incomplete","name":"Incomplete relay","chat":"  ","key":"synthetic-key"}),
+        json!({"id":"codex","name":"Incomplete relay","key":"synthetic-api-key"}),
+        json!({"id":"codex","name":"Incomplete relay","models":["model"]}),
+    ] {
+        write(&paths.provider_backup, json!({"providers":[provider]}))?;
+        let original = std::fs::read(&paths.provider_backup)?;
+        let source = preview_with_accounts(db.clone(), manager.clone(), paths.clone())
+            .await?
+            .remove(4);
+        assert_eq!(source.detected_count, 1);
+        assert_eq!(source.items.len(), 1);
+        assert!(source.error.is_none());
+        let item = &source.items[0];
+        assert_eq!(item.skip.as_deref(), Some("missingUrl"));
+        assert!(!item.subscription);
+        let public = serde_json::to_string(&source)?;
+        assert!(!public.contains("synthetic-key"));
+        assert!(!public.contains("synthetic-api-key"));
+        let result = import_with_accounts(
+            db.clone(),
+            manager.clone(),
+            paths.clone(),
+            vec![Pick {
+                source: "magpie".into(),
+                reference: item.reference.clone(),
+                fingerprint: item.fingerprint.clone(),
+                mode: ImportMode::Add,
+                name: None,
+            }],
+        )
+        .await;
+        assert_eq!(result.err().as_deref(), Some(CONFLICT));
+        assert!(db.list_routing_upstreams()?.is_empty());
+        assert!(std::fs::read(&paths.provider_backup)? == original);
+    }
+    Ok(())
+}
+
 #[test]
 fn magpie_visible_subscriptions_replace_policy_rows_and_hide_unlisted_history(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -795,8 +848,19 @@ fn magpie_visible_subscriptions_replace_policy_rows_and_hide_unlisted_history(
     )?;
     let source = preview(&Database::memory()?, &paths)?.remove(4);
     assert!(source.error.is_none());
-    assert_eq!(source.items.len(), 3);
-    assert!(source.items.iter().all(|item| item.skip.is_none()));
+    assert_eq!(source.items.len(), 4);
+    assert_eq!(
+        source
+            .items
+            .iter()
+            .filter(|item| item.skip.is_none())
+            .count(),
+        3
+    );
+    assert!(source
+        .items
+        .iter()
+        .any(|item| { item.name == "removed" && item.skip.as_deref() == Some("missingUrl") }));
     assert!(source
         .items
         .iter()
@@ -897,8 +961,51 @@ async fn magpie_native_subscriptions_import_with_bound_accounts_models_and_no_so
     }
     assert!(!serde_json::to_string(&records)?.contains("synthetic-"));
     assert_eq!(std::fs::read(&logins)?, original);
-    let repeated = preview_with_managers(db, manager, &copilot, paths).await?;
-    assert!(repeated[4].items.iter().all(|i| i.status == "new"));
+    let repeated =
+        preview_with_managers(db.clone(), manager.clone(), &copilot, paths.clone()).await?;
+    assert!(repeated[4].items.iter().all(|i| i.status == "same"));
+    let picks = repeated[4]
+        .items
+        .iter()
+        .map(|item| Pick {
+            source: "magpie".into(),
+            reference: item.reference.clone(),
+            fingerprint: item.fingerprint.clone(),
+            mode: ImportMode::Add,
+            name: None,
+        })
+        .collect();
+    let retry =
+        import_with_managers(db.clone(), manager.clone(), &copilot, paths.clone(), picks).await?;
+    assert_eq!((retry.added, retry.skipped), (0, 5));
+    assert!(
+        serde_json::to_value(&records)? == serde_json::to_value(db.list_routing_upstreams()?)?,
+        "saved subscription settings changed"
+    );
+    for record in records {
+        db.delete_routing_upstream(&record.id, record.revision)?;
+    }
+    let available =
+        preview_with_managers(db.clone(), manager.clone(), &copilot, paths.clone()).await?;
+    assert!(available[4].items.iter().all(|item| item.status == "new"));
+    let picks = available[4]
+        .items
+        .iter()
+        .map(|item| Pick {
+            source: "magpie".into(),
+            reference: item.reference.clone(),
+            fingerprint: item.fingerprint.clone(),
+            mode: ImportMode::Add,
+            name: None,
+        })
+        .collect();
+    assert_eq!(
+        import_with_managers(db, manager, &copilot, paths, picks)
+            .await?
+            .added,
+        5
+    );
+    assert!(std::fs::read(&logins)? == original);
     Ok(())
 }
 
@@ -1097,7 +1204,7 @@ async fn provider_backup_codex_subscriptions_import_into_managed_accounts_withou
     assert!(repeated[4]
         .items
         .iter()
-        .any(|it| it.subscription && it.status == "new"));
+        .any(|it| it.subscription && it.status == "same"));
     Ok(())
 }
 

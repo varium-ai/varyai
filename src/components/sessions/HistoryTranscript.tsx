@@ -1,4 +1,5 @@
 import { CopyButton } from "@/components/ui/copy-button";
+import { HistoryRuntimeEvent } from "./HistoryRuntimeEvent";
 import { HistoryMarkdown } from "./HistoryMarkdown";
 import { HistoryTranscriptSkeleton } from "./HistoryTranscriptSkeleton";
 import { HistoryScrollPane } from "./HistoryScrollPane";
@@ -80,7 +81,14 @@ function Turn({
     <>
       {groups.map((g, i) => {
         const m = g[0];
-        return isTool(m) ? (
+        return m.role === "error" || m.role === "system" ? (
+          <HistoryRuntimeEvent
+            key={i}
+            role={m.role}
+            text={m.text}
+            term={term}
+          />
+        ) : isTool(m) ? (
           <details className="history-steps" key={i}>
             <summary>
               <Wrench size={14} aria-hidden />

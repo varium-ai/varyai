@@ -48,6 +48,7 @@ const CODEX_THREAD_REQUEST_ID_PREFIX: &str = "codex_session:thread-v1";
 struct CumulativeTokens {
     input: u64,
     cached_input: u64,
+    cache_write: u64,
     output: u64,
 }
 
@@ -56,12 +57,13 @@ struct CumulativeTokens {
 struct DeltaTokens {
     input: u32,
     cached_input: u32,
+    cache_write: u32,
     output: u32,
 }
 
 impl DeltaTokens {
     fn is_zero(&self) -> bool {
-        self.input == 0 && self.cached_input == 0 && self.output == 0
+        self.input == 0 && self.cached_input == 0 && self.cache_write == 0 && self.output == 0
     }
 }
 
@@ -69,6 +71,7 @@ impl DeltaTokens {
 struct TokenCountersSignature {
     input: Option<u64>,
     cached_input: Option<u64>,
+    cache_write: Option<u64>,
     output: Option<u64>,
     reasoning_output: Option<u64>,
     total: Option<u64>,
@@ -406,24 +409,11 @@ fn thread_id_from_filename(path: &Path) -> Option<String> {
         .map(|value| value.hyphenated().to_string())
 }
 
-/// 双段文件名（`rollout-…-<threadId>_<rolloutId>.jsonl`）里下划线前的线程
-/// 本体 UUID；单段文件名返回 `None`。
-///
-/// `thread/revert` 为同一线程新建替换 rollout 时产生这种文件名（见
-/// openai/codex#38127）：末段是新生成的 rollout ID，其后的 resume 继续
-/// 向该文件追加。root meta 的 `id` 始终是原线程 ID，一致性校验需同时
-/// 接受两个 UUID。
+/// A continuation filename ends in `<thread>_<page>` or `<thread>.<page>`.
+/// The metadata keeps the logical thread ID while request deduplication uses
+/// the page ID, so both native separators must pass the same identity checks.
 fn leading_thread_id_from_filename(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    let len = stem.len();
-    // 布局尾部：…<uuidA>_<uuidB>。uuidB 占 36 字符，其前是 '_'（共 37）
-    if !stem.get(len.checked_sub(37)?..)?.starts_with('_') {
-        return None;
-    }
-    let candidate = stem.get(len.checked_sub(73)?..len.checked_sub(37)?)?;
-    uuid::Uuid::parse_str(candidate)
-        .ok()
-        .map(|value| value.hyphenated().to_string())
+    crate::codex_rollout::page_ids(path).map(|(thread, _)| thread.to_owned())
 }
 
 fn explicit_parent_from_meta(payload: &serde_json::Value) -> ParentResolution {
@@ -460,6 +450,9 @@ fn parse_signature_counters(value: Option<&serde_json::Value>) -> Option<TokenCo
         cached_input: value
             .get("cached_input_tokens")
             .or_else(|| value.get("cache_read_input_tokens"))
+            .and_then(serde_json::Value::as_u64),
+        cache_write: value
+            .get("cache_write_input_tokens")
             .and_then(serde_json::Value::as_u64),
         output: value
             .get("output_tokens")
@@ -626,11 +619,13 @@ fn compute_delta(prev: &Option<CumulativeTokens>, current: &CumulativeTokens) ->
         None => DeltaTokens {
             input: current.input as u32,
             cached_input: current.cached_input as u32,
+            cache_write: current.cache_write as u32,
             output: current.output as u32,
         },
         Some(p) => DeltaTokens {
             input: current.input.saturating_sub(p.input) as u32,
             cached_input: current.cached_input.saturating_sub(p.cached_input) as u32,
+            cache_write: current.cache_write.saturating_sub(p.cache_write) as u32,
             output: current.output.saturating_sub(p.output) as u32,
         },
     }
@@ -639,6 +634,7 @@ fn compute_delta(prev: &Option<CumulativeTokens>, current: &CumulativeTokens) ->
 fn update_high_water(high_water: &mut CumulativeTokens, current: &CumulativeTokens) {
     high_water.input = high_water.input.max(current.input);
     high_water.cached_input = high_water.cached_input.max(current.cached_input);
+    high_water.cache_write = high_water.cache_write.max(current.cache_write);
     high_water.output = high_water.output.max(current.output);
 }
 
@@ -649,6 +645,7 @@ fn parse_cumulative_tokens(total_usage: &serde_json::Value) -> Option<Cumulative
         "input_tokens",
         "cached_input_tokens",
         "cache_read_input_tokens",
+        "cache_write_input_tokens",
         "output_tokens",
         "reasoning_output_tokens",
         "total_tokens",
@@ -666,6 +663,10 @@ fn parse_cumulative_tokens(total_usage: &serde_json::Value) -> Option<Cumulative
         cached_input: total_usage
             .get("cached_input_tokens")
             .or_else(|| total_usage.get("cache_read_input_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        cache_write: total_usage
+            .get("cache_write_input_tokens")
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
         output: total_usage
@@ -822,10 +823,14 @@ pub(crate) fn history_usage(
     {
         let delta = event.delta;
         let total = totals.entry(event.model).or_default();
-        total.input_tokens = total
-            .input_tokens
-            .checked_add(delta.input.checked_sub(delta.cached_input)?)?;
+        total.input_tokens = total.input_tokens.checked_add(
+            delta
+                .input
+                .checked_sub(delta.cached_input)?
+                .checked_sub(delta.cache_write)?,
+        )?;
         total.cache_read_tokens = total.cache_read_tokens.checked_add(delta.cached_input)?;
+        total.cache_creation_tokens = total.cache_creation_tokens.checked_add(delta.cache_write)?;
         total.output_tokens = total.output_tokens.checked_add(delta.output)?;
     }
     Some(totals)
@@ -851,9 +856,14 @@ pub(crate) fn history_usage_events(
             Some((
                 e.model,
                 TokenUsage {
-                    input_tokens: e.delta.input.checked_sub(e.delta.cached_input)?,
+                    input_tokens: e
+                        .delta
+                        .input
+                        .checked_sub(e.delta.cached_input)?
+                        .checked_sub(e.delta.cache_write)?,
                     output_tokens: e.delta.output,
                     cache_read_tokens: e.delta.cached_input,
+                    cache_creation_tokens: e.delta.cache_write,
                     ..Default::default()
                 },
             ))
@@ -1040,6 +1050,7 @@ fn parse_codex_reader(
                     DeltaTokens {
                         input: 0,
                         cached_input: 0,
+                        cache_write: 0,
                         output: 0,
                     }
                 } else if let Some(last) = last {
@@ -1049,6 +1060,7 @@ fn parse_codex_reader(
                     DeltaTokens {
                         input: last.input as u32,
                         cached_input: last.cached_input as u32,
+                        cache_write: last.cache_write as u32,
                         output: last.output as u32,
                     }
                 } else if let Some(total) = total.as_ref() {
@@ -1065,6 +1077,11 @@ fn parse_codex_reader(
                 }
                 let delta = DeltaTokens {
                     cached_input: delta.cached_input.min(delta.input),
+                    cache_write: delta.cache_write.min(
+                        delta
+                            .input
+                            .saturating_sub(delta.cached_input.min(delta.input)),
+                    ),
                     ..delta
                 };
                 let nonzero_index = if delta.is_zero() {
@@ -1592,7 +1609,7 @@ fn insert_codex_session_entry_on_conn(
         input_tokens: delta.input,
         output_tokens: delta.output,
         cache_read_tokens: delta.cached_input,
-        cache_creation_tokens: 0,
+        cache_creation_tokens: delta.cache_write,
         created_at,
     };
     if should_skip_session_insert(conn, request_id, &dedup_key)? {
@@ -1613,7 +1630,7 @@ fn insert_codex_session_entry_on_conn(
         input_tokens: delta.input,
         output_tokens: delta.output,
         cache_read_tokens: delta.cached_input,
-        cache_creation_tokens: 0,
+        cache_creation_tokens: delta.cache_write,
         model: Some(model.to_string()),
         message_id: None,
     };
@@ -1662,7 +1679,7 @@ fn insert_codex_session_entry_on_conn(
                 delta.input,
                 delta.output,
                 delta.cached_input,
-                0i64,                // cache_creation_tokens: Codex 日志无此数据
+                delta.cache_write,
                 input_cost,
                 output_cost,
                 cache_read_cost,
@@ -2087,6 +2104,110 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn test_paginated_rollout_separators_import_and_deduplicate_under_original_thread(
+    ) -> Result<(), AppError> {
+        for separator in ['.', '_'] {
+            let db = Database::memory()?;
+            let temp = tempdir().unwrap();
+            let unrelated = rollout_path(temp.path(), CHILD_B_ID);
+            write_jsonl(
+                &unrelated,
+                &[
+                    session_meta(CHILD_B_ID),
+                    turn_context(),
+                    token_count(500, 200, 40),
+                ],
+            );
+            assert_eq!(sync_test_file(&db, &unrelated, &[&unrelated])?.imported, 1);
+            let file = temp.path().join(format!(
+                "rollout-2026-12-14T10-00-00-{PARENT_ID}{separator}{CHILD_A_ID}.jsonl"
+            ));
+            let mut meta = session_meta(PARENT_ID);
+            meta["payload"]["history_mode"] = serde_json::json!("paginated");
+            meta["payload"]["history_base"] = serde_json::json!({
+                "thread_id": PARENT_ID, "end_ordinal_exclusive": 1000, "end_byte_offset": 100000
+            });
+            write_jsonl(
+                &file,
+                &[meta.clone(), turn_context(), token_count(100, 50, 10)],
+            );
+            let imported = sync_test_file(&db, &file, &[&file])?;
+            assert!(!imported.deferred, "native page separator {separator}");
+            assert_eq!(imported.imported, 1);
+            assert_unchanged_codex_file_is_skipped(&db, &file)?;
+            // Rebuild cursors to prove stable request identity independently of
+            // the unchanged-file shortcut, then append a distinct request.
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM session_log_sync", [])?;
+            assert_eq!(sync_test_file(&db, &file, &[&file])?.imported, 0);
+            write_jsonl(
+                &file,
+                &[
+                    meta,
+                    turn_context(),
+                    token_count(100, 50, 10),
+                    token_count_at(200, 80, 30, "2026-07-10T03:00:04Z"),
+                ],
+            );
+            assert_eq!(sync_test_file(&db, &file, &[&file])?.imported, 1);
+            let conn = lock_conn!(db.conn);
+            let stored: (u32, String, u32, u32, u32) = conn.query_row(
+                "SELECT COUNT(*),MIN(session_id),SUM(input_tokens),SUM(cache_read_tokens),SUM(output_tokens) FROM proxy_request_logs WHERE data_source='codex_session' AND session_id=?1",
+                [PARENT_ID], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+            )?;
+            assert_eq!(stored, (2, PARENT_ID.into(), 200, 80, 30));
+            let ids: u32 = conn.query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id IN (?1,?2)",
+                rusqlite::params![
+                    format!("{CODEX_THREAD_REQUEST_ID_PREFIX}:{CHILD_A_ID}:1"),
+                    format!("{CODEX_THREAD_REQUEST_ID_PREFIX}:{CHILD_A_ID}:2")
+                ],
+                |r| r.get(0),
+            )?;
+            assert_eq!(ids, 2);
+            let unrelated_tokens: u32 = conn.query_row(
+                "SELECT SUM(input_tokens) FROM proxy_request_logs WHERE session_id=?1",
+                [CHILD_B_ID],
+                |row| row.get(0),
+            )?;
+            assert_eq!(unrelated_tokens, 500);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_paginated_rollout_separators_reject_unrelated_metadata_without_consuming_cursor(
+    ) -> Result<(), AppError> {
+        for separator in ['.', '_', '-'] {
+            let db = Database::memory()?;
+            let temp = tempdir().unwrap();
+            let file = temp.path().join(format!(
+                "rollout-2026-12-14T10-00-00-{PARENT_ID}{separator}{CHILD_A_ID}.jsonl"
+            ));
+            write_jsonl(
+                &file,
+                &[
+                    session_meta(CHILD_B_ID),
+                    turn_context(),
+                    token_count(100, 50, 10),
+                ],
+            );
+            let result = sync_test_file(&db, &file, &[&file])?;
+            assert!(result.deferred);
+            assert_eq!(result.imported, 0);
+            let conn = lock_conn!(db.conn);
+            let cursors: u32 =
+                conn.query_row("SELECT COUNT(*) FROM session_log_sync", [], |r| r.get(0))?;
+            let records: u32 =
+                conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))?;
+            assert_eq!((cursors, records), (0, 0));
+        }
+        Ok(())
+    }
+
     /// 单段文件名的不一致仍要拒收。
     #[test]
     fn test_single_uuid_filename_meta_mismatch_still_deferred() -> Result<(), AppError> {
@@ -2141,6 +2262,7 @@ mod tests {
     fn test_delta_first_event() {
         let prev = None;
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 17934,
             cached_input: 9600,
             output: 454,
@@ -2155,11 +2277,13 @@ mod tests {
     #[test]
     fn test_delta_subsequent_event() {
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 17934,
             cached_input: 9600,
             output: 454,
         });
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 36722,
             cached_input: 27904,
             output: 804,
@@ -2173,12 +2297,14 @@ mod tests {
     #[test]
     fn test_delta_zero_at_task_boundary() {
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 58346,
             cached_input: 46976,
             output: 1045,
         });
         // task 边界：相同的累计值
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 58346,
             cached_input: 46976,
             output: 1045,
@@ -2191,11 +2317,13 @@ mod tests {
     fn test_delta_saturating_sub() {
         // 异常情况：当前值小于前值（不应发生，但需防护）
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 100,
             cached_input: 50,
             output: 30,
         });
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 80,
             cached_input: 40,
             output: 20,
@@ -3245,6 +3373,7 @@ mod tests {
         }
 
         let delta = DeltaTokens {
+            cache_write: 0,
             input: 10,
             cached_input: 1,
             output: 2,
@@ -3274,6 +3403,7 @@ mod tests {
     fn test_codex_session_duplicate_is_observed_but_still_inserted() -> Result<(), AppError> {
         let db = Database::memory()?;
         let delta = DeltaTokens {
+            cache_write: 0,
             input: 10,
             cached_input: 1,
             output: 2,
@@ -3435,11 +3565,13 @@ mod tests {
     fn test_cached_clamped_to_input() {
         // cached > input 的异常场景应被 min() 钳制
         let prev = Some(CumulativeTokens {
+            cache_write: 0,
             input: 100,
             cached_input: 0,
             output: 50,
         });
         let current = CumulativeTokens {
+            cache_write: 0,
             input: 110,       // delta = 10
             cached_input: 80, // delta = 80（异常：大于 input delta）
             output: 60,
@@ -3566,3 +3698,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "session_usage_codex_cache_tests.rs"]
+mod cache_write_tests;

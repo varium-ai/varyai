@@ -233,6 +233,12 @@ export function ToolRiskRulesPanel({
   const [sandboxDefinitionRef, setSandboxDefinitionRef] = useState("");
   const [sandboxInputError, setSandboxInputError] = useState(false);
 
+  const editSandbox = (setValue: (value: string) => void, value: string) => {
+    sandbox.reset();
+    setSandboxInputError(false);
+    setValue(value);
+  };
+
   const visibleRules = rules;
   const enabledCount = useMemo(
     () => visibleRules.filter((r) => r.enabled).length,
@@ -770,7 +776,7 @@ export function ToolRiskRulesPanel({
             <Input
               id="tool-risk-sandbox-client"
               value={sandboxClient}
-              onChange={(e) => setSandboxClient(e.target.value)}
+              onChange={(e) => editSandbox(setSandboxClient, e.target.value)}
               placeholder="claude / codex / gemini / openai"
             />
           </div>
@@ -781,7 +787,9 @@ export function ToolRiskRulesPanel({
             <Input
               id="tool-risk-sandbox-definition"
               value={sandboxDefinitionRef}
-              onChange={(e) => setSandboxDefinitionRef(e.target.value)}
+              onChange={(e) =>
+                editSandbox(setSandboxDefinitionRef, e.target.value)
+              }
               placeholder="builtin:claude:tools:v1"
             />
           </div>
@@ -803,7 +811,7 @@ export function ToolRiskRulesPanel({
             <Input
               id="tool-risk-sandbox-tool"
               value={sandboxTool}
-              onChange={(e) => setSandboxTool(e.target.value)}
+              onChange={(e) => editSandbox(setSandboxTool, e.target.value)}
               placeholder={t("toolRisk.sandboxTool", {
                 defaultValue: "工具名",
               })}
@@ -817,7 +825,7 @@ export function ToolRiskRulesPanel({
               id="tool-risk-sandbox-arguments"
               className="font-mono text-xs"
               value={sandboxInput}
-              onChange={(e) => setSandboxInput(e.target.value)}
+              onChange={(e) => editSandbox(setSandboxInput, e.target.value)}
               rows={2}
               placeholder='{"command": "ls"}'
             />

@@ -7,6 +7,7 @@ mod claude_plugin;
 mod codex_client;
 mod codex_config;
 mod codex_history_migration;
+mod codex_rollout;
 mod codex_state_db;
 mod commands;
 mod config;

@@ -1,5 +1,213 @@
 # Agent feature coverage
 
+## Historical command preview localization (items 18 and 8)
+
+The existing complete Agent matrix applies to the shared command-list dialog on
+macOS/Windows. Four runtime language resources now resolve the summary-only
+badge, preserving masked summaries and preview payloads. Real-locale regressions
+and verification limits are recorded in [the report](2026-12-14-command-preview-localization.md).
+No native adapter or privacy projection changed; installed UI acceptance pending.
+
+## Tool-risk sandbox result invalidation (2026-12-14)
+
+Pre-implementation inventory: APP_IDS and backend connection registries, plus external OMP. Every Agent uses the same manual-preview React fields on macOS and Windows. Editing client, trusted schema reference, tool name or arguments resets the observer and parse error; obsolete success/failure cannot restore a verdict. No native/protocol collection, policy, persistence, session, notification or forwarding logic changes; no tools execute. Four-field and delayed-response regressions passed; native UI acceptance remains pending. See [verification](2026-12-14-sandbox-stale-result.md).
+
+| Agent ID | Entry / native adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `claude-desktop` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `codex` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `gemini` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `grokbuild` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `opencode` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `openclaw` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `hermes` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `pi` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `workbuddy` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `workbuddy-ai` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `qoder` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `doubaowork` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `trae` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `trae-intl` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `kimi` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `qwen` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `zcode` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `deepseek-harness` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `glm` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `t3code` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+| `bosagent` | Shared sandbox; existing native/protocol adapters retained | Clear edited previews and ignore obsolete completions | Shared React regressions passed; native macOS/Windows unverified |
+
+External OMP uses the same preview UI; native adapter unchanged.
+
+## ZCode blank default sessions (2026-12-14, item 37)
+
+Pre-implementation scope uses every individual Agent row in the existing
+empty-conversation visibility matrix. Only ZCode desktop/CLI task-index reads
+on macOS/Windows change: suppress confirmed absent or empty selected bodies,
+retain real text, attachments and unknown reads, and never delete source rows.
+Temporary SQLite coverage includes two empty defaults and their first-message
+transition. [Verification and limitations](2026-12-14-zcode-orphan-history.md).
+Original attachment and installed-client acceptance remain pending.
+
+## Cleared conversation selection (2026-12-14, item 48)
+
+Pre-implementation per-Agent coverage and synthetic verification are recorded in
+[Cleaned conversation selection](2026-12-14-cleaned-session-selection.md).
+Successful native cleanup removes the referenced row and open detail without
+waiting for index refresh. Failed operations and other selected conversations
+remain visible; late detail/list replies cannot restore the cleaned transcript.
+The shared renderer applies on macOS and Windows; native acceptance is pending.
+
+
+## Codex page usage identity (2026-12-14, item 52)
+
+The per-Agent matrix and reproduction limits are recorded in
+[Codex paginated usage import](2026-12-14-codex-page-usage.md).
+Codex CLI/Desktop usage import accepts the same dot/underscore continuation
+filename separators as history reading on macOS and Windows. Logical session
+and per-page request identities remain separate; unrelated metadata stays deferred.
+Original attachment, native clients and cross-platform acceptance remain pending.
+
+
+## Codex paginated history (2026-12-14)
+
+Pre-implementation matrix: use the individual Agent rows under “Routing group history prices” for the history inventory. Only Codex Desktop and CLI use the rollout journal adapter on macOS and Windows. Resolve same-thread page prefixes for list, search, detail and verified export; keep native forks separate. All other rows retain their existing native readers, UI and protocols. Native client verification pending.
+
+Submission: source and synthetic regression are committed at the user's explicit
+request without running tests, builds or CI. List/search/detail/export and
+cross-platform behavior are unverified on this revision. Grouped pages retain
+VaryAI-only cleanup to avoid deleting a partial native page family.
+
+
+## Routing group history prices (2026-12-14)
+
+Verification over `b2373531` on Darwin arm64, Rust 1.98.1: the new regression failed before implementation and passed afterward across `Agent::ALL` with synthetic usage. `cargo test --lib --manifest-path src-tauri/Cargo.toml -- session_manager::history:: services::usage_model_labels::` passed 216 tests, 27 ignored. Both changed Rust files passed `rustfmt --edition 2021 --check`; repository formatting reported unrelated Gemini test changes. Full CI and per-client checks remain pending. Estimates are calculated when reading history and can change when the preferred member changes; they do not replace recorded charges.
+
+Pre-implementation matrix checked against `APP_IDS`, both backend connection registries and `Agent::ALL`. Shared macOS/Windows history cards retain gateway bills and recorded native costs. For unpriced native counters use the current default plan's first candidate, never a group display name. No changes to forwarding, persisted bills or price formatting. Missing counters or prices retain the existing display. All native desktop/CLI checks are pending; the shared regression uses synthetic counters, not proof of native collection.
+
+| Agent | History entry / adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | CLI journal | Group fallback | Pending |
+| `claude-desktop` | Desktop journal | Group fallback | Pending |
+| `codex` | Desktop and CLI events | Per-event fallback | Pending |
+| `gemini` | Native journal | Group fallback | Pending |
+| `grokbuild` | Grok history | Requires counters | Pending |
+| `opencode` | Desktop and CLI | Preserve native costs | Pending |
+| `openclaw` | SQLite and journals | Group fallback | Pending |
+| `hermes` | SQLite model totals | Require reconciled counters | Pending |
+| `pi` | Native billing | Preserve native costs | Pending |
+| `omp` | Native billing | Preserve native costs | Pending |
+| `workbuddy` | CN history | Preserve credits | Pending |
+| `workbuddy-ai` | International history | Preserve credits | Pending |
+| `qoder` | Native journal | Group fallback | Pending |
+| `doubaowork` | Desktop history | Requires counters | Pending |
+| `trae` | CN desktop | Requires counters | Pending |
+| `trae-intl` | International desktop | Requires counters | Pending |
+| `kimi` | Native journal | Group fallback | Pending |
+| `qwen` | Qwen Code journal | Group fallback | Pending |
+| `zcode` | Native history | Group fallback | Pending |
+| `deepseek-harness` | Native history | Requires counters | Pending |
+| `glm` | Retired | No native history reader | Not applicable |
+| `t3code` | Native history | Group fallback | Pending |
+| `bosagent` | Native billing | Preserve native costs | Pending |
+
+Submission note: committed at the user's request without rerunning tests. The
+previous focused results above do not establish final staged-tree or native
+platform acceptance. Concurrent incomplete Codex pagination work is excluded.
+
+
+## Provider key availability toast (2026-12-14)
+
+User-confirmed P1 19 behavior: cancelling the last enabled API key keeps it checked
+and immediately warns. This is an editor guard; the provider enable switch and
+backend tolerance of saved legacy all-off pools remain separate. The existing
+uncommitted implementation was verified rather than replaced. Shared React logic
+applies on macOS/Windows; no native/protocol or forwarding adapter changes.
+
+| Agent / edition | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| Claude Code / Desktop Code / Cowork | Shared API provider editor | Last enabled API key stays checked; non-API sources excluded | Shared primary/backup, removal, restore and auth-source fixtures; native pending |
+| Codex CLI / Desktop | Shared API provider editor | Same guard; Codex account auth excluded | Shared fixtures; native pending |
+| Gemini | Shared API provider editor | Same guard; subscriptions excluded | Shared fixtures; native pending |
+| Grok Build | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| OpenCode CLI / Desktop | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| OpenClaw | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Hermes | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Pi / OMP | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| WorkBuddy China / International | Shared API provider editor | Same guard; subscriptions excluded | Shared fixtures; native pending |
+| Qoder domestic / international / CLI | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Doubao Work | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| TRAE China / International | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Kimi | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Qwen | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| ZCode | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| DeepSeek Harness | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| T3 Code | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| BosAgent domestic / international | Shared API provider editor | Same guard | Shared fixtures; native pending |
+| Historical GLM | Compatibility identity outside Agent management | Shared provider data only | No separate native acceptance |
+
+Inventory checked against APP_IDS and backend registries. Focused provider editor
+and upstream suites passed 148 tests. Tests cover one primary key, primary or backup
+as last enabled, normal disabling when another is enabled, deleting the last backup,
+legacy all-off recovery, no warning on provider enable/save and non-API exclusions.
+Four runtime locales carry the warning. See [verification](2026-12-14-last-provider-key.md).
+
+## Duplicate provider import prevention (2026-12-14)
+
+Pre-implementation inventory: `APP_IDS`, backend connection/client registries and
+all five provider-import sources (Magpie, CC Switch, Claude Code, Codex and
+OpenCode). Source discovery is independent of the consuming Agent. Existing
+identity, endpoint/credential and account matching rules determine duplicates;
+source fingerprints still validate stale or malformed selections. Mark existing
+configurations already added, skip them atomically at confirmation without
+changing saved settings or revisions, and allow import again after the provider
+record is deleted. Refresh embedded previews after import. Preserve source IDs
+for new Magpie entries, source-file immutability, grants and adapters. Shared
+Rust/React paths apply to macOS and Windows. Native acceptance is separate.
+
+Missing-address follow-up before implementation: the same per-Agent/source matrix
+also covers incomplete Magpie API rows. Preserve visible API records without an
+endpoint as unavailable entries (`missingUrl`) and count them as detected;
+reserve the empty state for files without visible providers. Keep genuine saved
+subscription policies and hidden rows separate, reject forged confirmation, and
+leave credentials and source files private and unchanged. Existing four-language
+missing-address messages are reused. Native macOS/Windows verification pending.
+
+| Agent ID | Entry points / adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `claude-desktop` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `codex` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `gemini` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `grokbuild` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `opencode` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `openclaw` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `hermes` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `pi` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `workbuddy` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `workbuddy-ai` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `qoder` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `doubaowork` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `trae` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `trae-intl` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `kimi` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `qwen` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `zcode` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `deepseek-harness` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `glm` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `t3code` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+| `bosagent` | Shared provider importer; existing Agent adapters unchanged | Already-added entries disabled; duplicate writes skipped; deletion allows import | Five-source lifecycle and incomplete-API regressions passed; native macOS/Windows unverified |
+
+External OMP consumes shared providers; its native configuration is unchanged.
+
+The 50 focused backend tests passed (one explicitly installed-source test ignored).
+The 28 focused renderer/inventory tests passed. Test-first runs reproduced all
+five stale embedded-preview cases, Magpie duplicate overwrite and missing-address
+records being dropped. Existing four runtime translations provide the missing-URL
+reason. See [provider import correction verification](2026-12-14-provider-import-validation.md)
+for commands, concurrent-tree limits and outstanding checks.
+
+
 ## Installed security filter Agents (2026-12-14)
 
 Pre-implementation inventory checked against APP_IDS and the backend connection
@@ -7966,3 +8174,235 @@ Pre-implementation inventory: shared transcript rendering will expose validated 
 | `t3code` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
 | `bosagent` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
 | `omp` | Existing desktop/CLI native readers retained; shared detail response; macOS/Windows | Display available raster attachments, preserve unavailable count; no new attachment extraction claimed for unsupported native schemas | Synthetic file/path and renderer regressions added; macOS typecheck/build, test-target compilation, Clippy and formatting passed; local tests skipped; native/Windows acceptance pending |
+
+## Codex history list worker classification (2026-12-14)
+
+Inventory and applicability: `APP_IDS` and backend `Agent::ALL` were reviewed before
+changing list classification. This repair is limited to Codex native rollout files;
+it does not change any protocol, proxy, source file, renderer warning, continuation
+permission, or other Agent adapter. See [evidence and verification](2026-12-14-codex-list-warnings.md).
+
+| Agent / edition | Entry and native adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| Codex CLI / Desktop | Shared rollout JSONL, archive and compressed-file reader on macOS / Windows | Valid native subagent sessions are omitted before page grouping; invalid identity, malformed records, unknown record types, read failures and incomplete page groups retain warnings | Synthetic list, corruption, read-failure, compression and pagination regressions; native macOS / Windows acceptance pending |
+| Claude Code / Claude Desktop Code / Cowork | Existing Claude and desktop adapters | Unchanged; no Codex worker exclusion | Existing tests only; no new native acceptance |
+| Gemini | Existing Gemini native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing Grok adapter | Unchanged | No new native acceptance |
+| OpenCode CLI / Desktop | Existing database / JSON adapter | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapter | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native adapter | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+## Codex native cache write accounting (2026-12-14)
+
+Applicability matrix from `APP_IDS`, `Agent::ALL` and backend connections: only
+Codex rollout usage uses this parser. Existing protocol cache semantics and all
+other native adapters remain unchanged. The planned coverage was cumulative and
+per-call fields, replay signatures, bounded counters, native history projection,
+pricing and persistence, including legacy missing-field behavior on both platforms.
+
+| Agent / edition | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| Codex CLI / Desktop | Shared native rollout reader on macOS / Windows | Preserve cache_write_input_tokens through cumulative deltas, signatures, history cache creation, dedup and billing; fresh input excludes read/write | Four synthetic regressions plus full Codex usage module; native macOS / Windows pending |
+| Claude Code / Desktop Code / Cowork | Existing separate native readers | Unchanged | Existing behavior; no new native acceptance |
+| Gemini | Existing native reader | Unchanged | No new native acceptance |
+| Grok Build | Existing native reader | Unchanged | No new native acceptance |
+| OpenCode CLI / Desktop | Existing native readers | Unchanged | No new native acceptance |
+| OpenClaw | Existing native reader | Unchanged | No new native acceptance |
+| Hermes | Existing native reader | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native readers | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native readers | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native reader | Unchanged | No new native acceptance |
+| Doubao Work | Existing account reader | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native readers | Unchanged | No new native acceptance |
+| Kimi | Existing native reader | Unchanged | No new native acceptance |
+| Qwen | Existing native reader | Unchanged | No new native acceptance |
+| ZCode | Existing native reader | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native reader | Unchanged | No new native acceptance |
+| T3 Code | Existing native reader | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native reader | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+The [repair report](2026-12-14-codex-cache-write.md) separates synthetic evidence
+from unverified original Bug attachments and native/platform acceptance.
+
+## Claude Code native error and interruption records (2026-12-14)
+
+Pre-implementation coverage: classify explicit Claude Code native API errors,
+retry errors and exact runtime interruption notices in the consented native
+journal and legacy message reader. Preserve ordinary assistant replies, including
+quoted error text and `<synthetic>` handoff messages. Keep runtime events out of
+user round counts and converted model context; retain them in history and export.
+The parser is shared on macOS and Windows. Synthetic and original-scenario
+acceptance are recorded separately in [the repair report](2026-12-14-claude-events.md).
+
+| Agent / edition | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| Claude Code CLI | Native project JSONL and legacy message reader | Explicit API error and interruption event classification; retry reason display | Five synthetic parser, branch, export and legacy-reader tests plus transcript UI regressions passed; original Bug attachments and native macOS / Windows pending |
+| Claude Desktop Code / Cowork / Chat | Separate desktop reader; Code-owned Claude journals retain their existing ownership restriction | No new desktop format inference | Native acceptance pending |
+| Codex CLI / Desktop | Existing rollout adapter | Unchanged | No new native acceptance |
+| Gemini | Existing native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing native adapter | Unchanged | No new native acceptance |
+| OpenCode CLI / Desktop | Existing native adapters | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged; Claude-like shape does not enable Claude event handling | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapters | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native adapters | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+## OpenCode missing title fallback (2026-12-14)
+
+Inventory: renderer `APP_IDS`, backend connections and `Agent::ALL`. The entry
+point is shared native history card/detail discovery on macOS and Windows. Only
+OpenCode's v1, v2/shared Desktop header and legacy JSON sources are applicable;
+existing Agent title adapters remain unchanged. Existing stored titles take
+precedence; fallback requires the first usable real-user prompt and excludes
+system origins, blank/runtime text, synthetic/ignored parts and withdrawn turns.
+
+| Agent / edition | Native adapter / entry | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| OpenCode CLI / Desktop | SQLite v1, v2/shared Desktop header, legacy JSON | Card/detail fallback; saved title wins; source read-only | Synthetic card/detail, source preservation, system/blank filtering and revert regressions; native macOS/Windows pending |
+| Claude Code / Desktop Code / Cowork | Existing native adapters | Unchanged | No new native acceptance |
+| Codex CLI / Desktop | Existing rollout adapter | Unchanged | No new native acceptance |
+| Gemini | Existing native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing native adapter | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapter | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter | Unchanged | No new native acceptance |
+| BosAgent domestic / international | Existing native adapter | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+See [verification and limitations](2026-12-14-opencode-title-fallback.md).
+
+## OpenCode recorded-cost projection for long replies (2026-12-14)
+
+Inventory review: renderer `APP_IDS`, backend connections and `Agent::ALL`. This
+repair is confined to the OpenCode native metadata adapter; shared estimation and
+other Agent accounting are untouched. Planned verification covers recorded bills,
+long assistant bodies, all SQLite layouts, invalid/unpriced rows and source
+preservation. macOS and Windows use the same bounded read-only SQLite query.
+
+| Agent / edition | Entry / native adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| OpenCode CLI / Desktop | SQLite v1, v2 and shared Desktop header | Recorded numeric cost remains visible when inline body exceeds 48 KiB; same 24 MiB document bound as details; no invented price | Two new regressions across three layouts plus existing module; native macOS/Windows pending |
+| Claude Code / Desktop Code / Cowork | Existing separate adapters | Unchanged | No new native acceptance |
+| Codex CLI / Desktop | Existing rollout adapter | Unchanged | No new native acceptance |
+| Gemini | Existing native adapter | Unchanged | No new native acceptance |
+| Grok Build | Existing native adapter | Unchanged | No new native acceptance |
+| OpenClaw | Existing native adapter | Unchanged | No new native acceptance |
+| Hermes | Existing native adapter | Unchanged | No new native acceptance |
+| Pi / OMP | Existing separate native adapters | Unchanged | No new native acceptance |
+| WorkBuddy China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Qoder domestic / international / CLI | Existing native adapter | Unchanged | No new native acceptance |
+| Doubao Work | Existing account adapter | Unchanged | No new native acceptance |
+| TRAE China / International | Existing separate native adapters | Unchanged | No new native acceptance |
+| Kimi | Existing native adapter | Unchanged | No new native acceptance |
+| Qwen | Existing native adapter | Unchanged | No new native acceptance |
+| ZCode | Existing native adapter | Unchanged | No new native acceptance |
+| DeepSeek Harness | Existing native adapter | Unchanged | No new native acceptance |
+| T3 Code | Existing native adapter / separately owned P1 39 | Unchanged by this repair | No new native acceptance |
+| BosAgent domestic / international | Existing native adapter | Unchanged | No new native acceptance |
+| Historical GLM | Compatibility identity outside Agent management | Unchanged | No new native acceptance |
+
+See [evidence and limitations](2026-12-14-opencode-recorded-cost.md).
+
+## RFC1918 IPv4 validation (2026-12-14)
+
+Pre-implementation matrix checked against APP_IDS and backend connection
+registries. The sandbox, supported request text inspection and redaction share
+one built-in sensitive-match validator. Parse each candidate as IPv4 and require
+RFC1918 private space; reject invalid octets and matches inside longer dotted
+numeric tokens. Preserve rule identity, masks, action overrides and protocol
+payloads. Existing native/protocol adapters and supported text extraction are
+unchanged. Shared Rust implements the same behavior on macOS and Windows.
+
+| Agent | Entry / adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `claude-desktop` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `codex` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `gemini` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `grokbuild` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `opencode` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `openclaw` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `hermes` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `pi` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `workbuddy` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `workbuddy-ai` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `qoder` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `doubaowork` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `trae` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `trae-intl` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `kimi` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `qwen` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `zcode` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `deepseek-harness` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `glm` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `t3code` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `bosagent` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+| `omp` | Existing native/protocol adapters; supported text enters shared DLP engine | Only valid RFC1918 candidates yield this finding; shared sandbox and redaction | Two shared Rust regressions and 206 isolated cases passed on macOS; native Agent / Windows acceptance unverified |
+
+## Recycle-bin confirmation scope (2026-12-14)
+
+Before implementation: the full native cleanup matrix above remains authoritative
+for every Agent, edition and platform. Confirmation copy must describe the chosen
+operation without changing any native delete capability, grant, receipt, archive,
+file or gateway cutoff. Vary-only/gateway-only selections clear VaryAI records;
+a mixed selection permanently deletes only its native-capable subset. Existing
+unsupported guards remain in force. Shared React and four locale resources serve
+macOS and Windows. Synthetic locale/scope regressions and temporary backend
+fixtures are required; original Windows 0.5.0 evidence and native acceptance remain
+pending. See [the focused report](2026-12-14-trash-confirmation-scope.md).
+
+
+## Observed failed-request consumption in history (2026-12-14)
+
+Shared projection scope and the explicit Agent / edition matrix are recorded in
+[Claude accounting P1 67–63](2026-12-14-claude-accounting-67-63.md). Admit only
+observed failed proxy usage or a positive recorded bill; preserve exact Agent and
+session attribution, native-source deduplication and recorded bill precedence.
+Forwarding, request success classification and native adapters are unchanged.
+All 22 backend history identities have a synthetic projection regression.
+Claude has additional cancellation, native overlap and card-to-detail fallback
+fixtures. macOS and Windows share the implementation; native acceptance on
+either platform and original attachments remain pending. Items 66, 65 and 64
+remain explicit evidence/semantics gaps, and 63 already has a bounded fallback.
+
+
+## PR 148 restore identity and Codex chain review repairs (2026-12-14)
+
+The [explicit per-Agent matrix and verification record](2026-12-14-pr148-review-repairs.md)
+cover mounted-browser restore correlation for every shared history identity and
+Codex CLI/Desktop metadata-aware replacement/page discovery, both separators,
+validated chain usage and recorded bill precedence on shared macOS/Windows code.
+Native adapters and deletion capabilities remain unchanged; native self-tests
+remain unverified separately from synthetic regression and remote CI results.

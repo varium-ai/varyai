@@ -48,6 +48,15 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             continue;
         }
 
+        if let Some(event) = super::claude_events::event(&value) {
+            messages.push(SessionMessage {
+                role: event.role.into(),
+                content: event.text,
+                ts: value.get("timestamp").and_then(parse_timestamp_to_ms),
+            });
+            continue;
+        }
+
         let message = match value.get("message") {
             Some(message) => message,
             None => continue,

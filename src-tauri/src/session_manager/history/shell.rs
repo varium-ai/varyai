@@ -188,7 +188,9 @@ pub(super) fn ordered(turns: &[Turn]) -> impl Iterator<Item = Item<'_>> {
     let mut occurrences: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut items = Vec::with_capacity(turns.len());
     for (i, turn) in turns.iter().enumerate() {
-        items.push(Some(Item::Message(turn)));
+        items.push(
+            (!matches!(turn.role.as_str(), "error" | "system")).then_some(Item::Message(turn)),
+        );
         if let Some(record) = &turn.tool {
             occurrences.entry(&record.id).or_default().push(i);
         }

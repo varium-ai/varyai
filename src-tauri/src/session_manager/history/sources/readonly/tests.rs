@@ -2872,3 +2872,85 @@ fn t3_native_thread_scope_uses_explicit_codex_binding() {
     );
     assert!(indexes::t3_audit_scope(&conn, "foreign").is_none());
 }
+
+#[test]
+fn zcode_list_filters_orphan_and_empty_indexes_but_keeps_text_attachments_and_uncertain_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap().join(".zcode");
+    let root = base.join("v2");
+    fs::create_dir_all(&root).unwrap();
+    let index = rusqlite::Connection::open(root.join("tasks-index.sqlite")).unwrap();
+    index
+        .execute_batch(
+            "CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES(1,'local');
+        CREATE TABLE tasks(task_id,title,workspace_path,host_id,deleted,cli_deleted);
+        INSERT INTO tasks VALUES('sess_orphan',NULL,'/fixture',1,0,0),
+            ('sess_empty',NULL,'/fixture',1,0,0),('sess_empty2',NULL,'/fixture',1,0,0),('sess_text',NULL,'/fixture',1,0,0),
+            ('sess_image',NULL,'/fixture',1,0,0),('sess_hidden',NULL,'/fixture',1,0,0);",
+        )
+        .unwrap();
+    let roots = [(root.as_path(), store(&root).unwrap())];
+    let listed = |search: Option<&HistorySearch>| {
+        list_page(Agent::Zcode, 0, &roots, &Default::default(), search).unwrap()
+    };
+    // The metadata-only card path models the old list behavior against the
+    // same temporary store without changing the live filtering implementation.
+    let home = store(&root).unwrap();
+    let (candidates, _) = sources::entries(Agent::Zcode, &root, &home).unwrap();
+    let orphan = candidates
+        .iter()
+        .find(|entry| entry.id == "orphan")
+        .unwrap();
+    let mut budget = MAX_BYTES;
+    assert_eq!(
+        display_row(Agent::Zcode, &root, &home, orphan, &mut budget)
+            .unwrap()
+            .native_id,
+        "orphan"
+    );
+    assert!(
+        listed(None).rows.is_empty(),
+        "missing body database must not create blank cards"
+    );
+    fs::create_dir_all(base.join("cli/db")).unwrap();
+    let db = rusqlite::Connection::open(base.join("cli/db/db.sqlite")).unwrap();
+    db.execute_batch(r#"CREATE TABLE session(id TEXT PRIMARY KEY,time_deleted INTEGER,revert TEXT);
+        CREATE TABLE message(id,session_id,time_created,data);
+        CREATE TABLE part(id,message_id,session_id,time_created,data);
+        INSERT INTO session VALUES('sess_empty',NULL,NULL),('sess_empty2',NULL,NULL),('sess_text',NULL,NULL),('sess_image',NULL,NULL),('sess_hidden',NULL,NULL);
+        INSERT INTO message VALUES('text','sess_text',1,'{"role":"user"}'),
+            ('image','sess_image',1,'{"role":"user"}'),
+            ('hidden','sess_hidden',1,'{"role":"user","semantics":{"transcriptVisibility":"hidden"}}');
+        INSERT INTO part VALUES('text','text','sess_text',1,'{"type":"text","text":"Visible fixture"}'),
+            ('image','image','sess_image',1,'{"type":"file","mime":"image/png","url":"data:image/png;base64,synthetic"}'),
+            ('hidden','hidden','sess_hidden',1,'{"type":"text","text":"Hidden fixture"}');"#).unwrap();
+    let mut ids: Vec<_> = listed(None)
+        .rows
+        .into_iter()
+        .map(|row| row.native_id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["image", "text"]);
+    let search = HistorySearch {
+        text: "visible fixture".into(),
+        project: None,
+    };
+    let page = listed(Some(&search));
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].native_id, "text");
+    // A formerly blank default task becomes visible as soon as authored text exists.
+    db.execute_batch(r#"INSERT INTO message VALUES('new','sess_empty',2,'{"role":"user"}');
+        INSERT INTO part VALUES('new','new','sess_empty',2,'{"type":"text","text":"First authored prompt"}');"#).unwrap();
+    assert!(listed(None).rows.iter().any(|row| row.native_id == "empty"));
+    assert!(!listed(None)
+        .rows
+        .iter()
+        .any(|row| row.native_id == "empty2"));
+    // Unsupported schemas represent an uncertain read rather than a confirmed empty task.
+    db.execute_batch("DROP TABLE part;").unwrap();
+    assert!(listed(None).rows.iter().any(|row| row.native_id == "text"));
+    let count: i64 = index
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 6);
+}

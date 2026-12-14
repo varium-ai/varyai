@@ -55,6 +55,68 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+describe("sandbox reset detaches stale requests", () => {
+  it.each(["resolve", "reject"] as const)(
+    "keeps a new preview result when an invalidated request later completes with %s",
+    async (outcome) => {
+      const client = new QueryClient({
+        defaultOptions: { mutations: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      );
+      const oldResult = {
+        scope: "in_scope" as const,
+        verdict: "low_risk" as const,
+        applicableRules: 3,
+        matchedRuleIds: [],
+        riskCategories: [],
+      };
+      const currentResult = {
+        ...oldResult,
+        verdict: "unchecked" as const,
+        applicableRules: 0,
+      };
+      let resolveOld!: (value: typeof oldResult) => void;
+      let rejectOld!: (reason: Error) => void;
+      const pending = new Promise<typeof oldResult>((resolve, reject) => {
+        resolveOld = resolve;
+        rejectOld = reject;
+      });
+      api.testRuleMatch.mockReturnValueOnce(pending);
+      const { result } = renderHook(() => useToolRiskSandbox(), { wrapper });
+      let previous!: Promise<unknown>;
+      act(() => {
+        previous = result.current
+          .test({ toolName: "Bash", input: { command: "ls" } })
+          .catch(() => undefined);
+      });
+      await waitFor(() => expect(result.current.isTesting).toBe(true));
+      act(() => result.current.reset());
+      await waitFor(() => {
+        expect(result.current.result).toBeUndefined();
+        expect(result.current.isTesting).toBe(false);
+      });
+      api.testRuleMatch.mockResolvedValueOnce(currentResult);
+      await act(async () => {
+        await result.current.test({
+          toolName: "Bash",
+          input: { note: "SYNTHETIC_SAMPLE" },
+        });
+      });
+      await waitFor(() => expect(result.current.result).toEqual(currentResult));
+      await act(async () => {
+        if (outcome === "resolve") resolveOld(oldResult);
+        else rejectOld(new Error("synthetic obsolete request"));
+        await previous;
+      });
+      expect(result.current.result).toEqual(currentResult);
+      expect(result.current.isTesting).toBe(false);
+      client.clear();
+    },
+  );
+});
+
 describe("command list cache", () => {
   it("invalidates lists, settings, events and rules after mutations and revision conflicts", async () => {
     const client = new QueryClient({

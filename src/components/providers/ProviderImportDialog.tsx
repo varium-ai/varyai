@@ -61,6 +61,7 @@ export function ProviderImportDialog({
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
   const [sourcePath, setSourcePath] = useState<string>();
   const [ccSwitchPath, setCcSwitchPath] = useState<string>();
   const preferredTab = useRef<string>();
@@ -119,7 +120,7 @@ export function ProviderImportDialog({
     return () => {
       active = false;
     };
-  }, [open, sourcePath, ccSwitchPath, embedded]);
+  }, [open, sourcePath, ccSwitchPath, embedded, previewVersion]);
   const current = sources.find((s) => s.id === tab);
   const mine = current?.items.filter(pickable) ?? [];
   const selected = mine.filter((it) => choices[keyOf(tab, it.reference)]?.on);
@@ -187,6 +188,8 @@ export function ProviderImportDialog({
         ...(filteredCount > 0 ? { duration: 8000 } : {}),
       };
       if (added === 0) {
+        preferredTab.current = tab;
+        setPreviewVersion((version) => version + 1);
         toast.info(t("providerImport.noChanges"), options);
         return;
       }
@@ -202,6 +205,10 @@ export function ProviderImportDialog({
         showProviderError(t, "loadProviders", cause);
       }
       if (!embedded) onClose();
+      else {
+        preferredTab.current = tab;
+        setPreviewVersion((version) => version + 1);
+      }
     } catch (cause) {
       showProviderError(t, "importProviders", cause);
     } finally {

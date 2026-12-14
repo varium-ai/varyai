@@ -181,7 +181,7 @@ impl SecurityAuditEngine {
                         continue;
                     };
                     for captures in regex.captures_iter(text) {
-                        let Some(mat) = sensitive_match(rule, &captures) else {
+                        let Some(mat) = rule.sensitive_match(&captures, text) else {
                             continue;
                         };
                         let matched_raw = mat.as_str();
@@ -327,13 +327,6 @@ fn builtin_action(rule: &BuiltinRule, runtime: &SecurityRuntimeConfig) -> AuditA
         .get(rule.id)
         .copied()
         .unwrap_or(rule.default_action)
-}
-
-fn sensitive_match<'a>(
-    rule: &BuiltinRule,
-    captures: &regex::Captures<'a>,
-) -> Option<regex::Match<'a>> {
-    captures.get(rule.capture_group.unwrap_or(0))
 }
 
 fn is_redacted_placeholder(value: &str) -> bool {
@@ -557,7 +550,7 @@ fn redact_selected_leaves(
                         continue;
                     };
                     for captures in regex.captures_iter(&normalized) {
-                        let Some(mat) = sensitive_match(rule, &captures) else {
+                        let Some(mat) = rule.sensitive_match(&captures, &normalized) else {
                             continue;
                         };
                         if is_redacted_placeholder(mat.as_str()) {

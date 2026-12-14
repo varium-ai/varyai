@@ -236,6 +236,25 @@ impl Database {
         &self,
         ids: &[String],
     ) -> Result<Vec<UsageModelLabel>, String> {
+        self.resolve_usage_models(ids, false)
+    }
+
+    pub(crate) fn history_price_models(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .resolve_usage_models(ids, true)?
+            .into_iter()
+            .map(|label| (label.id, label.model))
+            .collect())
+    }
+
+    fn resolve_usage_models(
+        &self,
+        ids: &[String],
+        for_pricing: bool,
+    ) -> Result<Vec<UsageModelLabel>, String> {
         if ids.len() > MAX_REQUEST_IDS {
             return Err(FAILED.into());
         }
@@ -300,7 +319,10 @@ impl Database {
             let available = match catalog {
                 Ok(catalog) => {
                     for removed in catalog.removed_groups {
-                        if valid_text(&removed.name, 200) && removed.name != removed.id {
+                        if !for_pricing
+                            && valid_text(&removed.name, 200)
+                            && removed.name != removed.id
+                        {
                             let selector = format!("vary-auto/{}", removed.id);
                             include(
                                 UsageModelLabel {
@@ -324,10 +346,25 @@ impl Database {
             for group in available {
                 if valid_text(&group.name, 200) {
                     let selector = group.alias();
+                    let model = if for_pricing {
+                        if !group.enabled {
+                            continue;
+                        }
+                        let Some(member) = group
+                            .preview(None)
+                            .ok()
+                            .and_then(|plan| plan.candidates.into_iter().next())
+                        else {
+                            continue;
+                        };
+                        member.model_id
+                    } else {
+                        group.name.clone()
+                    };
                     include(
                         UsageModelLabel {
                             id: group.id.to_ascii_lowercase(),
-                            model: group.name.clone(),
+                            model,
                             display_name: group.name,
                             provider_name: String::new(),
                         },

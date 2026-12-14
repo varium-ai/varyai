@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ProviderCheckbox } from "./ProviderCheckbox";
 import { copyText } from "@/lib/clipboard";
+import { toast } from "sonner";
 
 function mask(value: string) {
   const chars = Array.from(value);
@@ -133,7 +134,15 @@ export function ProviderKeysField({
   function updateTransport(next: typeof transport) {
     onDraftChange({ ...draft, transport: next });
   }
+  function isLastEnabledKey(keyId: string | null) {
+    if (enabledKeys.length !== 1 || enabledKeys[0].id !== keyId) return false;
+    toast.warning(t("providerEditor.keepOneKeyEnabled"), {
+      id: "provider-keep-one-key-enabled",
+    });
+    return true;
+  }
   function toggle(keyId: string, enabled: boolean) {
+    if (!enabled && isLastEnabledKey(keyId)) return;
     updateTransport(
       keyId === ""
         ? { ...transport, primaryOff: !enabled }
@@ -185,6 +194,7 @@ export function ProviderKeysField({
       });
   }
   function remove(keyId = editing) {
+    if (isLastEnabledKey(keyId)) return;
     updateTransport({
       ...transport,
       preferredKey: preferred === keyId ? null : transport.preferredKey,

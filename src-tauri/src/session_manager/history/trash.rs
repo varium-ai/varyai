@@ -28,6 +28,8 @@ enum Phase {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Deleted {
     pub(super) key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_key: Option<String>,
     deleted_at: u64,
     #[serde(default)]
     root_index: usize,
@@ -46,6 +48,8 @@ pub(super) type Index = BTreeMap<String, Option<Deleted>>;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TrashEntry {
     pub(super) reference: Reference,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) native_reference: Option<Reference>,
     title: Option<String>,
     project: Option<String>,
     deleted_at: u64,
@@ -114,6 +118,9 @@ pub(super) fn eligible(_agent: Agent, _file: &FileEntry) -> bool {
 }
 
 fn native_eligible(agent: Agent, file: &FileEntry) -> bool {
+    if agent == Agent::Codex && codex_pages::uses_pages(file) {
+        return false;
+    }
     match agent {
         agent if vary_only(agent) => true,
         Agent::Claude
@@ -272,6 +279,7 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
                     (None, None, Effect::VaryOnly)
                 };
             entries.push(TrashEntry {
+                native_reference: deleted.native_key.map(|key| Reference { agent, key }),
                 reference: Reference {
                     agent,
                     key: deleted.key,
@@ -363,6 +371,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                 Some(Deleted {
                     root_index,
                     key: key.clone(),
+                    native_key: Some(file.key.clone()),
                     deleted_at,
                     gateway_cutoff: plan
                         .as_ref()
@@ -556,6 +565,7 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                 deleted.phase = Phase::GatewayCutoff;
                 deleted.manifest = None;
                 deleted.key.clear();
+                deleted.native_key = None;
             } else {
                 index.insert(id, None);
             }

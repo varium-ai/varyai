@@ -38,6 +38,10 @@ impl Journal {
             eof: false,
         })
     }
+    pub(super) fn offset(&self) -> usize {
+        self.size
+    }
+
     pub fn finish(self) -> Result<(String, usize, bool, u64)> {
         let after = self.file.metadata().map_err(|_| STALE)?;
         if self.packed && after.len() != self.expected {

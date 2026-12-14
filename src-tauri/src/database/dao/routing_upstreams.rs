@@ -302,6 +302,10 @@ impl Database {
         for selection in selected {
             let mut incoming = selection.record;
             incoming.name = incoming.name.trim().to_owned();
+            if records.iter().any(|r| already_added(r, &incoming)) {
+                result.skipped += 1;
+                continue;
+            }
             if selection.overwrite && !selection.join {
                 incoming.has_api_key = false;
                 incoming.validate()?;
@@ -340,10 +344,6 @@ impl Database {
                 });
                 records.push(incoming);
                 result.added += 1;
-                continue;
-            }
-            if records.iter().any(|r| already_added(r, &incoming)) {
-                result.skipped += 1;
                 continue;
             }
             if selection.join {

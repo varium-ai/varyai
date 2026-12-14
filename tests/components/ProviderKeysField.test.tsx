@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { ProviderKeysField } from "@/components/providers/ProviderKeysField";
 import {
   routingUpstreamsApi,
@@ -19,6 +20,7 @@ import {
 import { copyText } from "@/lib/clipboard";
 
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { warning: vi.fn() } }));
 
 vi.mock("@/lib/api/routingUpstreams", () => ({
   routingUpstreamsApi: { keys: vi.fn(), revealKey: vi.fn() },
@@ -79,6 +81,88 @@ beforeEach(() => {
     { id: "", label: "sk-p…1111", running: 2 },
     { id: "backup", label: "sk-b…2222", running: 3 },
   ]);
+});
+it("keeps the single primary key checked and warns immediately without changing the draft", async () => {
+  mount({ ...record, transport: { ...record.transport!, keys: [] } });
+  await screen.findByText("sk-p…1111");
+  const key = screen.getByRole("checkbox");
+  fireEvent.click(key);
+  expect(key).toBeChecked();
+  expect(changed).not.toHaveBeenCalled();
+  expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+    "providerEditor.keepOneKeyEnabled",
+    { id: "provider-keep-one-key-enabled" },
+  );
+});
+it("restores a legacy all-disabled pool without changing the provider switch", async () => {
+  mount({
+    ...record,
+    enabled: true,
+    transport: {
+      ...record.transport!,
+      primaryOff: true,
+      keys: [{ ...record.transport!.keys[0], enabled: false }],
+    },
+  });
+  await screen.findByText("sk-p…1111");
+  fireEvent.click(screen.getAllByRole("checkbox")[1]);
+  expect(screen.getAllByRole("checkbox")[1]).toBeChecked();
+  expect(changed.mock.lastCall?.[0]).toEqual(
+    expect.objectContaining({ enabled: true, revision: record.revision }),
+  );
+  expect(changed.mock.lastCall?.[0].transport.primaryOff).toBe(true);
+  expect(changed.mock.lastCall?.[0].transport.keys[0].enabled).toBe(true);
+  expect(toast.warning).not.toHaveBeenCalled();
+});
+it.each(["codex", "subscription"] as const)(
+  "does not apply API-key protection to %s authentication",
+  (kind) => {
+    const source =
+      kind === "codex"
+        ? { kind: "codex" as const }
+        : {
+            kind: "subscription" as const,
+            provider: "gemini_cli" as const,
+            accountId: "fixture",
+            models: [],
+            catalog: [],
+            mode: "vendor" as const,
+            groupsOnly: false,
+          };
+    mount({ ...record, source });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  },
+);
+it.each([0, 1])("keeps the last key %i enabled", async (index) => {
+  mount();
+  await screen.findByText("sk-p…1111");
+  const keys = screen.getAllByRole("checkbox");
+  fireEvent.click(keys[1 - index]);
+  expect(toast.warning).not.toHaveBeenCalled();
+  fireEvent.click(keys[index]);
+  expect(keys[index]).toBeChecked();
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(toast.warning).toHaveBeenCalledWith(
+    "providerEditor.keepOneKeyEnabled",
+    expect.anything(),
+  );
+  fireEvent.click(keys[1 - index]);
+  fireEvent.click(keys[index]);
+  expect(keys[index]).not.toBeChecked();
+  expect(toast.warning).toHaveBeenCalledTimes(1);
+});
+it("prevents removing the only enabled backup key", async () => {
+  mount();
+  await screen.findByText("sk-p…1111");
+  fireEvent.click(screen.getAllByRole("checkbox")[0]);
+  fireEvent.click(
+    screen.getByRole("button", { name: "providerEditor.removeKey" }),
+  );
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByRole("checkbox")[1]).toBeChecked();
+  expect(toast.warning).toHaveBeenCalledTimes(1);
 });
 it("uses the shared native checkbox for account selection", async () => {
   mount();

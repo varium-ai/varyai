@@ -133,6 +133,7 @@ export const getRoleTone = (role: string) => {
   if (normalized === "assistant") return "text-blue-500";
   if (normalized === "user") return "text-emerald-500";
   if (normalized === "system") return "text-amber-500";
+  if (normalized === "error") return "text-destructive";
   if (normalized === "tool") return "text-purple-500";
   return "text-muted-foreground";
 };
@@ -142,6 +143,7 @@ export const getRoleLabel = (role: string, t: (key: string) => string) => {
   if (normalized === "assistant") return "AI";
   if (normalized === "user") return t("sessionManager.roleUser");
   if (normalized === "system") return t("sessionManager.roleSystem");
+  if (normalized === "error") return t("common.error");
   if (normalized === "tool") return t("sessionManager.roleTool");
   return role;
 };

@@ -9,11 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
+import { createInstance, type i18n } from "i18next";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 let useRealHooks = false;
+let previewLocale: i18n | undefined;
 import type { CommandListEntry } from "@/types/toolRisk";
 import {
   ShellCommandListsPanel,
@@ -53,7 +55,9 @@ vi.mock("@/lib/api", async () => ({
   },
 }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string) => previewLocale?.t(key) ?? key,
+  }),
 }));
 const entry: CommandListEntry = {
   id: "entry-1",
@@ -66,6 +70,7 @@ const entry: CommandListEntry = {
   riskCategory: "remote_code_execution",
 };
 beforeEach(() => {
+  previewLocale = undefined;
   Element.prototype.scrollIntoView = vi.fn();
 });
 const change = (name: string, value: string) => {
@@ -97,6 +102,52 @@ describe("ShellCommandListsPanel", () => {
     deleteEntry.mockReset().mockResolvedValue(true);
     preview.mockReset().mockResolvedValue([]);
   });
+  it.each([
+    ["en", en, "Summary only"],
+    ["zh", zh, "仅基于摘要"],
+    ["zh-TW", zhTW, "僅依據摘要"],
+    ["ja", ja, "概要のみ"],
+  ] as const)(
+    "renders a localized summary-only badge from %s resources",
+    async (language, locale, expected) => {
+      previewLocale = createInstance();
+      await previewLocale.init({
+        lng: language,
+        fallbackLng: false,
+        resources: { [language]: { translation: locale } },
+        interpolation: { escapeValue: false },
+      });
+      const key = "toolRisk.commandLists.summaryOnly";
+      expect(previewLocale.exists(key)).toBe(true);
+      expect(previewLocale.t(key)).toBe(expected);
+      preview.mockResolvedValueOnce([
+        { eventId: 7, matched: true, summaryOnly: true },
+        { eventId: 8, matched: false, summaryOnly: false },
+      ]);
+      render(<ShellCommandListDialog open onOpenChange={vi.fn()} />);
+      fireEvent.change(
+        screen.getByLabelText(locale.toolRisk.commandLists.pattern),
+        {
+          target: { value: "qa-release-report" },
+        },
+      );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: locale.toolRisk.commandLists.preview,
+        }),
+      );
+      expect(await screen.findByText(expected)).toBeVisible();
+      expect(screen.getAllByText(expected)).toHaveLength(1);
+      expect(screen.queryByText(key)).toBeNull();
+      expect(
+        screen.getByText(locale.toolRisk.commandLists.matched),
+      ).toBeVisible();
+      expect(
+        screen.getByText(locale.toolRisk.commandLists.previewHint),
+      ).toBeVisible();
+      expect(saveEntry).not.toHaveBeenCalled();
+    },
+  );
   it("opens the shared dropdown by keyboard and switches to blacklist fields", () => {
     render(<ShellCommandListDialog open onOpenChange={vi.fn()} />);
     const trigger = screen.getByRole("combobox", {

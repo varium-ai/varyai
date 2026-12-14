@@ -121,6 +121,51 @@ impl<'a> Verification<'a> {
             .optional()
             .map_err(|_| UNSUPPORTED)
     }
+    pub(super) fn rollout_leaf(&self, id: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let state = self
+            .state
+            .get_or_init(|| state_database(self.root))
+            .as_ref()
+            .map_err(|e| *e)?;
+        let Some(db) = state else { return Ok(None) };
+        let has: bool = db.conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='rollout_path')", [], |row| row.get(0)).map_err(|_| UNSUPPORTED)?;
+        if !has {
+            return Ok(None);
+        }
+        let path: Option<Option<String>> = db
+            .conn
+            .query_row(
+                "SELECT rollout_path FROM threads WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| UNSUPPORTED)?;
+        let Some(path) = path.flatten().filter(|path| !path.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let name = path.rsplit(['/', '\\']).next().ok_or(UNSUPPORTED)?;
+        if let Some((thread, leaf)) = crate::codex_rollout::page_ids(Path::new(name)) {
+            return if thread == id {
+                Ok(Some(leaf.to_owned()))
+            } else {
+                Err(STALE)
+            };
+        }
+        let logical = compression::logical(Path::new(name));
+        let stem = logical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".jsonl"))
+            .filter(|n| n.starts_with("rollout-"))
+            .ok_or(UNSUPPORTED)?;
+        if stem.ends_with(id) {
+            Ok(Some(id.to_owned()))
+        } else {
+            Err(STALE)
+        }
+    }
     pub fn verified(
         &self,
         id: &str,
@@ -130,27 +175,41 @@ impl<'a> Verification<'a> {
     ) -> bool {
         match self.thread_state(id) {
             Ok(Some((m, _))) if m == "paginated" && parsed.paginated && parsed.complete => {
-                let projection = self.projection.get_or_init(|| {
-                    metadata_db::Database::open(&self.root.join("thread_history_1.sqlite"))
-                });
-                let Ok(db) = projection else { return false };
-                let sql = "SELECT next_rollout_ordinal, next_rollout_byte_offset
-                           FROM thread_history_projection_state WHERE thread_id=?1";
-                db.conn
-                    .query_row(sql, [id], |r| {
-                        Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
-                    })
-                    .is_ok_and(|(count, end)| {
-                        // The reader pins EOF on open. A live Codex process may already
-                        // have projected later, appended ordinals by the time it finishes.
-                        (count, end) == (parsed.records, size)
-                            || (count > parsed.records && end > size && end as u64 <= current_size)
-                    })
+                self.projection_matches(id, parsed.records, size, current_size)
             }
             Ok(Some((m, _))) => m == "legacy" && !parsed.paginated,
             Ok(None) => !parsed.paginated,
             Err(_) => false,
         }
+    }
+    pub(super) fn page_verified(
+        &self,
+        thread: &str,
+        page: &str,
+        records: usize,
+        size: usize,
+        current_size: u64,
+    ) -> bool {
+        matches!(self.thread_state(thread), Ok(Some((mode, _))) if mode == "paginated")
+            && self.projection_matches(page, records, size, current_size)
+    }
+    fn projection_matches(&self, id: &str, records: usize, size: usize, current_size: u64) -> bool {
+        let projection = self.projection.get_or_init(|| {
+            metadata_db::Database::open(&self.root.join("thread_history_1.sqlite"))
+        });
+        let Ok(db) = projection else { return false };
+        let sql = "SELECT next_rollout_ordinal, next_rollout_byte_offset
+                           FROM thread_history_projection_state WHERE thread_id=?1";
+        db.conn
+            .query_row(sql, [id], |r| {
+                Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
+            })
+            .is_ok_and(|(count, end)| {
+                // The reader pins EOF on open. A live Codex process may already
+                // have projected later, appended ordinals by the time it finishes.
+                (count, end) == (records, size)
+                    || (count > records && end > size && end as u64 <= current_size)
+            })
     }
 }
 pub(super) fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {

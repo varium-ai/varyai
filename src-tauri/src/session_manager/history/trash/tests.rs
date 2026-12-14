@@ -22,6 +22,7 @@ fn cleanup_effects_distinguish_native_files_from_shared_stores() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let mut file = FileEntry {
+        codex_pages: Vec::new(),
         id: "synthetic".into(),
         key: "synthetic".into(),
         path: "sessions/session_synthetic.json".into(),
@@ -80,6 +81,7 @@ fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
     );
     age(&root);
     let file = FileEntry {
+        codex_pages: Vec::new(),
         id: "ses_synthetic".into(),
         key: "synthetic".into(),
         path: header.into(),
@@ -305,6 +307,7 @@ fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
         );
     }
     let file = FileEntry {
+        codex_pages: Vec::new(),
         id: id.clone(),
         key: "fixture".into(),
         path: selected_path.clone(),
@@ -320,6 +323,7 @@ fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
     let original = fs::read(root.join(&legacy)).unwrap();
     assert!(!original.is_empty());
     let file = FileEntry {
+        codex_pages: Vec::new(),
         id: old,
         key: "legacy".into(),
         path: legacy,
@@ -470,6 +474,7 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
         }
         let home = store(&root).unwrap();
         let file = FileEntry {
+            codex_pages: Vec::new(),
             id: id.clone(),
             path: path.clone(),
             modified: 0,
@@ -682,6 +687,7 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     let sibling = Path::new("sessions/work/session_other/state.json");
     write(root, sibling, b"{}");
     let file = FileEntry {
+        codex_pages: Vec::new(),
         id: "session_case".into(),
         key: "fixture".into(),
         path: state.clone(),

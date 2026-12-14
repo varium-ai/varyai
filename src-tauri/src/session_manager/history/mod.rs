@@ -1,4 +1,10 @@
 mod codex_events;
+mod codex_list;
+#[cfg(test)]
+mod codex_list_tests;
+mod codex_pages;
+#[cfg(test)]
+mod codex_review_tests;
 mod compression;
 mod desktop;
 pub(crate) mod doubao_account;
@@ -146,6 +152,7 @@ pub struct Detail {
 }
 
 struct FileEntry {
+    codex_pages: Vec<PathBuf>,
     id: String,
     path: PathBuf,
     key: String,
@@ -175,6 +182,15 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
+    let (mut rows, mut partial) = walk_files(home, agent, root)?;
+    if agent == Agent::Codex {
+        codex_list::filter(home, &mut rows, &mut partial);
+        partial |= codex_pages::group(home, root, &mut rows);
+    }
+    Ok((rows, partial))
+}
+
+fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
     let mut dirs = match agent {
         Agent::Codex => vec![
             PathBuf::from("sessions"),
@@ -265,6 +281,7 @@ fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)>
             let key =
                 digest(format!("{agent:?}\0{}\0{}", root.display(), path.display()).as_bytes());
             rows.push(FileEntry {
+                codex_pages: Vec::new(),
                 id: id.into(),
                 archived: path.starts_with("archived_sessions"),
                 path,
@@ -319,7 +336,9 @@ impl HistorySearch {
             return Ok(true);
         }
         let agent = row.reference.agent;
-        let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
+        let parsed = if agent == Agent::Codex && codex_pages::uses_pages(file) {
+            load_snapshot(agent, root, home, file, None)?.0
+        } else if matches!(agent, Agent::Codex | Agent::Claude) {
             let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
             native::decode(agent, &file.id, &bytes, whole)?
         } else {
@@ -502,13 +521,24 @@ fn build_card(
     let (mut cost_usd, mut cost_credits) = (None, None);
     let mut native_usage = usage::NativeUsage::new();
     let mut native_usage_events = None;
+    if hide_empty && agent == Agent::Zcode {
+        if let Ok((parsed, _)) = sources::load(agent, root, home, f, None) {
+            if parsed.body_unavailable == Some("sessionHistory.bodySourceMissing")
+                || (parsed.body_unavailable.is_none()
+                    && parsed.native_prompt_count == Some(0)
+                    && parsed.turns.is_empty())
+            {
+                return Ok(None);
+            }
+        }
+    }
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (b, whole) = read(home, &f.path, HEAD)?;
         if hide_empty && whole && b.is_empty() {
             return Ok(None);
         }
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
-        if hide_empty && whole && confirmed_empty(&parsed) {
+        if hide_empty && whole && !codex_pages::uses_pages(f) && confirmed_empty(&parsed) {
             return Ok(None);
         }
         let mut expanded_whole = false;
@@ -530,6 +560,8 @@ fn build_card(
         model = titles::model(agent, &f.id, &b, &tail);
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
+        } else if codex_pages::uses_pages(f) {
+            native_usage_events = codex_pages::usage(home, root, f, metadata_budget);
         } else if expanded_whole {
             native_usage_events = usage::codex_journal(home, f, &tail, true, metadata_budget);
         } else if whole || !compression::packed(&f.path) {
@@ -573,9 +605,18 @@ fn build_card(
                 .unwrap_or_default();
     }
     if agent == Agent::Opencode {
-        if let Ok((name, cost)) = sources::opencode::card_usage(root, home, f) {
+        let need_title = title
+            .as_deref()
+            .and_then(|s| titles::label(s, &f.id))
+            .is_none();
+        if let Ok((name, cost, fallback_title)) =
+            sources::opencode::card_metadata(root, home, f, need_title)
+        {
             model = name;
             cost_usd = cost;
+            if need_title {
+                title = fallback_title;
+            }
         }
     }
     if let Some(estimated) = sources::readonly::standard_card_usage(agent, home, f, metadata_budget)
@@ -721,6 +762,9 @@ fn load_journal(
     export: Option<bool>,
     verifier: &publish::Verification,
 ) -> Result<(native::Parsed, String)> {
+    if agent == Agent::Codex && codex_pages::uses_pages(file) {
+        return codex_pages::load(home, file, export, verifier);
+    }
     let handle = home.open(&file.path).map_err(|_| STALE)?;
     let (mut parsed, revision, size, current_size) =
         native::stream(handle, &file.path, agent, &file.id, export)?;

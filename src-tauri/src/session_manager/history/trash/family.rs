@@ -15,7 +15,7 @@ pub(super) fn owned(
     let paths = if grok {
         sources::readonly::grok_summaries(home)?
     } else {
-        let (files, partial) = walk(home, agent, root)?;
+        let (files, partial) = walk_files(home, agent, root)?;
         if partial {
             return Err(UNSUPPORTED);
         }

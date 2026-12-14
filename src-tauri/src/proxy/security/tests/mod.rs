@@ -6,6 +6,140 @@ use super::runtime::SecurityRuntimeConfig;
 use super::types::{AuditAction, RiskLevel, RuleCategory};
 
 #[test]
+fn rfc1918_rule_rejects_invalid_ipv4_in_sandbox_and_forwarded_text() {
+    for (candidate, private) in [
+        ("192.168.250.17", true),
+        ("10.0.0.0", true),
+        ("10.255.255.255", true),
+        ("172.16.0.0", true),
+        ("172.31.255.255", true),
+        ("192.168.0.0", true),
+        ("192.168.255.255", true),
+        ("203.0.113.17", false),
+        ("172.15.255.255", false),
+        ("172.32.0.0", false),
+        ("192.169.0.1", false),
+        ("192.168.250.999", false),
+        ("192.168.999.17", false),
+        ("192.168.256.17", false),
+        ("10.999.0.1", false),
+        ("10.1.256.1", false),
+        ("172.16.1.256", false),
+        ("192.168.250.9999", false),
+        ("192.168.025.17", false),
+        ("192.168.250.17.3", false),
+        ("999.192.168.250.17", false),
+        ("1.10.0.0.1", false),
+    ] {
+        for text in [
+            format!("Status page version {candidate}"),
+            format!("QA config uses http://{candidate}:8080/status"),
+            format!("Synthetic endpoint [{candidate}](http://{candidate})"),
+        ] {
+            for action in [AuditAction::Audit, AuditAction::Redact, AuditAction::Block] {
+                let mut runtime = SecurityRuntimeConfig::default();
+                runtime
+                    .builtin_action_overrides
+                    .insert("rfc1918_private_ip".into(), action);
+                let findings = SecurityAuditEngine::inspect_text_with_runtime(
+                    &text,
+                    "sandbox_input",
+                    &runtime,
+                );
+                assert_eq!(
+                    findings
+                        .iter()
+                        .any(|finding| finding.rule_id == "rfc1918_private_ip"),
+                    private
+                );
+                let spans = super::request_detection::detect_spans(&text, false, &runtime).unwrap();
+                assert_eq!(
+                    spans
+                        .as_slice()
+                        .iter()
+                        .any(|span| span.rule_id == "rfc1918_private_ip"),
+                    private
+                );
+                for mut body in [
+                    json!({"messages":[{"role":"user","content":text}],"model":"synthetic","temperature":0.3}),
+                    json!({"input":text,"model":"synthetic","store":false}),
+                    json!({"contents":[{"role":"user","parts":[{"text":text}]}],"generationConfig":{"temperature":0.3}}),
+                ] {
+                    let original = body.clone();
+                    let result =
+                        SecurityAuditEngine::inspect_and_redact_with_runtime(&mut body, &runtime);
+                    assert_eq!(
+                        result
+                            .findings
+                            .iter()
+                            .any(|finding| finding.rule_id == "rfc1918_private_ip"),
+                        private
+                    );
+                    assert_eq!(result.blocked, private && action == AuditAction::Block);
+                    if private && action == AuditAction::Redact {
+                        assert!(!body.to_string().contains(candidate));
+                    } else {
+                        assert_eq!(body, original);
+                    }
+                    let mut disabled = runtime.clone();
+                    disabled.enabled = false;
+                    assert!(SecurityAuditEngine::inspect_request_with_runtime(
+                        &original, &disabled
+                    )
+                    .findings
+                    .is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rfc1918_redaction_preserves_invalid_text_beside_a_valid_address() {
+    let mut runtime = SecurityRuntimeConfig::default();
+    runtime
+        .builtin_action_overrides
+        .insert("rfc1918_private_ip".into(), AuditAction::Redact);
+    let mut body = json!({"messages":[{"role":"user","content":
+        "QA config uses 192.168.250.17; Status page version 192.168.250.999."}]});
+    let result = SecurityAuditEngine::inspect_and_redact_with_runtime(&mut body, &runtime);
+    assert_eq!(
+        result
+            .findings
+            .iter()
+            .filter(|finding| finding.rule_id == "rfc1918_private_ip")
+            .count(),
+        1
+    );
+    let text = body["messages"][0]["content"].as_str().unwrap();
+    assert!(text.contains("192.168.250.999"));
+    assert!(!text.contains("192.168.250.17"));
+    let finding = result
+        .findings
+        .iter()
+        .find(|finding| finding.rule_id == "rfc1918_private_ip")
+        .unwrap();
+    assert_eq!(finding.matched_snippet_masked, "192.168.*.*");
+    runtime
+        .builtin_action_overrides
+        .insert("rfc1918_private_ip".into(), AuditAction::RedactRestore);
+    let spans = super::request_detection::detect_spans(
+        "QA config uses 192.168.250.17; Status page version 192.168.250.999.",
+        false,
+        &runtime,
+    )
+    .unwrap();
+    assert_eq!(
+        spans
+            .as_slice()
+            .iter()
+            .filter(|span| span.rule_id == "rfc1918_private_ip")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn external_audit_sessions_are_consumer_scoped_and_do_not_expose_client_identity() {
     use crate::app_config::AppType;
     let headers = axum::http::HeaderMap::from_iter([(

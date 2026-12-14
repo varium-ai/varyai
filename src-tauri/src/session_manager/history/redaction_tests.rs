@@ -484,6 +484,7 @@ fn an_assistant_write_or_shared_index_does_not_date_an_old_user_prompt() {
         ("shared.db", false, false),
     ] {
         let file = FileEntry {
+            codex_pages: Vec::new(),
             id: "session".into(),
             path: path.into(),
             key: "fixture".into(),
@@ -1064,6 +1065,7 @@ fn repeated_prompt_prefers_nearest_session_and_keeps_near_ties_ambiguous() {
         turn: message_key(text).unwrap(),
     };
     let make_entry = |id: &str| FileEntry {
+        codex_pages: Vec::new(),
         id: id.into(),
         path: "renderer.log".into(),
         key: id.into(),

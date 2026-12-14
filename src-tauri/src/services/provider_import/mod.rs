@@ -493,9 +493,7 @@ fn scan(
                 let same = have.iter().find(|r| already_added(r, &candidate.record));
                 let vendor = have.iter().find(|r| same_vendor(r, &candidate.record));
                 let collision = have.iter().find(|r| r.name == candidate.record.name);
-                let (status, existing) = if id == "magpie" {
-                    ("new", None)
-                } else if let Some(r) = same {
+                let (status, existing) = if let Some(r) = same {
                     ("same", Some(r.name.clone()))
                 } else if let Some(r) = vendor {
                     ("vendor", Some(r.name.clone()))

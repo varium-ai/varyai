@@ -24,6 +24,9 @@ const toggleRule = vi.fn().mockResolvedValue(undefined);
 const resetBuiltinRule = vi.fn().mockResolvedValue(undefined);
 const deleteRule = vi.fn().mockResolvedValue(undefined);
 const testSandbox = vi.fn().mockResolvedValue(undefined);
+const resetSandbox = vi.fn(() => {
+  sandboxResult = undefined;
+});
 let items: ToolRiskRuleItem[];
 let observationEnabled = true;
 let sandboxResult: SandboxTestResult | undefined;
@@ -99,7 +102,7 @@ vi.mock("@/hooks/useToolRisk", () => ({
     test: testSandbox,
     result: sandboxResult,
     isTesting: false,
-    reset: vi.fn(),
+    reset: resetSandbox,
   }),
   useToolRiskPolicyChanges: () => ({
     changes: [],
@@ -399,14 +402,52 @@ describe("ToolRiskRulesPanel sandbox trust", () => {
   });
 
   it("retains unknown IDs without inventing names or copying sandbox arguments", () => {
-    sandboxResult = matched("custom-deleted");
-    render(<ToolRiskRulesPanel />);
+    const { rerender } = render(<ToolRiskRulesPanel />);
     fireEvent.change(screen.getByPlaceholderText('{"command": "ls"}'), {
       target: { value: '{"command":"echo SYNTHETIC_PRIVATE_INPUT"}' },
     });
+    sandboxResult = matched("custom-deleted");
+    rerender(<ToolRiskRulesPanel />);
     const result = screen.getByTestId("tool-risk-sandbox-result");
     expect(within(result).getByText("custom-deleted")).toBeVisible();
     expect(result).not.toHaveTextContent("SYNTHETIC_PRIVATE_INPUT");
+  });
+
+  it.each([
+    ["toolRisk.sandboxClient", "gemini"],
+    ["toolRisk.sandboxDefinitionRef", "builtin:gemini:tools:v1"],
+    ["toolRisk.sandboxTool", "replace"],
+    ["toolRisk.sandboxArguments", '{"note":"SYNTHETIC_SAMPLE"}'],
+  ])(
+    "clears the previous verdict when %s changes without running another preview",
+    (label, value) => {
+      sandboxResult = { ...matched(), verdict: "low_risk", applicableRules: 3 };
+      render(<ToolRiskRulesPanel />);
+      expect(screen.getByTestId("tool-risk-sandbox-result")).toHaveTextContent(
+        "low_risk",
+      );
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      expect(screen.queryByTestId("tool-risk-sandbox-result")).toBeNull();
+      expect(testSandbox).not.toHaveBeenCalled();
+      expect(resetSandbox).toHaveBeenCalled();
+    },
+  );
+
+  it("clears a JSON parse error as soon as arguments change", async () => {
+    render(<ToolRiskRulesPanel />);
+    fireEvent.change(screen.getByLabelText("toolRisk.sandboxArguments"), {
+      target: { value: '{"command":' },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "toolRisk.sandboxRun" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "toolRisk.sandboxInvalidJson",
+    );
+    fireEvent.change(screen.getByLabelText("toolRisk.sandboxArguments"), {
+      target: { value: '{"command":"ls"}' },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("rejects malformed JSON without silently testing it as plain text", async () => {
@@ -780,6 +821,7 @@ describe("ToolRiskRulesPanel visible rules", () => {
 });
 
 beforeEach(() => {
+  resetSandbox.mockClear();
   Element.prototype.scrollIntoView = vi.fn();
   events = [];
   sandboxResult = undefined;

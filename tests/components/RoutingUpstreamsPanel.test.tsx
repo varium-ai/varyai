@@ -23,7 +23,13 @@ import { copyText } from "@/lib/clipboard";
 import { toast } from "sonner";
 
 vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), dismiss: vi.fn(), success: vi.fn(), info: vi.fn() },
+  toast: {
+    error: vi.fn(),
+    dismiss: vi.fn(),
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
 }));
 vi.mock("@/lib/api/providerImport", () => ({
   providerImportApi: { preview: vi.fn(), import: vi.fn() },
@@ -321,6 +327,35 @@ describe("global upstream editor", () => {
       ],
     },
   };
+  it("does not warn on provider enable or save for legacy all-off keys", async () => {
+    const transport = {
+      endpoints: {},
+      fullUrl: false,
+      primaryOff: true,
+      keys: [{ id: "backup", name: "Backup", enabled: false }],
+    };
+    vi.mocked(routingUpstreamsApi.list).mockResolvedValue([
+      { ...primary, enabled: false, transport },
+    ]);
+    vi.mocked(routingUpstreamsApi.save).mockImplementation(async (value) => ({
+      ...value,
+      revision: value.revision + 1,
+    }));
+    mount(new QueryClient());
+    fireEvent.change(await screen.findByLabelText("modelProviders.find"), {
+      target: { value: primary.name },
+    });
+    fireEvent.click(
+      await screen.findByRole("switch", {
+        name: `modelPicker.enableProvider ${primary.name}`,
+      }),
+    );
+    await waitFor(() => expect(routingUpstreamsApi.save).toHaveBeenCalled());
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(routingUpstreamsApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, transport }),
+    );
+  });
   it("acknowledges a saved toggle while catalog queries are still pending", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
