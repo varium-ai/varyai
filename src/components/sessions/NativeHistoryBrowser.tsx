@@ -290,6 +290,7 @@ function HistoryBrowserContent({
       ]),
     ).values(),
   )
+    .filter((row) => !trash.removed.has(historyKey(row.reference)))
     .filter((row) => emptyRows.get(historyKey(row.reference)) !== row.updated)
     .sort((a, b) => b.updated - a.updated);
   const observations = useQuery({

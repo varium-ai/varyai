@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   useMutation,
   useMutationState,
@@ -67,6 +67,35 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
     ),
   );
   const granted = stores.filter((s) => s.granted);
+  const scope = JSON.stringify(granted.map((s) => [s.agent, s.scope]));
+  const currentScope = useRef(scope);
+  currentScope.current = scope;
+  const [removed, setRemoved] = useState<{ scope: string; keys: Set<string> }>({
+    scope,
+    keys: new Set(),
+  });
+  const removeSuccessful = (refs: HistoryRef[]) => {
+    if (currentScope.current !== scope) return;
+    setRemoved((previous) => ({
+      scope,
+      keys: new Set([
+        ...(previous.scope === scope ? previous.keys : []),
+        ...refs.map(historyKey),
+      ]),
+    }));
+    for (const ref of refs) {
+      const storeScope = granted.find(
+        (store) => store.agent === ref.agent,
+      )?.scope;
+      void client.cancelQueries({
+        predicate: (query) =>
+          query.queryKey[0] === "native-history-detail" &&
+          query.queryKey[1] === ref.agent &&
+          query.queryKey[2] === storeScope &&
+          query.queryKey[3] === ref.key,
+      });
+    }
+  };
   const queries = useQueries({
     queries: granted.map((s) => ({
       queryKey: ["native-history-trash", s.agent, s.scope],
@@ -87,13 +116,25 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
     mutationKey,
     mutationFn: async (op: Change) => {
       if (op.kind === "restore") {
-        return op.entry.kind === "gateway"
-          ? gatewayTrashApi.restore(op.entry.reference)
-          : historyTrashApi.restore(op.entry.reference);
+        if (op.entry.kind === "gateway")
+          return gatewayTrashApi.restore(op.entry.reference);
+        await historyTrashApi.restore(op.entry.reference);
+        const restored = historyKey(op.entry.reference);
+        setRemoved((previous) => {
+          if (currentScope.current !== scope || previous.scope !== scope)
+            return previous;
+          const keys = new Set(previous.keys);
+          keys.delete(restored);
+          return { scope, keys };
+        });
+        return;
       }
       const jobs =
         op.kind === "move"
-          ? byAgent(op.refs).map((g) => historyTrashApi.move(g.agent, g.refs))
+          ? byAgent(op.refs).map(async (g) => {
+              await historyTrashApi.move(g.agent, g.refs);
+              removeSuccessful(g.refs);
+            })
           : op.entries.map((entry) =>
               entry.kind === "gateway"
                 ? gatewayTrashApi.purge(entry.reference)
@@ -145,6 +186,7 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
   const pending = gateway.isPending || queries.some((q) => q.isPending);
   return {
     entries,
+    removed: removed.scope === scope ? removed.keys : new Set<string>(),
     hidden: new Map(
       queries.flatMap((q, i) =>
         (q.isError ? [] : (q.data?.hiddenMatchKeys ?? [])).map(

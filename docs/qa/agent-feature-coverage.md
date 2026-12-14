@@ -1,5 +1,15 @@
 # Agent feature coverage
 
+## Cleared conversation selection (2026-12-14, item 48)
+
+Pre-implementation per-Agent coverage and synthetic verification are recorded in
+[Cleaned conversation selection](2026-12-14-cleaned-session-selection.md).
+Successful native cleanup removes the referenced row and open detail without
+waiting for index refresh. Failed operations and other selected conversations
+remain visible; late detail/list replies cannot restore the cleaned transcript.
+The shared renderer applies on macOS and Windows; native acceptance is pending.
+
+
 ## Codex page usage identity (2026-12-14, item 52)
 
 The per-Agent matrix and reproduction limits are recorded in
