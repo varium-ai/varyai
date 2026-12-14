@@ -5020,6 +5020,8 @@
       "unsupportedSelection": "{{count}} 件は削除未対応のため無効になっています。今回の操作ではスキップします。",
       "gatewaySelection": "選択した {{count}} 件は VaryAI のゲートウェイ記録です。消去しても元の会話は削除されません。",
       "varyOnlyPurge": "{{count}} 件は VaryAI のごみ箱記録のみを消去し、非表示を維持します。Agent の元の履歴は残ります。",
+      "nativeRetained": "このごみ箱の記録は元のアプリで削除できません。消去は VaryAI にのみ反映され、元の会話履歴は残ります。",
+      "recycleHint": "VaryAI のごみ箱に移動します。",
       "shortResult": "2 ターン未満の会話を {{count}} 件選択しました。",
       "skippedUnverified": "総ターン数を確認できない会話 {{count}} 件をスキップしました。",
       "noShortMatches": "整理できる会話のうち、2 ターン未満と確認できたものはありません。",
@@ -5046,7 +5048,7 @@
       "moveCount": "ゴミ箱に移動 ({{number}})",
       "short": "2 ターン未満を選択",
       "more": "その他の会話操作",
-      "moveConfirm": "選択した {{count}} 件の会話をごみ箱へ移動しますか？対応するローカルセッションは元の Agent で移動またはアーカイブされ、後で復元できます。以下の制限を確認してください。",
+      "moveConfirm": "選択した {{count}} 件の会話を VaryAI のごみ箱に移動しますか？後で復元できます。元のアプリでの削除対応はごみ箱に表示します。",
       "moveOne": "ゴミ箱に移動"
     },
     "methods": {

@@ -1,5 +1,15 @@
 # Agent feature coverage
 
+## Recycle selection independent of native deletion (2026-12-14)
+
+User clarification supersedes the disabled-selection follow-up. Every permitted
+native conversation supports a VaryAI recycle receipt, including Doubao Work,
+T3 and BosAgent. Native deletion capability is explained in the recycle bin,
+not used to disable selection. See the [per-Agent matrix](2026-12-13-short-session-selection.md#recycle-selection-independent-of-native-deletion-2026-12-14).
+Doubao desktop short selection uses account-bound pagination and never infers
+complete totals from a local preview. Native acceptance is tracked separately.
+
+
 ## Tiered prices and recurring refresh (2026-12-13)
 
 The [pricing coverage matrix](2026-12-13-tiered-pricing-refresh.md) records every

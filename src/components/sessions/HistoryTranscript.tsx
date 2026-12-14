@@ -4,7 +4,6 @@ import { HistoryTranscriptSkeleton } from "./HistoryTranscriptSkeleton";
 import { HistoryScrollPane } from "./HistoryScrollPane";
 import { SelectionCopyMenu } from "./SelectionCopyMenu";
 import { HistoryHighlight } from "./HistoryHighlight";
-import { cleanupEffect, cleanupLabel } from "./historyCleanup";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
 import { HistoryStatus } from "./HistoryStatus";
@@ -630,22 +629,11 @@ function GrantedTranscript({
                 {t("sessionHistory.refresh")}
               </DropdownMenuItem>
               <DropdownMenuItem
-                disabled={
-                  disabled ||
-                  !!changed ||
-                  trashBusy ||
-                  cleanupEffect(row) === "unsupported"
-                }
-                title={t(cleanupLabel(cleanupEffect(row)))}
+                disabled={disabled || !!changed || trashBusy}
+                title={t("sessionHistory.cleanup.recycleHint")}
                 onSelect={onTrash}
               >
-                {t(
-                  cleanupEffect(row) === "unsupported"
-                    ? "sessionHistory.cleanup.unsupported"
-                    : cleanupEffect(row) === "varyOnly"
-                      ? "sessionHistory.cleanup.hideOne"
-                      : "sessionHistory.cleanup.moveOne",
-                )}
+                {t("sessionHistory.cleanup.moveOne")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

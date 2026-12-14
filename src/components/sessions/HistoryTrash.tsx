@@ -275,7 +275,9 @@ export function HistoryTrashView({
                   {t(
                     e.kind === "gateway"
                       ? "sessionHistory.cleanup.gatewayOnly"
-                      : cleanupLabel(e.cleanupEffect ?? "varyOnly"),
+                      : (e.cleanupEffect ?? "varyOnly") === "varyOnly"
+                        ? "sessionHistory.cleanup.nativeRetained"
+                        : cleanupLabel(e.cleanupEffect ?? "varyOnly"),
                   )}
                 </p>
               </div>

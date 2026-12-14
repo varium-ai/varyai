@@ -40,6 +40,95 @@ fn write_session(agent: Agent, root: &Path, id: &str, users: usize) -> PathBuf {
 }
 
 #[test]
+fn unsupported_native_deletion_still_supports_recycle_restore_and_local_purge() {
+    const FIXTURE: &str = "VARY_VISIBILITY_RECYCLE_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session_manager::history::trash_tests::unsupported_native_deletion_still_supports_recycle_restore_and_local_purge"])
+            .env(FIXTURE, &root).env("HOME", &root).env("CC_SWITCH_TEST_HOME", &root)
+            .env("XDG_DATA_HOME", root.join("data")).env("APPDATA", root.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("AppData/Local")).status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let isolated = PathBuf::from(root);
+    assert!(isolated.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    for agent in [Agent::T3code, Agent::DoubaoWork] {
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&isolated));
+        fs::create_dir_all(&root).unwrap();
+        let native_path = if agent == Agent::T3code {
+            let path = root.join("state.sqlite");
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE projection_threads(thread_id,title,updated_at,deleted_at); INSERT INTO projection_threads VALUES('s','Synthetic',1,NULL); CREATE TABLE projection_thread_messages(thread_id,role,text,created_at,message_id); INSERT INTO projection_thread_messages VALUES('s','user','Synthetic prompt','1','m');").unwrap();
+            path
+        } else {
+            let path = root.join("Default/.doubaowork/agent_mode/workspace/.sessions/123/agents/m_fixture/system/trajectory.jsonl");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                "{\"role\":\"user\",\"content\":\"Synthetic prompt\"}\n",
+            )
+            .unwrap();
+            path
+        };
+        idle(&native_path);
+        let original = fs::read(&native_path).unwrap();
+        crate::session_manager::access::list().unwrap();
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        crate::session_manager::access::update(agent, Some(&scope)).unwrap();
+        let rows = list(agent, 0, None).unwrap().rows;
+        assert_eq!(rows.len(), 1, "{agent:?}");
+        assert!(rows[0].trashable);
+        assert_eq!(rows[0].cleanup_effect, trash::Effect::VaryOnly);
+        let reference = rows[0].reference.clone();
+        if agent == Agent::T3code {
+            let home = store(&root).unwrap();
+            let file = locate(&home, &root, &reference).unwrap();
+            let parsed = sources::load(agent, &root, &home, &file, None).unwrap().0;
+            assert_eq!(
+                parsed.turn_count(),
+                Some(1),
+                "native count before selection"
+            );
+            let selection = trash::short_selection(agent, vec![reference.clone()]).unwrap();
+            assert_eq!(
+                serde_json::to_value(selection).unwrap()["matches"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+        trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+        assert!(list(agent, 0, None).unwrap().rows.is_empty());
+        let entry = trash::list(agent, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
+        trash::restore(entry.reference).unwrap();
+        assert_eq!(list(agent, 0, None).unwrap().rows.len(), 1);
+        trash::move_sessions(agent, vec![reference]).unwrap();
+        let entry = trash::list(agent, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        trash::purge(entry.reference).unwrap();
+        assert!(trash::list(agent, str::to_owned)
+            .unwrap()
+            .entries
+            .is_empty());
+        assert!(list(agent, 0, None).unwrap().rows.is_empty());
+        assert_eq!(fs::read(native_path).unwrap(), original);
+    }
+}
+
+#[test]
 fn recycle_bin_with_disposable_grants() {
     const FIXTURE: &str = "VARY_TRASH_TEST_FIXTURE";
     let Some(dir) = std::env::var_os(FIXTURE) else {
@@ -401,32 +490,7 @@ fn native_recycle_actions_follow_the_source_record() {
             _ => "conversation.jsonl",
         }
         .into();
-        let allowed = matches!(
-            agent,
-            Agent::Claude
-                | Agent::Codex
-                | Agent::Pi
-                | Agent::Omp
-                | Agent::Grok
-                | Agent::Gemini
-                | Agent::Zcode
-                | Agent::Kimi
-                | Agent::Qwen
-                | Agent::DeepseekHarness
-                | Agent::Qoder
-                | Agent::Workbuddy
-                | Agent::WorkbuddyAi
-        );
-        let forget = match agent {
-            Agent::Hermes | Agent::Openclaw | Agent::Opencode => true,
-            Agent::Trae | Agent::TraeIntl => true,
-            _ => false,
-        };
-        assert_eq!(
-            trash::eligible(agent, &file),
-            allowed || forget,
-            "{agent:?}"
-        );
+        assert!(trash::eligible(agent, &file), "{agent:?}");
     }
     file.path = "workbuddy.db".into();
     for agent in [Agent::Workbuddy, Agent::WorkbuddyAi] {

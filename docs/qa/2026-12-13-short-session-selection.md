@@ -128,3 +128,71 @@ unavailable.
 The previous pushed baseline `d46f68f4` completed CI successfully on all required
 frontend, Linux, macOS, Windows and Windows-to-WSL2 jobs in run `48993873888`.
 Those results validate the baseline only, not this uncommitted working tree.
+
+
+## Recycle selection independent of native deletion (2026-12-14)
+
+User clarification supersedes the disabled-selection follow-up: every discovered,
+permitted conversation can enter the VaryAI recycle bin. Native deletion support
+must not gate manual selection or verified <2-turn selection. Unsupported native
+adapters use a device-local reversible visibility receipt; original client data
+stays untouched. The bin states when permanent cleanup only affects VaryAI.
+Existing native recycle/archive adapters retain their validated operations; failure
+to prepare a native plan falls back to a visibility receipt before any native
+mutation. Previously interrupted native receipts retain their recovery guards.
+
+The full Agent/edition matrix above applies. Doubao desktop counts require the
+signed-in, consented, account-bound SDK reader and complete pagination for 0/1
+prompts; stop once two prompts are confirmed. Incomplete or unavailable native
+counts are skipped and reported. Local-only Doubao previews never prove totals.
+T3/BosAgent and all other readers keep their native count validation. Shared
+Rust/React code applies on macOS and Windows; native tests remain separate.
+
+| Source / entry | Move into recycle bin | Short selection | Permanent cleanup |
+| --- | --- | --- | --- |
+| Claude CLI, Codex CLI/Desktop, Grok CLI, Pi/OMP CLI, Gemini CLI, Qwen CLI, ZCode desktop/CLI, Kimi desktop/CLI, DeepSeek Harness desktop/CLI | Validated native plan, otherwise VaryAI visibility receipt | Existing verified native counts | Native plan or explicit VaryAI-only notice |
+| Claude Desktop Code/Cowork, WorkBuddy China/International desktop/CLI, Qoder supported desktop/CLI roots | Validated native archive/recycle, otherwise VaryAI visibility receipt | Existing verified native counts | Native adapter or explicit VaryAI-only notice |
+| OpenCode CLI/Desktop, OpenClaw gateway, Hermes CLI/profiles, TRAE China/International IDE/SOLO | Existing supported native plan or VaryAI visibility receipt | Existing verified native counts | Native plan or explicit VaryAI-only notice |
+| Doubao Work desktop | VaryAI visibility receipt | Account-bound desktop pagination; unavailable/incomplete skipped | VaryAI-only notice; original retained |
+| T3 desktop, BosAgent legacy/China/International | VaryAI visibility receipt | Verified native counts | VaryAI-only notice; original retained |
+| GLM historical gateway identity | Existing gateway recycle bin | Unknown transcript count skipped | Gateway-only notice |
+
+
+Follow-up verification: macOS 15.3.1 arm64 working tree over `5c0839ed`.
+New all-Agent renderer tests first failed against the cleanup gate, then passed.
+Full renderer suite: 335 files / 5,812 tests passed; an additional 22 all-Agent
+recycle-bin retained-history confirmation cases passed in the final 554-test
+ExpandedHistory suite. Typecheck, renderer build, Prettier, Cargo check and strict
+Clippy passed. Session history tests: 203 passed, 27 optional native checks ignored.
+Disposable Doubao/T3 tests verify recycle, restore, local purge and byte-for-byte
+native data preservation; pagination tests verify incomplete/complete 0/1/2
+prompt behavior. Full Cargo compilation was interrupted by disk exhaustion;
+generated cache/executable cleanup and retry are tracked separately. Native
+Doubao SDK/GUI acceptance is not claimed, and the installed app has not loaded
+these source changes. Concurrent OpenClaw attribution changes were preserved.
+
+
+After removing only failed generated incremental caches/executables, the complete
+library retry ran: 8,490 passed, one existing installed-Qoder codec failure, 51
+ignored. No assertions or checks were disabled. The earlier no-space build did
+not count as test execution. The final additional recycle-bin tests passed 554
+ExpandedHistory cases, including the all-Agent confirmation explanations.
+
+Selected integration targets (`profile_bundle`, `provider_commands`,
+`proxy_commands`) could not execute: native static-library archive generation
+ran out of disk space. This remains a verification gap. No development or
+installed application was launched/replaced; native Doubao UI acceptance,
+Windows runtime and remote CI remain pending. Changes are uncommitted.
+
+
+Submission check (2026-12-14): staged recycle-only source tree was exported to
+an isolated directory, excluding concurrent OpenClaw, images, routing and security
+filter changes. Typecheck, full frontend suite (335 files / 5,834 passed), renderer
+build, Prettier, production dependency audit and Cargo formatting passed against
+that exact staged source. Eleven helper suites and CI-policy passed; installed
+Qoder codec helper failed with the previously recorded unavailable codec.
+Backend checks above ran with the concurrent working-tree changes; they are not
+claimed as exact staged-tree validation. Full exact-tree backend compilation and
+integration execution remain a local gap due to disk exhaustion; remote CI must
+validate this submitted revision before acceptance. Native SDK/GUI acceptance
+and Windows native execution remain pending.

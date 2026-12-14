@@ -209,7 +209,8 @@ fn bosagent_history_reads_omp_titles_active_branches_and_usage_without_writes() 
         assert_eq!(row.project.as_deref(), Some("/fixture"));
         assert_eq!(row.model.as_deref(), Some("fixture-model"));
         assert_eq!(row.cost_usd.as_deref(), Some("0.001"));
-        assert!(!row.trashable);
+        assert!(row.trashable);
+        assert_eq!(row.cleanup_effect, trash::Effect::VaryOnly);
         let file = locate(&home, &root, &row.reference).unwrap();
         let (parsed, _) = load_snapshot(agent, &root, &home, &file, None).unwrap();
         assert!(parsed.complete);

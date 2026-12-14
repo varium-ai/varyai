@@ -5099,6 +5099,8 @@
       "gatewaySelection_other": "{{count}} selected items are VaryAI gateway records. Clearing them does not delete native conversations.",
       "varyOnlyPurge_one": "{{count}} item only clears a VaryAI recycle-bin entry and keeps the conversation hidden. The native Agent history will remain.",
       "varyOnlyPurge_other": "{{count}} items only clear VaryAI recycle-bin entries and keep the conversations hidden. Native Agent history will remain.",
+      "nativeRetained": "Native deletion is unavailable for this recycle record. Clearing it only affects VaryAI; the original Agent history remains.",
+      "recycleHint": "Move to the VaryAI recycle bin.",
       "shortResult": "Selected {{count}} conversations with fewer than two turns.",
       "skippedUnverified": "Skipped {{count}} conversations because their total turn count could not be verified.",
       "noShortMatches": "No eligible conversations could be confirmed to have fewer than two turns.",
@@ -5125,7 +5127,7 @@
       "moveCount": "Move to trash ({{number}})",
       "short": "Select <2 turns",
       "more": "More conversation actions",
-      "moveConfirm": "Move the selected {{count}} conversations to trash? Supported local sessions are recycled or archived in their Agent and can be restored. Review the limitations below.",
+      "moveConfirm": "Move the selected {{count}} conversations to the VaryAI recycle bin? They can be restored. Native deletion support will be explained in the recycle bin.",
       "moveOne": "Move to trash"
     },
     "methods": {

@@ -41,13 +41,11 @@ fn cleanup_effects_distinguish_native_files_from_shared_stores() {
     file.path = "opencode.db/session/ses_synthetic".into();
     assert_eq!(effect(Agent::Opencode, &root, &file), Effect::VaryOnly);
     for agent in [Agent::DoubaoWork, Agent::T3code, Agent::Bosagent] {
-        assert_eq!(effect(agent, &root, &file), Effect::Unsupported);
+        assert_eq!(effect(agent, &root, &file), Effect::VaryOnly);
     }
     for agent in Agent::ALL {
         let actual = effect(agent, &root, &file);
-        if !eligible(agent, &file) {
-            assert_eq!(actual, Effect::Unsupported);
-        }
+        assert!(eligible(agent, &file));
         if matches!(
             agent,
             Agent::Openclaw | Agent::Trae | Agent::TraeIntl | Agent::Opencode | Agent::Hermes

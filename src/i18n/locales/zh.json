@@ -5094,6 +5094,8 @@
       "unsupportedSelection": "有 {{count}} 条对话暂不支持删除，已置灰，本次操作会跳过。",
       "gatewaySelection": "选中的 {{count}} 条是 VaryAI 网关记录，清理它们不会删除原生会话。",
       "varyOnlyPurge": "其中 {{count}} 条仅清理 VaryAI 回收站记录并继续隐藏对话，Agent 中的原生历史仍会保留。",
+      "nativeRetained": "这条回收记录无法执行原生删除。清理只影响 VaryAI，原 Agent 中的会话仍会保留。",
+      "recycleHint": "移入 VaryAI 回收站。",
       "shortResult": "已选择 {{count}} 条少于 2 轮的对话。",
       "skippedUnverified": "已跳过 {{count}} 条无法确认总轮数的对话。",
       "noShortMatches": "当前可清理的会话中，没有能确认少于两轮的记录。",
@@ -5120,7 +5122,7 @@
       "moveCount": "移入回收站 ({{number}})",
       "short": "选 <2 轮",
       "more": "更多对话操作",
-      "moveConfirm": "将选中的 {{count}} 条对话移入回收站？支持的本地会话会在原 Agent 中回收或归档，之后可以还原。请留意下方的能力限制。",
+      "moveConfirm": "将选中的 {{count}} 条对话移入 VaryAI 回收站？之后可以还原。原生删除的支持情况会在回收站中说明。",
       "moveOne": "移入回收站"
     },
     "methods": {
