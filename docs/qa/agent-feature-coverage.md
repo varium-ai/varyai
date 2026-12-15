@@ -1,5 +1,18 @@
 # Agent feature coverage
 
+## TRAE launch recovery (2026-12-15)
+
+Inventory checked against APP_IDS, APPS and Edition::ALL. Launch recovery runs before model delivery on Windows and macOS.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| trae-intl | Shared connection and reconnect, international argv and backup | Repair missing setting after consent, retain pending status until native acknowledgement | Windows fixtures passed, native pending |
+| trae | China shared connection and audit bridge, separate argv and backup | Same recovery with independent consent and delivery | Windows fixtures passed, native pending |
+| claude-desktop, codex, qoder, workbuddy, workbuddy-ai, doubaowork, kimi, zcode, deepseek-harness, t3code, bosagent | Independent desktop adapters | Outside TRAE startup and catalog UI | Native unverified |
+| claude, gemini, grokbuild, opencode, openclaw, hermes, pi, qwen, glm | CLI or unmanaged | No TRAE launch adapter | Inapplicable |
+
+Windows over af0a3efc with Cargo 1.100.0 and pnpm 10.12.3. The stale-backup regression failed before repair and passed afterward. Focused Rust tests passed 82 with 4 ignored. Bridge script tests passed 93 with 1 skipped. Rust formatting passed. Live model visibility on the affected installation and macOS recovery remain unverified.
+
 ## Hermes installer completion (2026-12-15)
 
 | Agent | Entry and adapter | Runtime and UI | Verification |

@@ -415,27 +415,28 @@ fn installed_executable() -> Result<PathBuf, AppError> {
     .ok_or_else(unavailable)
 }
 fn prepare_connection(directory: &std::path::Path, argv: &std::path::Path) -> Result<(), AppError> {
-    #[cfg(target_os = "windows")]
-    protect_directory(directory)?;
-    let backup = directory.join("launch-backup.json");
-    let original = match std::fs::read_to_string(argv) {
-        Ok(source) => Some(source),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return Err(unavailable()),
+    let app = match argv
+        .parent()
+        .and_then(|dir| dir.file_name())
+        .and_then(|name| name.to_str())
+    {
+        Some(".trae") => "trae-intl",
+        Some(".trae-cn") => "trae",
+        _ => "unknown",
     };
+    let failed = |stage: &'static str| {
+        log::warn!("[TraeBridge] launch preparation failed app={app} stage={stage}");
+        unavailable()
+    };
+    #[cfg(target_os = "windows")]
+    protect_directory(directory).map_err(|_| failed("directory_acl"))?;
+    let backup = directory.join("launch-backup.json");
+    let original = freshness::read(argv).map_err(|_| failed("read_argv"))?;
     let mut value: Value =
-        json5::from_str(original.as_deref().unwrap_or("{}")).map_err(|_| unavailable())?;
-    let object = value.as_object_mut().ok_or_else(unavailable)?;
+        json5::from_str(original.as_deref().unwrap_or("{}")).map_err(|_| failed("parse_argv"))?;
+    let object = value.as_object_mut().ok_or_else(|| failed("argv_shape"))?;
     let random_port = matches!(object.get("remote-debugging-port"), Some(Value::String(port)) if port == "0")
         || object.get("remote-debugging-port") == Some(&json!(0));
-    if backup.exists() {
-        return if random_port {
-            let _ = freshness::record(directory, argv);
-            Ok(())
-        } else {
-            Err(unavailable())
-        };
-    }
     // Reuse an existing random endpoint without claiming ownership of its launch setting.
     // This also permits reconnecting after local recovery metadata was removed.
     if random_port {
@@ -444,14 +445,20 @@ fn prepare_connection(directory: &std::path::Path, argv: &std::path::Path) -> Re
     }
     // Never replace a user's own debugger configuration.
     if object.contains_key("remote-debugging-port") {
-        return Err(unavailable());
+        return Err(failed("port_conflict"));
     }
+    // TRAE can regenerate argv.json, or a previous attempt may have stopped after
+    // saving the backup. Restore the latest user preferences on disconnect.
     object.insert("remote-debugging-port".into(), json!("0"));
     let applied = serde_json::to_string_pretty(&value).map_err(|_| unavailable())?;
     let encoded = serde_json::to_vec(&json!({"original":original,"applied":applied}))
         .map_err(|_| unavailable())?;
-    crate::config::atomic_write_private(&backup, &encoded)?;
-    crate::config::atomic_write_private(argv, applied.as_bytes())?;
+    crate::config::atomic_write_private(&backup, &encoded).map_err(|_| failed("write_backup"))?;
+    if freshness::read(argv).map_err(|_| failed("reread_argv"))? != original {
+        return Err(failed("argv_changed"));
+    }
+    crate::config::atomic_write_private(argv, applied.as_bytes())
+        .map_err(|_| failed("write_argv"))?;
     let _ = freshness::record(directory, argv);
     Ok(())
 }
@@ -953,6 +960,42 @@ mod tests {
         restore_connection(dir.path(), &argv).expect("retain externally changed setting");
         assert_eq!(std::fs::read_to_string(&argv).unwrap(), reformatted);
     }
+    #[test]
+    fn stale_launch_backup_recovers_each_edition_and_restores_latest_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        for edition in shared::Edition::ALL {
+            let dir = root.path().join(edition.app());
+            let argv = dir.join("argv.json");
+            prepare_connection(&dir, &argv).unwrap();
+            let edited = "{ // user edit\n 'force-color-profile': 'srgb', }";
+            std::fs::write(&argv, edited).unwrap();
+            prepare_connection(&dir, &argv).unwrap();
+            assert_eq!(freshness::launch_configured(&argv), Some(true));
+            restore_connection(&dir, &argv).unwrap();
+            assert_eq!(std::fs::read_to_string(&argv).unwrap(), edited);
+            prepare_connection(&dir, &argv).unwrap();
+            std::fs::remove_file(&argv).unwrap();
+            prepare_connection(&dir, &argv).unwrap();
+            restore_connection(&dir, &argv).unwrap();
+            assert!(!argv.exists());
+        }
+    }
+
+    #[test]
+    fn stale_backup_never_overrides_a_private_port_or_malformed_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let argv = dir.path().join("argv.json");
+        prepare_connection(dir.path(), &argv).unwrap();
+        let backup = dir.path().join("launch-backup.json");
+        let saved = std::fs::read(&backup).unwrap();
+        for edited in [r#"{"remote-debugging-port":12345}"#, "{", "[]"] {
+            std::fs::write(&argv, edited).unwrap();
+            assert!(prepare_connection(dir.path(), &argv).is_err());
+            assert_eq!(std::fs::read_to_string(&argv).unwrap(), edited);
+            assert_eq!(std::fs::read(&backup).unwrap(), saved);
+        }
+    }
+
     #[test]
     fn missing_launch_backup_does_not_permanently_block_reconnection() {
         let dir = tempfile::tempdir().unwrap();

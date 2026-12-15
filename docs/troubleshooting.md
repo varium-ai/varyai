@@ -1389,6 +1389,12 @@ Saving a provider keeps it as an inactive alternative and does not require its m
 
 The management dialog now focuses its heading on opening. Refresh snapshot, Rename and Delete use the same immediate tooltip style, shown on hover or keyboard focus. Opening the dialog does not refresh a snapshot or display an action tooltip automatically.
 
+### TRAE International or TRAE CN shows no shared models after reconnecting
+
+Use **Reapply** for the affected edition. If TRAE regenerated its launch settings, Vary AI saves the latest preferences and restores the missing random loopback port setting. Once preparation succeeds, fully quit and reopen that edition so it reads the new settings. Check model delivery in a new chat.
+
+If setup stays pending, look for the edition and stage in the `[TraeBridge]` log entry. The stages distinguish installation discovery, Windows directory permissions, launch file reading and parsing, an existing custom port, and backup or launch file writes. Share only the edition and stage when reporting a failure.
+
 ### TRAE CN stays pending after opening the client
 
 A reachable local helper does not establish that message inspection is enabled. TRAE CN 3.4.13 renamed its private request converter, so an older bridge can connect while failing to enable inspection. The current bridge retains support for the original method and can identify a renamed converter from the native request envelope, checking the expected protocol keys in its source before attaching. Unknown or ambiguous layouts remain unsupported; they are not reported as protected.

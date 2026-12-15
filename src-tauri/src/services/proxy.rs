@@ -2007,7 +2007,12 @@ impl ProxyService {
         {
             let service = self.clone();
             tauri::async_runtime::spawn(async move {
-                service.prepare_shared_trae(edition).await;
+                if !service.prepare_shared_trae(edition).await {
+                    log::warn!(
+                        "[TraeBridge] launch preparation incomplete app={}",
+                        edition.app()
+                    );
+                }
                 service.wake_trae_delivery(edition);
             });
         } else {

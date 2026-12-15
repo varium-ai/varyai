@@ -190,7 +190,12 @@ impl Client {
             return prepare_shared();
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let _ = self.installed_executable()?;
+        let _ = self.installed_executable().inspect_err(|_| {
+            log::warn!(
+                "[TraeBridge] launch preparation failed app={} stage=installation",
+                self.0.app()
+            );
+        })?;
         prepare_connection(&self.directory()?, &self.argv_path()?)
     }
     pub(crate) fn reconnect(self) -> Result<(), AppError> {

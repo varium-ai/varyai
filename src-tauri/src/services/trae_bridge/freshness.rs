@@ -14,7 +14,7 @@ struct Snapshot {
     changed_ms: i64,
 }
 
-fn read(path: &Path) -> Result<Option<String>, ()> {
+pub(super) fn read(path: &Path) -> Result<Option<String>, ()> {
     match std::fs::symlink_metadata(path) {
         Ok(meta)
             if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 4 * 1024 * 1024 =>
