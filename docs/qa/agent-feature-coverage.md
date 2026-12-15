@@ -57,6 +57,13 @@ explicit session identity and native timestamp precision. Six official OpenClaw
 CLI sessions reproduced a missing repeated-session link; repaired-source native
 capture replay is distinct from installed UI and other-Agent native acceptance.
 
+## History pricing and model attribution (2026-12-15)
+
+The [pricing and attribution report](2026-12-15-history-pricing-attribution.md)
+records the complete Agent inventory, configured DeepSeek version mapping,
+native cache savings, multi-model billing labels and verification limits.
+Synthetic coverage does not establish live native or cross-platform acceptance.
+
 ## History input token labels (2026-12-15)
 
 The [renderer-only input-label matrix](2026-12-15-history-input-labels.md)

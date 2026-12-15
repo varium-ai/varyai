@@ -15,19 +15,23 @@ export function agentName(t: TFunction, agent: HistoryAgent) {
 }
 
 export function historyModel(
-  row?: Pick<HistoryRow, "model" | "provider">,
+  row?: Pick<HistoryRow, "model" | "provider" | "models">,
   route?: HistoryRoute | null,
 ) {
-  const name = row?.model || route?.model || "";
+  const models = [...new Set(row?.models?.filter(Boolean))];
+  if (models.length > 1) {
+    return { label: models.join(" / "), provider: "" };
+  }
+  const name = models[0] || row?.model || route?.model || "";
   const recordedProvider =
     row?.provider ||
-    ((!row?.model || row.model === route?.model) && route?.provider) ||
+    ((!name || name === route?.model) && route?.provider) ||
     "";
   const delimiter = " · ";
   const suffix = name.lastIndexOf(delimiter);
   const provider =
-    recordedProvider ||
-    (suffix > 0 ? name.slice(suffix + delimiter.length) : "");
+    (suffix > 0 ? name.slice(suffix + delimiter.length) : "") ||
+    recordedProvider;
   const label =
     name && provider && !name.endsWith(delimiter + provider)
       ? name + delimiter + provider

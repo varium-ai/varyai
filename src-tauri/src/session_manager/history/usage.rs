@@ -10,6 +10,10 @@ use std::collections::HashMap;
 use crate::services::intent_routing::client::Manager;
 use crate::services::usage_model_labels::{history_alias, history_key, is_codex_reference};
 
+#[cfg(test)]
+#[path = "usage_pricing_attribution_tests.rs"]
+mod pricing_attribution_tests;
+
 pub(super) fn model_name(value: &str) -> Option<String> {
     let model = public_model(value, &crate::proxy::security::get_security_runtime());
     (!model.is_empty()).then_some(model)
@@ -275,6 +279,7 @@ struct SessionUsage {
     provider: Option<(String, Option<String>)>,
     model_alias: Option<String>,
     model: Option<String>,
+    models: Vec<String>,
     cost: Option<String>,
     metrics: HistoryMetrics,
 }
@@ -451,7 +456,24 @@ fn lookup_for_sessions(
     let mut write_tokens = 0_u64;
     let mut saved = Some(Decimal::ZERO);
     let mut rates = HashMap::new();
+    let mut models = std::collections::BTreeSet::new();
     while let Some(record) = records.next()? {
+        let name: String = record.get(0)?;
+        if let Some(mut name) = recorded_model(&name) {
+            if history_alias(&name).is_none() {
+                if let Some(supplier) = record
+                    .get::<_, Option<String>>(10)?
+                    .as_deref()
+                    .and_then(provider_name)
+                {
+                    let suffix = format!(" · {supplier}");
+                    if !name.ends_with(&suffix) {
+                        name.push_str(&suffix);
+                    }
+                }
+            }
+            models.insert(name);
+        }
         if model.is_none() && model_alias.is_none() {
             let name: String = record.get(0)?;
             let safe = public_model(&name, &policy);
@@ -565,6 +587,7 @@ fn lookup_for_sessions(
         provider,
         model,
         model_alias,
+        models: models.into_iter().collect(),
         metrics: HistoryMetrics {
             input_tokens: (total_input > 0 || output_tokens > 0).then_some(fresh_tokens),
             output_tokens: (total_input > 0 || output_tokens > 0).then_some(output_tokens),
@@ -948,6 +971,7 @@ pub(crate) fn native(
                     .provider
                     .take()
                     .or_else(|| ledger_provider(&usage, row.model.as_deref(), &routing));
+                row.models.extend(usage.models);
                 if row.model_alias.is_none() {
                     row.model = row.model.take().or(usage.model);
                 }
@@ -966,13 +990,40 @@ pub(crate) fn native(
     }
     for row in rows.iter_mut() {
         row.metrics.fill_native_tokens(&row.native_usage);
+        for model in row
+            .native_usage
+            .keys()
+            .filter_map(|model| recorded_model(model))
+        {
+            if !row.models.iter().any(|recorded| {
+                recorded == &model
+                    || recorded
+                        .strip_prefix(&model)
+                        .is_some_and(|suffix| suffix.starts_with(" · "))
+            }) {
+                row.models.push(model);
+            }
+        }
+        if row.models.is_empty() {
+            row.models
+                .extend(row.model_alias.clone().or(row.model.clone()));
+        }
     }
     let labels = resolved_labels(
         db,
-        rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+        rows.iter()
+            .flat_map(|row| row.model_alias.iter().chain(row.models.iter()).cloned())
+            .collect(),
         client,
     );
     for row in rows.iter_mut() {
+        for model in &mut row.models {
+            if let Some((name, _)) = labels.get(model) {
+                *model = name.clone();
+            }
+        }
+        row.models.sort();
+        row.models.dedup();
         if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
             row.model.get_or_insert_with(|| name.clone());
             row.provider = row.provider.take().or_else(|| provider.clone());
@@ -1127,6 +1178,7 @@ mod tests {
             trashable: false,
             cleanup_effect: trash::Effect::Unsupported,
             model: None,
+            models: Vec::new(),
             provider: None,
             model_gateway: None,
             model_alias: Some(alias.clone()),
@@ -1494,6 +1546,7 @@ mod tests {
                 trashable: false,
                 cleanup_effect: trash::Effect::Unsupported,
                 model: None,
+                models: Vec::new(),
                 provider: None,
                 model_gateway: None,
                 model_alias: None,

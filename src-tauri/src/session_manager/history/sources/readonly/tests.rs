@@ -880,6 +880,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 trashable: false,
                 cleanup_effect: trash::Effect::Unsupported,
                 model: None,
+                models: Vec::new(),
                 model_alias: recorded.and_then(crate::services::usage_model_labels::history_alias),
                 provider: None,
                 model_gateway: None,

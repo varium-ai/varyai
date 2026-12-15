@@ -104,6 +104,8 @@ pub struct Row {
     trashable: bool,
     cleanup_effect: trash::Effect,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     pub provider: Option<String>,
     pub model_gateway: Option<&'static str>,
     #[serde(skip)]
@@ -646,15 +648,17 @@ fn build_card(
             sources::readonly::workbuddy_cost(home, f, metadata_budget, &mut native_usage)
                 .unwrap_or_default();
     }
+    let mut models = Vec::new();
     if agent == Agent::Opencode {
         let need_title = title
             .as_deref()
             .and_then(|s| titles::label(s, &f.id))
             .is_none();
-        if let Ok((name, cost, fallback_title)) =
-            sources::opencode::card_metadata(root, home, f, need_title)
+        if let Ok((name, cost, fallback_title, recorded_models)) =
+            sources::opencode::card_metadata_with_models(root, home, f, need_title)
         {
             model = name;
+            models = recorded_models;
             cost_usd = cost;
             if need_title {
                 title = fallback_title;
@@ -693,6 +697,7 @@ fn build_card(
         .and_then(crate::services::usage_model_labels::history_alias);
     Ok(Some(Row {
         model: model.filter(|_| model_alias.is_none()),
+        models,
         model_alias: model_alias.or(provider_alias),
         response_id,
         provider,
