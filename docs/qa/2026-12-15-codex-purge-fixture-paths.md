@@ -71,3 +71,15 @@ preview checks remain, followed by a final valid empty-store check.
 After disk space became available, the exact
 `missing_preview_requires_an_empty_companion_store` runtime regression passed on
 macOS (1 passed, 0 failed). Fresh remote CI remains a separate acceptance gate.
+
+## Final runtime verification
+
+After the earlier disk failures, both `codex_purge` runtime tests passed on macOS,
+including repeated removal, replacement protection, all neighboring/associated
+row checks and missing-stage retry. The complete
+`session_manager::history::trash::tests` suite then passed 13/13. Both commands
+used `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`.
+The earlier blocked runtime attempts remain documented as infrastructure failures,
+not successful runs. The source repairs were pushed independently as `f1dc313f`
+(Codex fixture) and `f7ddf8db` (ZCode fixture), each with `0 / 0` divergence.
+Exact final-revision remote CI remains pending; no cross-platform pass is claimed.
