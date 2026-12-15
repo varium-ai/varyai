@@ -242,6 +242,7 @@ fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
 pub async fn get_tool_versions(
     tools: Option<Vec<String>>,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
+    local_only: Option<bool>,
 ) -> Result<Vec<ToolVersion>, String> {
     let requested: Vec<&str> = if let Some(tools) = tools.as_ref() {
         let set: std::collections::HashSet<&str> = tools.iter().map(|s| s.as_str()).collect();
@@ -260,7 +261,15 @@ pub async fn get_tool_versions(
         let tool_wsl_shell = pref.and_then(|p| p.wsl_shell.as_deref());
         let tool_wsl_shell_flag = pref.and_then(|p| p.wsl_shell_flag.as_deref());
 
-        results.push(get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag).await);
+        results.push(
+            get_single_tool_version_impl(
+                tool,
+                tool_wsl_shell,
+                tool_wsl_shell_flag,
+                local_only.unwrap_or(false),
+            )
+            .await,
+        );
     }
 
     Ok(results)
@@ -821,12 +830,14 @@ const GROK_INSTALL_UNIX: &str =
 /// `python3 -m pip ... || python -m pip ...`:Hermes PyPI 包要求 Python >=3.11,
 /// 但 macOS 系统 `python3` 常是 3.9,而 pyenv 下 `python` shim 还可能不存在,会把
 /// 真正的 Python 版本问题盖成 "python command exists in these Python versions"。
-const HERMES_INSTALL_UNIX: &str = r#"bash -c 'tmp=$(mktemp) || exit; trap "rm -f -- \"$tmp\"" EXIT; curl -fsSL --connect-timeout 30 --max-time 120 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o "$tmp" && bash "$tmp" --non-interactive'"#;
+const HERMES_INSTALL_UNIX: &str = r#"bash -c 'tmp=$(mktemp) || exit; trap "rm -f -- \"$tmp\"" EXIT; curl -fsSL --connect-timeout 30 --max-time 120 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o "$tmp" && UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}" UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}" bash "$tmp" --non-interactive'"#;
 
 #[cfg(any(target_os = "windows", test))]
 const HERMES_INSTALL_WINDOWS_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if (!$env:UV_HTTP_TIMEOUT) { $env:UV_HTTP_TIMEOUT = '120' }
+if (!$env:UV_CONCURRENT_DOWNLOADS) { $env:UV_CONCURRENT_DOWNLOADS = '4' }
 $directory = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 $installer = Join-Path $directory 'install.ps1'
 try {
@@ -1172,6 +1183,7 @@ async fn get_single_tool_version_impl(
     tool: &str,
     wsl_shell: Option<&str>,
     wsl_shell_flag: Option<&str>,
+    local_only: bool,
 ) -> ToolVersion {
     debug_assert!(
         VALID_TOOLS.contains(&tool),
@@ -1234,14 +1246,16 @@ async fn get_single_tool_version_impl(
     //    fetch_npm_latest_for_tool / npm_prerelease_tags）
     let local = local_version.as_deref();
     #[cfg(not(target_os = "windows"))]
-    let distribution_latest = if local.is_some() && wsl_distro.is_none() {
+    let distribution_latest = if !local_only && local.is_some() && wsl_distro.is_none() {
         homebrew::latest(&client, tool).await
     } else {
         None
     };
     #[cfg(target_os = "windows")]
     let distribution_latest: Option<Option<String>> = None;
-    let latest_version = if let Some(version) = distribution_latest {
+    let latest_version = if local_only {
+        None
+    } else if let Some(version) = distribution_latest {
         version
     } else {
         match tool {
@@ -2398,6 +2412,12 @@ pub(crate) fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
 
     // 常见的安装路径（原生安装优先）
     let mut search_paths: Vec<std::path::PathBuf> = Vec::new();
+    if tool == "hermes" {
+        push_unique_path(
+            &mut search_paths,
+            crate::hermes_config::get_hermes_dir().join("bin"),
+        );
+    }
     if tool == "codex" {
         push_env_single_dir(&mut search_paths, std::env::var_os("CODEX_INSTALL_DIR"));
     }
@@ -6408,6 +6428,8 @@ mod tests {
         )
         .unwrap();
         assert!(script.contains("-OutFile $installer"));
+        assert!(script.contains("$env:UV_HTTP_TIMEOUT = '120'"));
+        assert!(script.contains("$env:UV_CONCURRENT_DOWNLOADS = '4'"));
         assert!(script.contains("& $installer -NonInteractive"));
         assert!(script.contains("exit $LASTEXITCODE"));
         assert!(script.contains("Remove-Item -LiteralPath $installer"));
@@ -6418,6 +6440,8 @@ mod tests {
                     .unwrap();
             assert!(command.contains("bash \"$tmp\" --non-interactive"));
             let wsl = hermes_wsl_lifecycle_command(&command);
+            assert!(command.contains("UV_HTTP_TIMEOUT"));
+            assert!(command.contains("UV_CONCURRENT_DOWNLOADS"));
             assert!(wsl.contains("timeout --kill-after=2s 590s bash"));
             assert!(!wsl.contains('"'));
             let (_, tail) = wsl.split_once("echo ").unwrap();

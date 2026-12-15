@@ -1,5 +1,15 @@
 # Agent feature coverage
 
+## Hermes installer completion (2026-12-15)
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| hermes | Agent install, Windows PowerShell and macOS/WSL shell | Verify the local CLI independently of network update checks and global presence scans | Isolated Windows retry and local version passed, macOS and WSL pending |
+| claude, codex, gemini, grokbuild, opencode, openclaw, pi, qwen | Shared CLI hooks, existing installers | Existing version and presence checks | Shared typecheck passed, full suite pending |
+| claude-desktop, workbuddy, workbuddy-ai, qoder, doubaowork, trae, trae-intl, kimi, zcode, deepseek-harness, t3code, bosagent, glm | Desktop or unmanaged | Hermes CLI verification inapplicable | Native unverified |
+
+Windows over 338d84e3, Cargo 1.100.0 and pnpm 10.12.3. Hermes bootstrap, timeout and two UI tests passed along with typecheck, renderer build and Rust formatting. The isolated installer timed out downloading dependencies and succeeded on retry with a 120-second uv timeout and four concurrent downloads. The temporary launcher reported 1.0.4. The sandbox omitted persistent PATH registration.
+
 ## WorkBuddy versioned desktop processes (2026-12-15)
 
 Scope checked against APP_IDS, APPS and supports_restart. Protocol handling is independent of this local status probe.
