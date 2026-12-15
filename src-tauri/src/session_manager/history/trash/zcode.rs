@@ -5,6 +5,98 @@ use serde_json::{json, Value};
 use std::{io::ErrorKind, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires installed ZCode with the v4 storage server"]
+    fn packaged_storage_deletes_session_and_orphan() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join(".zcode");
+        let root = base.join("v2");
+        fs::create_dir_all(&root).unwrap();
+        let db = Connection::open(root.join("tasks-index.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE hosts(host_id TEXT PRIMARY KEY,kind TEXT);
+            CREATE TABLE tasks(workspace_key TEXT,task_id TEXT,workspace_path TEXT,workspace_identity TEXT,host_id TEXT,archived INTEGER,task_status TEXT,created_at INTEGER,updated_at INTEGER,deleted INTEGER,cli_deleted INTEGER);
+            INSERT INTO hosts VALUES('one','local'),('two','remote');").unwrap();
+        for present in [false, true] {
+            let id = Uuid::new_v4().to_string();
+            let native = format!("sess_{id}");
+            let workspace = dir.path().to_str().unwrap();
+            db.execute("INSERT INTO tasks VALUES ('a',?1,?2,NULL,'one',0,'completed',1,1,0,0),('b',?1,?2,NULL,'two',0,'completed',1,1,0,0)",params![native,workspace]).unwrap();
+            let path = base.join("cli/db/db.sqlite");
+            if present {
+                Connection::open(&path).unwrap().execute("INSERT INTO session(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES (?1,'test','fixture',?2,'test','1',1,1)", params![native, workspace]).unwrap();
+            }
+            let identity = scope(&root, &id).unwrap();
+            archive(&root, &id, &identity, true).unwrap();
+            let mut started = false;
+            purge(&root, &id, &identity, false, || {
+                started = true;
+                Ok(())
+            })
+            .unwrap();
+            assert!(started);
+            assert!(task(&db, &id).unwrap().is_none());
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM tasks WHERE host_id='two' AND task_id=?1",
+                    [&native],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+                1
+            );
+            assert_eq!(
+                Connection::open(path)
+                    .unwrap()
+                    .query_row(
+                        "SELECT count(*) FROM session WHERE id=?1",
+                        [native],
+                        |row| row.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn missing_preview_requires_an_empty_companion_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join(".zcode");
+        let root = base.join("v2");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(base.join("cli/db")).unwrap();
+        let db = Connection::open(base.join("cli/db/db.sqlite")).unwrap();
+        let mut preview = json!({"sessionId":"sess_demo","blockedReason":"not-found","sessionIds":[],"incomplete":false,"completed":false});
+        let check = |value: &Value| validate_missing(&root, "sess_demo", value);
+        assert!(check(&preview).is_err());
+        db.execute_batch("CREATE TABLE session(id TEXT,parent_id TEXT); CREATE TABLE message(session_id TEXT); CREATE TABLE part(session_id TEXT); CREATE TABLE session_entry(session_id TEXT);").unwrap();
+        check(&preview).unwrap();
+        for table in ["session", "message", "part", "session_entry"] {
+            let key = if table == "session" {
+                "id"
+            } else {
+                "session_id"
+            };
+            db.execute(
+                &format!("INSERT INTO {table}({key}) VALUES ('sess_demo')"),
+                [],
+            )
+            .unwrap();
+            assert!(check(&preview).is_err());
+            db.execute(&format!("DELETE FROM {table}"), []).unwrap();
+        }
+        for field in ["sessionId", "sessionIds", "incomplete", "blockedReason"] {
+            let old = preview[field].take();
+            assert!(check(&preview).is_err());
+            preview[field] = old;
+        }
+    }
+}
+
 struct Task {
     id: String,
     workspace_key: String,
@@ -149,6 +241,11 @@ fn runtime() -> Result<(PathBuf, PathBuf)> {
         {
             candidates.push(exe);
         }
+        candidates.extend(
+            crate::commands::registered_windows_desktop_executables("zcode")
+                .into_iter()
+                .map(PathBuf::from),
+        );
         for var in ["LOCALAPPDATA", "ProgramFiles"] {
             if let Some(base) = std::env::var_os(var) {
                 for path in ["Programs/ZCode/ZCode.exe", "ZCode/ZCode.exe"] {
@@ -199,16 +296,44 @@ async fn request(
     }
 }
 
+fn validate_missing(root: &Path, id: &str, preview: &Value) -> Result<()> {
+    if preview["sessionId"] != id
+        || preview["blockedReason"] != "not-found"
+        || preview["sessionIds"] != json!([])
+        || preview["incomplete"] != false
+        || !preview["completed"].is_boolean()
+    {
+        return Err(STALE);
+    }
+    let (base, path) =
+        crate::session_manager::providers::zcode::transcript_store(root).ok_or(STALE)?;
+    files::parent(&store(base)?, path)?;
+    let db = metadata_db::Database::open(&base.join(path))?;
+    let remaining: bool = db
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM session WHERE id IN (?1,?2) OR parent_id IN (?1,?2))
+            OR EXISTS(SELECT 1 FROM message WHERE session_id IN (?1,?2))
+            OR EXISTS(SELECT 1 FROM part WHERE session_id IN (?1,?2))
+            OR EXISTS(SELECT 1 FROM session_entry WHERE session_id IN (?1,?2))",
+            params![id, id.strip_prefix("sess_").unwrap_or(id)],
+            |row| row.get(0),
+        )
+        .map_err(|_| UNSUPPORTED)?;
+    if remaining {
+        return Err(STALE);
+    }
+    Ok(())
+}
+
 async fn purge_native(
-    grant: &Grant,
+    root: &Path,
     task: &Task,
-    retry: bool,
     begin: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<String>> {
     let (exe, resources) = runtime()?;
     // Match the desktop data root exactly, including isolated native test homes.
-    let home = grant
-        .root
+    let home = root
         .parent()
         .filter(|p| p.file_name() == Some(std::ffi::OsStr::new(".zcode")))
         .and_then(Path::parent)
@@ -245,7 +370,7 @@ async fn purge_native(
         )
         .arg(resources.join("glm/zcode.cjs"))
         .args(["app-server", "--stdio"])
-        .current_dir(&grant.root)
+        .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -262,10 +387,20 @@ async fn purge_native(
         params.clone(),
     )
     .await?;
-    if retry && preview["sessionId"] == task.id && preview["blockedReason"] == "not-found" {
+    if preview["blockedReason"] == "not-found" {
+        validate_missing(root, &task.id, &preview)?;
+        log::info!("[HistoryTrash] agent=zcode stage=preview result=index_only");
+        begin()?;
         return Ok(vec![]);
     }
+    if matches!(
+        preview["blockedReason"].as_str(),
+        Some("running" | "in-use")
+    ) {
+        return Err("sessionHistory.nativeActive");
+    }
     if preview["sessionId"] != task.id || !preview["blockedReason"].is_null() {
+        log::warn!("[HistoryTrash] agent=zcode stage=preview result=blocked");
         return Err("sessionHistory.nativeUnavailable");
     }
     params["revision"] = preview.get("revision").cloned().ok_or(STALE)?;
@@ -280,6 +415,7 @@ async fn purge_native(
     )
     .await?;
     if result["sessionId"] != task.id || result["status"] != "deleted" {
+        log::warn!("[HistoryTrash] agent=zcode stage=execute result=unconfirmed");
         return Err("sessionHistory.nativeUnavailable");
     }
     let _ = child.kill().await;
@@ -287,13 +423,13 @@ async fn purge_native(
 }
 
 pub(super) fn purge(
-    grant: &Grant,
+    root: &Path,
     id: &str,
     scope: &str,
     retry: bool,
     begin: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let mut conn = connection(&grant.root)?;
+    let mut conn = connection(root)?;
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| FAILED)?;
@@ -304,12 +440,9 @@ pub(super) fn purge(
         return Err(STALE);
     }
     let ids = tauri::async_runtime::block_on(async {
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            purge_native(grant, &row, retry, begin),
-        )
-        .await
-        .map_err(|_| FAILED)?
+        tokio::time::timeout(Duration::from_secs(30), purge_native(root, &row, begin))
+            .await
+            .map_err(|_| FAILED)?
     })?;
     for task_id in std::iter::once(&row.id).chain(ids.iter()) {
         tx.execute("DELETE FROM tasks WHERE workspace_key=?1 AND task_id=?2 AND host_id IN (SELECT host_id FROM hosts WHERE kind='local')",params![row.workspace_key,task_id]).map_err(|_| FAILED)?;

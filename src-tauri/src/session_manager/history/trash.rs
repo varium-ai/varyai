@@ -520,13 +520,9 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                             record(&mut index, Phase::Purging)?;
                         }
                     } else if grant.agent == Agent::Zcode {
-                        zcode::purge(
-                            &grant,
-                            &id,
-                            &plan.task_scope,
-                            phase == Phase::Purging,
-                            || record(&mut index, Phase::Purging),
-                        )?;
+                        zcode::purge(root, &id, &plan.task_scope, phase == Phase::Purging, || {
+                            record(&mut index, Phase::Purging)
+                        })?;
                     } else if phase == Phase::Ready {
                         files::require_staged(&bin, &plan)?;
                         record(&mut index, Phase::Purging)?;
