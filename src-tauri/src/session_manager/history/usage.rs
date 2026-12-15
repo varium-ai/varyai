@@ -153,6 +153,43 @@ fn estimate_events(
         .map(|cost| cost.normalize().to_string())
 }
 
+fn native_cache_savings(
+    conn: &Connection,
+    usage: &NativeUsage,
+    events: Option<&[(String, crate::proxy::usage::TokenUsage)]>,
+    direct_models: &HashMap<String, String>,
+) -> Option<String> {
+    let mut saved = Decimal::ZERO;
+    let tokens: Vec<_> = if let Some(events) = events {
+        events.iter().map(|event| (&event.0, &event.1)).collect()
+    } else {
+        usage.iter().collect()
+    };
+    for (model, tokens) in tokens {
+        if tokens.cache_read_tokens == 0 {
+            continue;
+        }
+        let mapped = history_key(model).and_then(|key| direct_models.get(&key));
+        let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
+        if events.is_none() && !pricing.context_tiers.is_empty() {
+            return None;
+        }
+        let prompt = u64::from(tokens.input_tokens)
+            + u64::from(tokens.cache_read_tokens)
+            + u64::from(tokens.cache_creation_tokens);
+        let pricing = pricing.for_prompt(prompt);
+        let difference = pricing
+            .input_cost_per_million
+            .checked_sub(pricing.cache_read_cost_per_million)?;
+        saved = saved.checked_add(
+            difference
+                .checked_mul(tokens.cache_read_tokens.into())?
+                .checked_div(1_000_000.into())?,
+        )?;
+    }
+    (saved > Decimal::ZERO).then(|| saved.normalize().to_string())
+}
+
 #[cfg(test)]
 mod tier_tests {
     use super::*;
@@ -997,6 +1034,14 @@ pub(crate) fn native(
                 } else {
                     estimate(&conn, &row.native_usage, &price_models)
                 };
+            }
+            if row.metrics.input_tokens.is_none() && row.metrics.output_tokens.is_none() {
+                row.metrics.cache_saved_usd = native_cache_savings(
+                    &conn,
+                    &row.native_usage,
+                    row.native_usage_events.as_deref(),
+                    &price_models,
+                );
             }
         }
     }

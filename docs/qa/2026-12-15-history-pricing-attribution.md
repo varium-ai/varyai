@@ -189,3 +189,10 @@ totals; an entirely positive recorded ledger remains eligible to replace it.
 The new mixed-ledger fixture failed with `0.1251` replacing `12.345` before the
 repair and passes afterward for every history Agent. The rebased usage suite
 passes all 26 tests. The unrelated full-suite failures listed above remain open.
+
+Native cache-savings estimates are isolated in their own commit. They sum only
+supported cached-read tokens against configured input/cache-read prices, retain
+recorded bills and payload bytes, and omit unknown or aggregate-only tiered
+estimates. Request-boundary events select their own tier. The rebased shared
+suite passes all 26 tests, including all-Agent projections and native Claude and
+DeepSeek synthetic fixtures; this is not live native invoice acceptance.
