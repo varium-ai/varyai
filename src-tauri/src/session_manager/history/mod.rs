@@ -336,15 +336,22 @@ impl HistorySearch {
             return Ok(true);
         }
         let agent = row.reference.agent;
-        let parsed = if agent == Agent::Codex && codex_pages::uses_pages(file) {
-            load_snapshot(agent, root, home, file, None)?.0
-        } else if agent == Agent::Codex {
+        if agent == Agent::Codex {
+            if codex_pages::uses_pages(file) {
+                return codex_pages::search(
+                    home,
+                    file,
+                    &publish::Verification::new(root),
+                    &self.text,
+                );
+            }
             let mut reader =
                 journal::Journal::open(home.open(&file.path).map_err(|_| STALE)?, &file.path)?;
             let found = native::search_records(&file.id, reader.by_ref(), &self.text)?;
             reader.finish()?;
             return Ok(found);
-        } else if agent == Agent::Claude {
+        }
+        let parsed = if agent == Agent::Claude {
             let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
             native::decode(agent, &file.id, &bytes, whole)?
         } else {
@@ -539,21 +546,34 @@ fn build_card(
         }
     }
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
-        let (b, whole) = read(home, &f.path, HEAD)?;
-        if hide_empty && whole && b.is_empty() {
+        let (head_path, tail_path, multi_page_chain) =
+            if agent == Agent::Codex && codex_pages::uses_pages(f) {
+                codex_pages::card_paths(root, home, f)
+            } else {
+                (f.path.clone(), f.path.clone(), false)
+            };
+        let (b, whole) = read(home, &head_path, HEAD)?;
+        if hide_empty && whole && b.is_empty() && !multi_page_chain {
             return Ok(None);
         }
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
-        if hide_empty && whole && !codex_pages::uses_pages(f) && confirmed_empty(&parsed) {
+        if hide_empty && whole && !multi_page_chain && confirmed_empty(&parsed) {
             return Ok(None);
         }
+        if agent == Agent::Codex && parsed.title.is_none() && multi_page_chain {
+            if let Ok((leaf_head, leaf_whole)) = read(home, &tail_path, HEAD) {
+                if let Ok(leaf_parsed) = native::decode(agent, &f.id, &leaf_head, leaf_whole) {
+                    parsed.title = leaf_parsed.title;
+                }
+            }
+        }
         let mut expanded_whole = false;
-        let tail = if whole {
+        let tail = if whole && !multi_page_chain {
             Vec::new()
-        } else if compression::packed(&f.path) {
+        } else if compression::packed(&tail_path) {
             let limit = MAX_BYTES.min(*metadata_budget);
             let (bytes, complete) = if limit > 0 {
-                read(home, &f.path, limit).unwrap_or_default()
+                read(home, &tail_path, limit).unwrap_or_default()
             } else {
                 (Vec::new(), false)
             };
@@ -561,7 +581,7 @@ fn build_card(
             expanded_whole = complete;
             bytes
         } else {
-            titles::tail(home, &f.path, HEAD).unwrap_or_default()
+            titles::tail(home, &tail_path, HEAD).unwrap_or_default()
         };
         model = titles::model(agent, &f.id, &b, &tail);
         if agent == Agent::Claude {

@@ -117,11 +117,14 @@ Original attachment, native clients and cross-platform acceptance remain pending
 
 Pre-implementation matrix: use the individual Agent rows under “Routing group history prices” for the history inventory. Only Codex Desktop and CLI use the rollout journal adapter on macOS and Windows. Resolve same-thread page prefixes for list, search, detail and verified export; keep native forks separate. All other rows retain their existing native readers, UI and protocols. Native client verification pending.
 
-Submission: source and synthetic regression are committed at the user's explicit
-request without running tests, builds or CI. List/search/detail/export and
-cross-platform behavior are unverified on this revision. Grouped pages retain
-VaryAI-only cleanup to avoid deleting a partial native page family.
-
+Follow-up verification on macOS arm64 (Rust 1.98.1): an isolated copy of
+`55b65bc3` with the updated history module passed `cargo test --lib --manifest-path src-tauri/Cargo.toml session_manager::history::`
+(211 passed, 27 ignored). Synthetic cases cover grouping, bounded prefixes,
+last-reply search, revision changes, compressed pages, verified three-page
+export and rejection of ambiguous branches. Grouped pages retain VaryAI-only
+cleanup to avoid deleting a partial native page family. The working-tree run
+was blocked by unrelated `PayloadVec` test compilation errors. Native Desktop
+and CLI sessions, Windows and CI remain unverified.
 
 ## Routing group history prices (2026-12-14)
 

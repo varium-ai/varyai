@@ -18,42 +18,37 @@ pub(super) fn group(home: &Dir, root: &Path, entries: &mut Vec<FileEntry>) -> bo
             entries.extend(files);
             continue;
         }
-        let classified = files
-            .iter()
-            .map(|file| {
-                let first = open(home, &file.path)?
-                    .next()
-                    .ok_or(STALE)??
-                    .ok_or(UNSUPPORTED)?;
-                Ok((
-                    page_ids(&file.path)
-                        .map_or(id.as_str(), |(_, page)| page)
-                        .to_owned(),
-                    header(&first, &id)?,
-                ))
-            })
-            .collect::<Result<Vec<_>>>();
-        let Ok(classified) = classified else {
-            partial = true;
-            continue;
-        };
-        let leaf = match verifier.rollout_leaf(&id) {
-            Ok(leaf) => leaf,
+        let selected = match verifier.rollout_leaf(&id) {
+            Ok(Some(leaf)) => files.iter().position(|file| {
+                page_ids(&file.path).map_or(id.as_str(), |(_, page)| page) == leaf
+            }),
+            Ok(None) => {
+                let classified = files
+                    .iter()
+                    .map(|file| {
+                        let first = open(home, &file.path)?
+                            .next()
+                            .ok_or(STALE)??
+                            .ok_or(UNSUPPORTED)?;
+                        header(&first, &id)
+                    })
+                    .collect::<Result<Vec<_>>>();
+                let Ok(classified) = classified else {
+                    partial = true;
+                    continue;
+                };
+                let roots: Vec<_> = classified
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, base)| base.is_none())
+                    .map(|(i, _)| i)
+                    .collect();
+                (roots.len() == 1).then(|| roots[0])
+            }
             Err(_) => {
                 partial = true;
                 continue;
             }
-        };
-        let selected = if let Some(leaf) = leaf {
-            classified.iter().position(|(page, _)| *page == leaf)
-        } else {
-            let roots: Vec<_> = classified
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, base))| base.is_none())
-                .map(|(index, _)| index)
-                .collect();
-            (roots.len() == 1).then(|| roots[0])
         };
         let Some(selected) = selected else {
             partial = true;
@@ -118,58 +113,134 @@ fn chain<'a>(
     file: &'a FileEntry,
     verifier: &publish::Verification,
 ) -> Result<Vec<(String, &'a Path, Option<Position>)>> {
-    let mut files = HashMap::new();
+    let mut by_path = HashMap::<String, &'a Path>::new();
     for path in
         std::iter::once(file.path.as_path()).chain(file.codex_pages.iter().map(PathBuf::as_path))
     {
-        let page = page_ids(path).map_or(file.id.as_str(), |(_, page)| page);
+        let page = match page_ids(path) {
+            Some((thread, page)) if thread == file.id => page,
+            Some(_) => return Err(UNSUPPORTED),
+            None => file.id.as_str(),
+        };
+        if by_path.insert(page.to_owned(), path).is_some() {
+            return Err(UNSUPPORTED);
+        }
+    }
+
+    // When state_5.sqlite names the active leaf rollout for this thread, walk
+    // backward from that leaf to its history_base=null root so dead revert
+    // branches and superseded pre-revert rollouts are ignored.
+    if let Some(leaf_id) = verifier.rollout_leaf(&file.id)? {
+        let mut chain = Vec::new();
+        let mut visited = HashSet::new();
+        let mut current = leaf_id;
+        let mut boundary: Option<Position> = None;
+        loop {
+            if !visited.insert(current.clone()) {
+                return Err(UNSUPPORTED);
+            }
+            let path = *by_path.get(&current).ok_or(STALE)?;
+            let first = open(home, path)?.next().ok_or(STALE)??.ok_or(UNSUPPORTED)?;
+            let base = header(&first, &file.id)?;
+            chain.push((current, path, boundary));
+            match base {
+                None => break,
+                Some(pos) => {
+                    current = pos.thread_id.clone();
+                    boundary = Some(pos);
+                }
+            }
+        }
+        chain.reverse();
+        return Ok(chain);
+    }
+
+    // Without an authoritative rollout_path, require every discovered page to
+    // form a single unambiguous linear chain.
+    let mut roots = Vec::new();
+    let mut children = HashMap::<String, (String, &'a Path, Position)>::new();
+    for (page, path) in &by_path {
         let first = open(home, path)?.next().ok_or(STALE)??.ok_or(UNSUPPORTED)?;
-        if files
-            .insert(page.to_owned(), (path, header(&first, &file.id)?))
-            .is_some()
-        {
-            return Err(UNSUPPORTED);
+        match header(&first, &file.id)? {
+            None => roots.push((page.clone(), *path)),
+            Some(pos) => {
+                if children
+                    .insert(pos.thread_id.clone(), (page.clone(), *path, pos))
+                    .is_some()
+                {
+                    return Err(UNSUPPORTED);
+                }
+            }
         }
     }
-    let mut leaf = verifier.rollout_leaf(&file.id)?;
-    if leaf.is_none() {
-        let parents: HashSet<_> = files
-            .values()
-            .filter_map(|(_, base)| base.as_ref().map(|b| b.thread_id.as_str()))
-            .collect();
-        let leaves: Vec<_> = files
-            .keys()
-            .filter(|id| !parents.contains(id.as_str()))
-            .cloned()
-            .collect();
-        if leaves.len() != 1 {
-            return Err(UNSUPPORTED);
-        }
-        leaf = leaves.into_iter().next();
+    if roots.len() != 1 {
+        return Err(UNSUPPORTED);
     }
-    let mut current = leaf.ok_or(UNSUPPORTED)?;
-    let mut boundary = None;
-    let mut result = Vec::new();
+    let (mut current, mut path) = roots.pop().ok_or(UNSUPPORTED)?;
+    let mut chain = Vec::new();
     let mut visited = HashSet::new();
     loop {
         if !visited.insert(current.clone()) {
             return Err(UNSUPPORTED);
         }
-        let (path, base) = files.get(&current).ok_or(STALE)?;
-        result.push((current, *path, boundary));
-        match base {
-            Some(base) => {
-                current = base.thread_id.clone();
-                boundary = Some(base.clone());
-            }
-            None => break,
+        if let Some((next, next_path, boundary)) = children.remove(&current) {
+            chain.push((current, path, Some(boundary)));
+            current = next;
+            path = next_path;
+        } else {
+            chain.push((current, path, None));
+            break;
         }
     }
-    if verifier.rollout_leaf(&file.id)?.is_none() && visited.len() != files.len() {
+    if !children.is_empty() || chain.len() != by_path.len() {
         return Err(UNSUPPORTED);
     }
-    result.reverse();
-    Ok(result)
+    Ok(chain)
+}
+
+pub(super) fn rollout_leaf_id(raw: &str, thread_id: &str) -> Result<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let basename = trimmed.rsplit(['/', '\\']).next().ok_or(UNSUPPORTED)?;
+    let logical = compression::logical(Path::new(basename));
+    if let Some((thread, page)) = page_ids(logical) {
+        if thread != thread_id {
+            return Err(STALE);
+        }
+        return Ok(Some(page.to_owned()));
+    }
+    let stem = logical
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".jsonl"))
+        .filter(|stem| stem.starts_with("rollout-"))
+        .ok_or(UNSUPPORTED)?;
+    let trailing = stem
+        .len()
+        .checked_sub(36)
+        .and_then(|start| stem.get(start..))
+        .ok_or(UNSUPPORTED)?;
+    if trailing == thread_id {
+        Ok(Some(thread_id.to_owned()))
+    } else {
+        Err(STALE)
+    }
+}
+
+pub(super) fn card_paths(root: &Path, home: &Dir, file: &FileEntry) -> (PathBuf, PathBuf, bool) {
+    let verifier = publish::Verification::new(root);
+    if let Ok(chain) = chain(home, file, &verifier) {
+        if let (Some((_, first, _)), Some((_, leaf, _))) = (chain.first(), chain.last()) {
+            return (first.to_path_buf(), leaf.to_path_buf(), chain.len() > 1);
+        }
+    }
+    (
+        file.path.clone(),
+        file.path.clone(),
+        !file.codex_pages.is_empty(),
+    )
 }
 
 pub(super) fn load(
@@ -178,7 +249,17 @@ pub(super) fn load(
     export: Option<bool>,
     verifier: &publish::Verification,
 ) -> Result<(native::Parsed, String)> {
-    load_mode(home, file, export, verifier, None)
+    load_mode(home, file, export, verifier, None, None)
+        .map(|(parsed, revision, _)| (parsed, revision))
+}
+
+pub(super) fn search(
+    home: &Dir,
+    file: &FileEntry,
+    verifier: &publish::Verification,
+    needle: &str,
+) -> Result<bool> {
+    load_mode(home, file, None, verifier, Some(needle), None).map(|(_, _, found)| found)
 }
 
 pub(super) fn usage(
@@ -193,6 +274,7 @@ pub(super) fn usage(
         file,
         None,
         &publish::Verification::new(root),
+        None,
         Some((&mut bytes, budget)),
     )
     .ok()?;
@@ -204,18 +286,19 @@ fn load_mode(
     file: &FileEntry,
     export: Option<bool>,
     verifier: &publish::Verification,
+    search: Option<&str>,
     mut usage: Option<(&mut Vec<u8>, &mut usize)>,
-) -> Result<(native::Parsed, String)> {
-    let pages = chain(home, file, verifier)?;
-    let current = pages.last().map(|(id, _, _)| id.clone()).ok_or(STALE)?;
+) -> Result<(native::Parsed, String, bool)> {
+    let chain = chain(home, file, verifier)?;
+    let leaf_id = chain.last().map(|(id, _, _)| id.clone()).ok_or(STALE)?;
     let mut digest = Sha256::new();
     let mut complete = true;
-    let mut ordinal = 0_u64;
+    let mut emitted_ordinal = 0_u64;
     let mut previous: Option<Position> = None;
     let mut last_size = 0;
-    let mut last_records = 0;
+    let mut last_next_ordinal = 0;
     let mut last_current = 0;
-    let mut pages = pages.into_iter();
+    let mut pages = chain.into_iter();
     let mut active = None;
     let mut next_record = || -> Result<Option<Option<Value>>> {
         loop {
@@ -223,13 +306,27 @@ fn load_mode(
                 let Some((page, path, boundary)) = pages.next() else {
                     return Ok(None);
                 };
+                let mut probe = open(home, path)?;
+                let first = probe.next().ok_or(STALE)??.ok_or(UNSUPPORTED)?;
+                let base_ordinal = if first["ordinal"].as_u64() == Some(0) {
+                    0
+                } else {
+                    previous.as_ref().map_or(0, |pos| pos.end_ordinal_exclusive)
+                };
+                if boundary
+                    .as_ref()
+                    .is_some_and(|limit| limit.end_ordinal_exclusive <= base_ordinal)
+                {
+                    return Err(STALE);
+                }
                 digest.update(page.as_bytes());
-                active = Some((open(home, path)?, boundary, 0_usize));
+                active = Some((open(home, path)?, base_ordinal, boundary, 0_usize));
             }
-            let (reader, boundary, count) = active.as_mut().ok_or(STALE)?;
-            if !boundary
+            let (reader, base_ordinal, boundary, count) = active.as_mut().ok_or(STALE)?;
+            let expected_global = base_ordinal.checked_add(*count).ok_or(UNSUPPORTED)?;
+            if boundary
                 .as_ref()
-                .is_some_and(|limit| *count == limit.end_ordinal_exclusive)
+                .is_none_or(|limit| expected_global < limit.end_ordinal_exclusive)
             {
                 let before = reader.offset();
                 if let Some(record) = reader.next() {
@@ -247,12 +344,12 @@ fn load_mode(
                         return Err(STALE);
                     }
                     if let Some(value) = record.as_mut() {
-                        complete &= value["ordinal"].as_u64() == Some(local as u64);
+                        complete &= value["ordinal"].as_u64() == Some(expected_global as u64);
                         if local == 0 && previous.is_some() {
                             continue;
                         }
                         if value.is_object() {
-                            value["ordinal"] = ordinal.into();
+                            value["ordinal"] = emitted_ordinal.into();
                         }
                         if let Some((bytes, budget)) = usage.as_mut() {
                             if matches!(
@@ -273,15 +370,19 @@ fn load_mode(
                                 bytes.push(b'\n');
                             }
                         }
+                    } else {
+                        complete = false;
                     }
-                    ordinal += 1;
+                    emitted_ordinal += 1;
                     return Ok(Some(record));
                 }
             }
-            let (reader, boundary, count) = active.take().ok_or(STALE)?;
+            let (reader, base_ordinal, boundary, count) = active.take().ok_or(STALE)?;
+            let next_ordinal = base_ordinal.checked_add(count).ok_or(UNSUPPORTED)?;
             if count == 0
                 || boundary.as_ref().is_some_and(|limit| {
-                    limit.end_byte_offset != reader.offset() || limit.end_ordinal_exclusive != count
+                    limit.end_byte_offset != reader.offset()
+                        || limit.end_ordinal_exclusive != next_ordinal
                 })
             {
                 return Err(STALE);
@@ -291,19 +392,35 @@ fn load_mode(
             if boundary.is_none() {
                 complete &= whole;
                 last_size = size;
-                last_records = count;
+                last_next_ordinal = next_ordinal;
                 last_current = current_size;
             }
             previous = boundary;
         }
     };
     let records = std::iter::from_fn(|| next_record().transpose());
-    let mut parsed = native::decode_records(Agent::Codex, &file.id, records, true, export)?;
+    let (mut parsed, found) = if let Some(needle) = search {
+        (
+            native::Parsed::empty(true, None),
+            native::search_records(&file.id, records, needle)?,
+        )
+    } else {
+        (
+            native::decode_records(Agent::Codex, &file.id, records, true, export)?,
+            false,
+        )
+    };
     parsed.complete &= if parsed.paginated {
         complete
-            && verifier.page_verified(&file.id, &current, last_records, last_size, last_current)
+            && verifier.page_verified(
+                &file.id,
+                &leaf_id,
+                last_next_ordinal,
+                last_size,
+                last_current,
+            )
     } else {
-        verifier.verified(&file.id, &parsed, last_size, last_current)
+        complete && verifier.verified(&file.id, &parsed, last_size, last_current)
     };
-    Ok((parsed, format!("{:x}", digest.finalize())))
+    Ok((parsed, format!("{:x}", digest.finalize()), found))
 }

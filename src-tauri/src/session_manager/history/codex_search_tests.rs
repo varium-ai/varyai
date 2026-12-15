@@ -101,6 +101,64 @@ fn codex_search_respects_visible_text_identity_rollback_and_malformed_records() 
 }
 
 #[test]
+fn codex_search_follows_page_boundaries_and_keeps_withdrawn_suffix_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::create_dir(root.join("sessions")).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let page = Uuid::new_v4().to_string();
+    let header = json!({"ordinal":0,"type":"session_meta","payload":{"id":id,"history_mode":"paginated","history_base":null,"cwd":"/fixture"}});
+    let question = json!({"ordinal":1,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent marker"}]}});
+    let prefix = format!("{header}\n{question}\n");
+    std::fs::write(root.join(format!("sessions/rollout-{id}.jsonl")),format!("{prefix}{}\n",json!({"ordinal":2,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Withdrawn suffix"}]}}))).unwrap();
+    let mut next = header;
+    next["ordinal"] = json!(2);
+    next["payload"]["history_base"] =
+        json!({"thread_id":id,"end_ordinal_exclusive":2,"end_byte_offset":prefix.len()});
+    let leaf = root.join(format!("sessions/rollout-{id}.{page}.jsonl"));
+    std::fs::write(&leaf,format!("{next}\n{}\n",json!({"ordinal":3,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Leaf marker"}]}}))).unwrap();
+    let roots = [(root, store(root).unwrap())];
+    for (term, count) in [
+        ("parent marker", 1),
+        ("leaf marker", 1),
+        ("withdrawn suffix", 0),
+    ] {
+        assert_eq!(
+            list_page(
+                Agent::Codex,
+                0,
+                &roots,
+                &trash::Index::new(),
+                Some(&HistorySearch {
+                    text: term.into(),
+                    project: None
+                })
+            )
+            .unwrap()
+            .rows
+            .len(),
+            count,
+            "{term}"
+        );
+    }
+    next["payload"]["history_base"]["end_byte_offset"] = json!(prefix.len() - 1);
+    std::fs::write(leaf, format!("{next}\n")).unwrap();
+    let result = list_page(
+        Agent::Codex,
+        0,
+        &roots,
+        &trash::Index::new(),
+        Some(&HistorySearch {
+            text: "parent marker".into(),
+            project: None,
+        }),
+    )
+    .unwrap();
+    assert!(result.partial);
+    assert!(result.rows.is_empty());
+}
+
+#[test]
 fn codex_body_search_checks_later_list_pages_and_hidden_sessions() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

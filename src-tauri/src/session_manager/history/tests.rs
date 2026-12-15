@@ -54,6 +54,255 @@ fn codex_rollout_pages_follow_bounded_prefixes_and_search_the_reply() {
 }
 
 #[test]
+fn codex_paginated_global_ordinals_branches_and_turn_zero_replacements_load_completely() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let root = root.as_path();
+    let folder = root.join("sessions/2026/12/14");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    // 1. 3-page chain with global continuous ordinals + abandoned/corrupt sibling branch,
+    //    disambiguated by state_5.sqlite threads.rollout_path (Windows backslash separator).
+    let id = Uuid::new_v4().to_string();
+    let p1 = Uuid::new_v4().to_string();
+    let p2 = Uuid::new_v4().to_string();
+    let dead_branch = Uuid::new_v4().to_string();
+
+    let meta = |ord: usize, base: serde_json::Value| {
+        json!({
+            "ordinal": ord,
+            "type": "session_meta",
+            "payload": {
+                "id": id,
+                "session_id": id,
+                "history_mode": "paginated",
+                "history_base": base,
+                "cwd": "/fixture"
+            }
+        })
+    };
+    let msg = |ord: usize, role: &str, text: &str| {
+        let content_type = if role == "user" {
+            "input_text"
+        } else {
+            "output_text"
+        };
+        json!({
+            "ordinal": ord,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": role,
+                "content": [{"type": content_type, "text": text}]
+            }
+        })
+    };
+
+    // Page 0: ordinals 0, 1, 2 (page 1 inherits 0..2, abandoning ordinal 2)
+    let p0_prefix = format!(
+        "{}\n{}\n",
+        meta(0, json!(null)),
+        msg(1, "user", "First turn")
+    );
+    let p0_abandoned = format!("{}\n", msg(2, "assistant", "Reverted reply"));
+    std::fs::write(
+        folder.join(format!("rollout-2026-12-14T10-00-00-{id}.jsonl")),
+        format!("{p0_prefix}{p0_abandoned}"),
+    )
+    .unwrap();
+
+    // Page 1: starts at global ordinal 2 -> ordinals 2, 3, 4 (page 2 inherits 2..4, abandoning ordinal 4)
+    let p1_base =
+        json!({"thread_id": id, "end_ordinal_exclusive": 2, "end_byte_offset": p0_prefix.len()});
+    let p1_prefix = format!(
+        "{}\n{}\n",
+        meta(2, p1_base),
+        msg(3, "assistant", "Kept middle reply")
+    );
+    let p1_abandoned = format!("{}\n", msg(4, "user", "Reverted follow-up"));
+    let p1_path = folder.join(format!("rollout-2026-12-14T10-01-00-{id}_{p1}.jsonl"));
+    std::fs::write(&p1_path, format!("{p1_prefix}{p1_abandoned}")).unwrap();
+    compression::pack_fixture(&p1_path);
+
+    // Page 2 (active leaf, dot-separated filename): starts at global ordinal 4 -> ordinals 4, 5, 6
+    let p2_base =
+        json!({"thread_id": p1, "end_ordinal_exclusive": 4, "end_byte_offset": p1_prefix.len()});
+    let p2_bytes = format!(
+        "{}\n{}\n{}\n",
+        meta(4, p2_base),
+        json!({"ordinal": 5, "type": "turn_context", "payload": {"model": "gpt-5.4"}}),
+        msg(6, "user", "Final active turn"),
+    );
+    let p2_path = folder.join(format!("rollout-2026-12-14T10-02-00-{id}.{p2}.jsonl"));
+    std::fs::write(&p2_path, &p2_bytes).unwrap();
+
+    // Dead sibling branch sharing parent p1, containing corrupted bytes (must be ignored when rollout_path selects p2)
+    std::fs::write(
+        folder.join(format!(
+            "rollout-2026-12-14T10-01-30-{id}_{dead_branch}.jsonl"
+        )),
+        b"{not valid json\n",
+    )
+    .unwrap();
+
+    let state =
+        rusqlite::Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME))
+            .unwrap();
+    state
+        .execute_batch(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, name TEXT, title TEXT, model TEXT, history_mode TEXT, model_provider TEXT, rollout_path TEXT)",
+        )
+        .unwrap();
+    state
+        .execute(
+            "INSERT INTO threads VALUES(?1, NULL, NULL, NULL, 'paginated', 'openai', ?2)",
+            rusqlite::params![
+                id,
+                format!("C:\\Users\\fixture\\.codex\\sessions\\2026\\12\\14\\rollout-2026-12-14T10-02-00-{id}.{p2}.jsonl")
+            ],
+        )
+        .unwrap();
+    let projection = rusqlite::Connection::open(root.join("thread_history_1.sqlite")).unwrap();
+    projection
+        .execute_batch(
+            "CREATE TABLE thread_history_projection_state(thread_id TEXT PRIMARY KEY, next_rollout_ordinal INTEGER, next_rollout_byte_offset INTEGER)",
+        )
+        .unwrap();
+    projection
+        .execute(
+            "INSERT INTO thread_history_projection_state VALUES(?1, 7, ?2)",
+            rusqlite::params![p2, p2_bytes.len()],
+        )
+        .unwrap();
+
+    // 2. Turn-0 revert replacement: child page has history_base = null and replaces root completely
+    let id2 = Uuid::new_v4().to_string();
+    let rep = Uuid::new_v4().to_string();
+    let old_root = format!(
+        "{}\n{}\n",
+        json!({"ordinal":0,"type":"session_meta","payload":{"id":id2,"history_mode":"paginated","history_base":null,"cwd":"/old"}}),
+        json!({"ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Abandoned prompt"}]}})
+    );
+    std::fs::write(
+        folder.join(format!("rollout-2026-12-14T11-00-00-{id2}.jsonl")),
+        old_root,
+    )
+    .unwrap();
+    let rep_bytes = format!(
+        "{}\n{}\n{}\n",
+        json!({"ordinal":0,"type":"session_meta","payload":{"id":id2,"history_mode":"paginated","history_base":null,"cwd":"/active"}}),
+        json!({"ordinal":1,"type":"turn_context","payload":{"model":"gpt-5.3-codex"}}),
+        json!({"ordinal":2,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Replacement prompt"}]}})
+    );
+    let rep_path = folder.join(format!("rollout-2026-12-14T11-01-00-{id2}_{rep}.jsonl"));
+    std::fs::write(&rep_path, &rep_bytes).unwrap();
+    compression::pack_fixture(&rep_path);
+    state
+        .execute(
+            "INSERT INTO threads VALUES(?1, NULL, NULL, NULL, 'paginated', 'openai', ?2)",
+            rusqlite::params![
+                id2,
+                format!("/home/fixture/.codex/sessions/2026/12/14/rollout-2026-12-14T11-01-00-{id2}_{rep}.jsonl")
+            ],
+        )
+        .unwrap();
+    projection
+        .execute(
+            "INSERT INTO thread_history_projection_state VALUES(?1, 3, ?2)",
+            rusqlite::params![rep, rep_bytes.len()],
+        )
+        .unwrap();
+
+    // 3. Rootless standalone replacement (history_base = null, root file removed)
+    //    vs broken rootless orphan (history_base != null, root file missing -> excluded with partial=true)
+    let id3 = Uuid::new_v4().to_string();
+    let p3 = Uuid::new_v4().to_string();
+    let id3_bytes = format!(
+        "{}\n{}\n",
+        json!({"ordinal":0,"type":"session_meta","payload":{"id":id3,"history_mode":"paginated","history_base":null,"cwd":"/standalone"}}),
+        json!({"ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Standalone rootless prompt"}]}})
+    );
+    std::fs::write(
+        folder.join(format!("rollout-2026-12-14T12-00-00-{id3}_{p3}.jsonl")),
+        &id3_bytes,
+    )
+    .unwrap();
+
+    let id_orphan = Uuid::new_v4().to_string();
+    let p_orphan = Uuid::new_v4().to_string();
+    std::fs::write(
+        folder.join(format!("rollout-2026-12-14T12-01-00-{id_orphan}_{p_orphan}.jsonl")),
+        format!(
+            "{}\n",
+            json!({"ordinal":2,"type":"session_meta","payload":{"id":id_orphan,"history_mode":"paginated","history_base":{"thread_id":id_orphan,"end_ordinal_exclusive":2,"end_byte_offset":100},"cwd":"/orphan"}})
+        ),
+    )
+    .unwrap();
+
+    let home = store(root).unwrap();
+    let (entries, partial) = walk(&home, Agent::Codex, root).unwrap();
+    assert!(partial, "broken rootless orphan must report partial");
+    assert_eq!(entries.len(), 3);
+    assert!(!entries.iter().any(|e| e.id == id_orphan));
+
+    // Verify 3-page branched chain loads cleanly and is verified complete
+    let f1 = entries.iter().find(|e| e.id == id).unwrap();
+    let (parsed1, _) = load_snapshot(Agent::Codex, root, &home, f1, None).unwrap();
+    assert!(parsed1.complete);
+    assert_eq!(
+        parsed1
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["First turn", "Kept middle reply", "Final active turn"]
+    );
+
+    // Verify turn-0 replacement loads ONLY the replacement page and is verified complete
+    let f2 = entries.iter().find(|e| e.id == id2).unwrap();
+    let (parsed2, _) = load_snapshot(Agent::Codex, root, &home, f2, None).unwrap();
+    assert!(parsed2.complete);
+    assert_eq!(parsed2.cwd.as_deref(), Some("/active"));
+    assert_eq!(
+        parsed2
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Replacement prompt"]
+    );
+
+    // Verify rootless standalone replacement loads cleanly
+    let f3 = entries.iter().find(|e| e.id == id3).unwrap();
+    let (parsed3, _) = load_snapshot(Agent::Codex, root, &home, f3, None).unwrap();
+    assert_eq!(
+        parsed3
+            .turns
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Standalone rootless prompt"]
+    );
+
+    // Verify list cards show active leaf model and replacement title/project
+    let page = list_page(
+        Agent::Codex,
+        0,
+        &[(root, home.try_clone().unwrap())],
+        &trash::Index::new(),
+        None,
+    )
+    .unwrap();
+    let row1 = page.rows.iter().find(|r| r.native_id == id).unwrap();
+    assert_eq!(row1.title.as_deref(), Some("First turn"));
+    assert_eq!(row1.model.as_deref(), Some("gpt-5.4"));
+    let row2 = page.rows.iter().find(|r| r.native_id == id2).unwrap();
+    assert_eq!(row2.title.as_deref(), Some("Replacement prompt"));
+    assert_eq!(row2.project.as_deref(), Some("/active"));
+    assert_eq!(row2.model.as_deref(), Some("gpt-5.3-codex"));
+}
+
+#[test]
 fn claude_metadata_only_session_appears_after_first_message() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

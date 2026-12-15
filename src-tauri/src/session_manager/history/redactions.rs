@@ -354,7 +354,12 @@ fn scan(
             .remaining
             .checked_sub(1)
             .ok_or(super::UNSUPPORTED)?;
-        let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
+        let parsed = if agent == Agent::Codex && super::codex_pages::uses_pages(file) {
+            let Ok((parsed, _)) = load_snapshot(agent, root, dir, file, None) else {
+                continue;
+            };
+            parsed
+        } else if matches!(agent, Agent::Codex | Agent::Claude) {
             let Ok((bytes, whole)) = super::read(dir, &file.path, super::MAX_BYTES) else {
                 continue;
             };

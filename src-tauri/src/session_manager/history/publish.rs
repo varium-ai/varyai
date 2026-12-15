@@ -145,27 +145,9 @@ impl<'a> Verification<'a> {
         let Some(path) = path.flatten().filter(|path| !path.trim().is_empty()) else {
             return Ok(None);
         };
-        let name = path.rsplit(['/', '\\']).next().ok_or(UNSUPPORTED)?;
-        if let Some((thread, leaf)) = crate::codex_rollout::page_ids(Path::new(name)) {
-            return if thread == id {
-                Ok(Some(leaf.to_owned()))
-            } else {
-                Err(STALE)
-            };
-        }
-        let logical = compression::logical(Path::new(name));
-        let stem = logical
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".jsonl"))
-            .filter(|n| n.starts_with("rollout-"))
-            .ok_or(UNSUPPORTED)?;
-        if stem.ends_with(id) {
-            Ok(Some(id.to_owned()))
-        } else {
-            Err(STALE)
-        }
+        codex_pages::rollout_leaf_id(&path, id)
     }
+
     pub fn verified(
         &self,
         id: &str,
