@@ -249,9 +249,9 @@ it("follows refreshed live requests and keeps summary counts without legacy list
   );
   expect(screen.getByText("routingPage.state.failed")).toBeInTheDocument();
   const stats = document.querySelector(".rt-stats") as HTMLElement;
-  expect(within(stats).getByText("routingPage.requests")).toHaveTextContent(
-    "2routingPage.requests",
-  );
+  expect(
+    within(stats).getByText("routingPage.requests").parentElement,
+  ).toHaveTextContent("2routingPage.requests");
   expect(within(stats).getByText("routingPage.rerouted")).toHaveTextContent(
     "2routingPage.rerouted",
   );
@@ -1226,11 +1226,19 @@ it.each(APP_IDS)(
       counters: { requests: 3, errors: 2, rerouted: 1 },
     });
     show();
-    expect(
-      await screen.findByText("requestCounting.gatewayHint"),
-    ).toBeVisible();
-    expect(screen.getByText("requestCounting.upstreamHint")).toBeVisible();
+    const trigger = await screen.findByRole("button", {
+      name: "requestCounting.title",
+    });
     const stats = document.querySelector(".rt-stats")!;
+    expect(stats).toContainElement(trigger);
+    expect(screen.queryByText("requestCounting.gatewayHint")).toBeNull();
+    fireEvent.focus(trigger);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("requestCounting.gatewayHint");
+    expect(tooltip).toHaveTextContent("requestCounting.todayHint");
+    expect(tooltip).toHaveTextContent("requestCounting.upstreamHint");
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
     await waitFor(() =>
       expect(stats).toHaveTextContent("3routingPage.requests"),
     );

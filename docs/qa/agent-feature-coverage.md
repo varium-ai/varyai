@@ -8618,3 +8618,48 @@ reported HTTP 500 root cause and actual native replay remain unverified.
 See [Qwen contract follow-up](2026-12-14-qwen-native-contract-restoration.md).
 Audit isolation is implemented; the original full-body 500 remains unverified,
 and no test execution or native acceptance is claimed.
+
+## Routing request-count explanation placement (2026-12-14)
+
+Pre-implementation inventory checked against `APP_IDS`, `agent_connections::APPS`
+and `agent_clients::APPS`. Move the existing gateway counting explanation into a
+focusable information tooltip beside the first statistic inside the routing
+card. Preserve all three translated paragraphs, counter values, native/protocol
+adapters and request semantics. The shared React view applies on macOS and
+Windows. External OMP and historical identities use the same aggregate card;
+there is no per-Agent native operation in this presentation change. Native GUI
+acceptance remains separate from synthetic verification.
+
+| Agent ID | Entry / adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `claude-desktop` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `codex` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `gemini` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `grokbuild` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `opencode` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `openclaw` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `hermes` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `pi` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `workbuddy` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `workbuddy-ai` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `qoder` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `doubaowork` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `trae` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `trae-intl` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `kimi` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `qwen` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `zcode` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `deepseek-harness` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `glm` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `t3code` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+| `bosagent` | Shared routing statistics; existing native/protocol adapters unchanged | Explanation available on hover/focus inside card; values preserved | Synthetic placement/focus/Escape regression passed; native macOS/Windows UI unverified |
+
+Verification on the working-tree presentation change over `b2373531`, Darwin
+arm64, Node 24.11.0 and pnpm 10.12.3: the 22 Agent regressions failed before
+implementation, then all 93 focused routing/notice/inventory tests passed.
+`pnpm typecheck`, `pnpm format:check`, `pnpm build:renderer` and `pnpm test:unit`
+passed (336 files / 6,065 tests). The inventory check passed again after this
+ledger update. Existing localized text and counters are preserved. No backend,
+protocol or native adapter changed; Cargo, native GUI/platform checks and remote
+CI were not run for this presentation change. No commit or push was performed.

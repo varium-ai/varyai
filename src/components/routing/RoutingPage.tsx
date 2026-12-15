@@ -1,7 +1,7 @@
 import { RequestCountingNotice } from "@/components/routing/RequestCountingNotice";
 // Layout and interactions adapted from the reference implementation's routing plugin (MIT).
 // See third_party/routing-reference/LICENSE. The stage consumes recorded gateway decisions.
-import { Eye, EyeOff, Plus } from "lucide-react";
+import { Eye, EyeOff, Info, Plus } from "lucide-react";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -18,6 +18,12 @@ import { routingPurpose } from "@/lib/routingPurposes";
 import { resolveRoutingClassification } from "./routingClassification";
 import { AccountMask } from "@/components/AccountLabel";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { agentConnectionsApi } from "@/lib/api/agentConnections";
 import { proxyApi } from "@/lib/api/proxy";
 import * as authApi from "@/lib/api/auth";
@@ -237,7 +243,29 @@ export function RoutingPage({
           <div className="rt-stats">
             <span>
               <b>{counters.requests}</b>
-              {t("routingPage.requests")}
+              <span className="inline-flex items-center gap-1">
+                {t("routingPage.requests")}
+                <TooltipProvider delayDuration={200}>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        className="rt-info"
+                        aria-label={t("requestCounting.title")}
+                      >
+                        <Info size={14} aria-hidden />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="top"
+                      align="start"
+                      className="px-3 py-2 leading-relaxed"
+                    >
+                      <RequestCountingNotice />
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </span>
             </span>
             <span>
               <b>{counters.rerouted}</b>
@@ -250,7 +278,6 @@ export function RoutingPage({
           </div>
         </div>
       </section>
-      <RequestCountingNotice />
       <div className="rt-groups">
         <IntentRoutingPanel
           createRequest={createRequest}
