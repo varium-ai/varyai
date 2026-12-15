@@ -255,15 +255,15 @@ fn admit_with_ingress(
             state.budget.clone(),
         )
         .map_err(DlpForwardError::from_token_error)?;
-        if matches!(audit_session, Ok(None))
-            || (audit_session.is_ok() && matches!(app, AppType::Pi))
-        {
-            audit.history_turn =
-                crate::session_manager::history::redactions::request_turn_for_agent(
-                    body,
-                    &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
-                    app.as_str(),
-                );
+        if let Ok(session) = &audit_session {
+            if super::super::should_capture_history_turn(app.as_str(), session.as_deref()) {
+                audit.history_turn =
+                    crate::session_manager::history::redactions::request_turn_for_agent(
+                        body,
+                        &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
+                        app.as_str(),
+                    );
+            }
         }
         let audit_state = Arc::new(audit);
         let initial_audit = Arc::new(

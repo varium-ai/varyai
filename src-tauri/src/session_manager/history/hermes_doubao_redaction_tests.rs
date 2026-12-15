@@ -209,3 +209,225 @@ fn hermes_local_scope_without_generations_table_counts_redactions() {
         "Hermes local scope must resolve even when conversation_generations table is absent"
     );
 }
+
+#[test]
+fn hermes_affinity_header_and_different_sources_attribute_redaction_cards() {
+    const FIXTURE: &str = "VARY_HERMES_REDACTION_FIXTURE";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let ok = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "hermes_affinity_header_and_different_sources_attribute_redaction_cards",
+                "--nocapture",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .env_remove("HERMES_HOME")
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        return;
+    };
+    let root = Path::new(&path);
+    let hermes_home = root.join(".hermes");
+    fs::create_dir_all(hermes_home.join("sessions")).unwrap();
+    let states = serde_json::to_value(access::list().unwrap()).unwrap();
+    let scope = states
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "hermes")
+        .unwrap()["scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    access::update(Agent::Hermes, Some(&scope)).unwrap();
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_secs = now_ms as f64 / 1000.0;
+    let prompt_fork = "Synthetic Hermes fork gwk phone 13800138001";
+    let prompt_jsonl = "Synthetic Hermes jsonl gwk phone 13800138002";
+    let prompt_physical = "Synthetic Hermes physical header phone 13800138003";
+    let prompt_export = "Synthetic Hermes export gwk phone 13800138004";
+    let prompt_shared = "Synthetic Hermes distinct gwk shared 13800138005";
+
+    // state.db with a forked session (parent_session_id IS NOT NULL -> no hermes_audit_scope)
+    let state_db = rusqlite::Connection::open(hermes_home.join("state.db")).unwrap();
+    state_db
+        .execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY,source TEXT,session_key TEXT,chat_id TEXT,parent_session_id TEXT,started_at REAL,last_activity_at REAL);
+             CREATE TABLE messages(session_id TEXT,role TEXT,content TEXT,timestamp REAL,active INTEGER);",
+        )
+        .unwrap();
+    state_db
+        .execute(
+            "INSERT INTO sessions VALUES('fork-1','local','agent:main:local:dm:parent-1','fork-1','parent-1',?1,?2)",
+            [now_secs - 120.0, now_secs],
+        )
+        .unwrap();
+    state_db
+        .execute(
+            "INSERT INTO messages VALUES('fork-1','user',?1,?2,1),('fork-1','assistant','Reply',?3,1)",
+            rusqlite::params![prompt_fork, now_secs, now_secs + 0.1],
+        )
+        .unwrap();
+    state_db
+        .execute(
+            "INSERT INTO sessions VALUES('physical-1','local','agent:main:local:dm:physical-1','physical-1',NULL,?1,?2)",
+            [now_secs, now_secs],
+        )
+        .unwrap();
+    state_db
+        .execute(
+            "INSERT INTO messages VALUES('physical-1','user',?1,?2,1)",
+            rusqlite::params![prompt_physical, now_secs],
+        )
+        .unwrap();
+    for (id, delta) in [("scope-a", 0.0), ("scope-b", -0.5)] {
+        state_db
+            .execute(
+                "INSERT INTO sessions VALUES(?1,'local',?2,?1,NULL,?3,?3)",
+                rusqlite::params![id, format!("agent:main:local:dm:{id}"), now_secs + delta],
+            )
+            .unwrap();
+        state_db
+            .execute(
+                "INSERT INTO messages VALUES(?1,'user',?2,?3,1)",
+                rusqlite::params![id, prompt_shared, now_secs + delta],
+            )
+            .unwrap();
+    }
+    drop(state_db);
+
+    // File-backed JSONL session and export JSON session (not in state.db)
+    fs::write(
+        hermes_home.join("sessions/file-gwk-1.jsonl"),
+        format!(
+            "{}\n{}\n{}\n",
+            json!({"type":"session","id":"file-gwk-1"}),
+            json!({"role":"user","timestamp":now_secs,"content":prompt_jsonl}),
+            json!({"role":"assistant","timestamp":now_secs + 0.1,"content":"Answer"}),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        hermes_home.join("sessions/stale-gwk.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"type":"session","id":"stale-gwk"}),
+            json!({"role":"user","timestamp":now_secs - 30.0,"content":prompt_export}),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        hermes_home.join("sessions/session_export-gwk-1.json"),
+        json!({
+            "session_id": "export-gwk-1",
+            "messages": [
+                {"role": "user", "timestamp": now_secs, "content": prompt_export},
+                {"role": "assistant", "timestamp": now_secs + 0.1, "content": "Answer"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let db = Arc::new(Database::init_native_at(&root.join("varyai.db")).unwrap());
+    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
+    security::init_audit_logger(db.clone());
+
+    let send = |header_name: Option<&str>, header_val: Option<&str>, text: &str| {
+        let mut headers = http::HeaderMap::new();
+        if let (Some(k), Some(v)) = (header_name, header_val) {
+            headers.insert(
+                http::header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                v.parse().unwrap(),
+            );
+        }
+        let mut body = json!({"messages":[{"role":"user","content":text}]});
+        assert!(security::inspect_and_intercept_mut_with_headers(
+            &AppType::Hermes,
+            &mut body,
+            &headers
+        )
+        .unwrap()
+        .is_none());
+    };
+
+    // 1. Affinity header gwk_ on forked state.db session
+    send(
+        Some("x-vary-hermes-session-id"),
+        Some("gwk_0123456789abcdef01234567"),
+        prompt_fork,
+    );
+    // 2. Affinity header gwk_ on file-backed JSONL session
+    send(
+        Some("x-vary-hermes-session-id"),
+        Some("gwk_fedcba9876543210fedcba98"),
+        prompt_jsonl,
+    );
+    // 3. Explicit physical header matching native_id
+    send(
+        Some("x-hermes-session-id"),
+        Some("physical-1"),
+        prompt_physical,
+    );
+    // 4. Affinity header gwk_ on session_*.json export (must not settle on stale-gwk)
+    send(
+        Some("x-vary-hermes-session-id"),
+        Some("gwk_aaaaaaaaaaaaaaaaaaaaaaaa"),
+        prompt_export,
+    );
+    // 5. Distinct gwk_ scopes sending same prompt near-simultaneously must isolate to scope-a
+    let gwk_a = format!("gwk_{}", &digest(b"cli|agent:main:local:dm:scope-a|")[..24]);
+    send(
+        Some("x-vary-hermes-session-id"),
+        Some(&gwk_a),
+        prompt_shared,
+    );
+    // 6. Wrong explicit physical header must not match fork-1
+    send(
+        Some("x-hermes-session-id"),
+        Some("unrelated-physical"),
+        prompt_fork,
+    );
+
+    let redaction_count = |id: &str| -> u64 {
+        let mut rows = list(Agent::Hermes, 0, None).unwrap().rows;
+        usage::native(
+            &db,
+            &crate::proxy::intent::trace::Store::default(),
+            Agent::Hermes,
+            &mut rows,
+            None,
+        );
+        let row = rows.iter().find(|r| r.native_id == id).unwrap();
+        serde_json::to_value(&row.metrics).unwrap()["redactions"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while redaction_count("fork-1") != 1
+        || redaction_count("file-gwk-1") != 1
+        || redaction_count("physical-1") != 1
+        || redaction_count("export-gwk-1") != 1
+        || redaction_count("scope-a") != 1
+    {
+        assert!(
+            Instant::now() < deadline,
+            "missing Hermes redaction attribution: fork-1={} file-gwk-1={} physical-1={} export-gwk-1={} scope-a={}",
+            redaction_count("fork-1"),
+            redaction_count("file-gwk-1"),
+            redaction_count("physical-1"),
+            redaction_count("export-gwk-1"),
+            redaction_count("scope-a"),
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(redaction_count("stale-gwk"), 0);
+    assert_eq!(redaction_count("scope-b"), 0);
+}

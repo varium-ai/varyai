@@ -274,8 +274,10 @@ fn inspect_as(
     let history_turn = if runtime.enabled
         && actor != "external"
         && attribution.is_ok()
-        && (matches!(attribution, Ok(None)) || actor == "pi")
-    {
+        && should_capture_history_turn(
+            actor,
+            attribution.as_ref().ok().and_then(|id| id.as_deref()),
+        ) {
         crate::session_manager::history::redactions::request_turn_for_agent(
             body,
             &current_turn,
@@ -429,6 +431,12 @@ pub fn inspect_and_intercept(
     );
 
     Ok(None)
+}
+
+pub(super) fn should_capture_history_turn(actor: &str, session_id: Option<&str>) -> bool {
+    session_id.is_none()
+        || actor == "pi"
+        || (actor == "hermes" && session_id.is_some_and(|id| id.starts_with("hermes_gwk_")))
 }
 
 /// Audit attribution never grants a client routing or reversible-redaction authority.

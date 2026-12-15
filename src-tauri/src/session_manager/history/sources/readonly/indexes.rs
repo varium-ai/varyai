@@ -594,6 +594,35 @@ fn hermes_scope_id(key: &str, generation: i64) -> String {
     format!("hermes_gwk_{}", &hash[..24])
 }
 
+pub(in crate::session_manager::history) fn hermes_audit_scopes(
+    root: &Path,
+    home: &Dir,
+) -> HashMap<String, String> {
+    let Ok(database) = db(root, home, Path::new("state.db")) else {
+        return HashMap::new();
+    };
+    let Some(query) = hermes_scope_sql(&database.conn, false) else {
+        return HashMap::new();
+    };
+    let Ok(mut stmt) = database.conn.prepare(&query) else {
+        return HashMap::new();
+    };
+    let mut scopes = HashMap::new();
+    if let Ok(mut rows) = stmt.query([]) {
+        while let Ok(Some(row)) = rows.next() {
+            let (Ok(id), Ok(key), Ok(generation)) = (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get::<_, i64>(2),
+            ) else {
+                continue;
+            };
+            scopes.insert(id, hermes_scope_id(&key, generation));
+        }
+    }
+    scopes
+}
+
 pub(in crate::session_manager::history) fn bump_hermes_recent_activity(
     root: &Path,
     home: &Dir,
