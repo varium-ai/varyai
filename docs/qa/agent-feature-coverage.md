@@ -14,7 +14,7 @@ Windows working tree over c4ddeb36. All 31 tests in `pnpm test:model-default` an
 
 ## Open sessions after permanent deletion (2026-12-15)
 
-Single and bulk purge on Windows and macOS warn before native deletion. Each successful native deletion removes its receipt immediately and prompts the user to close the old tab and start a new session. External terminals own their processes. The launch API returns no tab handle. The UI uses the actual receipt type, including visibility-only fallbacks.
+Single and bulk purge on Windows and macOS warn that sending another message in an existing session can include earlier messages. Each successful native deletion removes its receipt immediately and prompts the user to close the terminal running the session or start a new session in the app. The UI uses the actual receipt type, including visibility-only fallbacks.
 
 | History source | Deletion path | Open session verification |
 | --- | --- | --- |

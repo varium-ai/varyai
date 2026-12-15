@@ -420,7 +420,7 @@ it.each(["varyOnly", "nativeRecycle"] as const)(
     fireEvent.click(await bin(1));
     fireEvent.click(await screen.findByRole("button", { name }));
     const dialog = screen.getByRole("dialog");
-    if (local) expect(dialog).not.toHaveTextContent(/close.*tab/i);
+    if (local) expect(dialog).not.toHaveTextContent(/start a new session/i);
     fireEvent.click(within(dialog).getByRole("button", { name }));
     if (local)
       await waitFor(() => expect(screen.queryByText(entry.title)).toBeNull());
@@ -435,7 +435,7 @@ it.each(["varyOnly", "nativeRecycle"] as const)(
 );
 
 it.each(historyAgents)(
-  "removes a confirmed %s purge before refresh and warns about open tabs",
+  "removes a confirmed %s purge before refresh and suggests a new session",
   async (agent) => {
     const info = vi.spyOn(toast, "info").mockReturnValue(1);
     const reference = { agent, key: "fixture-trash" };
@@ -477,7 +477,9 @@ it.each(historyAgents)(
       await screen.findByRole("button", { name: "Delete forever" }),
     );
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveTextContent(/close.*tab/i);
+    expect(dialog).toHaveTextContent(
+      /close .*terminal.*or start a new session in the app/i,
+    );
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Delete forever" }),
     );
@@ -489,7 +491,9 @@ it.each(historyAgents)(
     act(() => complete());
     await waitFor(() => expect(screen.queryByText(entry.title)).toBeNull());
     expect(info).toHaveBeenCalledWith(
-      expect.stringMatching(/session deleted.*new session/i),
+      expect.stringMatching(
+        /session deleted.*close .*terminal.*or start a new session in the app/i,
+      ),
       expect.any(Object),
     );
   },

@@ -495,7 +495,7 @@ export function HistoryTrashView({
               { count: nativePurgeCount || selection.length },
             ),
             nativePurgeCount > 0
-              ? t("sessionHistory.cleanup.closeOpenTabs")
+              ? t("sessionHistory.cleanup.newSessionHint")
               : "",
             varyOnly
               ? t("sessionHistory.cleanup.varyOnlyPurge", { count: varyOnly })
