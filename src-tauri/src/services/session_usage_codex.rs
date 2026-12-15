@@ -472,6 +472,25 @@ fn parse_token_signature(info: &serde_json::Value) -> Option<TokenUsageSignature
     (total.is_some() || last.is_some()).then_some(TokenUsageSignature { total, last })
 }
 
+fn matches_optional_last_snapshot(
+    previous: &TokenUsageSignature,
+    current: &TokenUsageSignature,
+) -> bool {
+    let has_last_usage = |signature: &TokenUsageSignature| {
+        signature.last.as_ref().is_some_and(|last| {
+            last.input.is_some()
+                || last.cached_input.is_some()
+                || last.cache_write.is_some()
+                || last.output.is_some()
+                || last.reasoning_output.is_some()
+                || last.total.is_some()
+        })
+    };
+    previous.total.is_some()
+        && previous.total == current.total
+        && (!has_last_usage(previous) || !has_last_usage(current))
+}
+
 fn token_snapshot_source(payload: &serde_json::Value) -> Option<String> {
     payload
         .get("rate_limits")
@@ -893,6 +912,9 @@ fn parse_codex_reader(
     // those stale signatures can legitimately recur after a counter reset.
     let mut last_signature_by_source: HashMap<Option<String>, TokenUsageSignature> = HashMap::new();
     let mut previous_token_signature = None;
+    let mut accounted_signature_by_source: HashMap<Option<String>, TokenUsageSignature> =
+        HashMap::new();
+    let mut previous_accounted_signature = None;
     let mut event_index = 0u32;
     let mut token_events = Vec::new();
     let mut line_offset = 0i64;
@@ -1041,8 +1063,22 @@ fn parse_codex_reader(
                 let duplicate_snapshot = has_total_snapshot
                     && (last_signature_by_source.get(&snapshot_source) == Some(&signature)
                         || previous_token_signature.as_ref() == Some(&signature));
+                let optional_last_replay = has_total_snapshot
+                    && (accounted_signature_by_source
+                        .get(&snapshot_source)
+                        .is_some_and(|previous| {
+                            matches_optional_last_snapshot(previous, &signature)
+                        })
+                        || previous_accounted_signature
+                            .as_ref()
+                            .is_some_and(|previous| {
+                                matches_optional_last_snapshot(previous, &signature)
+                            }));
+                let already_accounted = optional_last_replay
+                    || accounted_signature_by_source.get(&snapshot_source) == Some(&signature)
+                    || previous_accounted_signature.as_ref() == Some(&signature);
                 if has_total_snapshot {
-                    last_signature_by_source.insert(snapshot_source, signature.clone());
+                    last_signature_by_source.insert(snapshot_source.clone(), signature.clone());
                 }
                 previous_token_signature = Some(signature.clone());
 
@@ -1087,10 +1123,29 @@ fn parse_codex_reader(
                 let nonzero_index = if delta.is_zero() {
                     None
                 } else {
-                    has_billable_tokens = true;
                     event_index = event_index.saturating_add(1);
-                    Some(event_index)
+                    (!optional_last_replay).then_some(event_index)
                 };
+                let delta = if optional_last_replay {
+                    DeltaTokens {
+                        input: 0,
+                        cached_input: 0,
+                        cache_write: 0,
+                        output: 0,
+                    }
+                } else {
+                    delta
+                };
+                has_billable_tokens |= !delta.is_zero();
+                previous_accounted_signature =
+                    (!delta.is_zero() || already_accounted).then_some(signature.clone());
+                if has_total_snapshot {
+                    if let Some(accounted) = previous_accounted_signature.as_ref() {
+                        accounted_signature_by_source.insert(snapshot_source, accounted.clone());
+                    } else {
+                        accounted_signature_by_source.remove(&snapshot_source);
+                    }
+                }
 
                 token_events.push(ParsedTokenEvent {
                     line_offset,
@@ -3702,3 +3757,7 @@ mod tests {
 #[cfg(test)]
 #[path = "session_usage_codex_cache_tests.rs"]
 mod cache_write_tests;
+
+#[cfg(test)]
+#[path = "session_usage_codex_duplicate_tests.rs"]
+mod duplicate_usage_tests;

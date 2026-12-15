@@ -8815,3 +8815,12 @@ message extraction, explicit native-index/fallback paths, chronological ordering
 before pagination, the shared local-time display clock, and focused verification.
 Original attachment and installed-client acceptance remain unverified; Windows
 execution is skipped by request. Shared tests do not imply native acceptance.
+
+## Codex repeated usage snapshots (2026-12-15)
+
+The [per-Agent matrix and reproduction](2026-12-15-codex-duplicate-usage.md)
+cover the Codex desktop/CLI rollout reader, history projection and incremental
+usage importer. Identical cumulative snapshots with missing versus populated
+optional per-request usage must not charge the same request twice. Other Agent
+adapters remain unchanged; native acceptance is unverified and Windows execution
+is skipped by request. Existing imported duplicate rows are not silently rebuilt.
