@@ -193,6 +193,13 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
     },
   ]);
   await screen.findByRole("heading", { name: "First model" });
+  let finishRefresh!: () => void;
+  vi.mocked(nativeHistoryApi.observations).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishRefresh = () => resolve([{ ...second, model: "Second model" }]);
+      }),
+  );
   fireEvent.click(
     within(button(/First model/).parentElement!).getByRole("button", {
       name: "Move to trash",
@@ -206,6 +213,10 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
   await waitFor(() =>
     expect(gatewayTrashApi.move).toHaveBeenCalledWith([first]),
   );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByRole("button", { name: /First model/ })).toBeNull();
+  expect(button(/Second model/)).toBeVisible();
+  finishRefresh();
   fireEvent.click(await bin(2));
   const items = await screen.findAllByRole("listitem");
   expect(items).toHaveLength(2);
@@ -295,6 +306,27 @@ it("surfaces active and stale gateway errors and drops a checked version after a
   await waitFor(() => expect(button("Move to trash (0)")).toBeDisabled());
   expect(screen.getAllByRole("checkbox")[0]).not.toBeChecked();
 });
+it("clears the previous trash error after a successful retry", async () => {
+  const { entries } = fixtures();
+  entries.push({ ...first, deletedAt });
+  vi.mocked(gatewayTrashApi.restore).mockRejectedValueOnce(
+    "sessionHistory.changed",
+  );
+  await mount();
+  fireEvent.click(await bin(1));
+  const restore = await screen.findByRole("button", {
+    name: en.sessionHistory.cleanup.restoreGateway,
+  });
+  fireEvent.click(restore);
+  await screen.findByText(en.sessionHistory.changed);
+  await waitFor(() => expect(restore).toBeEnabled());
+  fireEvent.click(restore);
+  await waitFor(() => expect(entries).toHaveLength(0));
+  await waitFor(() =>
+    expect(screen.queryByText(en.sessionHistory.changed)).toBeNull(),
+  );
+});
+
 it("confirms a permanent deletion before purging a gateway entry", async () => {
   const { entries } = fixtures();
   entries.push({ ...first, deletedAt });
@@ -337,6 +369,9 @@ it.each([
   "qwen",
   "zcode",
   "deepseek-harness",
+  "doubaowork",
+  "t3code",
+  "bosagent",
 ] as const)(
   "shows the %s move outcome in the confirmation and allows a safe retry",
   async (agent) => {
@@ -441,8 +476,20 @@ it.each([
         ? en.sessionHistory.nativeActive
         : en.sessionHistory.changed;
     expect(await dialog.findByRole("alert")).toHaveTextContent(message);
+    let finishRefresh!: () => void;
+    const refresh = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    vi.mocked(historyTrashApi.list).mockImplementationOnce(async () => {
+      await refresh;
+      return { entries: [entry], hiddenMatchKeys: [] };
+    });
     fireEvent.click(dialog.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    try {
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    } finally {
+      finishRefresh();
+    }
     expect(move).toHaveBeenCalledTimes(2);
     expect(move).toHaveBeenLastCalledWith(agent, [reference]);
     expect(await bin(1)).toBeVisible();

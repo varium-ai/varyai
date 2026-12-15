@@ -3,6 +3,10 @@
 Use synthetic examples when reporting a problem. Logs, provider configuration, client authentication files and database backups may contain credentials or private prompts. Review and redact them before sharing.
 
 
+## History trash reports a changed session or directory
+
+Check the application log for `[HistoryTrash]` and the action, Agent, stage and error code. A failure at `restore_files` can indicate a replacement transcript at the original location, including a different compression format. A failure at `codex_threads` indicates that the state database could not be reconciled with the staged transcript. For ZCode, `result=index_only` means the native server reported a missing session and the companion database confirmed the absence of its transcript. Share only the diagnostic fields when reporting a failure.
+
 ## The GitHub Star invitation does not appear or cannot add a star
 
 The card becomes eligible after three distinct local dates with a completed Agent model response through a Vary AI connection. Eligibility uses activity observed after installing a build with the invitation. Connection tests, recognized background requests, failed responses, and imported usage records do not contribute. Return to the foreground Agent workspace after closing onboarding, updates, or any open dialog. **Later** and **Close** each start a 72-hour cooldown. The card can appear automatically twice on the same installation.

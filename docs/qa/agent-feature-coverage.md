@@ -1,5 +1,39 @@
 # Agent feature coverage
 
+## Move confirmation timing (2026-12-15)
+
+The shared trash matrix below covers each APP_IDS, connection registry and history identity on Windows and macOS. Single and bulk moves close on confirmed IPC success while the affected history and bin queries refresh in the background. Failed selections remain available for retry. On Windows over 97e6ff10, the Grok delayed refresh case reproduced the blocked dialog before the fix. All 34 GatewayHistoryTrash UI tests passed afterward, including delayed refresh for 22 history identities and gateway records. Native desktop timing on both platforms remains unverified.
+
+## Grok Build recycle fallback (2026-12-15)
+
+The history matrix below applies on Windows and macOS. Checked APP_IDS, agent_connections and access::Agent::ALL. For Grok Build CLI (history grok), a failed native move can become a Vary-only receipt once the original search rows and source paths are present and only the manifest remains in staging. The bin shows the local scope. Purging that receipt keeps the Grok session searchable. Other Agents follow their existing adapters.
+
+Windows working tree over 0fea1405, Cargo 1.100.0. The history trash suite passed 28 tests with one opt-in test skipped. Synthetic cases cover denied access, failed SQLite writes, Windows file sharing, restore and local purge. Separately, Grok Build 1.0.112 created an isolated session with a loopback model. The installed-client test reproduced readFailed with a held journal before the fix. After the fix the local move preserved native search, restore allowed resume, and an unlocked native move and purge removed the record from Grok list and search. macOS native and desktop UI verification remain pending.
+
+## Shared trash actions and error attribution (2026-12-15)
+
+| History source | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| codex | Desktop and CLI, compressed rollouts and SQLite | Check logical paths and active replacements | Windows isolated replay passed |
+| claude-desktop | Code and Cowork profiles | Validate archive identity on restore and purge | Windows Code and Cowork fixtures passed |
+| kimi | Native archive with activity checks | Archive errors and retry | Shared UI move tests passed, native unverified |
+| claude | CLI transcripts and todos | Restore compressed files and reject replacement collisions | Windows disposable grants and Tauri commands passed, native CLI unverified |
+| pi, omp, grokbuild, gemini, qwen, deepseek-harness, hermes, opencode, openclaw | File or visibility receipts | Shared failure stages and retry | Shared UI move tests passed, native unverified |
+| zcode | Desktop task index and packaged storage server | Check archived local ownership and missing transcript on Windows and macOS | Windows ZCode 4.1.2 packaged server passed both native and index-only deletion with synthetic records |
+| workbuddy, workbuddy-ai, qoder, trae, trae-intl, doubaowork, t3code, bosagent | Native or visibility receipts | Shared failure stages and retry | Shared UI move tests passed, native unverified |
+| glm | Unmanaged | Outside history registry | Inapplicable |
+
+## Codex trash recovery (2026-12-15)
+
+Checked against APP_IDS and the history registry. The trash commands operate on local session files and SQLite metadata.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| codex desktop and CLI | Restore and purge, native rollout and state database | Verify staged files and thread ownership, recover interrupted validation on Windows and macOS | Windows disposable grants and isolated real-data replay passed |
+| claude, claude-desktop, gemini, grokbuild, opencode, openclaw, hermes, pi, workbuddy, workbuddy-ai, qoder, doubaowork, trae, trae-intl, kimi, qwen, zcode, deepseek-harness, t3code, bosagent, glm | Independent history adapters or unmanaged | Codex state database checks are scoped to Codex | See shared matrix above |
+
+Windows working tree over 0fea1405 with Cargo 1.100.0. Both the drive-prefix purge and legacy interrupted restore tests reproduced the stale-directory error before the fix. The history trash suite passed 29 tests with two opt-in tests skipped. The ZCode opt-in test passed separately. The two frontend trash and cleanup suites passed 35 tests. Type checking and renderer build passed. Rust formatting passed. Recovery of a legacy purge requires every staged file and matching thread rows in each available state database. Separate Windows copies of a real compressed Codex receipt and its databases passed both restore and purge through Tauri commands. Desktop UI and macOS verification remain pending.
+
 ## TRAE launch recovery (2026-12-15)
 
 Inventory checked against APP_IDS, APPS and Edition::ALL. Launch recovery runs before model delivery on Windows and macOS.
