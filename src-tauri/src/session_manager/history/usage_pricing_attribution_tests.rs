@@ -115,6 +115,46 @@ fn historical_group_aliases_do_not_price_today_s_preview_model_for_any_agent() {
 }
 
 #[test]
+fn ledger_estimates_do_not_replace_native_bills_but_recorded_proxy_bills_do() {
+    let db = database();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::with_history(temp.path().to_path_buf()).unwrap();
+    for agent in Agent::ALL {
+        for (ledger_cost, expected) in [("0", "12.345"), ("0.125", "0.125")] {
+            db.conn.lock().unwrap().execute(
+                "INSERT OR REPLACE INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,total_cost_usd,latency_ms,status_code,created_at) VALUES(?1,'fixture',?2,'pricing-session','fixture-a',100,?3,0,200,1)",
+                params![format!("native-bill-{}", agent.gateway_id()), agent.gateway_id(), ledger_cost],
+            ).unwrap();
+            let mut card = row(agent);
+            card.cost_usd = Some("12.345".into());
+            let mut cards = [card];
+            native(&db, &store, agent, &mut cards, None);
+            assert_eq!(cards[0].cost_usd.as_deref(), Some(expected), "{agent:?}");
+        }
+    }
+}
+
+#[test]
+fn mixed_recorded_and_estimated_ledger_costs_do_not_replace_native_bills() {
+    let db = database();
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::with_history(temp.path().to_path_buf()).unwrap();
+    for agent in Agent::ALL {
+        for (request, cost) in [("recorded", "0.125"), ("estimated", "0")] {
+            db.conn.lock().unwrap().execute(
+                "INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,total_cost_usd,latency_ms,status_code,created_at) VALUES(?1,'fixture',?2,'pricing-session','fixture-a',100,?3,0,200,1)",
+                params![format!("{}-{request}", agent.gateway_id()), agent.gateway_id(), cost],
+            ).unwrap();
+        }
+        let mut card = row(agent);
+        card.cost_usd = Some("12.345".into());
+        let mut cards = [card];
+        native(&db, &store, agent, &mut cards, None);
+        assert_eq!(cards[0].cost_usd.as_deref(), Some("12.345"), "{agent:?}");
+    }
+}
+
+#[test]
 fn native_and_ledger_identity_do_not_duplicate_the_same_model() {
     let db = database();
     db.conn.lock().unwrap().execute_batch("INSERT INTO providers(id,app_type,name,settings_config) VALUES('fixture','claude','Supplier','{}'); INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,total_cost_usd,latency_ms,status_code,created_at) VALUES('model-fixture','fixture','claude','pricing-session','fixture-a','0.125',0,200,1);").unwrap();

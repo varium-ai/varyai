@@ -182,3 +182,10 @@ available but a current preview member is no longer historical pricing evidence.
 The all-Agent regression preserves recorded positive bills, cache counts and
 unknown costs instead of inventing a historical tariff. Native acceptance and
 remote CI remain unverified; Windows-specific execution is skipped by request.
+
+The native-bill priority fix is isolated from the group lookup change. A positive
+native bill survives estimated, incomplete or mixed recorded/estimated ledger
+totals; an entirely positive recorded ledger remains eligible to replace it.
+The new mixed-ledger fixture failed with `0.1251` replacing `12.345` before the
+repair and passes afterward for every history Agent. The rebased usage suite
+passes all 26 tests. The unrelated full-suite failures listed above remain open.

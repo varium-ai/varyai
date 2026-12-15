@@ -281,6 +281,7 @@ struct SessionUsage {
     model: Option<String>,
     models: Vec<String>,
     cost: Option<String>,
+    recorded_cost: bool,
     metrics: HistoryMetrics,
 }
 
@@ -449,6 +450,7 @@ fn lookup_for_sessions(
     let mut provider = None;
     let mut sum: Option<Decimal> = None;
     let mut missing = false;
+    let mut recorded_cost = true;
     let mut total_input = 0_u64;
     let mut total_hits = 0_u64;
     let mut fresh_tokens = 0_u64;
@@ -533,6 +535,7 @@ fn lookup_for_sessions(
         let priced = match amount {
             Some(v) if v > Decimal::ZERO => Some(v),
             Some(v) if v.is_zero() => {
+                recorded_cost = false;
                 let name = record
                     .get::<_, Option<String>>(2)?
                     .filter(|s| !s.is_empty())
@@ -602,6 +605,7 @@ fn lookup_for_sessions(
         cost: sum
             .filter(|v| !missing || *v > Decimal::ZERO)
             .map(|v| v.normalize().to_string()),
+        recorded_cost: recorded_cost && !missing,
     })
 }
 
@@ -977,7 +981,15 @@ pub(crate) fn native(
                 }
                 row.model_alias = row.model_alias.take().or(usage.model_alias);
                 row.metrics = usage.metrics;
-                row.cost_usd = usage.cost.or(row.cost_usd.take());
+                let keep_native = !usage.recorded_cost
+                    && row
+                        .cost_usd
+                        .as_deref()
+                        .and_then(|cost| cost.parse::<Decimal>().ok())
+                        .is_some_and(|cost| cost > Decimal::ZERO);
+                if !keep_native {
+                    row.cost_usd = usage.cost.or(row.cost_usd.take());
+                }
             }
             if row.cost_usd.is_none() {
                 row.cost_usd = if let Some(events) = &row.native_usage_events {
