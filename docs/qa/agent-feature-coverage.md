@@ -1,5 +1,13 @@
 # Agent feature coverage
 
+## Hermes and Doubao redaction card ownership (2026-12-15)
+
+The [Hermes and Doubao report](2026-12-15-hermes-doubao-redaction-cards.md)
+records the full Agent inventory and separate native/protocol paths, timestamp
+recovery, bounded affinity matching, ACK ownership, duplicate-link counting and
+four-language card reopening regressions. Synthetic adapter tests do not establish
+live client or cross-platform acceptance; Windows-only checks are excluded by request.
+
 ## Qoder CN and Qwen recycle titles (2026-12-15)
 
 The shared history matrix applies on Windows and macOS. Checked the app and connection inventories against the history registry.

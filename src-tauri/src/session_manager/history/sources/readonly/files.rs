@@ -10,6 +10,24 @@ fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
 }
 
+fn timestamp_text(v: &Value) -> Option<String> {
+    for key in ["timestamp", "ts", "created_at"] {
+        let Some(value) = v.get(key) else {
+            continue;
+        };
+        if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
+            return Some(s.to_owned());
+        }
+        if let Some(n) = value.as_i64() {
+            return Some(n.to_string());
+        }
+        if let Some(n) = value.as_f64().filter(|n| n.is_finite()) {
+            return Some(n.to_string());
+        }
+    }
+    None
+}
+
 fn stem(p: &Path) -> Result<&str> {
     compression::logical(p)
         .file_stem()
@@ -119,6 +137,7 @@ fn header(agent: Agent, path: &Path, v: &Value) -> Result<Summary> {
         }
         Agent::Hermes if matches!(kind, Some("session" | "init")) => field(v, "id")
             .or_else(|| field(v, "sessionId"))
+            .or_else(|| field(v, "session_id"))
             .ok_or(UNSUPPORTED)?,
         Agent::Hermes
             if field(v, "role").is_some()
@@ -264,11 +283,12 @@ fn hermes_export(buf: &[u8], whole: bool, id: &str) -> Result<(native::Parsed, O
         && doc["parent_session_id"].is_null())
     .then(|| messages.iter().filter(|m| m["role"] == "user").count());
     for msg in messages.iter().take(MAX_RECORDS) {
+        let at = timestamp_text(msg);
         message(
             &mut parsed,
             field(msg, "role"),
             &msg["content"],
-            field(msg, "timestamp"),
+            at.as_deref(),
         );
     }
     Ok((parsed, field(&doc, "model").and_then(usage::recorded_model)))
@@ -1208,7 +1228,21 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 } else if agent == Agent::Openclaw && role.is_none() {
                     parsed.countable_history = false;
                 }
-                message(&mut parsed, role, &msg["content"], at);
+                let hermes_at = (agent == Agent::Hermes)
+                    .then(|| {
+                        timestamp_text(&v).or_else(|| {
+                            (ty == Some("message"))
+                                .then(|| timestamp_text(msg))
+                                .flatten()
+                        })
+                    })
+                    .flatten();
+                message(
+                    &mut parsed,
+                    role,
+                    &msg["content"],
+                    hermes_at.as_deref().or(at),
+                );
             }
             _ => return Err(UNSUPPORTED),
         }

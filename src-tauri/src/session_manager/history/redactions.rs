@@ -551,3 +551,7 @@ mod tests;
 #[cfg(test)]
 #[path = "openclaw_redaction_tests.rs"]
 mod openclaw_tests;
+
+#[cfg(test)]
+#[path = "hermes_doubao_redaction_tests.rs"]
+mod hermes_doubao_tests;
