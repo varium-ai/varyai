@@ -8856,6 +8856,20 @@ before pagination, the shared local-time display clock, and focused verification
 Original attachment and installed-client acceptance remain unverified; Windows
 execution is skipped by request. Shared tests do not imply native acceptance.
 
+## Claude Code split native assistant messages (2026-12-15)
+
+The [pre-implementation per-Agent matrix](2026-12-15-claude-split-messages.md)
+covers the scoped Claude Code repair: selected native responses may have connected
+text fragments bypassed by a later tool-result parent, while all 46 ordinary
+user messages (45 string and 1 text-block array) in the 43 inspected local
+journals remain on the active parent chain and decode as `user` turns. Other
+native adapters, shared UI state and Agent inventories remain unchanged.
+Synthetic regressions cover history projection, ordinary string/block user
+turns, both exports, converted copies, list/search cards and branch isolation;
+native read-only verification is recorded separately from UI acceptance.
+Windows-specific execution is excluded by request, and no all-Agent or
+cross-platform acceptance is claimed.
+
 ## Codex repeated usage snapshots (2026-12-15)
 
 The [per-Agent matrix and reproduction](2026-12-15-codex-duplicate-usage.md)

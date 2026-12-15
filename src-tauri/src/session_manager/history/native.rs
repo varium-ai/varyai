@@ -378,6 +378,7 @@ fn decode_records_mode(
     let mut out = Parsed::empty(whole, export_tools);
     out.search_only = search.is_some();
     let mut nodes = HashMap::new();
+    let mut claude_order = Vec::new();
     let mut leaf = String::new();
     let mut identity = false;
     let mut relocated = None;
@@ -490,6 +491,7 @@ fn decode_records_mode(
                     }
                 }
                 if !key.is_empty() && v["isSidechain"] != true {
+                    claude_order.push(key.clone());
                     if matches!(kind, "user" | "assistant")
                         || (super::super::providers::claude_events::event(&v).is_some()
                             && field(&v, "parentUuid") == leaf)
@@ -540,24 +542,54 @@ fn decode_records_mode(
             }
             key = field(v, "parentUuid");
         }
-        for v in chain.into_iter().rev() {
-            if v["isMeta"] != true || v["isCompactSummary"] == true {
-                if let Some(event) = super::super::providers::claude_events::event(v) {
-                    out.turns
-                        .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
-                    continue;
-                }
-                let role = field(v, "type");
-                if matches!(role, "user" | "assistant") {
-                    let result = &v["toolUseResult"];
-                    out.blocks(
-                        role,
-                        &v["message"]["content"],
-                        field(v, "timestamp"),
-                        v["message"]["role"] == role
-                            && result["interrupted"] != true
-                            && result["backgroundTaskId"].is_null(),
-                    );
+        chain.reverse();
+        let mut owners = HashMap::new();
+        let mut supplements: HashMap<usize, Vec<&Value>> = HashMap::new();
+        for (index, row) in chain.iter().enumerate() {
+            if claude_message_id(row).is_some() {
+                owners.insert(field(row, "uuid"), index);
+            }
+        }
+        for key in &claude_order {
+            if seen.contains(key.as_str()) || owners.contains_key(key.as_str()) {
+                continue;
+            }
+            let Some(row) = nodes.get(key) else {
+                continue;
+            };
+            let Some(message) = claude_message_id(row) else {
+                continue;
+            };
+            let Some(&owner) = owners.get(field(row, "parentUuid")) else {
+                continue;
+            };
+            if claude_message_id(chain[owner]) != Some(message) {
+                continue;
+            }
+            owners.insert(key.as_str(), owner);
+            supplements.entry(owner).or_default().push(row);
+        }
+        for (index, anchor) in chain.into_iter().enumerate() {
+            for v in std::iter::once(anchor).chain(supplements.remove(&index).into_iter().flatten())
+            {
+                if v["isMeta"] != true || v["isCompactSummary"] == true {
+                    if let Some(event) = super::super::providers::claude_events::event(v) {
+                        out.turns
+                            .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
+                        continue;
+                    }
+                    let role = field(v, "type");
+                    if matches!(role, "user" | "assistant") {
+                        let result = &v["toolUseResult"];
+                        out.blocks(
+                            role,
+                            &v["message"]["content"],
+                            field(v, "timestamp"),
+                            v["message"]["role"] == role
+                                && result["interrupted"] != true
+                                && result["backgroundTaskId"].is_null(),
+                        );
+                    }
                 }
             }
         }
@@ -575,6 +607,16 @@ fn decode_records_mode(
         })
         .map(|t| t.text.chars().take(96).collect());
     Ok((out, found))
+}
+
+fn claude_message_id(row: &Value) -> Option<&str> {
+    (row["type"] == "assistant"
+        && row["message"]["role"] == "assistant"
+        && row["isMeta"] != true
+        && row["isApiErrorMessage"] != true)
+        .then(|| row["message"]["id"].as_str())
+        .flatten()
+        .filter(|message| !message.trim().is_empty())
 }
 
 pub(super) fn stamp<'a>(at: &'a str, now: &'a str) -> &'a str {
