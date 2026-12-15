@@ -941,13 +941,33 @@ pub(super) fn claude_branch(
     Ok(())
 }
 
+// Older receipts store the original journal as item-0 without its compression suffix.
+pub(in crate::session_manager::history) fn staged_journal_title(
+    agent: Agent,
+    bin: &Dir,
+    path: &Path,
+    id: &str,
+) -> Option<String> {
+    if !matches!(agent, Agent::Qoder | Agent::Qwen) || !matches_path(agent, path) {
+        return None;
+    }
+    let file = sources::pi::regular(bin, Path::new("item-0")).ok()?;
+    let (buf, whole) = compression::prefix(file, path, MAX_BYTES).ok()?;
+    let (native_id, title, _) = identity(agent, path, &buf, whole).ok()?;
+    if native_id != id {
+        return None;
+    }
+    title.and_then(|s| titles::label(&s, id)).or_else(|| {
+        journal_prompt_title(agent, path, id, &buf, whole).and_then(|s| titles::label(&s, id))
+    })
+}
+
 pub(in crate::session_manager::history) fn prompt_title(
     agent: Agent,
     home: &Dir,
     file: &FileEntry,
     budget: &mut usize,
 ) -> Option<String> {
-    let mut parsed = native::Parsed::empty(false, None);
     let path = match agent {
         Agent::Kimi => compression::find(
             home,
@@ -959,21 +979,32 @@ pub(in crate::session_manager::history) fn prompt_title(
     };
     let (buf, whole) = bytes(home, &path, MAX_BYTES.min(*budget)).ok()?;
     *budget = budget.saturating_sub(buf.len());
+    journal_prompt_title(agent, &path, &file.id, &buf, whole)
+}
+
+fn journal_prompt_title(
+    agent: Agent,
+    path: &Path,
+    id: &str,
+    buf: &[u8],
+    whole: bool,
+) -> Option<String> {
+    let mut parsed = native::Parsed::empty(false, None);
     if agent == Agent::Kimi {
-        kimi_wire(&mut parsed, &buf, whole).ok()?;
+        kimi_wire(&mut parsed, buf, whole).ok()?;
     } else if agent == Agent::Qoder {
         if !whole {
             return None;
         }
         if path.components().count() == 3 {
-            claude_branch(agent, &mut parsed, &buf, true, &file.id).ok()?;
+            claude_branch(agent, &mut parsed, buf, true, id).ok()?;
         } else {
-            for row in records(&buf, true) {
+            for row in records(buf, true) {
                 let row = row.ok()?;
                 if row["type"] == "user"
                     && row["isSidechain"] != true
                     && row["isMeta"] != true
-                    && field(&row, "sessionId") == Some(&file.id)
+                    && field(&row, "sessionId") == Some(id)
                 {
                     message(&mut parsed, Some("user"), &row["message"]["content"], None);
                     if parsed.title.is_some() {
@@ -983,7 +1014,7 @@ pub(in crate::session_manager::history) fn prompt_title(
             }
         }
     } else {
-        qwen_branch(&mut parsed, &buf, whole, &file.id).ok()?;
+        qwen_branch(&mut parsed, buf, whole, id).ok()?;
         if parsed.turns.is_empty() {
             return None;
         }

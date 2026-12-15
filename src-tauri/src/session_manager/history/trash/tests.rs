@@ -2,6 +2,88 @@ use super::*;
 use rusqlite::Connection;
 use serde_json::json;
 
+#[test]
+fn journal_trash_titles_match_history() {
+    const NAME: &str = "VARY_JOURNAL_TITLE_FIXTURE";
+    let Some(path) = std::env::var_os(NAME) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("title.marker"), []).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash::tests::journal_trash_titles_match_history",
+            ])
+            .env(NAME, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(path);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(fixture.join("title.marker").is_file());
+    assert!(crate::config::get_device_config_dir().starts_with(&fixture));
+    for (agent, folder, local) in [
+        (Agent::Qoder, "projects/demo", true),
+        (Agent::Qoder, "projects/demo/transcript", false),
+        (Agent::Qwen, "projects/demo/chats", false),
+    ] {
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&fixture));
+        let path = Path::new(folder).join("example.jsonl");
+        let row = json!({"type":"user","sessionId":"example","uuid":"u","parentUuid":null,"cwd":"/fixture","message":{"role":"user","content":"Synthetic question"}});
+        write(&root, &path, format!("{row}\n").as_bytes());
+        age(&root);
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::super::access::update(agent, Some(&scope)).unwrap();
+        let native = super::super::list(agent, 0, None)
+            .unwrap()
+            .rows
+            .pop()
+            .unwrap();
+        assert_eq!(native.title.as_deref(), Some("Synthetic question"));
+        let recycle = || move_sessions(agent, vec![native.reference.clone()]);
+        if local {
+            recycle().unwrap();
+        } else {
+            qoder::with_fixture(recycle).unwrap();
+        }
+        let read = || {
+            list(agent, |_| String::new())
+                .unwrap()
+                .entries
+                .pop()
+                .unwrap()
+        };
+        let entry = read();
+        assert_eq!(entry.title, native.title);
+        assert_eq!(root.join(&path).exists(), local);
+        if !local {
+            let grant = Grant::acquire(agent).unwrap();
+            let mut index = load(&grant).unwrap();
+            let deleted = index.get_mut("example").unwrap().as_mut().unwrap();
+            let bin = files::bin(&store(&root).unwrap(), &deleted.key, false).unwrap();
+            let mut plan = files::read(&bin, deleted.manifest.as_deref().unwrap()).unwrap();
+            plan.title = None;
+            plan.qoder = None;
+            bin.remove_file("manifest.json").unwrap();
+            deleted.manifest = Some(files::save(&bin, &plan).unwrap());
+            save_index(&grant, &index).unwrap();
+            let before = bin.read("manifest.json").unwrap();
+            assert_eq!(read().title, native.title);
+            assert!(
+                sources::readonly::staged_journal_title(agent, &bin, &path, "foreign").is_none()
+            );
+            assert_eq!(bin.read("manifest.json").unwrap(), before);
+        }
+        restore(entry.reference).unwrap();
+        fs::remove_file(root.join(path)).unwrap();
+    }
+}
+
 fn write(root: &Path, path: &Path, bytes: &[u8]) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();

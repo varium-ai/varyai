@@ -1,5 +1,18 @@
 # Agent feature coverage
 
+## Qoder CN and Qwen recycle titles (2026-12-15)
+
+The shared history matrix applies on Windows and macOS. Checked the app and connection inventories against the history registry.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| Qoder CN | Project journals and desktop transcripts | Match the history card title for local visibility records and staged transcripts | Windows fixtures passed. A copied local journal and reconstructed visibility receipt returned the same title as the history list. |
+| Qwen Code | Project and chats journals | Reuse active branch titles for new and older trash entries | Windows chats fixture passed for new and legacy receipts. |
+| Kimi | State and wire files | Existing archive recovery | Windows restore passed after closing the fixture's directory handle. |
+| claude, claude-desktop, codex, pi, omp, opencode, gemini, grokbuild, openclaw, hermes, workbuddy, workbuddy-ai, zcode, deepseek-harness, t3code, bosagent, doubaowork, trae, trae-intl, glm | Other history adapters or unmanaged | Outside this prompt title fallback | Native clients unverified |
+
+Windows working tree over 4c437261. The trash and Qoder/Qwen reader tests passed 35 cases with two installed-client tests skipped. Desktop UI and macOS checks remain pending.
+
 ## Qoder CN composer defaults (2026-12-15)
 
 Scope checked against APP_IDS and the connection registry on Windows and macOS.

@@ -273,6 +273,11 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                     if agent == Agent::Kimi && plan.title.is_none() {
                         plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
                     }
+                    if matches!(agent, Agent::Qoder | Agent::Qwen) && plan.title.is_none() {
+                        plan.title = plan.paths.first().and_then(|path| {
+                            sources::readonly::staged_journal_title(agent, &bin, path, &id)
+                        });
+                    }
                     let effect = if (agent == Agent::Qoder && plan.qoder.is_none())
                         || (matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
                             && plan.workbuddy.is_none())
@@ -342,7 +347,7 @@ pub(crate) fn move_sessions(agent: Agent, references: Vec<Reference>) -> Result<
 }
 
 fn title_budget(agent: Agent) -> usize {
-    if agent == Agent::Kimi {
+    if matches!(agent, Agent::Kimi | Agent::Qoder | Agent::Qwen) {
         MAX_BYTES
     } else {
         0

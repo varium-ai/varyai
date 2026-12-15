@@ -160,6 +160,7 @@ fn kimi_trash_titles_survive_new_legacy_reload_and_restore() {
             metadata["archived"] = json!(true);
             write(&root, &state, metadata.to_string().as_bytes());
         }
+        drop(bin);
         restore(reference).unwrap();
         assert!(list(Agent::Kimi, str::to_owned).unwrap().entries.is_empty());
         if mode == "missing" {
