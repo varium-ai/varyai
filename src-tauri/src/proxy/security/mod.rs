@@ -484,6 +484,7 @@ pub(crate) fn audit_session_id(
         {
             return edition.session_id(id);
         }
+        let prefix = format!("{}_", app_type.as_str());
         let id = if matches!(
             app_type,
             AppType::WorkBuddy
@@ -495,8 +496,10 @@ pub(crate) fn audit_session_id(
                 | AppType::Glm
                 | AppType::OpenCode
                 | AppType::Hermes
-        ) {
-            format!("{}_{id}", app_type.as_str())
+                | AppType::DoubaoWork
+        ) && !id.starts_with(&prefix)
+        {
+            format!("{prefix}{id}")
         } else {
             id.to_string()
         };

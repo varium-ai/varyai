@@ -531,3 +531,22 @@ fn doubao_agent_mode_trajectory_and_assignment_correlate_headerless_redactions()
         "Doubao Work with both assignment.md and trajectory.jsonl (including assistant turn) must keep assignment timestamp for headerless correlation"
     );
 }
+
+#[test]
+fn doubao_proxy_audit_session_id_is_prefixed_without_doubling() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-session-id", "123456".parse().unwrap());
+    assert_eq!(
+        security::audit_session_id(&AppType::DoubaoWork, &headers, &json!({})).as_deref(),
+        Some("doubaowork_123456")
+    );
+    assert_eq!(
+        security::audit_session_id(
+            &AppType::DoubaoWork,
+            &http::HeaderMap::new(),
+            &json!({"metadata":{"session_id":"doubaowork_123456"}})
+        )
+        .as_deref(),
+        Some("doubaowork_123456")
+    );
+}
