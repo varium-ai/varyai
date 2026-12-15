@@ -8797,3 +8797,11 @@ when its idle indicator clears; preserve native anchoring for prepended pages
 and lazy content, one-shot search navigation, session changes and explicit
 back-to-top actions. Native/protocol adapters and list behavior are unchanged.
 Windows execution is skipped by request; native acceptance remains unverified.
+
+## Conversation list activity time (2026-12-15)
+
+The [per-Agent time-source matrix](2026-12-15-history-time.md) records native
+message extraction, explicit native-index/fallback paths, chronological ordering
+before pagination, the shared local-time display clock, and focused verification.
+Original attachment and installed-client acceptance remain unverified; Windows
+execution is skipped by request. Shared tests do not imply native acceptance.

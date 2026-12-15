@@ -33,6 +33,7 @@ import { HistoryTranscript } from "./HistoryTranscript";
 import { HistoryTokenUsage } from "./HistoryTokenUsage";
 import { HistoryScrollPane } from "./HistoryScrollPane";
 import { HistoryListSkeleton } from "./HistoryListSkeleton";
+import { HistoryTime, useHistoryClock } from "./HistoryTime";
 
 import { useHistoryRows } from "./useHistoryRows";
 import {
@@ -64,15 +65,6 @@ function rowMatchKeys(
   );
 }
 
-function relativeTime(seconds: number, locale: string) {
-  const mins = Math.round((seconds - Date.now() / 1000) / 60);
-  const fmt = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
-  return Math.abs(mins) < 60
-    ? fmt.format(mins, "minute")
-    : Math.abs(mins) < 1440
-      ? fmt.format(Math.round(mins / 60), "hour")
-      : fmt.format(Math.round(mins / 1440), "day");
-}
 function HistoryCardMetadata({
   agent,
   model,
@@ -195,6 +187,7 @@ function HistoryBrowserContent({
 }) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
+  const now = useHistoryClock();
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState("");
   const [folderSearch, setFolderSearch] = useState("");
@@ -993,11 +986,11 @@ function HistoryBrowserContent({
                         />
                       </strong>
                       {r.updated > 0 && (
-                        <time
-                          dateTime={new Date(r.updated * 1000).toISOString()}
-                        >
-                          {relativeTime(r.updated, i18n.language || "en")}
-                        </time>
+                        <HistoryTime
+                          updated={r.updated}
+                          locale={i18n.language || "en"}
+                          now={now}
+                        />
                       )}
                     </span>
                     {term && !matches(historyTitle(t, r)) && (
@@ -1058,12 +1051,11 @@ function HistoryBrowserContent({
                   <span className="history-card-top">
                     <HistoryAgentIcon agent={o.agent} />
                     <strong>{t("sessionHistory.metadataOnly")}</strong>
-                    <time
-                      dateTime={new Date(o.updated).toISOString()}
-                      title={new Date(o.updated).toLocaleString(i18n.language)}
-                    >
-                      {relativeTime(o.updated / 1000, i18n.language || "en")}
-                    </time>
+                    <HistoryTime
+                      updated={o.updated / 1000}
+                      locale={i18n.language || "en"}
+                      now={now}
+                    />
                   </span>
                   <HistoryCardMetadata
                     agent={o.agent}

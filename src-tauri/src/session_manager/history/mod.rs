@@ -1,3 +1,6 @@
+mod activity;
+#[cfg(test)]
+mod activity_tests;
 mod codex_events;
 mod codex_list;
 #[cfg(test)]
@@ -424,8 +427,13 @@ fn list_page(
                 .map(|f| (index, f)),
         );
     }
+    let activity = activity::refresh(agent, roots, &mut files);
     files.sort_unstable_by(|(_, a), (_, b)| {
-        b.modified.cmp(&a.modified).then_with(|| a.key.cmp(&b.key))
+        activity
+            .get(&b.key)
+            .unwrap_or(&b.modified)
+            .cmp(activity.get(&a.key).unwrap_or(&a.modified))
+            .then_with(|| a.key.cmp(&b.key))
     });
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
@@ -450,7 +458,8 @@ fn list_page(
         }
         match build_card(agent, root, home, &f, &mut metadata_budget, true) {
             Ok(None) => continue,
-            Ok(Some(row)) => {
+            Ok(Some(mut row)) => {
+                row.updated = activity.get(&f.key).copied().unwrap_or(row.updated);
                 rows.push(row);
                 candidates.push((index, f));
             }
