@@ -8787,3 +8787,13 @@ Pre-implementation inventory and per-Agent adapter/runtime/UI/verification matri
 [Claude usage snapshot reconciliation](2026-12-15-claude-usage-snapshots.md).
 Native client and cross-platform acceptance remain pending; synthetic fixtures
 must not be reported as acceptance of the two original conversations.
+
+## History detail idle scroll stability (2026-12-15)
+
+The [per-Agent matrix and verification](2026-12-15-history-detail-scroll.md)
+cover the shared detail viewport for all 22 backend history identities, including
+desktop/CLI and domestic/international variants. Keep scrollbar geometry stable
+when its idle indicator clears; preserve native anchoring for prepended pages
+and lazy content, one-shot search navigation, session changes and explicit
+back-to-top actions. Native/protocol adapters and list behavior are unchanged.
+Windows execution is skipped by request; native acceptance remains unverified.

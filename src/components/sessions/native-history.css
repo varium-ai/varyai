@@ -383,6 +383,10 @@
   background: var(--mp-card);
   scrollbar-width: none;
 }
+.history-detail-content {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
 .history-scroll-content[data-scrolling="true"] {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--mp-fg) 26%, transparent) transparent;
