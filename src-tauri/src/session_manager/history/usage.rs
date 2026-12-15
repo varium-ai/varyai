@@ -53,20 +53,31 @@ pub(super) fn codex_journal(
     whole: bool,
     budget: &mut usize,
 ) -> Option<Vec<(String, crate::proxy::usage::TokenUsage)>> {
+    codex_journal_path(home, &file.path, &file.id, prefix, whole, budget)
+}
+
+pub(super) fn codex_journal_path(
+    home: &cap_std::fs::Dir,
+    path: &std::path::Path,
+    id: &str,
+    prefix: &[u8],
+    whole: bool,
+    budget: &mut usize,
+) -> Option<Vec<(String, crate::proxy::usage::TokenUsage)>> {
     use crate::services::session_usage_codex::history_usage_events;
     if whole {
-        return history_usage_events(&file.path, &file.id, prefix);
+        return history_usage_events(path, id, prefix);
     }
-    let len = usize::try_from(home.symlink_metadata(&file.path).ok()?.len()).ok()?;
+    let len = usize::try_from(home.symlink_metadata(path).ok()?.len()).ok()?;
     if len > super::MAX_BYTES.min(*budget) {
         return None;
     }
     *budget -= len;
-    let (bytes, complete) = super::read(home, &file.path, len).ok()?;
+    let (bytes, complete) = super::read(home, path, len).ok()?;
     if !complete {
         return None;
     }
-    history_usage_events(&file.path, &file.id, &bytes)
+    history_usage_events(path, id, &bytes)
 }
 
 pub(super) fn sum_events(
@@ -299,13 +310,31 @@ pub(super) const REDACTIONS: &str = "SELECT session_id,COUNT(DISTINCT id) FROM (
 ) WHERE 1=1";
 
 fn native_redactions(conn: &Connection, agent: Agent, rows: &mut [Row]) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare_cached(&format!("{REDACTIONS} AND session_id IN (?2,?3)"))?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "{REDACTIONS} AND session_id IN (SELECT value FROM json_each(?2))"
+    ))?;
     for row in rows {
-        let Some(id) = super::redactions::session_id(agent, &row.native_id) else {
+        let mut ids = Vec::new();
+        if let Some(id) = super::redactions::session_id(agent, &row.native_id) {
+            ids.push(id);
+        }
+        if let Some(scope) = &row.hermes_audit_scope {
+            if !ids.contains(scope) {
+                ids.push(scope.clone());
+            }
+        }
+        for alt in &row.gateway_session_ids {
+            if let Some(id) = super::redactions::session_id(agent, alt) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        if ids.is_empty() {
             continue;
-        };
+        }
         row.metrics.redactions = stmt.query_row(
-            params![agent.gateway_id(), id, row.hermes_audit_scope],
+            params![agent.gateway_id(), serde_json::json!(ids).to_string()],
             |r| r.get(1),
         )?;
     }
@@ -358,11 +387,32 @@ fn lookup(
     requests: &[String],
     native: bool,
 ) -> rusqlite::Result<SessionUsage> {
-    let mut ids = vec![format!("history v1:{key}")];
-    if let Some(id) = native_id {
-        ids.push(id.to_owned());
+    let keys = [key.to_owned()];
+    let raw_ids: Vec<&str> = native_id.into_iter().collect();
+    lookup_for_sessions(conn, agent, &keys, &raw_ids, requests, native)
+}
+
+fn lookup_for_sessions(
+    conn: &Connection,
+    agent: Agent,
+    keys: &[String],
+    raw_ids: &[&str],
+    requests: &[String],
+    native: bool,
+) -> rusqlite::Result<SessionUsage> {
+    let mut ids = Vec::new();
+    let mut push_unique = |value: String| {
+        if !ids.contains(&value) {
+            ids.push(value);
+        }
+    };
+    for key in keys {
+        push_unique(format!("history v1:{key}"));
+    }
+    for &id in raw_ids {
+        push_unique(id.to_owned());
         if prefixed(agent) {
-            ids.push(format!("{}_{id}", agent.gateway_id()));
+            push_unique(format!("{}_{id}", agent.gateway_id()));
         }
     }
     let fresh = crate::services::sql_helpers::fresh_input_sql("l");
@@ -374,7 +424,8 @@ fn lookup(
              OR l.request_id IN (SELECT value FROM json_each(?2)))
            AND l.app_type=?3 AND {status}
            AND (?4 OR COALESCE(l.data_source,'proxy')='proxy')
-           AND (COALESCE(l.data_source,'proxy')='proxy' OR l.session_id=?5)
+           AND (COALESCE(l.data_source,'proxy')='proxy'
+                OR l.session_id IN (SELECT value FROM json_each(?5)))
            ) SELECT l.model,l.total_cost_usd,l.pricing_model,{fresh},l.cache_read_tokens,l.cache_creation_tokens,
                     l.cost_multiplier,l.input_cost_usd,l.cache_read_cost_usd,l.provider_id,
                     (SELECT p.name FROM providers p WHERE p.id=l.provider_id AND p.app_type=l.app_type),l.output_tokens,l.data_source FROM proxy_request_logs l
@@ -385,7 +436,7 @@ fn lookup(
         serde_json::json!(requests).to_string(),
         agent.gateway_id(),
         native,
-        native_id
+        serde_json::json!(raw_ids).to_string()
     ])?;
     let policy = crate::proxy::security::get_security_runtime();
     let mut model = None;
@@ -668,6 +719,142 @@ fn ledger_provider(
     provider_name(recorded.as_ref().or_else(|| routing.get(id))?)
 }
 
+// T3 Code persists readable ASCII wire slugs from `project_readable` in its local SQLite
+// and managed Codex rollouts. Map them back through T3 Code's connection receipt so history
+// cards show clean model/provider labels and rollout fallback pricing resolves canonical aliases.
+pub(crate) fn t3code(
+    db: &Database,
+    connections: &crate::services::agent_connections::Manager,
+    rows: &mut [Row],
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let Ok(Some(receipt)) = connections.load("t3code") else {
+        return;
+    };
+    if receipt.model_map.is_empty() {
+        return;
+    }
+    let mut selectors = HashMap::new();
+    for row in rows.iter() {
+        let Some(wire) = row.model.as_deref() else {
+            continue;
+        };
+        if let Some(id) = receipt
+            .model_map
+            .get(wire)
+            .and_then(|alias| history_key(alias))
+        {
+            selectors.insert(wire.to_owned(), id);
+        }
+    }
+    let mut labels = HashMap::new();
+    let requested: Vec<_> = selectors
+        .values()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    for batch in requested.chunks(crate::services::usage_model_labels::MAX_REQUEST_IDS) {
+        for label in db.get_usage_model_labels(batch).unwrap_or_default() {
+            labels.insert(label.id.clone(), label);
+        }
+    }
+    let mut normalized_map: HashMap<String, Option<&str>> = HashMap::new();
+    for (wire, alias) in &receipt.model_map {
+        if history_key(alias).is_none() {
+            continue;
+        }
+        let key = crate::services::session_usage_codex::normalize_codex_model(wire);
+        normalized_map
+            .entry(key)
+            .and_modify(|slot| {
+                if *slot != Some(alias.as_str()) {
+                    *slot = None;
+                }
+            })
+            .or_insert(Some(alias.as_str()));
+    }
+    let resolve_usage_alias = |model: &str| -> Option<&str> {
+        receipt
+            .model_map
+            .get(model)
+            .map(String::as_str)
+            .filter(|alias| history_key(alias).is_some())
+            .or_else(|| {
+                let normalized = crate::services::session_usage_codex::normalize_codex_model(model);
+                normalized_map.get(&normalized).copied().flatten()
+            })
+    };
+    for row in rows.iter_mut() {
+        if let Some(label) = row
+            .model
+            .as_deref()
+            .and_then(|wire| selectors.get(wire))
+            .and_then(|id| labels.get(id))
+        {
+            if let Some(name) = model_name(&label.display_name).or_else(|| model_name(&label.model))
+            {
+                row.model = Some(name);
+                if let Some(supplier) = provider_name(&label.provider_name) {
+                    row.provider = Some(supplier);
+                }
+            }
+        }
+        if let Some(events) = row.native_usage_events.as_mut() {
+            let mut changed = false;
+            for (model, _) in events.iter_mut() {
+                if let Some(alias) = resolve_usage_alias(model.as_str()) {
+                    *model = alias.to_owned();
+                    changed = true;
+                }
+            }
+            if changed {
+                row.native_usage = sum_events(events).unwrap_or_default();
+            }
+        } else if !row.native_usage.is_empty() {
+            let mut remapped = NativeUsage::new();
+            let mut overflow = false;
+            for (model, tokens) in &row.native_usage {
+                let target = resolve_usage_alias(model.as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| model.clone());
+                let total = remapped.entry(target).or_default();
+                let Some(input) = total.input_tokens.checked_add(tokens.input_tokens) else {
+                    overflow = true;
+                    break;
+                };
+                let Some(output) = total.output_tokens.checked_add(tokens.output_tokens) else {
+                    overflow = true;
+                    break;
+                };
+                let Some(read) = total
+                    .cache_read_tokens
+                    .checked_add(tokens.cache_read_tokens)
+                else {
+                    overflow = true;
+                    break;
+                };
+                let Some(write) = total
+                    .cache_creation_tokens
+                    .checked_add(tokens.cache_creation_tokens)
+                else {
+                    overflow = true;
+                    break;
+                };
+                total.input_tokens = input;
+                total.output_tokens = output;
+                total.cache_read_tokens = read;
+                total.cache_creation_tokens = write;
+            }
+            if !overflow {
+                row.native_usage = remapped;
+            }
+        }
+    }
+}
+
 pub(crate) fn native(
     db: &Database,
     store: &Store,
@@ -677,9 +864,13 @@ pub(crate) fn native(
 ) {
     let routing = db.routing_usage_names().unwrap_or_default();
     let mut requests = store.history_request_ids();
-    for (key, ids) in
-        store.history_native_request_ids(agent, rows.iter().map(|r| r.native_id.as_str()))
-    {
+    for (key, ids) in store.history_native_request_ids(
+        agent,
+        rows.iter().flat_map(|r| {
+            std::iter::once(r.native_id.as_str())
+                .chain(r.gateway_session_ids.iter().map(String::as_str))
+        }),
+    ) {
         requests.entry(key).or_default().extend(ids);
     }
     let price_keys: std::collections::BTreeSet<_> = rows
@@ -703,21 +894,56 @@ pub(crate) fn native(
                 .as_deref()
                 .and_then(|response| store.deepseek_reply_supplier(&row.native_id, response));
         }
-        row.match_key = Some(store.history_match_key(agent.gateway_id(), &row.native_id));
+        let primary_id = row
+            .gateway_session_ids
+            .first()
+            .map(String::as_str)
+            .unwrap_or(&row.native_id);
+        let primary_key = store.history_match_key(agent.gateway_id(), primary_id);
+        let mut extra_keys = Vec::new();
+        for id in row
+            .gateway_session_ids
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .chain(std::iter::once(row.native_id.as_str()))
+        {
+            let key = store.history_match_key(agent.gateway_id(), id);
+            if key != primary_key && !extra_keys.contains(&key) {
+                extra_keys.push(key);
+            }
+        }
+        row.match_key = Some(primary_key);
+        row.extra_match_keys = extra_keys;
     }
     if let Ok(conn) = db.conn.lock() {
         for row in &mut *rows {
-            let Some(key) = row.match_key.as_deref() else {
+            let Some(primary_key) = row.match_key.as_deref() else {
                 continue;
             };
-            if let Ok(usage) = lookup(
-                &conn,
-                agent,
-                key,
-                Some(&row.native_id),
-                requests.get(key).map_or(&[], Vec::as_slice),
-                true,
-            ) {
+            let mut all_keys = Vec::with_capacity(1 + row.extra_match_keys.len());
+            all_keys.push(primary_key.to_owned());
+            all_keys.extend(row.extra_match_keys.iter().cloned());
+            let mut raw_ids = Vec::with_capacity(1 + row.gateway_session_ids.len());
+            raw_ids.push(row.native_id.as_str());
+            for id in &row.gateway_session_ids {
+                if !raw_ids.contains(&id.as_str()) {
+                    raw_ids.push(id.as_str());
+                }
+            }
+            let mut row_requests = Vec::new();
+            for key in &all_keys {
+                if let Some(ids) = requests.get(key) {
+                    for id in ids {
+                        if !row_requests.contains(id) {
+                            row_requests.push(id.clone());
+                        }
+                    }
+                }
+            }
+            if let Ok(usage) =
+                lookup_for_sessions(&conn, agent, &all_keys, &raw_ids, &row_requests, true)
+            {
                 row.provider = row
                     .provider
                     .take()
@@ -912,8 +1138,10 @@ mod tests {
             native_usage_events: (agent == Agent::Codex)
                 .then(|| vec![(alias.clone(), tokens.clone())]),
             hermes_audit_scope: None,
+            gateway_session_ids: Vec::new(),
             native_id: "fixture-session".into(),
             match_key: None,
+            extra_match_keys: Vec::new(),
         };
         for agent in Agent::ALL {
             let mut rows = [card(agent), card(agent)];
@@ -1217,6 +1445,83 @@ mod tests {
                 .as_deref(),
             Some("0")
         );
+    }
+
+    #[test]
+    fn gateway_session_ids_correlate_ledger_and_redactions_for_every_agent() {
+        use crate::session_manager::history::{trash, Reference};
+        let db = Database::memory().unwrap();
+        let store = Store::default();
+        for agent in Agent::ALL {
+            let app = agent.gateway_id();
+            let bound = "bound-gateway-session";
+            let bound_key = store.history_match_key(app, bound);
+            let native_key = store.history_match_key(app, "app-thread-id");
+            {
+                let conn = db.conn.lock().unwrap();
+                conn.execute("DELETE FROM proxy_request_logs", []).unwrap();
+                conn.execute(
+                    "INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,pricing_model,input_tokens,output_tokens,total_cost_usd,latency_ms,status_code,created_at,input_token_semantics)
+                     VALUES('req-bound','fixture',?1,?2,'fixture-model','fixture-model',12,3,'0.04',1,200,1,2)",
+                    params![app, format!("history v1:{bound_key}")],
+                )
+                .unwrap();
+            }
+            {
+                let audit = db.extension_connection().lock().unwrap();
+                audit
+                    .execute("DELETE FROM security_audit_logs", [])
+                    .unwrap();
+                if let Some(scoped) = super::super::redactions::session_id(agent, bound) {
+                    audit
+                        .execute(
+                            "INSERT INTO security_audit_logs(id,timestamp,request_id,app_type,provider_id,rule_id,rule_name,rule_category,risk_level,action_taken,session_id,matched_snippet_masked)
+                             VALUES(1,1,'req-bound',?1,'fixture','rule','Rule','pii','warning','redact',?2,'[masked]')",
+                            params![app, scoped],
+                        )
+                        .unwrap();
+                }
+            }
+            let mut rows = [Row {
+                reference: Reference {
+                    agent,
+                    key: "fixture".into(),
+                },
+                title: None,
+                project: None,
+                updated: 1,
+                archived: false,
+                trashable: false,
+                cleanup_effect: trash::Effect::Unsupported,
+                model: None,
+                provider: None,
+                model_gateway: None,
+                model_alias: None,
+                response_id: None,
+                cost_usd: None,
+                metrics: Default::default(),
+                cost_credits: None,
+                native_usage: Default::default(),
+                native_usage_events: None,
+                hermes_audit_scope: None,
+                gateway_session_ids: vec![bound.into()],
+                native_id: "app-thread-id".into(),
+                match_key: None,
+                extra_match_keys: Vec::new(),
+            }];
+            native(&db, &store, agent, &mut rows, None);
+            assert_eq!(
+                rows[0].match_key.as_deref(),
+                Some(bound_key.as_str()),
+                "{agent:?}"
+            );
+            assert_eq!(rows[0].extra_match_keys, vec![native_key], "{agent:?}");
+            assert_eq!(rows[0].cost_usd.as_deref(), Some("0.04"), "{agent:?}");
+            let metrics = serde_json::to_value(&rows[0].metrics).unwrap();
+            assert_eq!(metrics["inputTokens"], 12, "{agent:?}");
+            assert_eq!(metrics["outputTokens"], 3, "{agent:?}");
+            assert_eq!(metrics["redactions"], 1, "{agent:?}");
+        }
     }
 }
 

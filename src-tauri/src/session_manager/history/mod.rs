@@ -114,8 +114,12 @@ pub struct Row {
     native_usage_events: Option<Vec<(String, crate::proxy::usage::TokenUsage)>>,
     #[serde(skip)]
     hermes_audit_scope: Option<String>,
+    #[serde(skip)]
+    pub(crate) gateway_session_ids: Vec<String>,
     pub native_id: String,
     pub match_key: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_match_keys: Vec<String>,
 }
 #[derive(Serialize)]
 pub struct Page {
@@ -463,7 +467,7 @@ fn list_page(
             if agent == Agent::Zcode {
                 sources::readonly::zcode_usage(root, home, scoped);
             } else if agent == Agent::T3code {
-                sources::readonly::t3_metadata(root, home, scoped);
+                sources::readonly::t3_metadata(root, home, scoped, &mut metadata_budget);
             } else if agent == Agent::Hermes {
                 sources::readonly::hermes_metadata(root, home, scoped);
             } else {
@@ -687,6 +691,7 @@ fn build_card(
         native_usage,
         native_usage_events,
         hermes_audit_scope: None,
+        gateway_session_ids: Vec::new(),
         reference: Reference {
             agent,
             key: f.key.clone(),
@@ -694,6 +699,7 @@ fn build_card(
         title: title.and_then(|s| titles::label(&s, &f.id)),
         native_id: f.id.clone(),
         match_key: None,
+        extra_match_keys: Vec::new(),
         project,
         updated: f.modified,
         archived: f.archived,

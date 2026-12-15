@@ -746,3 +746,124 @@ it.each([
     );
   },
 );
+
+it("matches T3 Code native rows against bound gateway observations across matchKey and extraMatchKeys without duplicating gateway cards", async () => {
+  vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+    rows: [
+      {
+        reference: { agent: "t3code", key: "t3-priced" },
+        nativeId: "thread-priced",
+        matchKey: "bound-active-key",
+        extraMatchKeys: ["bound-older-key", "app-thread-key"],
+        model: "zai-org/GLM-5.3-Flash",
+        provider: "Fixture Supplier",
+        costUsd: "0.02",
+        metrics: { inputTokens: 140, outputTokens: 30, cacheReadTokens: 50 },
+        title: "Reply Request 1",
+        project: null,
+        updated: 20,
+        archived: false,
+      },
+      {
+        reference: { agent: "t3code", key: "t3-extra-only" },
+        nativeId: "thread-extra-only",
+        matchKey: "unseen-active-key",
+        extraMatchKeys: ["observed-extra-key"],
+        model: "zai-org/GLM-5-FP8",
+        provider: "Fixture Supplier",
+        costUsd: null,
+        metrics: { inputTokens: 80, outputTokens: 15 },
+        title: "Initial Greeting",
+        project: null,
+        updated: 10,
+        archived: false,
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
+    messages: [{ role: "user", text: "Hello from T3 Code", images: 0 }],
+    next: null,
+    complete: true,
+    revision: "rev-1",
+    project: null,
+    terminals: [],
+    desktopAvailable: false,
+    targets: [],
+    commandPreview: null,
+  });
+  vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([
+    {
+      agent: "t3code",
+      key: "bound-active-key",
+      model: "zai-org/GLM-5.3-Flash",
+      provider: "Fixture Supplier",
+      costUsd: "0.012",
+      updated: 20_000,
+    },
+    {
+      agent: "t3code",
+      key: "bound-older-key",
+      model: "zai-org/GLM-5.3-Flash",
+      provider: "Fixture Supplier",
+      costUsd: "0.008",
+      updated: 15_000,
+    },
+    {
+      agent: "t3code",
+      key: "observed-extra-key",
+      model: "zai-org/GLM-5-FP8",
+      provider: "Fixture Supplier",
+      costUsd: null,
+      updated: 10_000,
+    },
+  ]);
+  vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+    entries: [],
+    hiddenMatchKeys: [],
+  });
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <NativeHistoryBrowser
+        stores={[
+          {
+            agent: "t3code",
+            scope: "t3-home",
+            home: "/t3",
+            granted: true,
+            hasSavedGrant: true,
+          },
+        ]}
+      />
+    </QueryClientProvider>,
+  );
+
+  await screen.findByText("Hello from T3 Code");
+  expect(screen.queryByText("sessionHistory.metadataOnly")).toBeNull();
+  const detail = screen.getByRole("article");
+  expect(within(detail).getByText(/sessionHistory\.observed/)).toBeVisible();
+  expect(
+    within(detail).getByText(/zai-org\/GLM-5\.3-Flash · Fixture Supplier/),
+  ).toBeVisible();
+
+  const pricedCard = within(
+    screen.getByRole("button", { name: /Reply Request 1/ }),
+  );
+  expect(pricedCard.getByText(/\$0\.02/)).toBeVisible();
+
+  const unpricedCard = screen.getByRole("button", { name: /Initial Greeting/ });
+  expect(within(unpricedCard).queryByText(/\$/)).toBeNull();
+  fireEvent.click(unpricedCard);
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole("article")).getByText(
+        /zai-org\/GLM-5-FP8 · Fixture Supplier/,
+      ),
+    ).toBeVisible(),
+  );
+  expect(
+    within(screen.getByRole("article")).getByText(/sessionHistory\.observed/),
+  ).toBeVisible();
+});

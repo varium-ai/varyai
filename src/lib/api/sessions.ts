@@ -120,6 +120,7 @@ export type HistoryRow = {
   costUsd?: string | null;
   costCredits?: string | null;
   matchKey?: string | null;
+  extraMatchKeys?: string[];
   reference: HistoryRef;
   title: string | null;
   project: string | null;

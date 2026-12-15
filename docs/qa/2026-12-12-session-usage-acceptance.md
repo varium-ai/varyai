@@ -30,7 +30,7 @@ Shared projection/UI covers macOS and Windows; native acceptance stays separate.
 | `zcode` | Exact task/CLI transcript token counters; no reliable native price | Show known values independently; hide unavailable; preserve source/session identity | Shared regressions passed; source counts below; native UI pending |
 | `deepseek-harness` | Versioned per-step native counters; scoped ledger | Show known values independently; hide unavailable; preserve source/session identity | Shared regressions passed; source counts below; native UI pending |
 | `glm` | Historical frontend identity; no native history reader | Show known values independently; hide unavailable; preserve source/session identity | Shared regressions passed; source counts below; native UI pending |
-| `t3code` | SQLite history; reliable native billing unconfirmed | Show known values independently; hide unavailable; preserve source/session identity | Shared regressions passed; source counts below; native UI pending |
+| `t3code` | SQLite thread-to-Codex binding (`statev2.sqlite` / `state.sqlite`), scoped ledger, wire label resolution, and bounded `varyai-codex` rollout fallback | Show known values independently; hide unavailable; preserve source/session identity; reject shared/weak bindings | Shared & T3-specific regressions passed on macOS; read-only macOS hash check confirmed 2/2 ledger sessions match Codex `nativeId`; live UI and Windows native acceptance pending |
 | `bosagent` | Full recorded assistant usage aggregation and token projection | Show known values independently; hide unavailable; preserve source/session identity | Shared regressions passed; source counts below; native UI pending |
 | `omp` | External CLI, Pi-style journal; local executable unavailable | Same semantics, distinct root | Shared regressions passed; native unavailable |
 
@@ -55,7 +55,8 @@ are absent; overlapping ledgers and native totals are never added together.
 | ZCode | Added native CLI message token projection through the exact local desktop task ID. Native cost values inspected were zero without reliable pricing, so no synthetic dollar charge is shown. |
 | WorkBuddy domestic/international | Existing native credits and rawUsage counters retained. USD and credits now display together. `session_usage.used/size` is context occupancy and is not displayed as consumption. |
 | OpenCode | Existing authoritative SQLite cost and imported usage ledger retained. Legacy/unimported token fallback remains absent. |
-| TRAE domestic/international, Doubao Work, T3 | No reliable native per-session billing established from the inspected history. Attributed gateway records can populate the shared display; otherwise values remain hidden. |
+| TRAE domestic/international, Doubao Work | No reliable native per-session billing established from the inspected history. Attributed gateway records can populate the shared display; otherwise values remain hidden. |
+| T3 Code | Correlates `appThreadId` rows to exclusively-bound Codex `nativeId`s (`orchestration_v2_projection_provider_threads` and legacy `projection_thread_sessions`) for `proxy_request_logs`, live gateway observations (`matchKey`/`extraMatchKeys`), and redactions; resolves `project_readable` wire slugs via `receipt.model_map`; falls back to bounded `varyai-codex` rollout counters when ledger rows are absent while preserving ledger precedence and hiding unpriced costs (e.g. `-FP8`). |
 | Historical GLM identity | No separate native history adapter; no invented row or quota. |
 
 Synthetic renderer checks cover every managed history Agent and external oh-my-pi.

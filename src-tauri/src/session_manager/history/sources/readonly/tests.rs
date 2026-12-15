@@ -890,8 +890,10 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 native_usage: Default::default(),
                 native_usage_events: None,
                 hermes_audit_scope: None,
+                gateway_session_ids: Vec::new(),
                 native_id: "fixture".into(),
                 match_key: None,
+                extra_match_keys: Vec::new(),
             };
             usage::native(
                 &db,
@@ -2871,6 +2873,622 @@ fn t3_native_thread_scope_uses_explicit_codex_binding() {
         Some("t3code_native-thread")
     );
     assert!(indexes::t3_audit_scope(&conn, "foreign").is_none());
+}
+
+#[test]
+fn t3_usage_and_match_key_correlate_through_codex_native_thread_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let t3_db = rusqlite::Connection::open(root.join("statev2.sqlite")).unwrap();
+    let native_active = "019a1111-1111-7111-8111-111111111111";
+    let native_older = "019a2222-2222-7222-8222-222222222222";
+    let native_unpriced = "019a3333-3333-7333-8333-333333333333";
+    let native_shared = "019a5555-5555-7555-8555-555555555555";
+    let native_weak = "019a6666-6666-7666-8666-666666666666";
+    t3_db
+        .execute_batch(
+            "CREATE TABLE orchestration_v2_projection_threads(
+                thread_id TEXT PRIMARY KEY,
+                title TEXT,
+                active_provider_thread_id TEXT,
+                updated_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads(
+                provider_thread_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                updated_at TEXT,
+                payload_json TEXT
+            );",
+        )
+        .unwrap();
+    for (tid, title, active_pt, model) in [
+        (
+            "thread-modern",
+            "Modern",
+            "pt-active",
+            "zai-org/GLM-5.3-Flash-Fixture-4",
+        ),
+        (
+            "thread-unpriced",
+            "Unpriced",
+            "pt-unpriced",
+            "zai-org/GLM-5-FP8-Fixture-2",
+        ),
+        (
+            "thread-shared-a",
+            "Shared A",
+            "pt-shared-a",
+            "zai-org/GLM-5.3-Flash-Fixture-4",
+        ),
+        (
+            "thread-shared-b",
+            "Shared B",
+            "pt-shared-b",
+            "zai-org/GLM-5.3-Flash-Fixture-4",
+        ),
+        (
+            "thread-weak",
+            "Weak",
+            "pt-weak",
+            "zai-org/GLM-5.3-Flash-Fixture-4",
+        ),
+    ] {
+        t3_db
+            .execute(
+                "INSERT INTO orchestration_v2_projection_threads VALUES(?1,?2,?3,'2026-12-14T00:00:00Z',NULL,?4)",
+                rusqlite::params![
+                    tid,
+                    title,
+                    active_pt,
+                    serde_json::json!({"modelSelection":{"model":model}}).to_string()
+                ],
+            )
+            .unwrap();
+    }
+    for (pt_id, tid, updated, driver, native_id, strength) in [
+        (
+            "pt-older",
+            "thread-modern",
+            "2026-12-14T00:00:01Z",
+            "codex",
+            native_older,
+            "strong",
+        ),
+        (
+            "pt-active",
+            "thread-modern",
+            "2026-12-14T00:00:02Z",
+            "codex",
+            native_active,
+            "strong",
+        ),
+        (
+            "pt-unpriced",
+            "thread-unpriced",
+            "2026-12-14T00:00:03Z",
+            "codex",
+            native_unpriced,
+            "strong",
+        ),
+        (
+            "pt-shared-a",
+            "thread-shared-a",
+            "2026-12-14T00:00:04Z",
+            "codex",
+            native_shared,
+            "strong",
+        ),
+        (
+            "pt-shared-b",
+            "thread-shared-b",
+            "2026-12-14T00:00:05Z",
+            "codex",
+            native_shared,
+            "strong",
+        ),
+        (
+            "pt-weak",
+            "thread-weak",
+            "2026-12-14T00:00:06Z",
+            "codex",
+            native_weak,
+            "weak",
+        ),
+    ] {
+        t3_db
+            .execute(
+                "INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?2,?3,?4)",
+                rusqlite::params![
+                    pt_id,
+                    tid,
+                    updated,
+                    serde_json::json!({
+                        "appThreadId": tid,
+                        "nativeThreadRef": {
+                            "driver": driver,
+                            "nativeId": native_id,
+                            "strength": strength
+                        }
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+    }
+    drop(t3_db);
+
+    let mut page = list_page(
+        Agent::T3code,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    let traces = crate::proxy::intent::trace::Store::default();
+    let active_sid = format!(
+        "history v1:{}",
+        traces.history_match_key("t3code", native_active)
+    );
+    let unpriced_sid = format!(
+        "history v1:{}",
+        traces.history_match_key("t3code", native_unpriced)
+    );
+    let shared_sid = format!(
+        "history v1:{}",
+        traces.history_match_key("t3code", native_shared)
+    );
+    let weak_sid = format!(
+        "history v1:{}",
+        traces.history_match_key("t3code", native_weak)
+    );
+    {
+        let conn = db.conn.lock().unwrap();
+        for (req, sid, model, input, output, cached, cost) in [
+            (
+                "req-active",
+                active_sid.as_str(),
+                "zai-org/GLM-5.3-Flash",
+                100,
+                20,
+                50,
+                "0.012",
+            ),
+            (
+                "req-older",
+                &format!("t3code_{native_older}"),
+                "zai-org/GLM-5.3-Flash",
+                40,
+                10,
+                0,
+                "0.008",
+            ),
+            (
+                "req-unpriced",
+                unpriced_sid.as_str(),
+                "zai-org/GLM-5-FP8",
+                80,
+                15,
+                0,
+                "0",
+            ),
+            (
+                "req-shared",
+                shared_sid.as_str(),
+                "zai-org/GLM-5.3-Flash",
+                50,
+                5,
+                0,
+                "0.99",
+            ),
+            (
+                "req-weak",
+                weak_sid.as_str(),
+                "zai-org/GLM-5.3-Flash",
+                50,
+                5,
+                0,
+                "0.88",
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO proxy_request_logs(
+                    request_id,provider_id,app_type,session_id,model,pricing_model,
+                    input_tokens,output_tokens,cache_read_tokens,total_cost_usd,
+                    latency_ms,status_code,created_at,input_token_semantics
+                 ) VALUES(?1,'fixture','t3code',?2,?3,?3,?4,?5,?6,?7,1,200,1,2)",
+                rusqlite::params![req, sid, model, input, output, cached, cost],
+            )
+            .unwrap();
+        }
+    }
+    {
+        let audit = db.extension_connection().lock().unwrap();
+        for (id, sid) in [
+            (1_i64, format!("t3code_{native_active}")),
+            (2_i64, format!("t3code_{native_older}")),
+        ] {
+            audit
+                .execute(
+                    "INSERT INTO security_audit_logs(
+                        id,timestamp,request_id,app_type,provider_id,rule_id,rule_name,
+                        rule_category,risk_level,action_taken,session_id,matched_snippet_masked
+                     ) VALUES(?1,1,'fixture','t3code','fixture','fixture','fixture','pii','warning','redact',?2,'[masked]')",
+                    rusqlite::params![id, sid],
+                )
+                .unwrap();
+        }
+    }
+
+    usage::native(&db, &traces, Agent::T3code, &mut page.rows, None);
+
+    let find = |id: &str| page.rows.iter().find(|r| r.native_id == id).unwrap();
+    let modern = find("thread-modern");
+    assert_eq!(
+        modern.match_key.as_deref(),
+        Some(traces.history_match_key("t3code", native_active).as_str())
+    );
+    assert!(modern
+        .extra_match_keys
+        .contains(&traces.history_match_key("t3code", native_older)));
+    assert_eq!(modern.cost_usd.as_deref(), Some("0.02"));
+    assert_eq!(
+        modern.model.as_deref(),
+        Some("zai-org/GLM-5.3-Flash-Fixture-4"),
+        "without receipt, readable wire slug stays intact while cost and tokens still correlate"
+    );
+    let modern_metrics = serde_json::to_value(&modern.metrics).unwrap();
+    assert_eq!(modern_metrics["inputTokens"], 140);
+    assert_eq!(modern_metrics["outputTokens"], 30);
+    assert_eq!(modern_metrics["cacheReadTokens"], 50);
+    assert_eq!(modern_metrics["redactions"], 2);
+
+    let unpriced = find("thread-unpriced");
+    assert_eq!(
+        unpriced.match_key.as_deref(),
+        Some(traces.history_match_key("t3code", native_unpriced).as_str())
+    );
+    assert!(unpriced.cost_usd.is_none());
+    let unpriced_metrics = serde_json::to_value(&unpriced.metrics).unwrap();
+    assert_eq!(unpriced_metrics["inputTokens"], 80);
+    assert_eq!(unpriced_metrics["outputTokens"], 15);
+
+    for isolated in ["thread-shared-a", "thread-shared-b", "thread-weak"] {
+        let row = find(isolated);
+        assert!(row.cost_usd.is_none(), "{isolated}");
+        assert!(row.metrics.is_empty(), "{isolated}");
+    }
+}
+
+#[test]
+fn t3_wire_labels_and_managed_codex_rollout_fallback_resolve_without_double_counting() {
+    use crate::services::agent_connections::Manager as ConnectionManager;
+    use crate::services::usage_model_labels::UsageModelLabel;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let t3_db = rusqlite::Connection::open(root.join("statev2.sqlite")).unwrap();
+    let native_ledger = "019b1111-1111-7111-8111-111111111111";
+    let native_rollout = "019b2222-2222-7222-8222-222222222222";
+    let native_unpriced_rollout = "019b3333-3333-7333-8333-333333333333";
+    let native_personal = "019b4444-4444-7444-8444-444444444444";
+    t3_db
+        .execute_batch(
+            "CREATE TABLE orchestration_v2_projection_threads(
+                thread_id TEXT PRIMARY KEY,
+                title TEXT,
+                active_provider_thread_id TEXT,
+                updated_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads(
+                provider_thread_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                updated_at TEXT,
+                payload_json TEXT
+            );",
+        )
+        .unwrap();
+    for (tid, pt, native_id, model) in [
+        (
+            "t-ledger",
+            "pt-1",
+            native_ledger,
+            "zai-org/GLM-5.3-Flash-Fixture-4",
+        ),
+        (
+            "t-rollout",
+            "pt-2",
+            native_rollout,
+            "zai-org/GLM-5.3-Flash-Fixture-4",
+        ),
+        (
+            "t-unpriced",
+            "pt-3",
+            native_unpriced_rollout,
+            "zai-org/GLM-5-FP8-Fixture-2",
+        ),
+        ("t-personal", "pt-4", native_personal, "gpt-5.4"),
+    ] {
+        t3_db
+            .execute(
+                "INSERT INTO orchestration_v2_projection_threads VALUES(?1,?1,?2,'2026-12-14T00:00:00Z',NULL,?3)",
+                rusqlite::params![
+                    tid,
+                    pt,
+                    serde_json::json!({"modelSelection":{"model":model}}).to_string()
+                ],
+            )
+            .unwrap();
+        t3_db
+            .execute(
+                "INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?2,'2026-12-14T00:00:00Z',?3)",
+                rusqlite::params![
+                    pt,
+                    tid,
+                    serde_json::json!({
+                        "appThreadId": tid,
+                        "nativeThreadRef": {
+                            "driver": "codex",
+                            "nativeId": native_id,
+                            "strength": "strong"
+                        }
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+    }
+    drop(t3_db);
+
+    let write_rollout = |native_id: &str, model: &str, input: u64, cached: u64, output: u64| {
+        let rel = format!(
+            "varyai-codex/sessions/2026/12/14/rollout-2026-12-14T00-00-00-{native_id}.jsonl"
+        );
+        let lines = [
+            serde_json::json!({"type":"session_meta","payload":{"id":native_id}}),
+            serde_json::json!({"type":"turn_context","payload":{"model":model}}),
+            serde_json::json!({
+                "timestamp":"2026-12-14T00:00:01Z",
+                "type":"event_msg",
+                "payload":{
+                    "type":"token_count",
+                    "info":{
+                        "total_token_usage":{
+                            "input_tokens": input,
+                            "cached_input_tokens": cached,
+                            "output_tokens": output
+                        }
+                    }
+                }
+            }),
+        ]
+        .into_iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        fixture(&root, &rel, lines);
+    };
+    write_rollout(
+        native_ledger,
+        "zai-org/GLM-5.3-Flash-Fixture-4",
+        1_000_000,
+        0,
+        0,
+    );
+    write_rollout(
+        native_rollout,
+        "zai-org/GLM-5.3-Flash-Fixture-4",
+        1_000_000,
+        200_000,
+        100_000,
+    );
+    write_rollout(
+        native_unpriced_rollout,
+        "zai-org/GLM-5-FP8-Fixture-2",
+        500_000,
+        0,
+        50_000,
+    );
+
+    let db = crate::database::Database::memory().unwrap();
+    let flash_id = format!("model-{}", "a".repeat(64));
+    let fp8_id = format!("model-{}", "b".repeat(64));
+    db.remember_usage_model_labels(&[
+        UsageModelLabel {
+            id: flash_id.clone(),
+            model: "zai-org/GLM-5.3-Flash".into(),
+            display_name: "zai-org/GLM-5.3-Flash".into(),
+            provider_name: "Fixture Supplier".into(),
+        },
+        UsageModelLabel {
+            id: fp8_id.clone(),
+            model: "zai-org/GLM-5-FP8".into(),
+            display_name: "zai-org/GLM-5-FP8".into(),
+            provider_name: "Fixture Supplier".into(),
+        },
+    ])
+    .unwrap();
+
+    let receipts_dir = root.join("receipts");
+    fs::create_dir_all(&receipts_dir).unwrap();
+    let connections = ConnectionManager {
+        root: receipts_dir.clone(),
+    };
+    fs::write(
+        receipts_dir.join("t3code.json"),
+        serde_json::json!({
+            "app": "t3code",
+            "token": "synthetic-token",
+            "model": format!("vary-provider/{flash_id}"),
+            "model_map": {
+                "zai-org/GLM-5.3-Flash-Fixture-4": format!("vary-provider/{flash_id}"),
+                "zai-org/GLM-5-FP8-Fixture-2": format!("vary-provider/{fp8_id}")
+            },
+            "files": [{
+                "path": root.join("settings.json"),
+                "original": null,
+                "installed": {},
+                "fields": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let traces = crate::proxy::intent::trace::Store::default();
+    let ledger_sid = format!(
+        "history v1:{}",
+        traces.history_match_key("t3code", native_ledger)
+    );
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO proxy_request_logs(
+                request_id,provider_id,app_type,session_id,model,pricing_model,
+                input_tokens,output_tokens,cache_read_tokens,total_cost_usd,
+                latency_ms,status_code,created_at,input_token_semantics
+             ) VALUES('req-ledger','fixture','t3code',?1,'zai-org/GLM-5.3-Flash','zai-org/GLM-5.3-Flash',500,50,0,'0.05',1,200,1,2)",
+            rusqlite::params![ledger_sid],
+        )
+        .unwrap();
+
+    let mut page = list_page(
+        Agent::T3code,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    usage::t3code(&db, &connections, &mut page.rows);
+    usage::native(&db, &traces, Agent::T3code, &mut page.rows, None);
+
+    let find = |id: &str| page.rows.iter().find(|r| r.native_id == id).unwrap();
+    let ledger = find("t-ledger");
+    assert_eq!(ledger.model.as_deref(), Some("zai-org/GLM-5.3-Flash"));
+    assert_eq!(ledger.provider.as_deref(), Some("Fixture Supplier"));
+    assert_eq!(ledger.cost_usd.as_deref(), Some("0.05"));
+    assert_eq!(
+        serde_json::to_value(&ledger.metrics).unwrap()["inputTokens"],
+        500,
+        "ledger tokens must take precedence over rollout fallback"
+    );
+
+    // Rollout fallback: 800k fresh input * 0.15/M + 200k cache read * 0.03/M + 100k output * 0.50/M = 0.12 + 0.006 + 0.05 = 0.176
+    let rollout = find("t-rollout");
+    assert_eq!(rollout.model.as_deref(), Some("zai-org/GLM-5.3-Flash"));
+    assert_eq!(rollout.provider.as_deref(), Some("Fixture Supplier"));
+    assert_eq!(rollout.cost_usd.as_deref(), Some("0.176"));
+    let rollout_metrics = serde_json::to_value(&rollout.metrics).unwrap();
+    assert_eq!(rollout_metrics["inputTokens"], 800_000);
+    assert_eq!(rollout_metrics["cacheReadTokens"], 200_000);
+    assert_eq!(rollout_metrics["outputTokens"], 100_000);
+
+    let unpriced = find("t-unpriced");
+    assert_eq!(unpriced.model.as_deref(), Some("zai-org/GLM-5-FP8"));
+    assert_eq!(unpriced.provider.as_deref(), Some("Fixture Supplier"));
+    assert!(unpriced.cost_usd.is_none());
+    let unpriced_metrics = serde_json::to_value(&unpriced.metrics).unwrap();
+    assert_eq!(unpriced_metrics["inputTokens"], 500_000);
+    assert_eq!(unpriced_metrics["outputTokens"], 50_000);
+
+    let personal = find("t-personal");
+    assert_eq!(personal.model.as_deref(), Some("gpt-5.4"));
+    assert!(personal.provider.is_none());
+}
+
+#[test]
+fn t3_legacy_state_sqlite_correlates_exclusive_codex_session_and_rejects_foreign_or_shared() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let t3_db = rusqlite::Connection::open(root.join("state.sqlite")).unwrap();
+    t3_db
+        .execute_batch(
+            "CREATE TABLE projection_threads(
+                thread_id TEXT PRIMARY KEY,
+                title TEXT,
+                updated_at TEXT,
+                deleted_at TEXT,
+                model_selection_json TEXT
+            );
+            CREATE TABLE projection_thread_sessions(
+                thread_id TEXT PRIMARY KEY,
+                provider_name TEXT,
+                provider_thread_id TEXT,
+                provider_instance_id TEXT
+            );
+            INSERT INTO projection_threads VALUES
+                ('legacy-codex','Legacy Codex','2026-12-14T00:00:00Z',NULL,'{\"model\":\"zai-org/GLM-5.3-Flash\"}'),
+                ('legacy-claude','Legacy Claude','2026-12-14T00:00:01Z',NULL,'{\"model\":\"claude-sonnet-5\"}'),
+                ('legacy-shared-a','Shared A','2026-12-14T00:00:02Z',NULL,'{\"model\":\"zai-org/GLM-5.3-Flash\"}'),
+                ('legacy-shared-b','Shared B','2026-12-14T00:00:03Z',NULL,'{\"model\":\"zai-org/GLM-5.3-Flash\"}');
+            INSERT INTO projection_thread_sessions VALUES
+                ('legacy-codex','codex','native-legacy-1','varyai'),
+                ('legacy-claude','claude','native-claude-1','claude'),
+                ('legacy-shared-a','codex','native-shared-legacy','varyai'),
+                ('legacy-shared-b','codex','native-shared-legacy','varyai');",
+        )
+        .unwrap();
+    drop(t3_db);
+
+    let mut page = list_page(
+        Agent::T3code,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let db = crate::database::Database::memory().unwrap();
+    let traces = crate::proxy::intent::trace::Store::default();
+    {
+        let conn = db.conn.lock().unwrap();
+        for (req, native_id, cost) in [
+            ("req-leg", "native-legacy-1", "0.031"),
+            ("req-cl", "native-claude-1", "0.77"),
+            ("req-sh", "native-shared-legacy", "0.66"),
+        ] {
+            let sid = format!(
+                "history v1:{}",
+                traces.history_match_key("t3code", native_id)
+            );
+            conn.execute(
+                "INSERT INTO proxy_request_logs(
+                    request_id,provider_id,app_type,session_id,model,pricing_model,
+                    input_tokens,output_tokens,total_cost_usd,latency_ms,status_code,created_at,input_token_semantics
+                 ) VALUES(?1,'fixture','t3code',?2,'zai-org/GLM-5.3-Flash','zai-org/GLM-5.3-Flash',10,5,?3,1,200,1,2)",
+                rusqlite::params![req, sid, cost],
+            )
+            .unwrap();
+        }
+    }
+
+    usage::native(&db, &traces, Agent::T3code, &mut page.rows, None);
+
+    let find = |id: &str| page.rows.iter().find(|r| r.native_id == id).unwrap();
+    let codex = find("legacy-codex");
+    assert_eq!(
+        codex.match_key.as_deref(),
+        Some(
+            traces
+                .history_match_key("t3code", "native-legacy-1")
+                .as_str()
+        )
+    );
+    assert_eq!(codex.cost_usd.as_deref(), Some("0.031"));
+
+    for isolated in ["legacy-claude", "legacy-shared-a", "legacy-shared-b"] {
+        let row = find(isolated);
+        assert!(row.cost_usd.is_none(), "{isolated}");
+        assert!(row.metrics.is_empty(), "{isolated}");
+    }
 }
 
 #[test]

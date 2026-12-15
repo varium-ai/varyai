@@ -20,6 +20,7 @@ import {
   type HistoryRef,
   type HistoryAccess,
   type HistoryAgent,
+  type HistoryRow,
 } from "@/lib/api/sessions";
 import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
 import { useInstalledHistoryAgents } from "./useInstalledHistoryAgents";
@@ -48,6 +49,19 @@ function countLabel(count: number, incomplete: boolean) {
 
 function gatewaySelectionKey(ref: GatewayHistoryRef) {
   return `gateway/${historyKey(ref)}/${ref.updated}`;
+}
+
+function rowMatchKeys(
+  row: Pick<HistoryRow, "reference" | "matchKey" | "extraMatchKeys">,
+) {
+  const keys = new Set<string>();
+  if (row.matchKey) keys.add(row.matchKey);
+  for (const extra of row.extraMatchKeys ?? []) {
+    if (extra) keys.add(extra);
+  }
+  return Array.from(keys, (key) =>
+    historyKey({ agent: row.reference.agent, key }),
+  );
 }
 
 function relativeTime(seconds: number, locale: string) {
@@ -300,13 +314,16 @@ function HistoryBrowserContent({
     gcTime: 0,
   });
   const observed = new Map(observations.data?.map((o) => [historyKey(o), o]));
-  const local = new Set(
-    rows.flatMap((r) =>
-      r.matchKey
-        ? [historyKey({ agent: r.reference.agent, key: r.matchKey })]
-        : [],
-    ),
-  );
+  const matchRoute = (
+    row: Pick<HistoryRow, "reference" | "matchKey" | "extraMatchKeys">,
+  ) => {
+    for (const key of rowMatchKeys(row)) {
+      const hit = observed.get(key);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  const local = new Set(rows.flatMap((r) => rowMatchKeys(r)));
   const gateway = [...observed.values()].filter(
     (o) =>
       !local.has(historyKey(o)) &&
@@ -932,11 +949,7 @@ function HistoryBrowserContent({
               <HistoryListSkeleton />
             )}
             {visible.map((r) => {
-              const route = r.matchKey
-                ? observed.get(
-                    historyKey({ agent: r.reference.agent, key: r.matchKey }),
-                  )
-                : null;
+              const route = matchRoute(r);
               const source = t(
                 r.archived
                   ? "sessionHistory.archived"
@@ -1116,16 +1129,7 @@ function HistoryBrowserContent({
               onRefresh={refresh}
               trashBusy={busy}
               stores={stores}
-              route={
-                current.matchKey
-                  ? observed.get(
-                      historyKey({
-                        agent: current.reference.agent,
-                        key: current.matchKey,
-                      }),
-                    )
-                  : undefined
-              }
+              route={matchRoute(current)}
             />
           ) : currentGateway ? (
             <div className="history-empty">
