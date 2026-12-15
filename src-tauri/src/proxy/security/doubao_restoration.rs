@@ -19,6 +19,8 @@ pub(crate) struct DoubaoTurn {
     local_session: Option<String>,
     budget: PayloadBudget,
     pub(crate) reversible: bool,
+    pub(crate) needs_session_bind: bool,
+    bound: std::sync::atomic::AtomicBool,
 }
 
 impl DoubaoTurn {
@@ -41,6 +43,12 @@ impl DoubaoTurn {
             .pointer("/metadata/session_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let has_server_session = local_session
+            .as_deref()
+            .and_then(|s| s.strip_prefix("doubaowork_"))
+            .is_some_and(|id| {
+                !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_digit())
+            });
         let store = DlpTokenStore::new();
         // Anonymous admission gives every official request an independent namespace.
         let mut lease = store
@@ -49,9 +57,7 @@ impl DoubaoTurn {
         let budget = PayloadBudget::default();
         let audit = RequestAuditState::new(
             &crate::app_config::AppType::DoubaoWork,
-            envelope
-                .pointer("/metadata/session_id")
-                .and_then(Value::as_str),
+            local_session.as_deref(),
             budget.clone(),
         )
         .ok()
@@ -67,7 +73,7 @@ impl DoubaoTurn {
             state
         });
         let pending = capture_audit(envelope, runtime, &lease, budget.clone()).ok();
-        let result: Result<bool, ()> = (|| {
+        let result: Result<(bool, bool), ()> = (|| {
             let messages = envelope["messages"].as_array().ok_or(())?;
             let mut spans = Vec::new();
             for message in messages {
@@ -132,7 +138,9 @@ impl DoubaoTurn {
             )
             .map_err(|_| ())?;
             *envelope = prepared.validated;
-            Ok(prepared.reversible_occurrences > 0)
+            let reversible = prepared.reversible_occurrences > 0;
+            let has_redaction = reversible || prepared.irreversible_occurrences > 0;
+            Ok((reversible, has_redaction))
         })();
         if let (Some(audit), Some(pending)) = (audit, pending) {
             if result.is_ok() {
@@ -141,13 +149,15 @@ impl DoubaoTurn {
                 audit.record_refusal(&pending, "doubao-official", Some(&request_id));
             }
         }
-        let reversible = result?;
+        let (reversible, has_redaction) = result?;
         Ok(Self {
             request_id,
             local_session,
             lease,
             budget,
             reversible,
+            needs_session_bind: has_redaction && !has_server_session,
+            bound: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -170,8 +180,25 @@ impl DoubaoTurn {
         Ok(mappings)
     }
 
+    pub(crate) fn matches_ack_local(&self, ack_local: Option<&str>) -> bool {
+        let Some(local) = self.local_session.as_deref() else {
+            return true;
+        };
+        let Some(raw) = local.strip_prefix("doubaowork_") else {
+            return false;
+        };
+        if !raw.is_empty() && raw.len() <= 128 && raw.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+        ack_local == Some(raw)
+    }
+
     pub(crate) fn bind_session(&self, server: &str) {
-        if server.len() <= 128 && !server.is_empty() && server.bytes().all(|b| b.is_ascii_digit()) {
+        if server.len() <= 128
+            && !server.is_empty()
+            && server.bytes().all(|b| b.is_ascii_digit())
+            && !self.bound.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             super::audit_logger::link_doubao_session(
                 self.request_id.clone(),
                 self.local_session.clone(),
@@ -233,6 +260,19 @@ mod tests {
     use super::*;
     use crate::proxy::security::types::AuditAction;
     use serde_json::json;
+
+    #[test]
+    fn temporary_session_ack_requires_matching_local_identity() {
+        let runtime = SecurityRuntimeConfig::default();
+        let mut body = serde_json::json!({
+            "messages": [{"role": "user", "content": "Synthetic ordinary fixture"}],
+            "metadata": {"session_id": "doubaowork_local-fixture"}
+        });
+        let turn = DoubaoTurn::prepare_with_policy(&mut body, &runtime, 1).unwrap();
+        assert!(!turn.matches_ack_local(None));
+        assert!(!turn.matches_ack_local(Some("foreign-fixture")));
+        assert!(turn.matches_ack_local(Some("local-fixture")));
+    }
 
     #[test]
     fn official_chat_projection_produces_a_restoration_audit_summary() {
