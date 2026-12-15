@@ -548,6 +548,60 @@ pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
     }
 }
 
+pub(in crate::session_manager::history) fn bump_hermes_recent_activity(
+    root: &Path,
+    home: &Dir,
+    rows: &mut [FileEntry],
+    since: u64,
+) {
+    if since == 0 || rows.is_empty() {
+        return;
+    }
+    let Ok(database) = db(root, home, Path::new("state.db")) else {
+        return;
+    };
+    let Ok(columns) = schema(&database.conn, "messages") else {
+        return;
+    };
+    let Some(time) = ["timestamp", "created_at"]
+        .into_iter()
+        .find(|col| columns.contains(*col))
+    else {
+        return;
+    };
+    let active = if columns.contains("active") {
+        " AND active=1"
+    } else {
+        ""
+    };
+    let Ok(mut stmt) = database.conn.prepare(&format!(
+        "SELECT session_id, CAST({time} AS TEXT) FROM messages
+         WHERE role='user'{active} AND {time} IS NOT NULL
+         ORDER BY rowid DESC LIMIT 512"
+    )) else {
+        return;
+    };
+    let mut recent = HashMap::<String, u64>::new();
+    if let Ok(mut records) = stmt.query([]) {
+        while let Ok(Some(record)) = records.next() {
+            let (Ok(id), Ok(raw)) = (record.get::<_, String>(0), record.get::<_, String>(1)) else {
+                continue;
+            };
+            if let Some(ts) = seconds(&raw).filter(|ts| *ts >= since) {
+                recent
+                    .entry(id)
+                    .and_modify(|cur| *cur = (*cur).max(ts))
+                    .or_insert(ts);
+            }
+        }
+    }
+    for row in rows.iter_mut().filter(|r| r.path == Path::new("state.db")) {
+        if let Some(&ts) = recent.get(&row.id) {
+            row.modified = row.modified.max(ts);
+        }
+    }
+}
+
 pub(in crate::session_manager::history) fn hermes_metadata<'a>(
     root: &Path,
     home: &Dir,

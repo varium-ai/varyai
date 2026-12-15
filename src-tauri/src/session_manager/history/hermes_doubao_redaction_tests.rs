@@ -106,3 +106,64 @@ fn hermes_numeric_timestamps_in_jsonl_and_export_correlate_headerless_redactions
         "Hermes session_*.json export with numeric timestamp must attribute"
     );
 }
+
+#[test]
+fn hermes_active_state_db_session_started_earlier_still_correlates_headerless() {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let started_secs = (now_ms as f64 / 1000.0) - 3_600.0;
+    let prompt_secs = now_ms as f64 / 1000.0;
+    let prompt = "Synthetic Hermes long-running session phone 13800138000";
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT,started_at REAL,ended_at REAL);
+         CREATE TABLE messages(session_id TEXT,role TEXT,content TEXT,timestamp REAL,active INTEGER);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions VALUES('active-long','Long session',?1,NULL)",
+        [started_secs],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO messages VALUES('active-long','user',?1,?2,1)",
+        rusqlite::params![prompt, prompt_secs],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions VALUES('stale-session','Stale session',?1,NULL)",
+        [started_secs],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO messages VALUES('stale-session','user',?1,?2,1)",
+        rusqlite::params![prompt, prompt_secs - 30.0],
+    )
+    .unwrap();
+    drop(db);
+
+    let finding = Finding {
+        audit_id: 1,
+        agent: Agent::Hermes,
+        at: now_ms,
+        turn: message_key(prompt).unwrap(),
+        explicit_id: None,
+    };
+    let mut candidates = Candidates::new(1);
+    scan(
+        Agent::Hermes,
+        &root,
+        &store(&root).unwrap(),
+        std::slice::from_ref(&finding),
+        &mut candidates,
+    )
+    .unwrap();
+    assert!(!candidates.ambiguous[0]);
+    assert_eq!(
+        candidates.attributable_id(0, &finding),
+        Some("active-long"),
+        "Active Hermes state.db session started >60s ago must not be filtered out before checking messages"
+    );
+}

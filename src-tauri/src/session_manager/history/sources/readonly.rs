@@ -21,7 +21,7 @@ mod files;
 pub(in crate::session_manager::history) use deepseek_usage::deepseek_card;
 pub(in crate::session_manager::history) use files::{prompt_title, staged_journal_title};
 pub(in crate::session_manager::history) use indexes::{
-    hermes_metadata, t3_metadata, workbuddy_credits, zcode_usage,
+    bump_hermes_recent_activity, hermes_metadata, t3_metadata, workbuddy_credits, zcode_usage,
 };
 mod indexes;
 mod openclaw_usage;
@@ -490,6 +490,9 @@ pub(in crate::session_manager::history) fn recent_entries(
     }
     if agent == Agent::ClaudeDesktop {
         desktop_index::append(root, home, &mut scan, &mut rows)?;
+    }
+    if agent == Agent::Hermes && since > 0 {
+        bump_hermes_recent_activity(root, home, &mut rows, since);
     }
     rows.retain(|r| !indexes::is_index(agent, &r.path) || !file_ids.contains(&r.id));
     Ok((rows, scan.partial))
