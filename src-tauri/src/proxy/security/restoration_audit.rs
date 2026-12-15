@@ -52,6 +52,95 @@ struct LogicalField<'a> {
 }
 
 impl PendingRequestAudit {
+    /// Native summaries use the supported conversation extractor, not Codex carriers.
+    pub(super) fn capture_native_best_effort(
+        body: &Value,
+        runtime: &SecurityRuntimeConfig,
+        restore_ids: &[&str],
+        lease: &DlpRequestLease,
+        budget: PayloadBudget,
+        actor: &str,
+    ) -> Result<Self, TokenError> {
+        let capture = || -> Result<Self, PlanError> {
+            let mut extraction_charge = budget.reserve(0)?;
+            charge_extraction(body, 0, 0, &mut 0, &mut extraction_charge)?;
+            let current_turn = CurrentTurn::for_agent(body, actor);
+            let mut historical = PayloadVec::new(budget.clone())?;
+            lease.visit_authorized_tokens(|token| historical.push(lease.resolve(token)?))?;
+            let mut pending = Self::empty(budget.clone())?;
+            for field in extract_payload_texts(body) {
+                if current_turn.is_historical(&field.location) {
+                    continue;
+                }
+                let references = collect_authorized_references(field.text, lease, &budget)?;
+                let spans = detect_spans_with_budget(
+                    field.text,
+                    field.is_password_field,
+                    runtime,
+                    budget.clone(),
+                )?;
+                let mut matches = PayloadVec::new(budget.clone())?;
+                let mut rules = PayloadVec::new(budget.clone())?;
+                for found in spans.as_slice() {
+                    if found.range.is_empty()
+                        || covered_by_reference(references.as_slice(), &found.range)
+                    {
+                        continue;
+                    }
+                    matches.push(SpanMatch {
+                        range: found.range.clone(),
+                        action: if found.action == EffectiveAction::Redact
+                            && restore_ids.contains(&found.rule_id)
+                        {
+                            EffectiveAction::Restore
+                        } else {
+                            found.action
+                        },
+                        category: found.category,
+                    })?;
+                    rules.push(found.rule_id)?;
+                }
+                let plan = plan_request_with_budget(
+                    &[PlanField {
+                        text: field.text,
+                        writable: true,
+                        matches: matches.as_slice(),
+                    }],
+                    historical.as_slice(),
+                    budget.clone(),
+                )?;
+                for (found, rule) in matches.as_slice().iter().zip(rules.as_slice()) {
+                    let action = if found.action == EffectiveAction::Restore
+                        && plan.as_slice()[0].spans.as_slice().iter().any(|span| {
+                            span.action == EffectiveAction::Redact
+                                && overlaps(&span.range, &found.range)
+                        }) {
+                        EffectiveAction::Redact
+                    } else {
+                        found.action
+                    };
+                    pending.push(
+                        field.text,
+                        found.range.clone(),
+                        rule,
+                        action,
+                        runtime,
+                        &budget,
+                    )?;
+                }
+            }
+            Ok(pending)
+        };
+        match capture() {
+            Ok(pending) => Ok(pending),
+            Err(_) => {
+                log::warn!("[SecurityAudit] stage=native_summary category=unavailable");
+                // Core preparation independently enforces redaction, blocks and ownership.
+                Self::empty(budget)
+            }
+        }
+    }
+
     pub(super) fn empty(budget: PayloadBudget) -> Result<Self, TokenError> {
         Ok(Self {
             findings: PayloadVec::new(budget)?,

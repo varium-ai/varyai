@@ -8576,3 +8576,45 @@ Inventory audit across all `APP_IDS` plus external `omp` (`Agent::ALL` + histori
 | `t3code` | `statev2.sqlite` (`orchestration_v2_projection_provider_threads`) and legacy `state.sqlite` (`projection_thread_sessions`) exclusive Codex thread binding; `usage::t3code` wire label resolution; bounded `varyai-codex` rollout fallback; macOS/Windows | Correlates `proxy_request_logs`, gateway `observed` status, and redactions via bound Codex `nativeId`; rejects shared/weak/foreign bindings; resolves readable wire slugs without overwriting personal/disconnected models; keeps unpriced models (e.g. `-FP8`) token-only | Synthetic T3 v2/legacy/rollout/label/all-Agent Rust regressions and `NativeHistoryBrowser` renderer regression passed on macOS; read-only local macOS schema/hash check confirmed 2/2 recorded `t3code` ledger sessions match Codex `nativeId` hash (0/2 matched `appThreadId`); live UI and native Windows acceptance pending |
 | `bosagent` | Existing journal billing reader retained; macOS/Windows | Shared `gateway_session_ids` / `extraMatchKeys` path preserves single-ID behavior | All-Agent `usage::native` and full renderer test suite passed on macOS; native Windows acceptance pending |
 | `omp` | Existing external Pi-style journal reader retained; macOS/Windows | Shared `gateway_session_ids` / `extraMatchKeys` path preserves single-ID behavior | All-Agent `usage::native` and full renderer test suite passed on macOS; native Windows acceptance pending |
+
+## Native restoration audit isolation (2026-12-14)
+
+Pre-implementation matrix for DEF-SEC-20261210-07. Native admission and attempt
+preparation currently call the Codex-specific audit planner with propagated
+errors. Native audit summaries should inspect native conversation fields without
+Codex carrier copies; an auxiliary summary failure must not reject forwarding.
+Keep mandatory preparation, reference ownership, signed-content refusal, explicit
+blocks and final outbound validation authoritative. Cover custom contract regex,
+system/tool schema preservation and native JSON/SSE; tests are deferred by user.
+The supplied full Qwen 0.29.5 body is unavailable in this checkout: the original
+reported HTTP 500 root cause and actual native replay remain unverified.
+
+| Agent | Entry / adapters | Behavior | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `claude-desktop` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `codex` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `gemini` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `grokbuild` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `opencode` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `openclaw` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `hermes` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `pi` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `workbuddy` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `workbuddy-ai` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `qoder` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `doubaowork` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `trae` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `trae-intl` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `kimi` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `qwen` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `zcode` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `deepseek-harness` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `glm` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `t3code` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `bosagent` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+| `omp` | Existing supported native/shared Chat, Anthropic and Gemini routes; Responses retains its planner | Native audit failures degrade summaries only; core security unchanged | Regression source added; execution deferred; native macOS/Windows unverified |
+
+See [Qwen contract follow-up](2026-12-14-qwen-native-contract-restoration.md).
+Audit isolation is implemented; the original full-body 500 remains unverified,
+and no test execution or native acceptance is claimed.

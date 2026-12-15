@@ -61,6 +61,61 @@ fn policy(rules: &[(&str, &str, AuditAction)]) -> SecurityRuntimeConfig {
 }
 
 #[test]
+fn native_contract_audit_covers_all_agents_without_copying_codex_carriers() -> TestResult {
+    let runtime = policy(&[(
+        "synthetic-contract",
+        r"\bQA-CONTRACT-[0-9]{4}-[A-Z]{3}\b",
+        AuditAction::RedactRestore,
+    )]);
+    for app in AppType::all() {
+        let store = DlpTokenStore::new();
+        let lease = store.admit(app.as_str(), None, 1)?;
+        let budget = PayloadBudget::with_limit(4 * 1024 * 1024);
+        for body in [
+            json!({"messages":[{"role":"user","content":"Review QA-CONTRACT-2048-ABC"}],
+                "system":[{"type":"text","text":"Synthetic native system","cache_control":{"type":"ephemeral"}}],
+                "tools":[{"name":"read_file","description":"Synthetic tool","input_schema":{"type":"object","properties":{"path":{"type":"string"}}}}]}),
+            json!({"contents":[{"role":"user","parts":[{"text":"Review QA-CONTRACT-2048-ABC"}]}]}),
+        ] {
+            let before = body.clone();
+            let pending = PendingRequestAudit::capture_native_best_effort(
+                &body,
+                &runtime,
+                &[],
+                &lease,
+                budget.clone(),
+                app.as_str(),
+            )?;
+            let state = RequestAuditState::new(&app, None, budget.clone())?;
+            let mut events = Vec::new();
+            state.record_with(&pending, "synthetic-provider", None, false, |event| {
+                events.push(event)
+            });
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].log.rule_id, "synthetic-contract");
+            assert_eq!(events[0].log.action_taken, "redact_restore");
+            assert_eq!(body, before);
+        }
+        // Exhausting audit-only allocations must not surface as forwarding authority failure.
+        let pending = PendingRequestAudit::capture_native_best_effort(
+            &json!({"messages":[{"role":"user","content":"QA-CONTRACT-2048-ABC"}]}),
+            &runtime,
+            &[],
+            &lease,
+            PayloadBudget::with_limit(0),
+            app.as_str(),
+        )?;
+        let state = RequestAuditState::new(&app, None, budget.clone())?;
+        let mut events = Vec::new();
+        state.record_with(&pending, "synthetic-provider", None, false, |event| {
+            events.push(event)
+        });
+        assert!(events.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn generic_sk_audit_records_the_selected_hiding_action() -> TestResult {
     let id = "catalog:generic-sk-key-notice";
     for (action, selected) in [
