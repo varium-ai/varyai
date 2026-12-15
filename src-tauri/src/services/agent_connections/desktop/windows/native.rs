@@ -584,11 +584,21 @@ fn shell(app: &str, file: &str, args: Option<&str>) -> Result<(), String> {
         Err(FAILED.into())
     }
 }
-impl Runtime for Native<'_> {
-    fn app(&self) -> &str {
-        self.app
-    }
-    fn processes(&self) -> Result<Vec<Process>, String> {
+#[derive(Default)]
+struct ProbeDiagnostics {
+    name_hits: usize,
+    session_skips: usize,
+    owner_skips: usize,
+    image_mismatches: usize,
+    script_skips: usize,
+}
+
+impl Native<'_> {
+    fn scan_processes(
+        &self,
+        mut diag: Option<&mut ProbeDiagnostics>,
+        tolerate_errors: bool,
+    ) -> Result<Vec<Process>, String> {
         if cfg!(test) || std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
             return Err(FAILED.into());
         }
@@ -597,7 +607,11 @@ impl Runtime for Native<'_> {
         } else {
             None
         };
-        let verbose_app = self.verbose_app();
+        let verbose_app = if tolerate_errors {
+            None
+        } else {
+            self.verbose_app()
+        };
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
         let programs = std::env::var("ProgramFiles").unwrap_or_default();
         let programs_x86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
@@ -615,6 +629,9 @@ impl Runtime for Native<'_> {
             }) {
                 continue;
             }
+            if let Some(stats) = diag.as_deref_mut() {
+                stats.name_hits += 1;
+            }
             let mut caller_session = 0;
             let mut target_session = 0;
             if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut caller_session) } == 0 {
@@ -626,10 +643,21 @@ impl Runtime for Native<'_> {
             if unsafe { ProcessIdToSessionId(pid, &mut target_session) } == 0
                 || target_session != caller_session
             {
+                if let Some(stats) = diag.as_deref_mut() {
+                    stats.session_skips += 1;
+                }
                 continue;
             }
-            let Some(handle) = open_live(pid, 0, verbose_app)? else {
-                continue;
+            let handle = match open_live(pid, 0, verbose_app) {
+                Ok(Some(handle)) => handle,
+                Ok(None) => continue,
+                Err(_) if tolerate_errors => {
+                    if let Some(stats) = diag.as_deref_mut() {
+                        stats.owner_skips += 1;
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             if process_exited(handle.0) {
                 continue;
@@ -637,14 +665,23 @@ impl Runtime for Native<'_> {
             let own_process = match owned(handle.0, pid, verbose_app) {
                 Ok(own_process) => own_process,
                 Err(_) if process_exited(handle.0) => continue,
+                Err(_) if tolerate_errors => {
+                    if let Some(stats) = diag.as_deref_mut() {
+                        stats.owner_skips += 1;
+                    }
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             if !own_process {
+                if let Some(stats) = diag.as_deref_mut() {
+                    stats.owner_skips += 1;
+                }
                 continue;
             }
             let mut process = match identity(handle.0, pid, parent, verbose_app) {
                 Ok(process) => process,
-                Err(_) if process_exited(handle.0) => continue,
+                Err(_) if process_exited(handle.0) || tolerate_errors => continue,
                 Err(error) => return Err(error),
             };
             let matches = if let Some(path) = &bosagent {
@@ -668,19 +705,39 @@ impl Runtime for Native<'_> {
                 }
             };
             if !matches {
+                if let Some(stats) = diag.as_deref_mut() {
+                    stats.image_mismatches += 1;
+                }
                 continue;
             }
             process.args = match command_line(handle.0, verbose_app) {
                 Ok(args) => args,
-                Err(_) if process_exited(handle.0) => continue,
+                Err(_) if process_exited(handle.0) || tolerate_errors => continue,
                 Err(error) => return Err(error),
             };
             if !runs_script(&process.args) {
                 processes.push(process);
+            } else if let Some(stats) = diag.as_deref_mut() {
+                stats.script_skips += 1;
             }
         }
         processes.sort_by_key(|process| process.pid);
         Ok(processes)
+    }
+
+    fn timeout_diagnostics(&self) -> ProbeDiagnostics {
+        let mut diag = ProbeDiagnostics::default();
+        let _ = self.scan_processes(Some(&mut diag), true);
+        diag
+    }
+}
+
+impl Runtime for Native<'_> {
+    fn app(&self) -> &str {
+        self.app
+    }
+    fn processes(&self) -> Result<Vec<Process>, String> {
+        self.scan_processes(None, false)
     }
     fn open_installed(&self, valid: impl Fn() -> bool) -> Result<(), String> {
         enum Target {
@@ -727,12 +784,14 @@ impl Runtime for Native<'_> {
             }
             Target::Executable(image) => image,
         };
-        if !super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
-            log::warn!(
-                "[DesktopRestart] windows open_installed_failed app={} phase=model_control error={error}",
-                self.app
-            );
-        })? {
+        if super::super::super::model_control::uses_native_attach(self.app)
+            || !super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows open_installed_failed app={} phase=model_control error={error}",
+                    self.app
+                );
+            })?
+        {
             let arguments = super::super::launch_arguments(self.app).join(" ");
             shell(
                 self.app,
@@ -913,12 +972,14 @@ impl Runtime for Native<'_> {
             );
             return Err(FAILED.into());
         }
-        if super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
-            log::warn!(
-                "[DesktopRestart] windows launch_failed app={} phase=model_control error={error}",
-                self.app
-            );
-        })? {
+        if !super::super::super::model_control::uses_native_attach(self.app)
+            && super::super::super::model_control::launch(self.app, &image).inspect_err(|error| {
+                log::warn!(
+                    "[DesktopRestart] windows launch_failed app={} phase=model_control error={error}",
+                    self.app
+                );
+            })?
+        {
             return Ok(());
         }
         let arguments = super::super::launch_arguments(self.app).join(" ");
@@ -935,6 +996,9 @@ impl Runtime for Native<'_> {
     }
     fn wait_back(&self) -> Result<(), String> {
         let start = Instant::now();
+        let needs_attach = super::super::super::model_control::uses_native_attach(self.app)
+            && super::super::super::model_control::pending(self.app);
+        let mut first_seen: Option<Instant> = None;
         loop {
             let live = self.processes().inspect_err(|error| {
                 log::warn!(
@@ -944,6 +1008,46 @@ impl Runtime for Native<'_> {
                 );
             })?;
             if !live.is_empty() {
+                let seen_at = *first_seen.get_or_insert_with(Instant::now);
+                if needs_attach {
+                    if let Some((pid, image)) = attach_target(&live) {
+                        log::info!(
+                            "[DesktopRestart] windows wait_back_ok app={} elapsed_ms={} matched={}",
+                            self.app,
+                            start.elapsed().as_millis(),
+                            live.len()
+                        );
+                        if let Err(error) = super::super::super::model_control::attach(
+                            self.app,
+                            std::path::Path::new(image),
+                            pid,
+                        ) {
+                            log::warn!(
+                                "[DesktopRestart] windows model_control_attach_failed app={} error={error}",
+                                self.app
+                            );
+                        }
+                        return Ok(());
+                    }
+                    if seen_at.elapsed() < Duration::from_secs(2)
+                        && start.elapsed() < Duration::from_secs(30)
+                    {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    log::info!(
+                        "[DesktopRestart] windows wait_back_ok app={} elapsed_ms={} matched={}",
+                        self.app,
+                        start.elapsed().as_millis(),
+                        live.len()
+                    );
+                    log::warn!(
+                        "[DesktopRestart] windows model_control_attach_skipped app={} reason=ambiguous_main_process matched={}",
+                        self.app,
+                        live.len()
+                    );
+                    return Ok(());
+                }
                 log::info!(
                     "[DesktopRestart] windows wait_back_ok app={} elapsed_ms={} matched={}",
                     self.app,
@@ -953,9 +1057,15 @@ impl Runtime for Native<'_> {
                 return Ok(());
             }
             if start.elapsed() >= Duration::from_secs(30) {
+                let diag = self.timeout_diagnostics();
                 log::warn!(
-                    "[DesktopRestart] Windows wait_back timed out for app={}",
-                    self.app
+                    "[DesktopRestart] Windows wait_back timed out for app={} name_hits={} session_skips={} owner_skips={} image_mismatches={} script_skips={}",
+                    self.app,
+                    diag.name_hits,
+                    diag.session_skips,
+                    diag.owner_skips,
+                    diag.image_mismatches,
+                    diag.script_skips
                 );
                 return Err(FAILED.into());
             }
@@ -1005,25 +1115,6 @@ fn launch_package(app: &str, id: &str) -> Result<(), String> {
         &explorer.to_string_lossy(),
         Some(&format!(r"shell:AppsFolder\{id}")),
     )
-}
-
-pub(super) fn open_model_control(app: &str, valid: impl Fn() -> bool) -> Result<(), String> {
-    let image = installed_image(app)?;
-    let native = Native::for_restart(app);
-    let is_valid = valid();
-    if !is_valid || !native.processes()?.is_empty() {
-        log::warn!(
-            "[DesktopRestart] windows open_model_control_rejected app={app} valid={is_valid}"
-        );
-        return Err(CHANGED.into());
-    }
-    if !super::super::super::model_control::launch(app, &image).inspect_err(|error| {
-        log::warn!("[DesktopRestart] windows open_model_control_failed app={app} error={error}");
-    })? {
-        log::warn!("[DesktopRestart] windows open_model_control_declined app={app}");
-        return Err(FAILED.into());
-    }
-    native.wait_back()
 }
 
 fn installed_image(app: &str) -> Result<std::path::PathBuf, String> {

@@ -9,12 +9,26 @@ pub(crate) fn supports(app: &str) -> bool {
     matches!(app, "workbuddy" | "workbuddy-ai" | "qoder")
 }
 
+/// Native loopback-debugging clients launch through the OS shell and attach the helper to their verified PID.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) fn uses_native_attach(app: &str) -> bool {
+    supports(app) && !super::desktop::launch_arguments(app).is_empty()
+}
+
 #[cfg(any(target_os = "macos", windows))]
 pub(super) fn launch(app: &str, executable: &Path) -> Result<bool, String> {
     Manager {
         root: crate::config::get_app_config_dir().join("agent-connections"),
     }
     .launch_model_control(app, executable)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn attach(app: &str, executable: &Path, pid: u32) -> Result<bool, String> {
+    Manager {
+        root: crate::config::get_app_config_dir().join("agent-connections"),
+    }
+    .attach_model_control(app, executable, pid)
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -25,6 +39,37 @@ pub(super) fn authorized(app: &str) -> bool {
         }
         .model_control_status(app)
         .is_ok_and(|s| s.authorized)
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(super) fn pending(app: &str) -> bool {
+    supports(app)
+        && Manager {
+            root: crate::config::get_app_config_dir().join("agent-connections"),
+        }
+        .model_control_status(app)
+        .is_ok_and(|s| s.authorized && s.pending)
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn profile_root_for(app: &str) -> Option<PathBuf> {
+    match app {
+        "workbuddy" => Some(crate::workbuddy_config::get_workbuddy_dir()),
+        "workbuddy-ai" => Some(crate::config::get_home_dir().join(".workbuddy-ai")),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn sanitize_helper_reason(raw: &str) -> Option<&str> {
+    raw.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("reason=")?;
+        ((1..=48).contains(&value.len())
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+        .then_some(value)
+    })
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -216,12 +261,13 @@ impl Manager {
         .map_err(|_| FAILED.into())
     }
 
-    /// Called only by an explicitly requested, identity-checked native launch.
     #[cfg(any(target_os = "macos", windows))]
-    pub(super) fn launch_model_control(
+    fn spawn_helper(
         &self,
         app: &str,
         executable: &Path,
+        mode: &'static str,
+        extra_args: &[String],
     ) -> Result<bool, String> {
         if !supports(app) {
             return Ok(false);
@@ -229,6 +275,9 @@ impl Manager {
         let status = self.model_control_status(app)?;
         if !status.authorized || !status.pending {
             return Ok(false);
+        }
+        if !executable.is_absolute() {
+            return Err(FAILED.into());
         }
         let dir = self.control_dir(app)?;
         let Some(plan_text) = read(&dir.join("plan.json"))? else {
@@ -262,12 +311,17 @@ impl Manager {
             .arg(dir.join("agent.cjs"))
             .arg(executable)
             .arg(&dir)
-            .args(super::desktop::launch_arguments(app))
+            .args(extra_args)
             .env_remove("NODE_OPTIONS")
             .env_remove("ELECTRON_RUN_AS_NODE")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::piped());
+        if let Some(profile_root) = profile_root_for(app) {
+            command.env("VARYAI_MODEL_CONTROL_PROFILE_ROOT", profile_root);
+        } else {
+            command.env_remove("VARYAI_MODEL_CONTROL_PROFILE_ROOT");
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -278,15 +332,77 @@ impl Manager {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000 | 0x00000200);
         }
-        let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
+        let mut child = command.spawn().map_err(|_| {
+            log::warn!("[ModelControl] helper_spawn_failed app={app} mode={mode}");
+            UNAVAILABLE
+        })?;
+        let stderr = child.stderr.take();
         let launch_id = register_active_launch(&dir, revision);
         let active_dir = dir.clone();
+        let app_name = app.to_owned();
+        log::info!("[ModelControl] helper_started app={app} mode={mode}");
         std::thread::spawn(move || {
-            let _ = child.wait();
+            let mut reason_buf = Vec::new();
+            if let Some(stderr) = stderr {
+                use std::io::Read;
+                let _ = stderr.take(128).read_to_end(&mut reason_buf);
+            }
+            let wait_result = child.wait();
             clear_active_launch(&active_dir, launch_id);
+            let raw = String::from_utf8_lossy(&reason_buf);
+            let reason = sanitize_helper_reason(&raw).unwrap_or("none");
+            match wait_result {
+                Ok(exit) if exit.success() => {
+                    log::info!(
+                        "[ModelControl] helper_exited app={app_name} mode={mode} status=ok reason={reason}"
+                    );
+                }
+                Ok(exit) => {
+                    log::warn!(
+                        "[ModelControl] helper_exited app={app_name} mode={mode} code={:?} reason={reason}",
+                        exit.code()
+                    );
+                }
+                Err(_) => {
+                    log::warn!(
+                        "[ModelControl] helper_wait_failed app={app_name} mode={mode} reason={reason}"
+                    );
+                }
+            }
         });
         // Launch acceptance is distinct from model readback; the UI keeps the pending state.
         Ok(true)
+    }
+
+    /// Called only by an explicitly requested, identity-checked native launch.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn launch_model_control(
+        &self,
+        app: &str,
+        executable: &Path,
+    ) -> Result<bool, String> {
+        let extra_args = super::desktop::launch_arguments(app)
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect::<Vec<_>>();
+        self.spawn_helper(app, executable, "launch", &extra_args)
+    }
+
+    /// Attach the model-control helper to a freshly launched, identity-verified desktop PID.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn attach_model_control(
+        &self,
+        app: &str,
+        executable: &Path,
+        pid: u32,
+    ) -> Result<bool, String> {
+        if !supports(app) {
+            return Ok(false);
+        }
+        if pid == 0 || pid > i32::MAX as u32 {
+            return Err(FAILED.into());
+        }
+        self.spawn_helper(app, executable, "attach", &[format!("--attach-pid={pid}")])
     }
 }
 
@@ -565,6 +681,90 @@ mod tests {
             manager.launch_model_control("unknown", Path::new("/synthetic/client")),
             Ok(false)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn loopback_model_control_clients_use_native_attach_and_other_agents_do_not() {
+        for app in crate::app_config::AppType::all() {
+            let id = app.as_str();
+            let expected = matches!(id, "workbuddy" | "workbuddy-ai" | "qoder");
+            assert_eq!(uses_native_attach(id), expected, "{id}");
+        }
+        assert!(!uses_native_attach("unknown"));
+    }
+
+    #[test]
+    fn helper_reason_sanitizer_accepts_only_static_lowercase_codes() {
+        assert_eq!(
+            sanitize_helper_reason("reason=missing_resources\n"),
+            Some("missing_resources")
+        );
+        assert_eq!(
+            sanitize_helper_reason("noise\nreason=port_timeout\r\n"),
+            Some("port_timeout")
+        );
+        for rejected in [
+            "",
+            "reason=",
+            "reason=C:\\Users\\private\\WorkBuddy.exe",
+            "reason=UPPERCASE",
+            "reason=has space",
+            "reason=path/separator",
+            &format!("reason={}", "a".repeat(49)),
+        ] {
+            assert_eq!(sanitize_helper_reason(rejected), None, "{rejected}");
+        }
+    }
+
+    #[test]
+    fn profile_root_resolution_isolates_workbuddy_editions_and_omits_other_agents() {
+        let custom = tempfile::tempdir().unwrap();
+        crate::workbuddy_config::with_test_dir(custom.path(), || {
+            assert_eq!(
+                profile_root_for("workbuddy"),
+                Some(custom.path().to_path_buf())
+            );
+            assert_eq!(
+                profile_root_for("workbuddy-ai"),
+                Some(crate::config::get_home_dir().join(".workbuddy-ai"))
+            );
+            assert_eq!(profile_root_for("qoder"), None);
+            assert_eq!(profile_root_for("doubaowork"), None);
+        });
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn attach_model_control_validates_pid_authorization_and_all_non_model_control_agents(
+    ) -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        let manager = Manager {
+            root: dir.path().into(),
+        };
+        for app in crate::app_config::AppType::all() {
+            let id = app.as_str();
+            if supports(id) {
+                continue;
+            }
+            assert_eq!(
+                manager.attach_model_control(id, Path::new("/synthetic/client"), 1234),
+                Ok(false),
+                "{id}"
+            );
+        }
+        for app in ["workbuddy", "workbuddy-ai", "qoder"] {
+            assert_eq!(
+                manager.attach_model_control(app, Path::new("/synthetic/client"), 0),
+                Err(FAILED.into()),
+                "{app}"
+            );
+            assert_eq!(
+                manager.attach_model_control(app, Path::new("/synthetic/client"), 1234),
+                Ok(false),
+                "{app} unauthorized must return Ok(false)"
+            );
+        }
         Ok(())
     }
 }

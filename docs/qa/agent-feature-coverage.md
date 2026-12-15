@@ -8509,3 +8509,26 @@ Codex CLI/Desktop metadata-aware replacement/page discovery, both separators,
 validated chain usage and recorded bill precedence on shared macOS/Windows code.
 Native adapters and deletion capabilities remain unchanged; native self-tests
 remain unverified separately from synthetic regression and remote CI results.
+
+## Model-control native desktop launch and attach (2026-12-14)
+
+Pre-implementation matrix checked against `APP_IDS`, `AppType::all()`, `desktop::supports_restart`, `desktop::launch_arguments` and `model_control::supports`. Loopback-debugging clients (`workbuddy`, `workbuddy-ai`, `qoder`) launch natively through the OS shell (`ShellExecuteW` on Windows, `/usr/bin/open` on macOS) with `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` and attach `agent.cjs --attach-pid=<pid>` only after `wait_back` verifies the running client PID. `agent.cjs` discovers edition-isolated `DevToolsActivePort` files (including custom/default WorkBuddy `app/session/DevToolsActivePort`, `APPDATA`/`LOCALAPPDATA`/`User Data`, and Qoder `product.json` / `com.qodercn.app.stable`), includes a pure-Node loopback WebSocket fallback for Node < 22, matches Windows case-insensitive / `\\?\`-prefixed `file:` target URLs, removes unused pipe descriptors in spawn mode, and reports only static lowercase failure reason codes to `stderr`. Windows `wait_back` timeout diagnostics record sanitized skip counters only.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| `workbuddy` | China desktop (`WorkBuddy.exe` / `com.tencent.workbuddy.mac`), `model_control::uses_native_attach = true` | Native OS launch first, post-`wait_back` helper attach, custom/default `~/.workbuddy` / `~/.codebuddy` `app/session/DevToolsActivePort` + OS data dir discovery, WS fallback, Windows `\\?\` & file-URL case normalization | Synthetic JS & Rust regressions passed; macOS/Windows native client acceptance pending |
+| `workbuddy-ai` | International desktop (`WorkBuddyAI.exe` / `WorkBuddy.exe` / `com.workbuddy.workbuddy-ai`), `uses_native_attach = true` | Same native launch + attach flow isolated to `~/.workbuddy-ai` and `WorkBuddy AI` / `WorkBuddyAI` / `WorkBuddy-AI` profiles; never falls back to China profile | Synthetic JS & Rust regressions passed; macOS/Windows native client acceptance pending |
+| `qoder` | Qoder CN desktop (`Qoder CN.exe` / `QoderCN.exe` / `com.qodercn.app`), `uses_native_attach = true` | Fixes `nativeBrowserPipe` rejection after `00589b15`; reads `product.json` `com.qodercn.app.*` + `com.qodercn.app.stable` across macOS `Application Support` and Windows `APPDATA`/`LOCALAPPDATA`; native launch + attach | Synthetic JS & Rust regressions passed; macOS/Windows native client acceptance pending |
+| `doubaowork` | Desktop with loopback debug args, `model_control::supports = false` | Preserves native `ShellExecuteW` / `/usr/bin/open` launch; never enters model-control attach/launch | Shared non-model-control & desktop regressions passed; native acceptance pending |
+| `claude-desktop` | Desktop (exe/MSIX / bundle), `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `codex` | Desktop (Store/exe / bundle) & CLI, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `trae` | China desktop, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `trae-intl` | International desktop, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `kimi` | Desktop, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `zcode` | Desktop, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `deepseek-harness` | Desktop, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `t3code` | Desktop, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `bosagent` | CN / Global desktop, `model_control::supports = false` | Unchanged native restart/launch; skips model control | Shared regressions passed; native acceptance pending |
+| `claude`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen`, `glm`, `omp` | CLI / non-restartable / historical (`supports_restart = false`, `model_control::supports = false`) | Unchanged; verified `launch_model_control` / `attach_model_control` / `uses_native_attach` stay disabled | Shared inventory regressions passed |
+
+Verification recorded below after final checks (native macOS and Windows live client acceptance remain pending until tested on installed clients).

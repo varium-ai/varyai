@@ -60,7 +60,18 @@ fn matches_process_name(app: &str, name: &str) -> bool {
 }
 
 fn normalize(path: &str) -> String {
-    path.replace('/', "\\").to_ascii_lowercase()
+    let replaced = path.replace('/', "\\");
+    let trimmed = replaced
+        .strip_prefix(r"\\?\")
+        .filter(|rest| {
+            let bytes = rest.as_bytes();
+            bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && bytes[2] == b'\\'
+        })
+        .unwrap_or(&replaced);
+    trimmed.to_ascii_lowercase()
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -399,6 +410,13 @@ fn main_process(processes: &[Process]) -> Result<&Process, String> {
         return Err(CHANGED.into());
     }
     Ok(roots[0])
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn attach_target(live: &[Process]) -> Option<(u32, &str)> {
+    main_process(live)
+        .ok()
+        .map(|main| (main.pid, main.image.as_str()))
 }
 
 fn freshness(processes: &[Process], applied_ms: Option<i64>) -> State {
@@ -848,11 +866,9 @@ pub(super) fn restart(
     if !supported(app) {
         return Err("agentConnections.restartUnsupported".into());
     }
-    if super::super::model_control::authorized(app) && state(app, applied_ms) == State::Stopped {
-        return native::open_model_control(app, valid);
-    }
     let runtime = native::Native::for_restart(app);
-    if matches!(app, "trae" | "trae-intl" | "doubaowork")
+    if (matches!(app, "trae" | "trae-intl" | "doubaowork")
+        || super::super::model_control::authorized(app))
         && state(app, applied_ms) == State::Stopped
     {
         return runtime.open_installed(valid);
@@ -2294,5 +2310,56 @@ mod tests {
         );
         assert_eq!(restart_manual_with(&accepted), Ok(()));
         assert_eq!(*accepted.events.borrow(), ["close", "wait_closed"]);
+    }
+
+    #[test]
+    fn windows_verbatim_drive_paths_normalize_and_attach_target_resolves_single_root() {
+        let registered = vec![r"D:\install\WorkBuddy\WorkBuddy.exe".to_owned()];
+        assert!(matches_registered_image(
+            r"\\?\D:\install\WorkBuddy\WorkBuddy.exe",
+            &registered
+        ));
+        assert_eq!(
+            normalize(r"\\?\C:\Program Files\WorkBuddy AI\WorkBuddyAI.exe"),
+            r"c:\program files\workbuddy ai\workbuddyai.exe"
+        );
+        // Non-drive device paths must remain untouched and never match regular drives.
+        assert_eq!(
+            normalize(r"\\?\Volume{0000}\WorkBuddy.exe"),
+            r"\\?\volume{0000}\workbuddy.exe"
+        );
+
+        let image = r"D:\install\WorkBuddy\WorkBuddy.exe".to_owned();
+        let main = Process {
+            pid: 4100,
+            parent: 4,
+            image: image.clone(),
+            args: vec![
+                image.clone(),
+                "--remote-debugging-port=0".into(),
+                "--remote-debugging-address=127.0.0.1".into(),
+            ],
+            created: 116_444_736_005_000_000,
+            aumid: None,
+        };
+        let renderer = Process {
+            pid: 4101,
+            parent: 4100,
+            image: image.clone(),
+            args: vec![image.clone(), "--type=renderer".into()],
+            created: main.created + 10,
+            aumid: None,
+        };
+        assert_eq!(
+            attach_target(&[main.clone(), renderer.clone()]),
+            Some((4100, image.as_str()))
+        );
+        let second_root = Process {
+            pid: 4200,
+            parent: 4,
+            ..main.clone()
+        };
+        assert_eq!(attach_target(&[main, second_root]), None);
+        assert_eq!(attach_target(&[]), None);
     }
 }

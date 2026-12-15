@@ -593,13 +593,7 @@ mod macos {
             Self { app, verbose: true }
         }
     }
-    pub(super) fn launch_model_control(
-        app: &str,
-        bundle: &std::path::Path,
-    ) -> Result<bool, String> {
-        if !super::super::model_control::authorized(app) {
-            return Ok(false);
-        }
+    fn bundle_executable(app: &str, bundle: &std::path::Path) -> Result<PathBuf, String> {
         let output = std::process::Command::new("/usr/libexec/PlistBuddy")
             .args(["-c", "Print :CFBundleExecutable"])
             .arg(bundle.join("Contents/Info.plist"))
@@ -638,7 +632,28 @@ mod macos {
             );
             return Err(CHANGED.into());
         }
+        Ok(executable)
+    }
+    pub(super) fn launch_model_control(
+        app: &str,
+        bundle: &std::path::Path,
+    ) -> Result<bool, String> {
+        if !super::super::model_control::authorized(app) {
+            return Ok(false);
+        }
+        let executable = bundle_executable(app, bundle)?;
         super::super::model_control::launch(app, &executable)
+    }
+    pub(super) fn attach_model_control(
+        app: &str,
+        bundle: &std::path::Path,
+        pid: u32,
+    ) -> Result<bool, String> {
+        if !super::super::model_control::pending(app) {
+            return Ok(false);
+        }
+        let executable = bundle_executable(app, bundle)?;
+        super::super::model_control::attach(app, &executable, pid)
     }
     fn applications(
         id: &str,
@@ -889,12 +904,14 @@ mod macos {
                 );
                 return Err(CHANGED.into());
             }
-            if launch_model_control(self.app, bundle).inspect_err(|error| {
-                log::warn!(
-                    "[DesktopRestart] macos open_failed app={} phase=model_control error={error}",
-                    self.app
-                );
-            })? {
+            if !super::super::model_control::uses_native_attach(self.app)
+                && launch_model_control(self.app, bundle).inspect_err(|error| {
+                    log::warn!(
+                        "[DesktopRestart] macos open_failed app={} phase=model_control error={error}",
+                        self.app
+                    );
+                })?
+            {
                 log::info!(
                     "[DesktopRestart] macos open_ok app={} mode=model_control",
                     self.app
@@ -903,7 +920,11 @@ mod macos {
             }
             // Request a fresh launch after the verified old process exits.
             let mut command = std::process::Command::new("/usr/bin/open");
-            command.arg("-n").arg(bundle);
+            command
+                .arg("-n")
+                .arg(bundle)
+                .env_remove("ELECTRON_RUN_AS_NODE")
+                .env_remove("NODE_OPTIONS");
             let arguments = launch_arguments(self.app);
             if !arguments.is_empty() {
                 command.arg("--args").args(arguments);
@@ -955,6 +976,26 @@ mod macos {
                         start.elapsed().as_millis(),
                         live.len()
                     );
+                    if super::super::model_control::uses_native_attach(self.app)
+                        && super::super::model_control::pending(self.app)
+                    {
+                        if let [instance] = live.as_slice() {
+                            if let Ok(pid) = u32::try_from(instance.pid) {
+                                if let Err(error) = attach_model_control(self.app, bundle, pid) {
+                                    log::warn!(
+                                        "[DesktopRestart] macos model_control_attach_failed app={} error={error}",
+                                        self.app
+                                    );
+                                }
+                            }
+                        } else {
+                            log::warn!(
+                                "[DesktopRestart] macos model_control_attach_skipped app={} reason=ambiguous_instances live={}",
+                                self.app,
+                                live.len()
+                            );
+                        }
+                    }
                     return Ok(());
                 }
                 if start.elapsed() >= std::time::Duration::from_secs(30) {
