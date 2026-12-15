@@ -5,6 +5,9 @@ mod claude_desktop;
 mod codex;
 mod family;
 pub(super) mod files;
+mod kimi;
+#[cfg(test)]
+mod kimi_tests;
 mod qoder;
 #[cfg(test)]
 mod tests;
@@ -265,7 +268,11 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                     )
                 } else if let Some(hash) = &deleted.manifest {
                     let owner = store(owner_root(&grant, deleted.root_index)?)?;
-                    let plan = files::read(&files::bin(&owner, &deleted.key, false)?, hash)?;
+                    let bin = files::bin(&owner, &deleted.key, false)?;
+                    let mut plan = files::read(&bin, hash)?;
+                    if agent == Agent::Kimi && plan.title.is_none() {
+                        plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
+                    }
                     let effect = if (agent == Agent::Qoder && plan.qoder.is_none())
                         || (matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
                             && plan.workbuddy.is_none())
@@ -305,7 +312,9 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
         let mut rows: Vec<_> = files
             .iter()
             .filter(|f| active.contains_key(&f.id) && !duplicates.contains(&f.id))
-            .filter_map(|f| display_row(agent, &grant.root, &home, f, &mut 0).ok())
+            .filter_map(|f| {
+                display_row(agent, &grant.root, &home, f, &mut title_budget(agent)).ok()
+            })
             .collect();
         if agent == Agent::Codex && !rows.is_empty() {
             titles::codex(&home, &grant.root, &mut rows);
@@ -332,6 +341,14 @@ pub(crate) fn move_sessions(agent: Agent, references: Vec<Reference>) -> Result<
     })
 }
 
+fn title_budget(agent: Agent) -> usize {
+    if agent == Agent::Kimi {
+        MAX_BYTES
+    } else {
+        0
+    }
+}
+
 pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64) -> Result<()> {
     let grant = Grant::acquire(agent)?;
     let files = Selection::read(&grant, &references)?;
@@ -351,7 +368,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             if hides_native(&index, &id) {
                 return Err(STALE);
             }
-            let row = display_row(agent, root, &home, file, &mut 0)?;
+            let row = display_row(agent, root, &home, file, &mut title_budget(agent))?;
             let key = digest(Uuid::new_v4().as_bytes());
             let plan = match effect(agent, root, file) {
                 Effect::Unsupported => None,

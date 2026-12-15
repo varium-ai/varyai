@@ -1,5 +1,12 @@
 # Agent feature coverage
 
+## Kimi recycle-bin title preservation (2026-12-15)
+
+The [Kimi title report](2026-12-15-kimi-trash-titles.md) records the scoped
+CLI/desktop adapter matrix, old-receipt compatibility and isolated regression
+results. Other Agent adapters are unchanged; live native and Windows acceptance
+are not claimed.
+
 ## Repeated-session redaction card attribution (2026-12-15)
 
 The [redaction card report](2026-12-15-openclaw-redaction-cards.md) records the
