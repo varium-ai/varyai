@@ -91,3 +91,22 @@ snapshot reconciliation and overflow/identity rejection. The full library has
 checks remain 339 files / 6,181 tests passed; check, strict Clippy and rustfmt pass.
 The complete integration run reproduces only the same three Qwen profile-bundle
 failures plus the installed-codec library failure; all other targets pass.
+
+### Claude incremental importer migration
+
+All four target importer regressions fail before implementation: cross-scan
+cumulative snapshots, cache-only updates, exact identity/gateway precedence and
+component cost recalculation. Source changes are imported from `3a3bb518` without
+unrelated adapters. Screenshot regression asserts fresh input `16`, cache read
+`12,800`, total input `12,816`, output `18`, total `12,834` and `99.88%` hit rate.
+The supplied tests use temporary JSONL and in-memory SQLite, preserve source
+bytes and assert repeated scans do not double count. Full importer acceptance is
+recorded under `/tmp/history-batch-importer-*`; known codec/Qwen gaps remain open.
+
+Importer verification: 19 focused importer and 255 history tests pass (28 history
+tests ignored). The full library has 8,566 passes, 54 ignored and only the known
+installed Qoder codec failure. Typecheck/build/full renderer suite, production
+audit, format checks, Cargo check and strict Clippy pass on this source revision.
+Full integration reproduces only the same installed-codec library and three
+Qwen profile-bundle failures; all other targets pass. These failures remain
+explicitly disclosed before committing this importer migration.

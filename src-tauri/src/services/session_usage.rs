@@ -14,8 +14,10 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::usage_stats::{
-    effective_usage_log_filter, find_model_pricing, should_skip_session_insert, DedupKey,
+    effective_usage_log_filter, find_model_pricing, has_matching_proxy_usage_log,
+    should_skip_session_insert, DedupKey,
 };
+use rusqlite::OptionalExtension;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -165,7 +167,7 @@ pub struct DataSourceSummary {
 }
 
 /// 从 JSONL 中解析出的 assistant 消息使用数据
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ParsedAssistantUsage {
     message_id: String,
     model: String,
@@ -564,7 +566,7 @@ fn sync_single_file(
             None => continue,
         };
 
-        let parsed = ParsedAssistantUsage {
+        let mut parsed = ParsedAssistantUsage {
             message_id: msg_id.clone(),
             model: message
                 .get("model")
@@ -598,26 +600,19 @@ fn sync_single_file(
             session_id: current_session_id.clone(),
         };
 
-        // 按 message.id 去重：优先保留有 stop_reason 的条目，否则保留最新的
-        let should_replace = match messages.get(&msg_id) {
-            None => true,
-            Some(existing) => {
-                // 新条目有 stop_reason 而旧条目没有 → 替换
-                if parsed.stop_reason.is_some() && existing.stop_reason.is_none() {
-                    true
-                }
-                // 两个都有或都没有 stop_reason → 取 output_tokens 更大的
-                else if parsed.stop_reason.is_some() == existing.stop_reason.is_some() {
-                    parsed.output_tokens > existing.output_tokens
-                } else {
-                    false
-                }
+        if let Some(existing) = messages.get(&msg_id) {
+            if existing.model != parsed.model || existing.session_id != parsed.session_id {
+                continue;
             }
-        };
-
-        if should_replace {
-            messages.insert(msg_id, parsed);
+            parsed.input_tokens = parsed.input_tokens.max(existing.input_tokens);
+            parsed.output_tokens = parsed.output_tokens.max(existing.output_tokens);
+            parsed.cache_read_tokens = parsed.cache_read_tokens.max(existing.cache_read_tokens);
+            parsed.cache_creation_tokens = parsed
+                .cache_creation_tokens
+                .max(existing.cache_creation_tokens);
+            parsed.stop_reason = parsed.stop_reason.or_else(|| existing.stop_reason.clone());
         }
+        messages.insert(msg_id, parsed);
     }
 
     // 写入数据库：单次取锁 + 事务，插入与游标推进原子提交，
@@ -640,9 +635,6 @@ fn sync_single_file(
         // 非空 + output>0 双重过滤，会把这类请求整条丢弃，实测系统性低估约 4.1%，
         // 且 92% 集中在 workflow/subagent。这里改为「任一计费维度 > 0 即导入」。
         //
-        // 去重选择逻辑（上方按 message.id 取 stop_reason 优先 / output 最大者）保持
-        // 不变：它选出的代表行的 input/cache 本就准确；request_id = session:msg_id
-        // 主键 + INSERT OR IGNORE 保证一个 message 仍只落库一次，放宽 gate 不会双算。
         let has_billable_tokens = msg.input_tokens > 0
             || msg.output_tokens > 0
             || msg.cache_read_tokens > 0
@@ -801,6 +793,33 @@ fn insert_session_log_entry_on_conn(
     request_id: &str,
     msg: &ParsedAssistantUsage,
 ) -> Result<bool, AppError> {
+    let previous = conn
+        .query_row(
+            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens
+             FROM proxy_request_logs WHERE request_id=?1 AND app_type='claude'
+               AND data_source='session_log' AND provider_id='_session'
+               AND model=?2 AND session_id IS ?3",
+            rusqlite::params![request_id, msg.model, msg.session_id],
+            |row| Ok([row.get::<_, u32>(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+        )
+        .optional()?;
+    let mut merged = msg.clone();
+    if let Some([input, output, read, write]) = previous {
+        merged.input_tokens = merged.input_tokens.max(input);
+        merged.output_tokens = merged.output_tokens.max(output);
+        merged.cache_read_tokens = merged.cache_read_tokens.max(read);
+        merged.cache_creation_tokens = merged.cache_creation_tokens.max(write);
+        if [
+            merged.input_tokens,
+            merged.output_tokens,
+            merged.cache_read_tokens,
+            merged.cache_creation_tokens,
+        ] == [input, output, read, write]
+        {
+            return Ok(false);
+        }
+    }
+    let msg = &merged;
     let created_at = msg
         .timestamp
         .as_ref()
@@ -825,7 +844,15 @@ fn insert_session_log_entry_on_conn(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
-    if should_skip_session_insert(conn, request_id, &dedup_key)? {
+    if previous.is_some() && has_matching_proxy_usage_log(conn, &dedup_key)? {
+        conn.execute(
+            "DELETE FROM proxy_request_logs WHERE request_id=?1 AND data_source='session_log'
+               AND provider_id='_session' AND app_type='claude' AND model=?2 AND session_id IS ?3",
+            rusqlite::params![request_id, msg.model, msg.session_id],
+        )?;
+        return Ok(false);
+    }
+    if previous.is_none() && should_skip_session_insert(conn, request_id, &dedup_key)? {
         return Ok(false);
     }
 
@@ -870,7 +897,19 @@ fn insert_session_log_entry_on_conn(
             input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
             latency_ms, first_token_ms, status_code, error_message, session_id,
             provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+        ON CONFLICT(request_id) DO UPDATE SET
+            input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
+            cache_read_tokens=excluded.cache_read_tokens,
+            cache_creation_tokens=excluded.cache_creation_tokens,
+            input_cost_usd=excluded.input_cost_usd, output_cost_usd=excluded.output_cost_usd,
+            cache_read_cost_usd=excluded.cache_read_cost_usd,
+            cache_creation_cost_usd=excluded.cache_creation_cost_usd,
+            total_cost_usd=excluded.total_cost_usd
+        WHERE proxy_request_logs.data_source='session_log'
+          AND proxy_request_logs.provider_id='_session' AND proxy_request_logs.app_type='claude'
+          AND proxy_request_logs.model=excluded.model
+          AND proxy_request_logs.session_id IS excluded.session_id",
             rusqlite::params![
                 request_id,
                 "_session",         // provider_id: 标记为会话来源
@@ -1223,6 +1262,132 @@ mod tests {
 
         fs::remove_dir_all(&tmp).ok();
         Ok(())
+    }
+
+    #[test]
+    fn cumulative_claude_usage_updates_across_cursor_scans_without_double_counting() {
+        let db = Database::memory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("session.jsonl");
+        let snapshot = |output: u32, cached: u32, stop: Option<&str>| {
+            serde_json::json!({"type":"assistant","sessionId":"fixture",
+                "timestamp":"2026-12-15T00:00:00Z","message":{
+                "id":"cumulative-fixture","model":"fixture-model","stop_reason":stop,
+                "usage":{"input_tokens":16,"output_tokens":output,
+                "cache_read_input_tokens":cached,"cache_creation_input_tokens":0}}})
+        };
+        fs::write(&file, format!("{}\n", snapshot(1, 0, None))).unwrap();
+        assert_eq!(sync_with_cursor(&db, &file).unwrap().imported, 1);
+        let mut data = fs::read(&file).unwrap();
+        data.extend_from_slice(format!("{}\n", snapshot(18, 12_000, Some("end_turn"))).as_bytes());
+        fs::write(&file, &data).unwrap();
+        bump_mtime(&file);
+        sync_with_cursor(&db, &file).unwrap();
+        data.extend_from_slice(format!("{}\n", snapshot(18, 12_800, Some("end_turn"))).as_bytes());
+        data.extend_from_slice(format!("{}\n", snapshot(1, 0, None)).as_bytes());
+        fs::write(&file, &data).unwrap();
+        bump_mtime(&file);
+        sync_with_cursor(&db, &file).unwrap();
+        assert_eq!(sync_with_cursor(&db, &file).unwrap().imported, 0);
+        let summary = db
+            .get_usage_summary(None, None, Some("claude"), None, None)
+            .unwrap();
+        assert_eq!(summary.total_requests, 1);
+        assert_eq!(summary.total_input_tokens, 16);
+        assert_eq!(summary.total_output_tokens, 18);
+        assert_eq!(summary.total_cache_read_tokens, 12_800);
+        assert_eq!(summary.real_total_tokens, 12_834);
+        assert!((summary.cache_hit_rate - 12_800.0 / 12_816.0).abs() < 1e-12);
+        assert_eq!(format!("{:.2}", summary.cache_hit_rate * 100.0), "99.88");
+        assert_eq!(fs::read(&file).unwrap(), data);
+    }
+
+    #[test]
+    fn cumulative_claude_usage_reconciles_cache_only_updates_in_one_scan() {
+        let db = Database::memory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("session.jsonl");
+        let initial = assistant_line("cache-update", 18);
+        let final_snapshot = initial.replace(
+            "\"cache_read_input_tokens\":100",
+            "\"cache_read_input_tokens\":12800",
+        );
+        fs::write(&file, format!("{initial}\n{final_snapshot}\n{initial}\n")).unwrap();
+        assert_eq!(sync_with_cursor(&db, &file).unwrap().imported, 1);
+        let summary = db
+            .get_usage_summary(None, None, Some("claude"), None, None)
+            .unwrap();
+        assert_eq!(summary.total_requests, 1);
+        assert_eq!(summary.total_cache_read_tokens, 12_800);
+    }
+
+    #[test]
+    fn cumulative_claude_updates_preserve_identity_and_proxy_authority() {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let mut message = ParsedAssistantUsage {
+            message_id: "fixture".into(),
+            model: "fixture-model".into(),
+            input_tokens: 16,
+            output_tokens: 1,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            stop_reason: None,
+            timestamp: Some("2026-12-15T00:00:00Z".into()),
+            session_id: Some("fixture-session".into()),
+        };
+        assert!(insert_session_log_entry_on_conn(&conn, "session:fixture", &message).unwrap());
+        let original = message.clone();
+        message.session_id = Some("other-session".into());
+        message.cache_read_tokens = 12_800;
+        assert!(!insert_session_log_entry_on_conn(&conn, "session:fixture", &message).unwrap());
+        message = original.clone();
+        message.model = "other-model".into();
+        message.cache_read_tokens = 12_800;
+        assert!(!insert_session_log_entry_on_conn(&conn, "session:fixture", &message).unwrap());
+        let cached: u32 = conn.query_row("SELECT cache_read_tokens FROM proxy_request_logs WHERE request_id='session:fixture'", [], |row| row.get(0)).unwrap();
+        assert_eq!(cached, 0);
+        message = original;
+        message.cache_read_tokens = 12_800;
+        message.output_tokens = 18;
+        conn.execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,total_cost_usd,latency_ms,status_code,created_at,data_source) VALUES('gateway','fixture','claude','fixture-model',16,18,12800,0,'0.5',0,200,1797292800,'proxy')", []).unwrap();
+        assert!(!insert_session_log_entry_on_conn(&conn, "session:fixture", &message).unwrap());
+        let count: u32 = conn
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "completed gateway replaces its partial session mirror"
+        );
+        conn.execute(
+            "UPDATE proxy_request_logs SET request_id='session:fixture' WHERE request_id='gateway'",
+            [],
+        )
+        .unwrap();
+        message.output_tokens = 20;
+        assert!(!insert_session_log_entry_on_conn(&conn, "session:fixture", &message).unwrap());
+        let gateway: (u32, String) = conn.query_row("SELECT output_tokens,total_cost_usd FROM proxy_request_logs WHERE request_id='session:fixture'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(gateway, (18, "0.5".into()));
+    }
+
+    #[test]
+    fn cumulative_claude_updates_recompute_component_costs() {
+        let db = Database::memory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session.jsonl");
+        db.conn.lock().unwrap().execute("INSERT OR REPLACE INTO model_pricing(model_id,display_name,input_cost_per_million,output_cost_per_million,cache_read_cost_per_million,cache_creation_cost_per_million) VALUES('claude-opus-4-8','Fixture','1','2','0.1','1.25')", []).unwrap();
+        fs::write(&path, format!("{}\n", assistant_line("priced", 1))).unwrap();
+        sync_with_cursor(&db, &path).unwrap();
+        let mut data = fs::read(&path).unwrap();
+        data.extend_from_slice(format!("{}\n", assistant_line("priced", 18)).as_bytes());
+        fs::write(&path, data).unwrap();
+        bump_mtime(&path);
+        sync_with_cursor(&db, &path).unwrap();
+        let stored: (String, String) = db.conn.lock().unwrap().query_row("SELECT output_cost_usd,total_cost_usd FROM proxy_request_logs WHERE request_id='session:priced'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(stored.0.parse::<Decimal>().unwrap(), Decimal::new(36, 6));
+        assert_eq!(stored.1.parse::<Decimal>().unwrap(), Decimal::new(1185, 7));
     }
 
     #[test]

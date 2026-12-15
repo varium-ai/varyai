@@ -89,3 +89,38 @@ That target has three pre-existing Qwen apply/restore failures:
 native-codec and Qwen gaps are recorded in the December 12 acceptance report.
 They were disclosed to the coordinator before committing; no assertions were
 weakened and no unrelated adapters were changed.
+
+## Incremental importer reconciliation
+
+Two additional regressions failed before implementation: a cache-only update
+with unchanged output in the same scan retained 100 rather than 12,800 reads,
+and a completed message appended after the cursor scan retained output 1 rather
+than 18. The importer now merges cumulative counters per message and updates
+only its own exact source/model/session rows, repricing the reconciled usage.
+Stale duplicates do not reduce counters; unrelated session/model identities and
+proxy-owned request IDs remain unchanged. A completed matching proxy suppresses
+its partial session mirror rather than double counting it.
+
+The attachment's verified example is preserved: 16 fresh (uncached) input,
+18 output, 12,800 cache reads, no cache creation. Actual input is 12,816 and
+total processing is 12,834; cache hit rate is 12,800 / 12,816 = 99.88% rounded.
+This is valid high reuse, not an input normalizer error. UI wording and native
+savings estimation are tracked separately from these accounting repairs.
+
+Focused importer tests: 19 passed, including duplicate scans, unchanged source
+bytes, exact reported numbers, same-scan cache-only changes, identity collisions,
+proxy authority and updated component costs. Final-tree Cargo fmt/check/strict
+Clippy passed. The full library run has 8,535 passed, one existing installed
+Qoder codec failure and 51 ignored; all-target validation follows below. Renderer
+sources and dependencies are unchanged from the passing checks recorded above.
+
+Already-advanced historical cursors are deliberately not reset. The forward fix
+does not recover snapshots before those cursors; a separately verified bounded
+repair is required to update retained detail rows without reintroducing pruned
+records into existing rollups.
+
+Final importer `cargo test --no-fail-fast --manifest-path src-tauri/Cargo.toml`
+completed with exactly the same unrelated gaps: one installed Qoder codec
+failure (8,535 library tests passed, 51 ignored), plus three Qwen profile-bundle
+failures (30 passed in that target). All other integration targets passed.
+No relevant importer or history regression failed.
