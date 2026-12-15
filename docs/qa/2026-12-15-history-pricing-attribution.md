@@ -196,3 +196,9 @@ recorded bills and payload bytes, and omit unknown or aggregate-only tiered
 estimates. Request-boundary events select their own tier. The rebased shared
 suite passes all 26 tests, including all-Agent projections and native Claude and
 DeepSeek synthetic fixtures; this is not live native invoice acceptance.
+
+Ledger cache savings select the recorded request's complete prompt-context
+tier, including fresh, cached-read and cached-write input. Empty pricing-model
+fields fall back to the recorded served model. The regression retains the
+positive recorded bill and verifies `0.00036` savings rather than the base-tier
+value. This repair is committed independently from native aggregate savings.

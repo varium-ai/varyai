@@ -545,11 +545,15 @@ fn lookup_for_sessions(
                     .zip(read_cost)
                     .and_then(|(full, actual)| full.checked_sub(actual))
             } else {
-                let name = price_model.unwrap_or(record.get(0)?);
+                let name = price_model
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(record.get(0)?);
+                let prompt = fresh.saturating_add(hits).saturating_add(writes);
                 rates
                     .entry(name.clone())
                     .or_insert_with(|| history_pricing(conn, &name))
                     .as_ref()
+                    .map(|p| p.for_prompt(prompt))
                     .and_then(|p| {
                         p.input_cost_per_million
                             .checked_sub(p.cache_read_cost_per_million)

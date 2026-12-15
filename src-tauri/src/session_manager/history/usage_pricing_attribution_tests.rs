@@ -278,6 +278,25 @@ fn historical_group_aliases_do_not_price_today_s_preview_model_for_any_agent() {
 }
 
 #[test]
+fn ledger_cache_savings_apply_the_recorded_requests_context_tier() {
+    let db = database();
+    let conn = db.conn.lock().unwrap();
+    conn.execute("INSERT INTO settings(key,value) VALUES(?1,?2)", params![format!("{}fixture-a", crate::services::model_pricing::CONTEXT_TIER_PREFIX), r#"[{"above":100,"inputCostPerMillion":"4","outputCostPerMillion":"8","cacheReadCostPerMillion":"0.4","cacheCreationCostPerMillion":"4"}]"#]).unwrap();
+    conn.execute_batch("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,input_tokens,cache_read_tokens,total_cost_usd,cost_multiplier,latency_ms,status_code,created_at) VALUES('tier-fixture','fixture','claude','pricing-session','fixture-a',20,100,'0.125','1',0,200,1)").unwrap();
+    let usage = lookup(
+        &conn,
+        Agent::Claude,
+        "fixture",
+        Some("pricing-session"),
+        &[],
+        true,
+    )
+    .unwrap();
+    assert_eq!(usage.cost.as_deref(), Some("0.125"));
+    assert_eq!(usage.metrics.cache_saved_usd.as_deref(), Some("0.00036"));
+}
+
+#[test]
 fn ledger_estimates_do_not_replace_native_bills_but_recorded_proxy_bills_do() {
     let db = database();
     let temp = tempfile::tempdir().unwrap();
