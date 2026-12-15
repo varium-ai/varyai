@@ -78,6 +78,25 @@ for (const edition of ["workbuddy", "workbuddy-ai"]) {
       ],
     );
   });
+  test(`${edition}: canonical Windows grants match only the same local profile`, async () => {
+    const profile = fixture({
+      root: `\\\\?\\C:\\Users\\synthetic\\.${edition}`,
+    });
+    for (const other of [
+      `C:/Users/other/.${edition}`,
+      `D:/Users/synthetic/.${edition}`,
+      `//?/UNC/server/Users/synthetic/.${edition}`,
+    ]) {
+      profile.context.workbuddyDesktop.configDir = other;
+      assert.equal((await profile.run()).outcome, "unavailable");
+      assert.equal(profile.calls.length, 0);
+    }
+    profile.context.workbuddyDesktop.configDir = `c:/Users/synthetic/.${edition}`;
+    for (const operation of ["probe", "archive", "restore", "delete"]) {
+      profile.input.operation = operation;
+      assert.equal((await profile.run()).outcome, "ok");
+    }
+  });
   test(`${edition}: wrong profile, account and native cancellation never succeed`, async () => {
     const profile = fixture();
     profile.context.workbuddyDesktop.configDir += "-other";

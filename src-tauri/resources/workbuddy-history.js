@@ -18,8 +18,10 @@ async function workbuddyHistory(input) {
       typeof value === "string"
         ? value.replaceAll("\\", "/").replace(/\/+$/, "")
         : "";
-    const nativeRoot = normalize(globalThis.workbuddyDesktop?.configDir);
-    const expectedRoot = normalize(input.root);
+    const profilePath = (value) =>
+      normalize(value).replace(/^\/\/\?\/(?=[A-Za-z]:\/)/, "");
+    const nativeRoot = profilePath(globalThis.workbuddyDesktop?.configDir);
+    const expectedRoot = profilePath(input.root);
     const windows = /^[A-Za-z]:\//.test(expectedRoot);
     if (
       !nativeRoot ||

@@ -8532,3 +8532,14 @@ Pre-implementation matrix checked against `APP_IDS`, `AppType::all()`, `desktop:
 | `claude`, `gemini`, `grokbuild`, `opencode`, `openclaw`, `hermes`, `pi`, `qwen`, `glm`, `omp` | CLI / non-restartable / historical (`supports_restart = false`, `model_control::supports = false`) | Unchanged; verified `launch_model_control` / `attach_model_control` / `uses_native_attach` stay disabled | Shared inventory regressions passed |
 
 Verification recorded below after final checks (native macOS and Windows live client acceptance remain pending until tested on installed clients).
+
+## WorkBuddy history profile identity (2026-12-14)
+
+Pre-implementation matrix: the individual Agent rows in “Routing group history prices” retain their existing UI, protocols and adapters except the following native trash bridge users. Synthetic verification planned; native verification pending.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| WorkBuddy China desktop / CLI local history | Trash, restore, purge via China desktop bridge | Match Windows drive paths across namespace prefixes; preserve macOS identity and refuse foreign profiles | Synthetic bridge and process tests; macOS and Windows native pending |
+| WorkBuddy AI international desktop / associated runtime | Same actions via international desktop bridge | Same checks with separate profile and process | Synthetic bridge and process tests; macOS and Windows native pending |
+
+macOS arm64 working tree over `55b65bc3` (Node 24.11.0, Rust 1.98.1): `node --test src-tauri/resources/workbuddy-history.node.cjs` reproduced both Windows drive-prefix failures before the fix and passed all 12 cases afterward. `cargo test --lib --manifest-path src-tauri/Cargo.toml workbuddy` passed 185 tests with 1 ignored. Focused Prettier and rustfmt checks passed. No live client acceptance. Windows restart timeouts remain unconfirmed as the cause of the recorded trash failure. The `WorkBuddyHistory` log distinguishes process discovery, endpoint, bridge, native operation, timeout and verification failures without recording profile or conversation data.

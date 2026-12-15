@@ -95,14 +95,24 @@ fn parse_endpoint(text: &str) -> Option<String> {
     .then(|| format!("ws://127.0.0.1:{port}{path}"))
 }
 
+fn failed(agent: Agent, stage: &'static str) -> &'static str {
+    log::warn!(
+        "[WorkBuddyHistory] app={} stage={stage} outcome=failed",
+        agent.gateway_id()
+    );
+    UNAVAILABLE
+}
+
 async fn endpoint(agent: Agent, root: &Path) -> Result<String> {
     #[cfg(any(target_os = "macos", windows))]
     let expected_pid = crate::services::agent_connections::desktop::running_pid(agent.gateway_id())
-        .map_err(|_| UNAVAILABLE)?
-        .ok_or(UNAVAILABLE)?;
+        .map_err(|_| failed(agent, "process_probe"))?
+        .ok_or_else(|| failed(agent, "process_missing"))?;
     #[cfg(not(any(target_os = "macos", windows)))]
     let expected_pid: u32 = 0;
-    discover_in(&port_paths(agent, root)?, expected_pid).await
+    discover_in(&port_paths(agent, root)?, expected_pid)
+        .await
+        .map_err(|_| failed(agent, "endpoint"))
 }
 
 pub(super) async fn discover_in(paths: &[PathBuf], expected_pid: u32) -> Result<String> {
@@ -312,17 +322,21 @@ impl Native {
         tauri::async_runtime::block_on(async {
             tokio::time::timeout(Duration::from_secs(25), async {
                 let endpoint = endpoint(agent, root).await?;
-                let value = evaluate(&endpoint, &input).await?;
+                let value = evaluate(&endpoint, &input)
+                    .await
+                    .map_err(|_| failed(agent, "bridge"))?;
                 match value["outcome"].as_str() {
                     Some("ok") => Ok(()),
                     Some("active") => Err("sessionHistory.nativeActive"),
-                    _ => Err(UNAVAILABLE),
+                    _ => Err(failed(agent, "native_operation")),
                 }
             })
             .await
-            .map_err(|_| UNAVAILABLE)?
+            .map_err(|_| failed(agent, "timeout"))?
         })?;
-        self.verify(root, operation)
+        self.verify(root, operation).inspect_err(|_| {
+            failed(agent, "verify");
+        })
     }
     pub(super) fn restore(&self, agent: Agent, root: &Path) -> Result<()> {
         self.run(
