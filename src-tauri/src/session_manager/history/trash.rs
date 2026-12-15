@@ -410,6 +410,18 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                         && plan.catalogs.iter().all(|c| c.original(&grant.root))
                         && (agent == Agent::Zcode || files::all_at_source(&home, &plan))
                     {
+                        // Grok can keep a readable journal open without allowing a directory move.
+                        // Downgrade only a fully rolled-back I/O failure to a visibility receipt.
+                        if agent == Agent::Grok && error == FAILED {
+                            let receipt =
+                                index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
+                            receipt.manifest = None;
+                            receipt.gateway_cutoff = None;
+                            save_index(&grant, &index)?;
+                            drop(bin);
+                            files::remove_bin(&home, &key)?;
+                            continue;
+                        }
                         index.remove(&id);
                         save_index(&grant, &index)?;
                         files::remove_bin(&home, &key)?;

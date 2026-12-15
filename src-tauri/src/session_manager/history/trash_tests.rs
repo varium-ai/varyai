@@ -503,6 +503,98 @@ fn native_recycle_actions_follow_the_source_record() {
 
 /// Exercise the normal grant/list/move/restore/purge paths between real client runs in a disposable home.
 #[test]
+fn grok_recycle_after_search_write_failure() {
+    const FIXTURE: &str = "VARY_GROK_RECYCLE_FIXTURE";
+    let Some(dir) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash_tests::grok_recycle_after_search_write_failure",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("GROK_HOME", root.join(".grok"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(dir);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let agent = Agent::Grok;
+    let root = agent.home().unwrap();
+    assert_eq!(root, fixture.join(".grok/sessions"));
+    let id = Uuid::new_v4().to_string();
+    let dir = root.join("project").join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    let summary = serde_json::json!({"info":{"id":id,"cwd":"/fixture"}});
+    fs::write(dir.join("summary.json"), summary.to_string()).unwrap();
+    let event = serde_json::json!({"method":"session/update","params":{"sessionId":id,
+        "update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Fixture"}}}});
+    let updates = dir.join("updates.jsonl");
+    fs::write(&updates, event.to_string()).unwrap();
+    idle(&updates);
+    idle(&dir.join("summary.json"));
+    idle(&dir);
+    let db = rusqlite::Connection::open(root.join("session_search.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_docs(session_id TEXT PRIMARY KEY);
+         CREATE TRIGGER reject_delete BEFORE DELETE ON session_docs
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    )
+    .unwrap();
+    db.execute("INSERT INTO session_docs VALUES (?1)", [&id])
+        .unwrap();
+    super::super::access::list().unwrap();
+    let reference = list(agent, 0, None).unwrap().rows.pop().unwrap().reference;
+    super::super::access::update_global(super::super::access::GlobalMode::Off).unwrap();
+    assert_eq!(
+        trash::move_sessions(agent, vec![reference.clone()]),
+        Err("sessionHistory.denied")
+    );
+    super::super::access::update_global(super::super::access::GlobalMode::On).unwrap();
+    for purge in [false, true] {
+        // Exercise both a rejected DELETE and a successful DELETE followed by a blocked move.
+        #[cfg(windows)]
+        let _journal = purge.then(|| {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            db.execute_batch("DROP TRIGGER reject_delete").unwrap();
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&updates)
+                .unwrap()
+        });
+        trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+        assert!(list(agent, 0, None).unwrap().rows.is_empty());
+        let entry = trash::list(agent, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
+        if purge {
+            trash::purge(entry.reference).unwrap();
+        } else {
+            trash::restore(entry.reference).unwrap();
+        }
+        assert_eq!(list(agent, 0, None).unwrap().rows.is_empty(), purge);
+        assert_eq!(fs::read(&updates).unwrap(), event.to_string().as_bytes());
+        assert!(db
+            .query_row(
+                "SELECT 1 FROM session_docs WHERE session_id=?1",
+                [&id],
+                |_| Ok(())
+            )
+            .is_ok());
+    }
+}
+
+#[test]
 #[ignore = "requires isolated native clients and a loopback model"]
 fn installed_client_recycle_step() {
     let root = PathBuf::from(std::env::var_os("CC_SWITCH_TEST_HOME").unwrap())
