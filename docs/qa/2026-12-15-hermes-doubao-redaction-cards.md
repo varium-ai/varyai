@@ -187,3 +187,14 @@ The failing installer test was reproduced locally before repair. After repair,
 `CARGO_INCREMENTAL=0 cargo test --lib --manifest-path src-tauri/Cargo.toml hermes_`
 passed 95 tests on macOS. Windows native WSL execution awaits the pushed CI run;
 no installer was executed by these string-contract tests.
+
+## CI follow-up: isolated Hermes native home
+
+The Windows child-process log identified a missing physical session row at
+`redactions` test line 406, not an audit timeout. Clearing `HERMES_HOME` selected
+Windows' real `%LOCALAPPDATA%/hermes`, while the fixture wrote `<temp>/.hermes`.
+The subprocess now explicitly sets `HERMES_HOME` to the isolated fixture and
+asserts the native history discovery root equals that directory before granting
+access. Existing gateway, count, stale-session and cross-session checks remain.
+The repaired Hermes/Doubao fixture suite passed 9/9 on macOS; native Windows
+acceptance remains pending the new exact-revision CI.

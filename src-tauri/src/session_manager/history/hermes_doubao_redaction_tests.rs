@@ -224,7 +224,7 @@ fn hermes_affinity_header_and_different_sources_attribute_redaction_cards() {
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("HOME", &root)
             .env("USERPROFILE", &root)
-            .env_remove("HERMES_HOME")
+            .env("HERMES_HOME", root.join(".hermes"))
             .status()
             .unwrap();
         assert!(ok.success());
@@ -233,6 +233,10 @@ fn hermes_affinity_header_and_different_sources_attribute_redaction_cards() {
     let root = Path::new(&path);
     let hermes_home = root.join(".hermes");
     fs::create_dir_all(hermes_home.join("sessions")).unwrap();
+    assert_eq!(
+        super::super::sources::readonly::home(Agent::Hermes),
+        Some(hermes_home.clone()),
+    );
     let states = serde_json::to_value(access::list().unwrap()).unwrap();
     let scope = states
         .as_array()
