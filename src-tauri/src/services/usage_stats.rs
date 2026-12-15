@@ -2685,6 +2685,12 @@ fn model_pricing_candidates(model_id: &str) -> Vec<String> {
         if candidate.starts_with("claude-") && candidate.contains('.') {
             queue.push(candidate.replace('.', "-"));
         }
+        if matches!(
+            candidate.as_str(),
+            "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1214"
+        ) {
+            queue.push("deepseek-flash".to_owned());
+        }
     }
 
     candidates
@@ -2873,6 +2879,42 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deepseek_served_versions_reuse_only_the_documented_configured_tariff() -> Result<(), AppError>
+    {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        conn.execute(
+            "UPDATE model_pricing SET input_cost_per_million='7' WHERE model_id='deepseek-flash'",
+            [],
+        )?;
+        for model in [
+            "DeepSeek-V4.1-Flash",
+            "DeepSeek-V4.1-Flash-1214",
+            "deepseek/DeepSeek-V4.1-Flash-1214",
+        ] {
+            assert_eq!(
+                find_model_pricing(&conn, model)
+                    .unwrap()
+                    .input_cost_per_million,
+                rust_decimal::Decimal::from(7),
+                "{model}"
+            );
+        }
+        assert!(find_model_pricing(&conn, "DeepSeek-V4.2-Flash").is_none());
+        conn.execute(
+            "INSERT INTO model_pricing VALUES('deepseek-v4.1-flash','Custom','9','10','1','0')",
+            [],
+        )?;
+        assert_eq!(
+            find_model_pricing(&conn, "DeepSeek-V4.1-Flash")
+                .unwrap()
+                .input_cost_per_million,
+            rust_decimal::Decimal::from(9)
+        );
+        Ok(())
+    }
 
     #[test]
     fn context_tiers_follow_the_matched_price_row() -> Result<(), AppError> {
