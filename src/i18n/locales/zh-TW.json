@@ -5045,6 +5045,8 @@
       "emptyBin": "清空回收站",
       "purge": "永久刪除",
       "purgeConfirm": "永久刪除選取的 {{count}} 筆記錄？刪除後無法還原。",
+      "closeOpenTabs": "已開啟的分頁可能仍會傳送先前的訊息。請先關閉對應的終端機或應用程式分頁，再建立新工作階段。",
+      "sessionDeleted": "{{agent}} 工作階段已刪除。請關閉原分頁，重新開啟 {{agent}} 並建立新工作階段。",
       "clearVaryConfirm": "清理選取的 {{count}} 筆 VaryAI 記錄？清理後無法再從此回收筒還原。",
       "restore": "還原到專案",
       "empty": "資源回收筒是空的",

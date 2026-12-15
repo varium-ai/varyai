@@ -12,6 +12,21 @@ Scope checked against APP_IDS and the connection registry on Windows and macOS.
 
 Windows working tree over c4ddeb36. All 31 tests in `pnpm test:model-default` and 11 Rust model-control and Qoder refresh tests passed. Qoder adapter revision 2 invalidates older acknowledgements. The helper allows one corrective reload during startup and preserves subsequent manual selections.
 
+## Open sessions after permanent deletion (2026-12-15)
+
+Single and bulk purge on Windows and macOS warn before native deletion. Each successful native deletion removes its receipt immediately and prompts the user to close the old tab and start a new session. External terminals own their processes. The launch API returns no tab handle. The UI uses the actual receipt type, including visibility-only fallbacks.
+
+| History source | Deletion path | Open session verification |
+| --- | --- | --- |
+| Pi 1.10.0, Qwen Code 0.29.2, Claude Code 2.1.346 | Native journals | Reproduced on Windows using live RPC or streaming CLI processes, isolated homes, a loopback model and the Rust recycle test. After aging the fixtures, move and purge succeeded. The second request included the first turn and recreated each journal. Pi recreated it without a session header. |
+| Codex, Grok Build, Gemini, oh-my-pi, DeepSeek Harness | File and catalog adapters | Same external process risk by inspection. Native continuation unverified. |
+| OpenCode, Hermes | Legacy file deletion or local visibility depending on storage | File path has the same risk. Native continuation unverified. |
+| Claude Desktop, Kimi, WorkBuddy China and international, Qoder, ZCode | Archive or native deletion by receipt | Client lifecycle varies. Open tab behavior unverified. |
+| OpenClaw, TRAE China and international, Doubao Work, T3 Code, BosAgent | Local visibility | Original sessions remain available by design. |
+| GLM | Unmanaged | Outside history registry. |
+
+Windows working tree over c4ddeb36. Synthetic renderer tests exercise all 22 history identities with delayed refresh and cover failed and local-only Qwen operations. Native macOS and installed desktop UI verification pending.
+
 ## Kimi recycle-bin title preservation (2026-12-15)
 
 The [Kimi title report](2026-12-15-kimi-trash-titles.md) records the scoped

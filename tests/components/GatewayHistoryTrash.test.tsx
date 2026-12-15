@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
+import { toast } from "sonner";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import en from "@/i18n/locales/en.json";
@@ -349,7 +350,7 @@ it("confirms a permanent deletion before purging a gateway entry", async () => {
   await waitFor(() => expect(purge).toHaveBeenCalledWith(first));
 });
 
-it.each([
+const historyAgents = [
   "claude",
   "claude-desktop",
   "codex",
@@ -372,7 +373,129 @@ it.each([
   "doubaowork",
   "t3code",
   "bosagent",
-] as const)(
+] as const;
+
+it.each(["varyOnly", "nativeRecycle"] as const)(
+  "avoids a deletion notice for a retained Qwen session (%s)",
+  async (cleanupEffect) => {
+    const info = vi.spyOn(toast, "info").mockReturnValue(1);
+    const agent = "qwen" as const;
+    const reference = { agent, key: "retained" };
+    const entry = {
+      reference,
+      title: "Retained fixture",
+      project: null,
+      deletedAt,
+      cleanupEffect,
+    };
+    const local = cleanupEffect === "varyOnly";
+    const name = local ? "Clear VaryAI record" : "Delete forever";
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows: [],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(gatewayTrashApi, "list").mockResolvedValue({ entries: [] });
+    let cleared = false;
+    vi.spyOn(historyTrashApi, "list").mockImplementation(async () => ({
+      entries: cleared ? [] : [entry],
+      hiddenMatchKeys: [],
+    }));
+    const purge = vi.spyOn(historyTrashApi, "purge");
+    if (local)
+      purge.mockImplementation(async () => {
+        cleared = true;
+      });
+    else purge.mockRejectedValue("sessionHistory.changed");
+    await mount([
+      {
+        agent,
+        granted: true,
+        hasSavedGrant: true,
+        scope: "scope",
+        home: "/fixture",
+      },
+    ]);
+    fireEvent.click(await bin(1));
+    fireEvent.click(await screen.findByRole("button", { name }));
+    const dialog = screen.getByRole("dialog");
+    if (local) expect(dialog).not.toHaveTextContent(/close.*tab/i);
+    fireEvent.click(within(dialog).getByRole("button", { name }));
+    if (local)
+      await waitFor(() => expect(screen.queryByText(entry.title)).toBeNull());
+    else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        en.sessionHistory.changed,
+      );
+      expect(screen.getByText(entry.title)).toBeVisible();
+    }
+    expect(info).not.toHaveBeenCalled();
+  },
+);
+
+it.each(historyAgents)(
+  "removes a confirmed %s purge before refresh and warns about open tabs",
+  async (agent) => {
+    const info = vi.spyOn(toast, "info").mockReturnValue(1);
+    const reference = { agent, key: "fixture-trash" };
+    const entry = {
+      reference,
+      title: "Deleted fixture",
+      project: null,
+      deletedAt,
+      cleanupEffect: "nativeRecycle" as const,
+    };
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows: [],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(gatewayTrashApi, "list").mockResolvedValue({ entries: [] });
+    vi.spyOn(historyTrashApi, "list")
+      .mockResolvedValueOnce({ entries: [entry], hiddenMatchKeys: [] })
+      .mockImplementation(() => new Promise(() => {}));
+    let complete!: () => void;
+    vi.spyOn(historyTrashApi, "purge").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    await mount([
+      {
+        agent,
+        granted: true,
+        hasSavedGrant: true,
+        scope: "scope",
+        home: "/fixture",
+      },
+    ]);
+    fireEvent.click(await bin(1));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete forever" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/close.*tab/i);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Delete forever" }),
+    );
+    await waitFor(() =>
+      expect(historyTrashApi.purge).toHaveBeenCalledWith(reference),
+    );
+    expect(info).not.toHaveBeenCalled();
+    expect(screen.getByText(entry.title)).toBeVisible();
+    act(() => complete());
+    await waitFor(() => expect(screen.queryByText(entry.title)).toBeNull());
+    expect(info).toHaveBeenCalledWith(
+      expect.stringMatching(/session deleted.*new session/i),
+      expect.any(Object),
+    );
+  },
+);
+
+it.each(historyAgents)(
   "shows the %s move outcome in the confirmation and allows a safe retry",
   async (agent) => {
     const reference = { agent, key: "synthetic-session" };
