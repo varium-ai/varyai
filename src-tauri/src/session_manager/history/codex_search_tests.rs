@@ -2,6 +2,9 @@ use super::*;
 use serde_json::json;
 use std::io::Write;
 
+#[path = "codex_long_search_tests.rs"]
+mod long_sessions;
+
 #[test]
 fn codex_body_search_reaches_tail_beyond_twenty_four_mib_without_serializing_body() {
     let temp = tempfile::tempdir().unwrap();

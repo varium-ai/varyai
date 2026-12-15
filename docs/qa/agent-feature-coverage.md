@@ -133,6 +133,12 @@ The shared renderer applies on macOS and Windows; native acceptance is pending.
 
 ## Codex plain-file streaming search (2026-12-14)
 
+The [2026-12-15 long-session recheck](2026-12-15-codex-long-search-recheck.md)
+records the existing ordinary-file and page-chain fixes, an explicit per-Agent
+scope matrix and independent extreme-size regression evidence. Native client
+acceptance remains separate from synthetic tests; Windows-only checks are
+excluded from that recheck at the user's request.
+
 Pre-implementation inventory: `APP_IDS`, backend shared/native registries and external OMP. Codex CLI and Desktop on macOS/Windows search native JSONL through the same Rust implementation; all other Agent native/protocol adapters and permission states remain unchanged. Preserve identity checks, hidden-session filtering, visible user/assistant text and list pagination. Paginated chain search retains the existing adapter; unpublished page-chain improvements remain pending. Do not expose tool inputs, reasoning or body excerpts. Scan records without retaining the transcript. Synthetic tests and native acceptance are recorded separately in [verification](2026-12-14-codex-body-search.md).
 
 | Agent ID | Entry points / adapters | Runtime / UI | Verification |
