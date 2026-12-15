@@ -205,6 +205,13 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     let root = tmp.path().canonicalize().unwrap();
     let bin_tmp = tempfile::tempdir().unwrap();
     let bin = store(bin_tmp.path()).unwrap();
+    write(
+        &root,
+        Path::new("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("sqlite_home", &root)]))
+            .unwrap()
+            .as_bytes(),
+    );
     let id = Uuid::new_v4().to_string();
     let path = PathBuf::from(format!("sessions/2026/12/12/rollout-{id}.jsonl"));
     write(
@@ -222,15 +229,43 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
         workbuddy: None,
         qoder: None,
     };
+    let manifest_hash = files::save(&bin, &plan).unwrap();
+    let plan = files::read(&bin, &manifest_hash).unwrap();
+    assert_eq!(plan.paths, vec![path.clone()]);
+    assert!(!root.join(&path).exists());
     let db = Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME)).unwrap();
-    db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT); CREATE TABLE thread_dynamic_tools(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE); INSERT INTO threads VALUES('neighbor','/synthetic/neighbor');").unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT); CREATE TABLE thread_dynamic_tools(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE); CREATE TABLE thread_read_receipts(thread_id TEXT); CREATE TABLE session_model_ids(session_id TEXT); CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT); INSERT INTO threads VALUES('neighbor','/synthetic/neighbor'); INSERT INTO thread_dynamic_tools VALUES('neighbor'); INSERT INTO thread_read_receipts VALUES('neighbor'); INSERT INTO session_model_ids VALUES('neighbor'); INSERT INTO thread_spawn_edges VALUES('neighbor','other');").unwrap();
     db.execute(
         "INSERT INTO threads VALUES(?1,?2)",
-        rusqlite::params![id, tmp.path().join(&path).to_string_lossy()],
+        rusqlite::params![id, root.join(&path).to_string_lossy()],
     )
     .unwrap();
     db.execute("INSERT INTO thread_dynamic_tools VALUES(?1)", [&id])
         .unwrap();
+    db.execute("INSERT INTO thread_read_receipts VALUES(?1)", [&id])
+        .unwrap();
+    db.execute("INSERT INTO session_model_ids VALUES(?1)", [&id])
+        .unwrap();
+    db.execute(
+        "INSERT INTO thread_spawn_edges VALUES(?1,'neighbor')",
+        [&id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO thread_spawn_edges VALUES('neighbor',?1)",
+        [&id],
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT rollout_path FROM threads WHERE id=?1",
+            [&id],
+            |row| { row.get::<_, String>(0) }
+        )
+        .unwrap(),
+        root.join(&plan.paths[0]).to_string_lossy(),
+    );
+    super::codex::recoverable(&root, &bin, &plan).unwrap();
     super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
@@ -241,7 +276,52 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
         db.query_row("SELECT count(*) FROM thread_dynamic_tools", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        0
+        1
+    );
+    for (table, column) in [
+        ("thread_dynamic_tools", "thread_id"),
+        ("thread_read_receipts", "thread_id"),
+        ("session_model_ids", "session_id"),
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            1,
+        );
+        assert_eq!(
+            db.query_row(&format!("SELECT {column} FROM {table}"), [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            "neighbor",
+        );
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM thread_spawn_edges", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        1,
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges",
+            [],
+            |row| { Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) }
+        )
+        .unwrap(),
+        ("neighbor".to_owned(), "other".to_owned()),
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT rollout_path FROM threads WHERE id='neighbor'",
+            [],
+            |row| { row.get::<_, String>(0) }
+        )
+        .unwrap(),
+        "/synthetic/neighbor",
     );
     super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     db.execute(
@@ -249,16 +329,29 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
         [&id],
     )
     .unwrap();
+    db.execute("INSERT INTO thread_dynamic_tools VALUES(?1)", [&id])
+        .unwrap();
     assert!(super::codex::purge(&root, &bin, &plan, || panic!(
         "foreign thread must stay restorable"
     ))
     .is_err());
     assert!(super::codex::recoverable(&root, &bin, &plan).is_err());
     assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM thread_dynamic_tools WHERE thread_id=?1",
+            [&id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        1,
+    );
+    assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         2
     );
+    assert!(bin.read("item-0").is_ok());
+    assert_eq!(files::read(&bin, &manifest_hash).unwrap().paths, plan.paths);
 }
 
 #[test]
