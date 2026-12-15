@@ -140,3 +140,33 @@ checks are excluded by request; Linux, Windows, native UI and exact-revision rem
 CI remain separate acceptance requirements. The pricing worker's broad rebased
 checks reported unrelated Hermes installer, Qoder codec, Codex purge, ZCode preview
 and `profile_bundle` failures; those are not silently treated as passed here.
+
+## Final local and remote verification
+
+Final production code was committed through `900038d6`, followed by regression
+fixtures `63448f93` and formatting-only repair `2ce0e612`. Reordering the fixture
+functions for precise per-bug staging accidentally retained one extra blank line;
+the three backend CI logs for run `49533207994` confirmed this rustfmt failure.
+The blank line was removed and `cargo fmt --check` passed before pushing
+`2ce0e612`; earlier cancelled/failed runs are not acceptance for this revision.
+
+- Final renderer rerun: 346 files / 6,361 tests passed; renderer build and format
+  passed. TypeScript, production audit and all applicable helper suites passed
+  except the installed Qoder codec helper (2 passed, 1 failed with
+  `qoder_codec_unavailable`). No Qoder code was changed in this work.
+- `cargo check`: passed. Broad Hermes filter: 107 passed, 1 failed in the
+  unrelated official-installer command assertion.
+- Full `cargo test --no-fail-fast`: library 8,632 passed, 5 failed, 57 ignored;
+  integrations 164 passed, 3 failed. No Hermes/Doubao card regression failed.
+- Library failures: Hermes installer assertion, installed Qoder SDK codec,
+  native-subscription browser callback, Codex purge identity and ZCode missing
+  preview. Integration failures are the three `profile_bundle` cases reported
+  separately by the pricing worker. Assertions were not weakened or disabled.
+- Final Rust formatting passed. The previously verified strict Clippy result
+  covers unchanged production code; later edits only reorder fixtures, remove
+  the blank line and update this report.
+
+Local logs: `/tmp/agy-full-cargo.log`, `/tmp/agy-final-unit.log`,
+`/tmp/agy-check.log`, `/tmp/agy-clippy.log`, `/tmp/agy-redactions.log`,
+`/tmp/agy-doubao.log`. Exact-revision CI after the formatting repair/report update
+is pending; this is not a passing all-platform acceptance claim.
