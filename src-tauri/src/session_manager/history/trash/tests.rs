@@ -144,12 +144,12 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT); CREATE TABLE thread_dynamic_tools(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE); INSERT INTO threads VALUES('neighbor','/synthetic/neighbor');").unwrap();
     db.execute(
         "INSERT INTO threads VALUES(?1,?2)",
-        rusqlite::params![id, root.join(&path).to_string_lossy()],
+        rusqlite::params![id, tmp.path().join(&path).to_string_lossy()],
     )
     .unwrap();
     db.execute("INSERT INTO thread_dynamic_tools VALUES(?1)", [&id])
         .unwrap();
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -161,13 +161,17 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
             .unwrap(),
         0
     );
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     db.execute(
         "INSERT INTO threads VALUES(?1,'/synthetic/replaced')",
         [&id],
     )
     .unwrap();
-    assert!(super::codex::purge(&root, &bin, &plan).is_err());
+    assert!(super::codex::purge(&root, &bin, &plan, || panic!(
+        "foreign thread must stay restorable"
+    ))
+    .is_err());
+    assert!(super::codex::recoverable(&root, &bin, &plan).is_err());
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -198,9 +202,10 @@ fn codex_purge_resumes_after_staged_rollout_was_removed() {
         workbuddy: None,
         qoder: None,
     };
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     bin.remove_file("item-0").unwrap();
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    assert!(super::codex::recoverable(&root, &bin, &plan).is_err());
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     let db = Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME)).unwrap();
     db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT)")
         .unwrap();
@@ -209,7 +214,7 @@ fn codex_purge_resumes_after_staged_rollout_was_removed() {
         rusqlite::params![id, root.join(&plan.paths[0]).to_string_lossy()],
     )
     .unwrap();
-    assert!(super::codex::purge(&root, &bin, &plan).is_err());
+    assert!(super::codex::purge(&root, &bin, &plan, || Ok(())).is_err());
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -719,6 +724,7 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
         serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(&state)).unwrap()).unwrap()
     };
     assert_eq!(read()["archived"], true);
+    compression::pack_fixture(&root.join(&state));
     card.set_archived(&home, session, false).unwrap();
     assert_eq!(read(), original);
     assert_eq!(fs::read(root.join(&journal)).unwrap(), b"fixture context");
@@ -738,6 +744,7 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
         Err("sessionHistory.nativeActive")
     );
     fs::remove_file(root.join(lock)).unwrap();
+    compression::pack_fixture(&root.join(&state));
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();
     files::transfer(&home, &bin, &manifest, false).unwrap();
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();

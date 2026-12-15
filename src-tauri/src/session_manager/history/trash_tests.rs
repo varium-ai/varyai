@@ -338,12 +338,81 @@ fn recycle_bin_with_disposable_grants() {
             .any(|v| v.reference.key == r.key));
 
         let expired = chrono::Utc::now().timestamp() as u64 - 7 * 86400;
+        let packed = compression::pack_fixture(&first);
+        idle(&packed);
+        let todo = root.join(format!("todos/{id}-agent.json"));
+        if agent == Agent::Claude {
+            fs::create_dir_all(todo.parent().unwrap()).unwrap();
+            fs::write(&todo, b"[]").unwrap();
+            idle(&todo);
+        }
+        let r = list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.native_id == id)
+            .unwrap()
+            .reference;
         trash::move_at(agent, vec![r.clone()], expired).unwrap();
         let listing_before = listing(&traces).unwrap();
         assert_eq!(listing_before.entries.len(), 1);
         let old_receipt = listing_before.entries[0].reference.clone();
         assert!(trash::purge(moved).is_err());
-        trash::purge(old_receipt.clone()).unwrap();
+        if agent == Agent::Codex {
+            let db = rusqlite::Connection::open(&state_db).unwrap();
+            let saved = first.to_string_lossy();
+            let ordinary = saved.strip_prefix(r"\\?\").unwrap_or(&saved);
+            db.execute(
+                "UPDATE threads SET rollout_path=?1 WHERE id=?2",
+                rusqlite::params![ordinary, id],
+            )
+            .unwrap();
+            let index_path = trash::index_path(agent, &scope);
+            let packed = &packed;
+            fs::write(&first, b"replacement").unwrap();
+            assert_eq!(trash::purge(old_receipt.clone()), Err(STALE));
+            assert_eq!(fs::read(&first).unwrap(), b"replacement");
+            fs::remove_file(&first).unwrap();
+            trash::restore(old_receipt.clone()).unwrap();
+            assert!(packed.is_file());
+            idle(packed);
+            trash::move_at(agent, vec![r.clone()], expired).unwrap();
+            let old_receipt = listing(&traces).unwrap().entries[0].reference.clone();
+            let mut index: serde_json::Value =
+                serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+            index[&id]["phase"] = serde_json::json!("Purging");
+            fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+            trash::restore(old_receipt.clone()).unwrap();
+            assert_eq!(
+                zstd::decode_all(fs::File::open(packed).unwrap()).unwrap(),
+                before
+            );
+            idle(packed);
+            trash::move_at(agent, vec![r.clone()], expired).unwrap();
+        } else {
+            assert!(!todo.exists());
+            fs::write(&first, b"replacement").unwrap();
+            assert_eq!(trash::restore(old_receipt.clone()), Err(STALE));
+            assert_eq!(fs::read(&first).unwrap(), b"replacement");
+            fs::remove_file(&first).unwrap();
+            tauri::async_runtime::block_on(crate::commands::native_history_trash_restore(
+                old_receipt,
+            ))
+            .unwrap();
+            assert_eq!(fs::read(&todo).unwrap(), b"[]");
+            assert_eq!(
+                zstd::decode_all(fs::File::open(&packed).unwrap()).unwrap(),
+                before
+            );
+            idle(&packed);
+            trash::move_at(agent, vec![r.clone()], expired).unwrap();
+        }
+        let old_receipt = listing(&traces).unwrap().entries[0].reference.clone();
+        tauri::async_runtime::block_on(crate::commands::native_history_trash_purge(
+            old_receipt.clone(),
+        ))
+        .unwrap();
+        assert!(!packed.exists() && !todo.exists());
         assert!(trash::restore(old_receipt.clone()).is_err());
         let restarted = Store::default();
         let after = listing(&restarted).unwrap();
@@ -755,6 +824,9 @@ fn desktop_cleanup_across_granted_profiles() {
     let recycled = || trash::list(agent, str::to_owned).unwrap().entries;
     let entries = recycled();
     assert_eq!(entries.len(), 2);
+    for (_, path) in &cards {
+        compression::pack_fixture(path);
+    }
     for e in entries {
         trash::restore(e.reference).unwrap();
     }
@@ -772,7 +844,9 @@ fn desktop_cleanup_across_granted_profiles() {
         assert_eq!(native["initialMessage"], "Original message");
         idle(&path);
         trash::move_sessions(agent, vec![r.reference.clone()]).unwrap();
+        let compressed = compression::pack_fixture(&path);
         trash::purge(recycled().pop().unwrap().reference).unwrap();
+        assert!(!compressed.exists());
         assert!(!path.exists());
     }
     assert!(recycled().is_empty() && list(agent, 0, None).unwrap().rows.is_empty());
