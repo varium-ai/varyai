@@ -1,5 +1,13 @@
 # Agent feature coverage
 
+## History input token labels (2026-12-15)
+
+The [renderer-only input-label matrix](2026-12-15-history-input-labels.md)
+records the complete Agent inventory, normalized native/gateway contract,
+missing-counter rules and verification status. Native adapters are unchanged;
+Windows-specific acceptance is excluded by the task. Shared renderer tests do
+not establish live native Agent acceptance.
+
 ## Ordered history repair migration (2026-12-15)
 
 The [batch migration matrix](2026-12-15-history-batch-migration.md) records the

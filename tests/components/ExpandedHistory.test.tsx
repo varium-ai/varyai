@@ -2109,7 +2109,7 @@ it.each(inventory)(
     )!;
     expect(summary).toHaveTextContent("fixture-model · Example Provider");
     expect(summary.textContent?.match(/Example Provider/g)).toHaveLength(1);
-    expect(summary).toHaveTextContent("63% cache hit");
+    expect(summary).toHaveTextContent("62.5% cache hit");
     expect(summary).toHaveTextContent("≈$0.12 saved");
     expect(summary).toHaveTextContent("2 redactions");
   },
@@ -2636,14 +2636,15 @@ it.each(inventory)(
       screen.getByRole("region", { name: "Conversation details" }),
     );
     expect(await pane.findByText("155 tokens")).toBeVisible();
-    expect(pane.getByText("Input 100")).toBeVisible();
+    expect(pane.getByText("Uncached input 100")).toBeVisible();
+    expect(pane.getByText("Total input 130")).toBeVisible();
     expect(pane.getByText("Output 25")).toBeVisible();
   },
 );
 
 it.each([
-  ["openclaw", 5372, 39, "5,411 tokens"],
-  ["hermes", 11098, 55, "11,153 tokens"],
+  ["openclaw", 5372, 39, "5,411 recorded tokens (partial)"],
+  ["hermes", 11098, 55, "11,153 recorded tokens (partial)"],
 ] as const)(
   "renders the fresh native %s counters in details",
   async (agent, input, output, total) => {
@@ -2690,12 +2691,12 @@ it("shows gateway-only token consumption in details while keeping its card compa
     </I18nextProvider>,
   );
   const card = await screen.findByRole("button", { name: /Gateway fixture/ });
-  expect(within(card).queryByText("42 tokens")).toBeNull();
+  expect(within(card).queryByText("42 recorded tokens (partial)")).toBeNull();
   fireEvent.click(card);
   expect(
     await within(
       screen.getByRole("region", { name: "Conversation details" }),
-    ).findByText("42 tokens"),
+    ).findByText("42 recorded tokens (partial)"),
   ).toBeVisible();
 });
 

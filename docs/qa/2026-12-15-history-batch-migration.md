@@ -128,3 +128,17 @@ failure, which passes isolated retry and the subsequent complete run. Renderer
 typecheck/build/format/audit and 670 focused cases pass; the two concurrent
 scrollbar test-first cases currently fail (6,226 renderer tests passed), pending
 that worker's implementation. Cargo is released to the parallel pricing worker.
+
+### Input-label renderer integration
+
+The supplied renderer patch reproduces 79 failed / 591 passed focused tests before
+implementation, then passes all 670 focused tests after integration with Codex
+attachment regressions. The four runtime languages explicitly distinguish fresh
+input, total input and overall tokens; missing counters remain unknown and the
+screenshot hit rate remains `99.88%`. Native/gateway precedence, explicit zero,
+overflow/invalid values and all history Agents (including OMP) are covered.
+Typecheck, build, formatting and production audit pass. Full renderer currently
+has only the concurrent scrollbar worker's two test-first failures; its later CSS
+implementation requires another full combined run. No native UI acceptance is
+claimed. Parallel pricing/time/scroll source changes are excluded from this
+task's commits and must be verified on the final combined revision separately.

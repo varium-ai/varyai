@@ -25,8 +25,14 @@ export function HistorySource({
       row?.modelGateway &&
       t("sessionHistory.unrecordedProviderVia", { gateway: row.modelGateway }),
     rate != null &&
+      Number.isFinite(rate) &&
+      rate >= 0 &&
+      rate <= 1 &&
       t("sessionHistory.cacheHit", {
-        rate: rate.toLocaleString(locale, { style: "percent" }),
+        rate: rate.toLocaleString(locale, {
+          style: "percent",
+          maximumFractionDigits: 2,
+        }),
       }),
     saved &&
       t("sessionHistory.cacheSavings", {

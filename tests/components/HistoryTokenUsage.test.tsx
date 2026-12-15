@@ -1,0 +1,152 @@
+import { render, screen } from "@testing-library/react";
+import { createInstance } from "i18next";
+import { I18nextProvider } from "react-i18next";
+import { describe, expect, it } from "vitest";
+import { APP_IDS } from "@/config/appConfig";
+import {
+  HistoryTokenUsage,
+  recordedTokenMetrics,
+} from "@/components/sessions/HistoryTokenUsage";
+import { HistorySource } from "@/components/sessions/HistorySource";
+import type { HistoryMetrics } from "@/lib/api/sessions";
+import en from "@/i18n/locales/en.json";
+import zh from "@/i18n/locales/zh.json";
+import ja from "@/i18n/locales/ja.json";
+import zhTW from "@/i18n/locales/zh-TW.json";
+
+const resources = { en, zh, ja, "zh-TW": zhTW };
+const example: HistoryMetrics = {
+  inputTokens: 16,
+  cacheReadTokens: 12800,
+  cacheCreationTokens: 0,
+  outputTokens: 18,
+  cacheHitRate: 12800 / 12816,
+};
+
+async function mount(metrics?: HistoryMetrics, language = "en") {
+  const i18n = createInstance();
+  await i18n.init({
+    lng: language,
+    resources: Object.fromEntries(
+      Object.entries(resources).map(([locale, translation]) => [
+        locale,
+        { translation },
+      ]),
+    ),
+  });
+  return {
+    i18n,
+    ...render(
+      <I18nextProvider i18n={i18n}>
+        <HistoryTokenUsage metrics={metrics} />
+        <HistorySource route={{ model: "Synthetic model", metrics }} />
+      </I18nextProvider>,
+    ),
+  };
+}
+
+describe("history token presentation", () => {
+  it.each(Object.keys(resources))(
+    "explains the screenshot example without double counting in %s",
+    async (language) => {
+      const { i18n } = await mount(example, language);
+      const format = (value: number) => value.toLocaleString(language);
+      for (const [key, value] of [
+        ["inputTokens", 16],
+        ["cacheReadTokens", 12800],
+        ["cacheWriteTokens", 0],
+        ["totalInputTokens", 12816],
+        ["outputTokens", 18],
+        ["tokenCount", 12834],
+      ] as const) {
+        expect(
+          screen.getByText(
+            i18n.t(`sessionHistory.${key}`, { amount: format(value) }),
+          ),
+        ).toBeVisible();
+      }
+      expect(
+        screen.getByText(i18n.t("sessionHistory.inputTokenFormula")),
+      ).toBeVisible();
+      expect(screen.getByText(/99[.,]88/)).toBeVisible();
+    },
+  );
+
+  it.each([...APP_IDS.filter((agent) => agent !== "glm"), "omp"])(
+    "keeps normalized %s native metrics separate from gateway metrics",
+    async () => {
+      const gateway = { ...example, inputTokens: 500 };
+      const original = structuredClone(example);
+      expect(recordedTokenMetrics(example, gateway)).toBe(example);
+      await mount(recordedTokenMetrics(example, gateway));
+      expect(screen.getByText("Total input 12,816")).toBeVisible();
+      expect(example).toEqual(original);
+    },
+  );
+
+  it("uses gateway fallback only when native counters are absent, including external oh-my-pi", async () => {
+    expect(recordedTokenMetrics({ cacheHitRate: 0.5 }, example)).toBe(example);
+    await mount(recordedTokenMetrics(undefined, example));
+    expect(screen.getByText("Total input 12,816")).toBeVisible();
+    expect(recordedTokenMetrics({ inputTokens: 0 }, example)).toEqual({
+      inputTokens: 0,
+    });
+  });
+
+  it("includes cache writes exactly once in input and total tokens", async () => {
+    await mount({ ...example, cacheCreationTokens: 100 });
+    expect(screen.getByText("Total input 12,916")).toBeVisible();
+    expect(screen.getByText("12,934 tokens")).toBeVisible();
+  });
+
+  it.each([undefined, null])(
+    "does not treat a missing cache write counter (%s) as zero",
+    async (cacheCreationTokens) => {
+      await mount({ ...example, cacheCreationTokens });
+      expect(screen.queryByText(/^Total input [\d,]+$/)).toBeNull();
+      expect(
+        screen.getByText("12,834 recorded tokens (partial)"),
+      ).toBeVisible();
+      expect(screen.queryByText("Cache write 0")).toBeNull();
+    },
+  );
+
+  it("keeps known input total when output is missing", async () => {
+    await mount({ ...example, outputTokens: undefined });
+    expect(screen.getByText("Total input 12,816")).toBeVisible();
+    expect(screen.getByText("12,816 recorded tokens (partial)")).toBeVisible();
+  });
+
+  it.each([
+    undefined,
+    {},
+    { cacheHitRate: 0.5 },
+    { inputTokens: -1 },
+    { inputTokens: Number.NaN },
+    { inputTokens: Number.POSITIVE_INFINITY },
+    { inputTokens: 1.5 },
+    { ...example, inputTokens: Number.MAX_SAFE_INTEGER },
+  ])("hides absent or unsafe counters: %j", async (metrics) => {
+    await mount(metrics);
+    expect(screen.queryByRole("group", { name: "Token usage" })).toBeNull();
+  });
+
+  it("retains explicitly recorded zero counters", async () => {
+    await mount({
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+    });
+    expect(screen.getByText("Total input 0")).toBeVisible();
+    expect(screen.getByText("0 tokens")).toBeVisible();
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -0.5, 1.5])(
+    "does not display an invalid recorded hit rate %s",
+    async (cacheHitRate) => {
+      await mount({ ...example, cacheHitRate });
+      expect(screen.queryByText(/Cache hit/)).toBeNull();
+    },
+  );
+});

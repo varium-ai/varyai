@@ -5071,7 +5071,10 @@
   },
   "sessionHistory": {
     "tokenCount": "{{amount}} Token",
-    "inputTokens": "输入 {{amount}}",
+    "inputTokens": "未缓存输入 {{amount}}",
+    "totalInputTokens": "输入总量 {{amount}}",
+    "partialTokenCount": "已记录 {{amount}} Token（不完整）",
+    "inputTokenFormula": "输入总量 = 未缓存输入 + 缓存读取 + 缓存写入。Token 总量 = 输入总量 + 输出。缺失计数表示未知，不视为 0。",
     "outputTokens": "输出 {{amount}}",
     "cacheReadTokens": "缓存读取 {{amount}}",
     "cacheWriteTokens": "缓存写入 {{amount}}",

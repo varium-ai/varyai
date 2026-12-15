@@ -5072,7 +5072,10 @@
   },
   "sessionHistory": {
     "tokenCount": "{{amount}} tokens",
-    "inputTokens": "Input {{amount}}",
+    "inputTokens": "Uncached input {{amount}}",
+    "totalInputTokens": "Total input {{amount}}",
+    "partialTokenCount": "{{amount}} recorded tokens (partial)",
+    "inputTokenFormula": "Total input = uncached input + cache read + cache write. Total tokens = total input + output. Missing counters are unknown, not zero.",
     "outputTokens": "Output {{amount}}",
     "cacheReadTokens": "Cache read {{amount}}",
     "cacheWriteTokens": "Cache write {{amount}}",

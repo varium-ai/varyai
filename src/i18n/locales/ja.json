@@ -4997,7 +4997,10 @@
   },
   "sessionHistory": {
     "tokenCount": "{{amount}} トークン",
-    "inputTokens": "入力 {{amount}}",
+    "inputTokens": "未キャッシュ入力 {{amount}}",
+    "totalInputTokens": "入力合計 {{amount}}",
+    "partialTokenCount": "記録済み {{amount}} トークン（一部）",
+    "inputTokenFormula": "入力合計 = 未キャッシュ入力 + キャッシュ読取 + キャッシュ書込。トークン合計 = 入力合計 + 出力。未記録のカウンターは不明であり、0 とはみなしません。",
     "outputTokens": "出力 {{amount}}",
     "cacheReadTokens": "キャッシュ読取 {{amount}}",
     "cacheWriteTokens": "キャッシュ書込 {{amount}}",
