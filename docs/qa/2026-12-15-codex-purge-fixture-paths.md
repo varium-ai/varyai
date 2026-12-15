@@ -48,5 +48,26 @@ out of disk space. It is not reported as a passing runtime test.
 
 The original remote Linux job and frontend checks passed. The completed original
 macOS log (`152556275938`) reports 8,635 passed, 2 failed, 57 ignored: the same
-Codex path fixture and a separate ZCode missing-preview fixture. The latter needs
-its own repair. Fresh exact-revision Windows/macOS/Linux CI remains required.
+Codex path fixture and a separate ZCode missing-preview fixture. Fresh
+exact-revision Windows/macOS/Linux CI remains required.
+
+## Separate ZCode fixture repair
+
+The missing-preview fixture built its companion database below the noncanonical
+temporary directory. On macOS, this can include the `/var` symlink while the
+metadata reader opens immutable SQLite with `SQLITE_OPEN_NOFOLLOW`; the original
+job failed at the first supposedly empty-store read with
+`sessionHistory.incomplete`. The fixture now canonicalizes its temporary root
+before creating `.zcode/v2` and `.zcode/cli/db/db.sqlite`. No production path,
+no-follow, completeness or missing-session check was relaxed.
+
+The fixture additionally verifies the resolved companion-store location, checks
+that each of the four supported tables blocks missing-session acceptance when it
+contains the session, then accepts again after cleanup. Child sessions referring
+to either prefixed or unprefixed parent IDs must also block acceptance. Malformed
+preview checks remain, followed by a final valid empty-store check.
+
+`cargo check --tests` and Rust formatting passed with this separate repair.
+After disk space became available, the exact
+`missing_preview_requires_an_empty_companion_store` runtime regression passed on
+macOS (1 passed, 0 failed). Fresh remote CI remains a separate acceptance gate.

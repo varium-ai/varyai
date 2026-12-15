@@ -65,7 +65,7 @@ mod tests {
     #[test]
     fn missing_preview_requires_an_empty_companion_store() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().join(".zcode");
+        let base = dir.path().canonicalize().unwrap().join(".zcode");
         let root = base.join("v2");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(base.join("cli/db")).unwrap();
@@ -74,6 +74,10 @@ mod tests {
         let check = |value: &Value| validate_missing(&root, "sess_demo", value);
         assert!(check(&preview).is_err());
         db.execute_batch("CREATE TABLE session(id TEXT,parent_id TEXT); CREATE TABLE message(session_id TEXT); CREATE TABLE part(session_id TEXT); CREATE TABLE session_entry(session_id TEXT);").unwrap();
+        assert_eq!(
+            crate::session_manager::providers::zcode::transcript_store(&root),
+            Some((base.as_path(), Path::new("cli/db/db.sqlite"))),
+        );
         check(&preview).unwrap();
         for table in ["session", "message", "part", "session_entry"] {
             let key = if table == "session" {
@@ -88,12 +92,24 @@ mod tests {
             .unwrap();
             assert!(check(&preview).is_err());
             db.execute(&format!("DELETE FROM {table}"), []).unwrap();
+            check(&preview).unwrap();
+        }
+        for id in ["sess_demo", "demo"] {
+            db.execute(
+                "INSERT INTO session(id,parent_id) VALUES ('sess_child',?1)",
+                [id],
+            )
+            .unwrap();
+            assert!(check(&preview).is_err());
+            db.execute("DELETE FROM session", []).unwrap();
+            check(&preview).unwrap();
         }
         for field in ["sessionId", "sessionIds", "incomplete", "blockedReason"] {
             let old = preview[field].take();
             assert!(check(&preview).is_err());
             preview[field] = old;
         }
+        check(&preview).unwrap();
     }
 }
 
