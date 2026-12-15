@@ -79,7 +79,10 @@ impl Parsed {
                                 field(&b["source"], "data")
                             )
                         };
-                        if role == "user" && valid_image(&url) {
+                        if role == "user" {
+                            if !valid_image(&url) {
+                                self.complete = false;
+                            }
                             images.push(url);
                         } else {
                             self.complete = false;
@@ -121,7 +124,13 @@ impl Parsed {
         } else {
             self.complete = false;
         }
+        let start = self.turns.len();
         self.flush_message(role, &mut parts, &mut images, at);
+        if role == "user" {
+            if let Some(turn) = self.turns.get_mut(start) {
+                turn.image_links = super::images::native_links(content);
+            }
+        }
     }
 
     pub(super) fn flush_message(
@@ -142,6 +151,7 @@ impl Parsed {
                 text,
                 at: at.into(),
                 images: std::mem::take(images),
+                image_links: vec![],
                 tool: None,
             });
         }

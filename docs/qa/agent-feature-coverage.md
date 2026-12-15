@@ -1,5 +1,12 @@
 # Agent feature coverage
 
+## Ordered history repair migration (2026-12-15)
+
+The [batch migration matrix](2026-12-15-history-batch-migration.md) records the
+current-branch inventory, exact scope, screenshot contract and verification.
+Earlier isolated-worker check records below describe their original trees,
+not acceptance of this combined branch. Native acceptance remains unverified.
+
 ## Move confirmation timing (2026-12-15)
 
 The shared trash matrix below covers each APP_IDS, connection registry and history identity on Windows and macOS. Single and bulk moves close on confirmed IPC success while the affected history and bin queries refresh in the background. Failed selections remain available for retry. On Windows over 97e6ff10, the Grok delayed refresh case reproduced the blocked dialog before the fix. All 34 GatewayHistoryTrash UI tests passed afterward, including delayed refresh for 22 history identities and gateway records. Native desktop timing on both platforms remains unverified.
@@ -8498,6 +8505,11 @@ The screenshot proves conflicting presentation, not image forwarding failure or 
 Validation: `pnpm typecheck`, `pnpm build:renderer`, scoped Prettier and diff whitespace checks passed on macOS arm64 over `5c0839ed` plus this change. Per user instruction, no test suites were executed. Synthetic fixtures cover the active winner, unselected resting seat and completed response title/rate for every APP_IDS identity plus OMP. Native Codex image+text reproduction and native-title binding remain unverified; no backend payload or cooldown admission change was made.
 
 ## Native transcript image display (2026-12-14)
+
+Acceptance correction: the original image projection did not unwrap the Codex
+attachment envelope and could count an embedded image and its missing clipboard
+reference twice. The [repair inventory and evidence](2026-12-15-codex-attachment-projection.md)
+track this separately; native acceptance remains unverified until recorded there.
 
 Pre-implementation inventory: shared transcript rendering will expose validated embedded images and resolve explicit user attachment markers from the granted native store or the known Tideport attachment directory. Read-only raster files only, no network loads or arbitrary local paths; missing attachments remain explicit. Request, export and continuation payloads retain their original content.
 
