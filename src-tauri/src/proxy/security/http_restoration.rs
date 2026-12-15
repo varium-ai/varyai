@@ -1705,13 +1705,15 @@ fn admit_http_request_for_actor(
             budget.clone(),
         ) {
             Ok(mut state) => {
-                if matches!(audit_session, Ok(None)) {
-                    state.history_turn =
-                        crate::session_manager::history::redactions::request_turn_for_agent(
-                            body,
-                            &super::extractor::CurrentTurn::for_agent(body, app_type.as_str()),
-                            app_type.as_str(),
-                        );
+                if let Ok(session) = &audit_session {
+                    if super::should_capture_history_turn(app_type.as_str(), session.as_deref()) {
+                        state.history_turn =
+                            crate::session_manager::history::redactions::request_turn_for_agent(
+                                body,
+                                &super::extractor::CurrentTurn::for_agent(body, app_type.as_str()),
+                                app_type.as_str(),
+                            );
+                    }
                 }
                 std::sync::Arc::new(state)
             }

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct Parsed {
     pub body_unavailable: Option<&'static str>,
     export_tools: Option<bool>,
+    search_only: bool,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub provider: Option<String>,
@@ -22,6 +23,7 @@ impl Parsed {
     pub(super) fn empty(complete: bool, export_tools: Option<bool>) -> Self {
         Self {
             body_unavailable: None,
+            search_only: false,
             cwd: None,
             title: None,
             provider: None,
@@ -77,7 +79,10 @@ impl Parsed {
                                 field(&b["source"], "data")
                             )
                         };
-                        if role == "user" && valid_image(&url) {
+                        if role == "user" {
+                            if !valid_image(&url) {
+                                self.complete = false;
+                            }
                             images.push(url);
                         } else {
                             self.complete = false;
@@ -119,7 +124,13 @@ impl Parsed {
         } else {
             self.complete = false;
         }
+        let start = self.turns.len();
         self.flush_message(role, &mut parts, &mut images, at);
+        if role == "user" {
+            if let Some(turn) = self.turns.get_mut(start) {
+                turn.image_links = super::images::native_links(content);
+            }
+        }
     }
 
     pub(super) fn flush_message(
@@ -140,6 +151,7 @@ impl Parsed {
                 text,
                 at: at.into(),
                 images: std::mem::take(images),
+                image_links: vec![],
                 tool: None,
             });
         }
@@ -154,6 +166,9 @@ impl Parsed {
         at: &str,
         part: Option<shell::Part>,
     ) {
+        if self.search_only {
+            return;
+        }
         if let Some(tools) = self.export_tools {
             if tools {
                 export::tool(&mut self.turns, kind, name, body);
@@ -339,8 +354,31 @@ pub(super) fn decode_records(
     whole: bool,
     export_tools: Option<bool>,
 ) -> Result<Parsed> {
+    decode_records_mode(agent, id, records, whole, export_tools, None).map(|(parsed, _)| parsed)
+}
+
+pub(super) fn search_records(
+    id: &str,
+    records: impl Iterator<Item = Result<Option<Value>>>,
+    needle: &str,
+) -> Result<bool> {
+    decode_records_mode(Agent::Codex, id, records, true, None, Some(needle)).map(|(_, found)| found)
+}
+
+fn decode_records_mode(
+    agent: Agent,
+    id: &str,
+    records: impl Iterator<Item = Result<Option<Value>>>,
+    whole: bool,
+    export_tools: Option<bool>,
+    search: Option<&str>,
+) -> Result<(Parsed, bool)> {
+    let mut found = false;
+    let mut search_seen_user = false;
     let mut out = Parsed::empty(whole, export_tools);
+    out.search_only = search.is_some();
     let mut nodes = HashMap::new();
+    let mut claude_order = Vec::new();
     let mut leaf = String::new();
     let mut identity = false;
     let mut relocated = None;
@@ -384,7 +422,7 @@ pub(super) fn decode_records(
                         }
                         // A checkpoint replaces model context, not the preceding
                         // conversation in the journal. Never replay its duplicate messages.
-                        if !out.turns.iter().any(|turn| turn.role == "user") {
+                        if !search_seen_user && !out.turns.iter().any(|turn| turn.role == "user") {
                             out.complete = false;
                             if let Some(history) = p["replacement_history"].as_array() {
                                 for item in history {
@@ -404,6 +442,8 @@ pub(super) fn decode_records(
                         if field(p, "type") == "thread_rolled_back" {
                             // An unverified branch must not reintroduce withdrawn messages.
                             out.turns.clear();
+                            found = false;
+                            search_seen_user = false;
                             codex_messages = super::codex_events::Messages::default();
                             out.countable_history = false;
                             out.complete = false;
@@ -411,6 +451,16 @@ pub(super) fn decode_records(
                     }
                     "turn_context" | "world_state" | "token_usage_record" => (),
                     _ => out.complete = false,
+                }
+                if let Some(needle) = search {
+                    // Search retains only one decoded record. Mirrored completed
+                    // events contain the same searchable text as their protocol copy.
+                    std::mem::take(&mut codex_messages).finish(&mut out);
+                    for turn in out.turns.drain(..) {
+                        search_seen_user |= turn.role == "user";
+                        found |= matches!(turn.role.as_str(), "user" | "assistant")
+                            && turn.text.to_lowercase().contains(needle);
+                    }
                 }
                 if out.paginated && v["ordinal"].as_u64() != Some(i as u64) {
                     out.complete = false;
@@ -441,6 +491,7 @@ pub(super) fn decode_records(
                     }
                 }
                 if !key.is_empty() && v["isSidechain"] != true {
+                    claude_order.push(key.clone());
                     if matches!(kind, "user" | "assistant")
                         || (super::super::providers::claude_events::event(&v).is_some()
                             && field(&v, "parentUuid") == leaf)
@@ -491,24 +542,54 @@ pub(super) fn decode_records(
             }
             key = field(v, "parentUuid");
         }
-        for v in chain.into_iter().rev() {
-            if v["isMeta"] != true || v["isCompactSummary"] == true {
-                if let Some(event) = super::super::providers::claude_events::event(v) {
-                    out.turns
-                        .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
-                    continue;
-                }
-                let role = field(v, "type");
-                if matches!(role, "user" | "assistant") {
-                    let result = &v["toolUseResult"];
-                    out.blocks(
-                        role,
-                        &v["message"]["content"],
-                        field(v, "timestamp"),
-                        v["message"]["role"] == role
-                            && result["interrupted"] != true
-                            && result["backgroundTaskId"].is_null(),
-                    );
+        chain.reverse();
+        let mut owners = HashMap::new();
+        let mut supplements: HashMap<usize, Vec<&Value>> = HashMap::new();
+        for (index, row) in chain.iter().enumerate() {
+            if claude_message_id(row).is_some() {
+                owners.insert(field(row, "uuid"), index);
+            }
+        }
+        for key in &claude_order {
+            if seen.contains(key.as_str()) || owners.contains_key(key.as_str()) {
+                continue;
+            }
+            let Some(row) = nodes.get(key) else {
+                continue;
+            };
+            let Some(message) = claude_message_id(row) else {
+                continue;
+            };
+            let Some(&owner) = owners.get(field(row, "parentUuid")) else {
+                continue;
+            };
+            if claude_message_id(chain[owner]) != Some(message) {
+                continue;
+            }
+            owners.insert(key.as_str(), owner);
+            supplements.entry(owner).or_default().push(row);
+        }
+        for (index, anchor) in chain.into_iter().enumerate() {
+            for v in std::iter::once(anchor).chain(supplements.remove(&index).into_iter().flatten())
+            {
+                if v["isMeta"] != true || v["isCompactSummary"] == true {
+                    if let Some(event) = super::super::providers::claude_events::event(v) {
+                        out.turns
+                            .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
+                        continue;
+                    }
+                    let role = field(v, "type");
+                    if matches!(role, "user" | "assistant") {
+                        let result = &v["toolUseResult"];
+                        out.blocks(
+                            role,
+                            &v["message"]["content"],
+                            field(v, "timestamp"),
+                            v["message"]["role"] == role
+                                && result["interrupted"] != true
+                                && result["backgroundTaskId"].is_null(),
+                        );
+                    }
                 }
             }
         }
@@ -525,7 +606,17 @@ pub(super) fn decode_records(
                 && (agent != Agent::Claude || titles::usable_prompt(&t.text))
         })
         .map(|t| t.text.chars().take(96).collect());
-    Ok(out)
+    Ok((out, found))
+}
+
+fn claude_message_id(row: &Value) -> Option<&str> {
+    (row["type"] == "assistant"
+        && row["message"]["role"] == "assistant"
+        && row["isMeta"] != true
+        && row["isApiErrorMessage"] != true)
+        .then(|| row["message"]["id"].as_str())
+        .flatten()
+        .filter(|message| !message.trim().is_empty())
 }
 
 pub(super) fn stamp<'a>(at: &'a str, now: &'a str) -> &'a str {

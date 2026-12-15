@@ -9,6 +9,7 @@ use std::path::Path;
 
 const TURN_WINDOW_MS: i64 = 60_000;
 const AMBIGUOUS_MARGIN_MS: i64 = 5_000;
+const HEADERLESS_REQUEST_SKEW_MS: i64 = 3_000;
 const MAX_CANDIDATES: usize = 24;
 const MAX_TEXT_BYTES: usize = 128 * 1024;
 
@@ -279,6 +280,17 @@ fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
     timely_delta(turn, at, latest_modified).is_some()
 }
 
+fn is_affinity_id(agent: Agent, id: &str) -> bool {
+    agent == Agent::Hermes && id.starts_with("hermes_gwk_")
+}
+
+fn is_headerless_like(finding: &Finding) -> bool {
+    finding
+        .explicit_id
+        .as_deref()
+        .is_none_or(|id| is_affinity_id(finding.agent, id))
+}
+
 struct Candidates {
     ids: Vec<Option<String>>,
     best_delta: Vec<i64>,
@@ -287,6 +299,12 @@ struct Candidates {
     remaining: usize,
 }
 impl Candidates {
+    fn attributable_id(&self, index: usize, finding: &Finding) -> Option<&str> {
+        if is_headerless_like(finding) && self.best_delta[index] > HEADERLESS_REQUEST_SKEW_MS {
+            return None;
+        }
+        self.ids[index].as_deref()
+    }
     fn new(count: usize) -> Self {
         Self {
             ids: vec![None; count],
@@ -346,6 +364,16 @@ fn scan(
         );
         return Err(super::UNSUPPORTED);
     }
+    let hermes_scopes = if agent == Agent::Hermes
+        && findings.iter().any(|f| {
+            f.explicit_id
+                .as_deref()
+                .is_some_and(|id| is_affinity_id(agent, id))
+        }) {
+        super::sources::readonly::hermes_audit_scopes(root, dir)
+    } else {
+        std::collections::HashMap::new()
+    };
     let mut recent_count = 0usize;
     let mut loaded_count = 0usize;
     for file in entries.iter().filter(|e| e.modified >= since) {
@@ -354,7 +382,12 @@ fn scan(
             .remaining
             .checked_sub(1)
             .ok_or(super::UNSUPPORTED)?;
-        let parsed = if matches!(agent, Agent::Codex | Agent::Claude) {
+        let parsed = if agent == Agent::Codex && super::codex_pages::uses_pages(file) {
+            let Ok((parsed, _)) = load_snapshot(agent, root, dir, file, None) else {
+                continue;
+            };
+            parsed
+        } else if matches!(agent, Agent::Codex | Agent::Claude) {
             let Ok((bytes, whole)) = super::read(dir, &file.path, super::MAX_BYTES) else {
                 continue;
             };
@@ -369,7 +402,7 @@ fn scan(
             parsed
         };
         loaded_count += 1;
-        match_turns(file, &parsed.turns, findings, candidates);
+        match_turns_with_scopes(file, &parsed.turns, findings, candidates, &hermes_scopes);
     }
     log::info!(
         "[HistoryRedactions] stage=scan agent={:?} total_entries={} recent_entries={} loaded={} partial={} matched={} ambiguous={}",
@@ -384,11 +417,22 @@ fn scan(
     Ok(())
 }
 
+#[cfg(test)]
 fn match_turns(
     file: &FileEntry,
     turns: &[Turn],
     findings: &[Finding],
     candidates: &mut Candidates,
+) {
+    match_turns_with_scopes(file, turns, findings, candidates, &Default::default());
+}
+
+fn match_turns_with_scopes(
+    file: &FileEntry,
+    turns: &[Turn],
+    findings: &[Finding],
+    candidates: &mut Candidates,
+    affinity_scopes: &std::collections::HashMap<String, String>,
 ) {
     // A shared index or a later assistant write cannot date an undated user turn.
     let journal = super::compression::logical(&file.path)
@@ -397,12 +441,17 @@ fn match_turns(
     for (index, turn) in turns.iter().enumerate().filter(|(_, t)| t.role == "user") {
         let mut key = None;
         for (i, finding) in findings.iter().enumerate() {
-            if finding
-                .explicit_id
-                .as_ref()
-                .is_some_and(|id| id != &file.id)
-            {
-                continue;
+            if let Some(id) = finding.explicit_id.as_deref() {
+                if is_affinity_id(finding.agent, id) {
+                    let scope = affinity_scopes.get(&file.id);
+                    if scope.is_some_and(|scope| scope != id)
+                        || (scope.is_none() && affinity_scopes.values().any(|scope| scope == id))
+                    {
+                        continue;
+                    }
+                } else if id != file.id {
+                    continue;
+                }
             }
             let Some(delta) = timely_delta(
                 turn,
@@ -479,11 +528,14 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
             .then(|| resolve(Agent::Omp, &group).ok())
             .flatten();
         for (i, finding) in group.into_iter().enumerate() {
-            let own_id = own.as_ref().and_then(|c| c.ids[i].as_deref());
-            let omp_id = omp.as_ref().and_then(|c| c.ids[i].as_deref());
+            let own_id = own.as_ref().and_then(|c| c.attributable_id(i, &finding));
+            let omp_id = omp.as_ref().and_then(|c| c.attributable_id(i, &finding));
             if own.as_ref().is_some_and(|c| c.ambiguous[i])
                 || omp.as_ref().is_some_and(|c| c.ambiguous[i])
             {
+                if is_headerless_like(&finding) {
+                    pending.push(finding);
+                }
                 continue;
             }
             let target = match (own_id, omp_id) {
@@ -503,6 +555,9 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
                             finding.audit_id,
                             inserted,
                         );
+                        if inserted == 0 && is_headerless_like(&finding) {
+                            pending.push(finding);
+                        }
                     }
                     Err(err) => {
                         log::info!(
@@ -529,3 +584,11 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
 #[cfg(test)]
 #[path = "redaction_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "openclaw_redaction_tests.rs"]
+mod openclaw_tests;
+
+#[cfg(test)]
+#[path = "hermes_doubao_redaction_tests.rs"]
+mod hermes_doubao_tests;

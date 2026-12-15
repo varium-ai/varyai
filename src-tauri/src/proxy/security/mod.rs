@@ -274,8 +274,10 @@ fn inspect_as(
     let history_turn = if runtime.enabled
         && actor != "external"
         && attribution.is_ok()
-        && (matches!(attribution, Ok(None)) || actor == "pi")
-    {
+        && should_capture_history_turn(
+            actor,
+            attribution.as_ref().ok().and_then(|id| id.as_deref()),
+        ) {
         crate::session_manager::history::redactions::request_turn_for_agent(
             body,
             &current_turn,
@@ -431,6 +433,12 @@ pub fn inspect_and_intercept(
     Ok(None)
 }
 
+pub(super) fn should_capture_history_turn(actor: &str, session_id: Option<&str>) -> bool {
+    session_id.is_none()
+        || actor == "pi"
+        || (actor == "hermes" && session_id.is_some_and(|id| id.starts_with("hermes_gwk_")))
+}
+
 /// Audit attribution never grants a client routing or reversible-redaction authority.
 pub(super) fn history_audit_session(
     app: &AppType,
@@ -476,6 +484,7 @@ pub(crate) fn audit_session_id(
         {
             return edition.session_id(id);
         }
+        let prefix = format!("{}_", app_type.as_str());
         let id = if matches!(
             app_type,
             AppType::WorkBuddy
@@ -487,8 +496,10 @@ pub(crate) fn audit_session_id(
                 | AppType::Glm
                 | AppType::OpenCode
                 | AppType::Hermes
-        ) {
-            format!("{}_{id}", app_type.as_str())
+                | AppType::DoubaoWork
+        ) && !id.starts_with(&prefix)
+        {
+            format!("{prefix}{id}")
         } else {
             id.to_string()
         };

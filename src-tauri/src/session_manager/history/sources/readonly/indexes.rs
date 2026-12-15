@@ -220,30 +220,292 @@ fn t3_threads(conn: &Connection) -> Result<String> {
     Ok(queries.join(" UNION ALL "))
 }
 
+fn t3_v2_native_thread_ids(conn: &Connection, thread: &str) -> Vec<String> {
+    const TABLE: &str = "orchestration_v2_projection_provider_threads";
+    let Ok(columns) = schema(conn, TABLE) else {
+        return Vec::new();
+    };
+    if !columns.contains("thread_id") || !columns.contains("payload_json") {
+        return Vec::new();
+    }
+    let mut order = Vec::new();
+    if columns.contains("provider_thread_id")
+        && schema(conn, T3_V2)
+            .ok()
+            .is_some_and(|cols| cols.contains("active_provider_thread_id"))
+    {
+        order.push(
+            "CASE WHEN p.provider_thread_id = (SELECT t.active_provider_thread_id FROM orchestration_v2_projection_threads t WHERE t.thread_id = ?1) THEN 0 ELSE 1 END ASC",
+        );
+    }
+    if columns.contains("updated_at") {
+        order.push("p.updated_at DESC");
+    }
+    order.push("p.rowid DESC");
+    let query = format!(
+        "SELECT json_extract(p.payload_json,'$.nativeThreadRef.nativeId')
+         FROM {TABLE} p
+         WHERE p.thread_id=?1
+           AND json_valid(p.payload_json)
+           AND json_extract(p.payload_json,'$.appThreadId')=?1
+           AND json_extract(p.payload_json,'$.nativeThreadRef.driver')='codex'
+           AND json_extract(p.payload_json,'$.nativeThreadRef.strength')='strong'
+           AND typeof(json_extract(p.payload_json,'$.nativeThreadRef.nativeId'))='text'
+           AND NOT EXISTS (
+               SELECT 1
+               FROM {TABLE} other
+               WHERE json_valid(other.payload_json)
+                 AND (other.thread_id IS NULL OR other.thread_id<>?1
+                      OR json_extract(other.payload_json,'$.appThreadId')<>?1)
+                 AND json_extract(other.payload_json,'$.nativeThreadRef.driver')='codex'
+                 AND json_extract(other.payload_json,'$.nativeThreadRef.nativeId') =
+                     json_extract(p.payload_json,'$.nativeThreadRef.nativeId')
+           )
+         ORDER BY {}",
+        order.join(", ")
+    );
+    let Ok(mut stmt) = conn.prepare(&query) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([thread], |r| r.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for id in rows.flatten() {
+        let trimmed = id.trim();
+        if valid_id(trimmed) && !ids.iter().any(|existing| existing == trimmed) {
+            ids.push(trimmed.to_owned());
+            if ids.len() >= 64 {
+                break;
+            }
+        }
+    }
+    ids
+}
+
+fn t3_legacy_native_thread_ids(conn: &Connection, thread: &str) -> Vec<String> {
+    const TABLE: &str = "projection_thread_sessions";
+    let Ok(columns) = schema(conn, TABLE) else {
+        return Vec::new();
+    };
+    if !columns.contains("thread_id") || !columns.contains("provider_thread_id") {
+        return Vec::new();
+    }
+    let has_name = columns.contains("provider_name");
+    let has_instance = columns.contains("provider_instance_id");
+    let driver_filter = match (has_name, has_instance) {
+        (true, true) => {
+            "(s.provider_name IN ('codex','varyai') OR s.provider_instance_id='varyai')"
+        }
+        (true, false) => "s.provider_name IN ('codex','varyai')",
+        (false, true) => "s.provider_instance_id='varyai'",
+        (false, false) => return Vec::new(),
+    };
+    let query = format!(
+        "SELECT s.provider_thread_id
+         FROM {TABLE} s
+         WHERE s.thread_id=?1
+           AND typeof(s.provider_thread_id)='text'
+           AND s.provider_thread_id<>''
+           AND {driver_filter}
+           AND NOT EXISTS (
+               SELECT 1
+               FROM {TABLE} other
+               WHERE other.thread_id<>?1
+                 AND other.provider_thread_id=s.provider_thread_id
+           )"
+    );
+    let Ok(mut stmt) = conn.prepare(&query) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([thread], |r| r.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for id in rows.flatten() {
+        let trimmed = id.trim();
+        if valid_id(trimmed) && !ids.iter().any(|existing| existing == trimmed) {
+            ids.push(trimmed.to_owned());
+            if ids.len() >= 64 {
+                break;
+            }
+        }
+    }
+    ids
+}
+
+pub(super) fn t3_native_thread_ids(conn: &Connection, thread: &str) -> Vec<String> {
+    let ids = t3_v2_native_thread_ids(conn, thread);
+    if !ids.is_empty() {
+        return ids;
+    }
+    t3_legacy_native_thread_ids(conn, thread)
+}
+
+#[cfg(test)]
 pub(super) fn t3_audit_scope(conn: &Connection, thread: &str) -> Option<String> {
-    let mut stmt = conn.prepare("SELECT json_extract(payload_json,'$.nativeThreadRef.nativeId') FROM orchestration_v2_projection_provider_threads
-        WHERE thread_id=?1 AND json_valid(payload_json) AND json_extract(payload_json,'$.appThreadId')=?1
-        AND json_extract(payload_json,'$.nativeThreadRef.driver')='codex' AND json_extract(payload_json,'$.nativeThreadRef.strength')='strong'").ok()?;
-    let ids = stmt
-        .query_map([thread], |r| r.get::<_, String>(0))
-        .ok()?
-        .collect::<rusqlite::Result<HashSet<_>>>()
-        .ok()?;
+    let ids = t3_native_thread_ids(conn, thread);
     if ids.len() != 1 {
         return None;
     }
-    crate::session_manager::history::redactions::session_id(Agent::T3code, ids.iter().next()?)
+    crate::session_manager::history::redactions::session_id(Agent::T3code, &ids[0])
 }
+
+fn t3_codex_rollouts(home: &Dir, wanted: &HashSet<String>) -> HashMap<String, Option<PathBuf>> {
+    let mut dirs = Vec::new();
+    for sub in ["sessions", "archived_sessions"] {
+        let rel = Path::new("varyai-codex").join(sub);
+        let mut cursor = PathBuf::new();
+        let mut valid_dir = true;
+        for part in rel.components() {
+            let Component::Normal(name) = part else {
+                valid_dir = false;
+                break;
+            };
+            cursor.push(name);
+            match home.symlink_metadata(&cursor) {
+                Ok(meta) if !meta.is_symlink() && meta.is_dir() => (),
+                _ => {
+                    valid_dir = false;
+                    break;
+                }
+            }
+        }
+        if valid_dir {
+            dirs.push((rel, 0usize));
+        }
+    }
+    let mut matches: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut visited = 0usize;
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = home.read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            visited += 1;
+            if visited > MAX_VISITS {
+                return HashMap::new();
+            }
+            let Ok(entry) = entry else { continue };
+            let Ok(ty) = entry.file_type() else { continue };
+            let path = dir.join(entry.file_name());
+            if ty.is_dir() {
+                if depth < 3
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    dirs.push((path, depth + 1));
+                }
+                continue;
+            }
+            if !ty.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(stem) = compression::logical(Path::new(name))
+                .to_str()
+                .and_then(|s| s.strip_suffix(".jsonl"))
+            else {
+                continue;
+            };
+            if !stem.starts_with("rollout-") {
+                continue;
+            }
+            let id = stem.get(stem.len().saturating_sub(36)..).unwrap_or("");
+            if canonical_id(id) && wanted.contains(id) && checked(home, &path).is_ok() {
+                matches.entry(id.to_owned()).or_default().push(path);
+            }
+        }
+    }
+    matches
+        .into_iter()
+        .map(|(id, mut paths)| {
+            compression::prefer_plain(&mut paths, |p| p);
+            let unique = (paths.len() == 1).then(|| paths.remove(0));
+            (id, unique)
+        })
+        .collect()
+}
+
 pub(in crate::session_manager::history) fn t3_metadata<'a>(
     root: &Path,
     home: &Dir,
     rows: impl Iterator<Item = &'a mut Row>,
+    budget: &mut usize,
 ) {
-    let Ok(database) = db(root, home, Path::new("statev2.sqlite")) else {
+    let mut rows: Vec<&mut Row> = rows.collect();
+    if rows.is_empty() {
         return;
-    };
+    }
+    for name in paths(Agent::T3code) {
+        if rows.iter().all(|row| !row.gateway_session_ids.is_empty()) {
+            break;
+        }
+        let Ok(database) = db(root, home, Path::new(name)) else {
+            continue;
+        };
+        for row in &mut rows {
+            if !row.gateway_session_ids.is_empty() {
+                continue;
+            }
+            let ids = t3_native_thread_ids(&database.conn, &row.native_id);
+            if ids.len() == 1 {
+                row.hermes_audit_scope =
+                    crate::session_manager::history::redactions::session_id(Agent::T3code, &ids[0]);
+            }
+            row.gateway_session_ids = ids;
+        }
+    }
+    let wanted: HashSet<String> = rows
+        .iter()
+        .flat_map(|row| row.gateway_session_ids.iter())
+        .filter(|id| canonical_id(id))
+        .cloned()
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let rollouts = t3_codex_rollouts(home, &wanted);
+    if rollouts.is_empty() {
+        return;
+    }
     for row in rows {
-        row.hermes_audit_scope = t3_audit_scope(&database.conn, &row.native_id);
+        if row.gateway_session_ids.is_empty() {
+            continue;
+        }
+        let mut combined = Vec::new();
+        let mut complete = true;
+        for id in &row.gateway_session_ids {
+            let Some(Some(path)) = rollouts.get(id) else {
+                complete = false;
+                break;
+            };
+            let entry = FileEntry {
+                codex_pages: Vec::new(),
+                id: id.clone(),
+                path: path.clone(),
+                key: String::new(),
+                modified: 0,
+                model: None,
+                archived: false,
+                summary: None,
+            };
+            let Some(events) = usage::codex_journal(home, &entry, &[], false, budget) else {
+                complete = false;
+                break;
+            };
+            combined.extend(events);
+        }
+        if complete && !combined.is_empty() {
+            if let Some(totals) = usage::sum_events(&combined) {
+                row.native_usage = totals;
+                row.native_usage_events = Some(combined);
+            }
+        }
     }
 }
 
@@ -282,6 +544,135 @@ pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
         });
         if let Some(n) = total {
             row.cost_credits = Some(n.normalize().to_string());
+        }
+    }
+}
+
+fn hermes_scope_sql(conn: &Connection, single: bool) -> Option<String> {
+    let columns = schema(conn, "sessions").ok()?;
+    if ![
+        "id",
+        "source",
+        "session_key",
+        "chat_id",
+        "parent_session_id",
+    ]
+    .iter()
+    .all(|col| columns.contains(*col))
+    {
+        return None;
+    }
+    let has_generations = !schema(conn, "conversation_generations")
+        .unwrap_or_default()
+        .is_empty();
+    let (join, generation) = if has_generations {
+        (
+            "LEFT JOIN conversation_generations g ON g.source='cli' AND g.session_key=s.session_key",
+            "COALESCE(g.generation,0)",
+        )
+    } else {
+        ("", "0")
+    };
+    let filter = if single { "s.id=?1 AND " } else { "" };
+    Some(format!(
+        "SELECT s.id, s.session_key, {generation} FROM sessions s
+         {join}
+         WHERE {filter}s.source='local' AND s.parent_session_id IS NULL AND s.chat_id=s.id
+           AND length(s.session_key)<=1024 AND s.session_key LIKE 'agent:%'
+           AND substr(s.session_key,-length(':local:dm:'||s.id))=':local:dm:'||s.id
+           AND NOT EXISTS (SELECT 1 FROM sessions sibling WHERE sibling.session_key=s.session_key AND sibling.id<>s.id)"
+    ))
+}
+
+fn hermes_scope_id(key: &str, generation: i64) -> String {
+    let boundary = if generation > 0 {
+        generation.to_string()
+    } else {
+        String::new()
+    };
+    let hash = digest(format!("cli|{key}|{boundary}").as_bytes());
+    format!("hermes_gwk_{}", &hash[..24])
+}
+
+pub(in crate::session_manager::history) fn hermes_audit_scopes(
+    root: &Path,
+    home: &Dir,
+) -> HashMap<String, String> {
+    let Ok(database) = db(root, home, Path::new("state.db")) else {
+        return HashMap::new();
+    };
+    let Some(query) = hermes_scope_sql(&database.conn, false) else {
+        return HashMap::new();
+    };
+    let Ok(mut stmt) = database.conn.prepare(&query) else {
+        return HashMap::new();
+    };
+    let mut scopes = HashMap::new();
+    if let Ok(mut rows) = stmt.query([]) {
+        while let Ok(Some(row)) = rows.next() {
+            let (Ok(id), Ok(key), Ok(generation)) = (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get::<_, i64>(2),
+            ) else {
+                continue;
+            };
+            scopes.insert(id, hermes_scope_id(&key, generation));
+        }
+    }
+    scopes
+}
+
+pub(in crate::session_manager::history) fn bump_hermes_recent_activity(
+    root: &Path,
+    home: &Dir,
+    rows: &mut [FileEntry],
+    since: u64,
+) {
+    if since == 0 || rows.is_empty() {
+        return;
+    }
+    let Ok(database) = db(root, home, Path::new("state.db")) else {
+        return;
+    };
+    let Ok(columns) = schema(&database.conn, "messages") else {
+        return;
+    };
+    let Some(time) = ["timestamp", "created_at"]
+        .into_iter()
+        .find(|col| columns.contains(*col))
+    else {
+        return;
+    };
+    let active = if columns.contains("active") {
+        " AND active=1"
+    } else {
+        ""
+    };
+    let Ok(mut stmt) = database.conn.prepare(&format!(
+        "SELECT session_id, CAST({time} AS TEXT) FROM messages
+         WHERE role='user'{active} AND {time} IS NOT NULL
+         ORDER BY rowid DESC LIMIT 512"
+    )) else {
+        return;
+    };
+    let mut recent = HashMap::<String, u64>::new();
+    if let Ok(mut records) = stmt.query([]) {
+        while let Ok(Some(record)) = records.next() {
+            let (Ok(id), Ok(raw)) = (record.get::<_, String>(0), record.get::<_, String>(1)) else {
+                continue;
+            };
+            if let Some(ts) = seconds(&raw).filter(|ts| *ts >= since) {
+                recent
+                    .entry(id)
+                    .and_modify(|cur| *cur = (*cur).max(ts))
+                    .or_insert(ts);
+            }
+        }
+    }
+    for row in rows.iter_mut().filter(|r| r.path == Path::new("state.db")) {
+        if let Some(&ts) = recent.get(&row.id) {
+            row.modified = row.modified.max(ts);
         }
     }
 }
@@ -329,27 +720,14 @@ pub(in crate::session_manager::history) fn hermes_metadata<'a>(
     ).ok();
     // Hermes maps the local DM transport to the CLI cache scope. Only use a route owned by this
     // physical session. A fork or a shared chat key cannot identify a unique conversation.
-    let mut scope = db.conn.prepare(
-        "SELECT s.session_key, COALESCE(g.generation,0) FROM sessions s
-         LEFT JOIN conversation_generations g ON g.source='cli' AND g.session_key=s.session_key
-         WHERE s.id=?1 AND s.source='local' AND s.parent_session_id IS NULL AND s.chat_id=s.id
-           AND length(s.session_key)<=1024 AND s.session_key LIKE 'agent:%'
-           AND substr(s.session_key,-length(':local:dm:'||s.id))=':local:dm:'||s.id
-           AND NOT EXISTS (SELECT 1 FROM sessions sibling WHERE sibling.session_key=s.session_key AND sibling.id<>s.id)"
-    ).ok();
+    let mut scope = hermes_scope_sql(&db.conn, true).and_then(|q| db.conn.prepare(&q).ok());
     for row in rows {
         if let Some(stmt) = scope.as_mut() {
             row.hermes_audit_scope = stmt
                 .query_row([&row.native_id], |r| {
-                    let key: String = r.get(0)?;
-                    let generation: i64 = r.get(1)?;
-                    let boundary = if generation > 0 {
-                        generation.to_string()
-                    } else {
-                        String::new()
-                    };
-                    let hash = digest(format!("cli|{key}|{boundary}").as_bytes());
-                    Ok(format!("hermes_gwk_{}", &hash[..24]))
+                    let key: String = r.get(1)?;
+                    let generation: i64 = r.get(2)?;
+                    Ok(hermes_scope_id(&key, generation))
                 })
                 .ok();
         }

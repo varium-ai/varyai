@@ -289,6 +289,33 @@ pub(crate) fn extract_client_session_id(
             ..session
         });
     }
+    if client_format == "doubaowork" {
+        for name in [
+            "x-session-id",
+            "session-id",
+            "session_id",
+            "x-conversation-id",
+        ] {
+            let values = headers.get_all(name);
+            if values.iter().count() != 1 {
+                continue;
+            }
+            if let Some(id) = values
+                .iter()
+                .next()
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| {
+                    crate::proxy::tool_observation::types::normalized_session_id(Some(value))
+                })
+            {
+                return Some(SessionIdResult {
+                    session_id: id,
+                    source: SessionIdSource::Header,
+                    client_provided: true,
+                });
+            }
+        }
+    }
     if client_format == "zcode" {
         if let Some(id) = headers
             .get("x-session-id")

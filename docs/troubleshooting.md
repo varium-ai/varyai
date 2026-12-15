@@ -3,6 +3,10 @@
 Use synthetic examples when reporting a problem. Logs, provider configuration, client authentication files and database backups may contain credentials or private prompts. Review and redact them before sharing.
 
 
+## History trash reports a changed session or directory
+
+Check the application log for `[HistoryTrash]` and the action, Agent, stage and error code. A failure at `restore_files` can indicate a replacement transcript at the original location, including a different compression format. A failure at `codex_threads` indicates that the state database could not be reconciled with the staged transcript. For ZCode, `result=index_only` means the native server reported a missing session and the companion database confirmed the absence of its transcript. Share only the diagnostic fields when reporting a failure.
+
 ## The GitHub Star invitation does not appear or cannot add a star
 
 The card becomes eligible after three distinct local dates with a completed Agent model response through a Vary AI connection. Eligibility uses activity observed after installing a build with the invitation. Connection tests, recognized background requests, failed responses, and imported usage records do not contribute. Return to the foreground Agent workspace after closing onboarding, updates, or any open dialog. **Later** and **Close** each start a 72-hour cooldown. The card can appear automatically twice on the same installation.
@@ -1388,6 +1392,12 @@ Saving a provider keeps it as an inactive alternative and does not require its m
 ### Profile management shows an action hint immediately on opening
 
 The management dialog now focuses its heading on opening. Refresh snapshot, Rename and Delete use the same immediate tooltip style, shown on hover or keyboard focus. Opening the dialog does not refresh a snapshot or display an action tooltip automatically.
+
+### TRAE International or TRAE CN shows no shared models after reconnecting
+
+Use **Reapply** for the affected edition. If TRAE regenerated its launch settings, Vary AI saves the latest preferences and restores the missing random loopback port setting. Once preparation succeeds, fully quit and reopen that edition so it reads the new settings. Check model delivery in a new chat.
+
+If setup stays pending, look for the edition and stage in the `[TraeBridge]` log entry. The stages distinguish installation discovery, Windows directory permissions, launch file reading and parsing, an existing custom port, and backup or launch file writes. Share only the edition and stage when reporting a failure.
 
 ### TRAE CN stays pending after opening the client
 

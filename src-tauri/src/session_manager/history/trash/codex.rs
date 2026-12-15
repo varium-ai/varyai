@@ -2,7 +2,55 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-pub(super) fn purge(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()> {
+fn same_rollout(saved: &Path, expected: &Path) -> bool {
+    if saved == expected {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // The original file is staged in the bin, so canonicalizing it is impossible.
+        // Accept only the namespace spelling of an absolute local drive path.
+        fn drive_path(path: &Path) -> Option<&Path> {
+            use std::path::{Component, Prefix};
+            let mut parts = path.components();
+            let Component::Prefix(prefix) = parts.next()? else {
+                return None;
+            };
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                || parts.next() != Some(Component::RootDir)
+                || !parts.all(|part| matches!(part, Component::Normal(_)))
+            {
+                return None;
+            }
+            let text = path.to_str()?;
+            Some(Path::new(text.strip_prefix(r"\\?\").unwrap_or(text)))
+        }
+        drive_path(saved).is_some_and(|path| Some(path) == drive_path(expected))
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+pub(super) fn recoverable(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()> {
+    files::require_staged(bin, plan)?;
+    process_threads(root, bin, plan, None)
+}
+
+pub(super) fn purge(
+    root: &Path,
+    bin: &Dir,
+    plan: &files::Manifest,
+    mut begin: impl FnMut() -> Result<()>,
+) -> Result<()> {
+    process_threads(root, bin, plan, Some(&mut begin))
+}
+
+fn process_threads(
+    root: &Path,
+    bin: &Dir,
+    plan: &files::Manifest,
+    mut begin: Option<&mut dyn FnMut() -> Result<()>>,
+) -> Result<()> {
     let home = store(root)?;
     let config = match home.open("config.toml") {
         Ok(file) => {
@@ -67,6 +115,8 @@ pub(super) fn purge(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()
     if owned.is_empty() {
         return Err(STALE);
     }
+    let recovering = begin.is_none();
+    let mut verified = false;
     for path in crate::codex_state_db::codex_state_db_paths(root, &config) {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
@@ -83,7 +133,11 @@ pub(super) fn purge(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()
         }
         let mut db = Connection::open_with_flags(
             &path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            (if recovering {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+            }) | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| FAILED)?;
         db.busy_timeout(std::time::Duration::from_secs(2))
@@ -91,8 +145,13 @@ pub(super) fn purge(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()
         db.execute_batch("PRAGMA foreign_keys=ON")
             .map_err(|_| FAILED)?;
         let tx = db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .transaction_with_behavior(if recovering {
+                rusqlite::TransactionBehavior::Deferred
+            } else {
+                rusqlite::TransactionBehavior::Immediate
+            })
             .map_err(|_| FAILED)?;
+        let mut matched = 0;
         for (id, rollout, missing) in &owned {
             let saved = tx
                 .query_row("SELECT rollout_path FROM threads WHERE id=?1", [id], |r| {
@@ -103,8 +162,27 @@ pub(super) fn purge(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()
             let Some(saved) = saved else {
                 continue;
             };
-            if *missing || Path::new(&saved) != rollout {
+            if *missing {
+                log::warn!("[HistoryTrash] agent=codex stage=missing_staged_rollout");
                 return Err(STALE);
+            }
+            // Codex retains the original JSONL name after compressing a rollout.
+            // A newly created file at that name belongs to the live store.
+            let logical = compression::logical(rollout);
+            if !same_rollout(Path::new(&saved), rollout)
+                && (logical == rollout
+                    || !same_rollout(Path::new(&saved), logical)
+                    || !matches!(fs::symlink_metadata(logical), Err(e) if e.kind() == ErrorKind::NotFound))
+            {
+                log::warn!(
+                    "[HistoryTrash] agent=codex stage=rollout_identity compressed={}",
+                    logical != rollout
+                );
+                return Err(STALE);
+            }
+            matched += 1;
+            if recovering {
+                continue;
             }
             // Native foreign keys cascade tools/attachments. Older auxiliary
             // tables have no foreign keys, so delete only exact owned IDs.
@@ -134,7 +212,26 @@ pub(super) fn purge(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()
             )
             .map_err(|_| FAILED)?;
         }
+        if recovering {
+            // Old builds marked a purge before validating ownership. Every staged
+            // thread must still have its original row before allowing a restore.
+            if matched != owned.len() {
+                return Err(STALE);
+            }
+            verified = true;
+        } else if matched > 0 {
+            // Persist the transition just before the first irreversible commit.
+            if let Some(mark_purging) = begin.take() {
+                mark_purging()?;
+            }
+        }
         tx.commit().map_err(|_| FAILED)?;
+    }
+    if recovering && !verified {
+        return Err(STALE);
+    }
+    if let Some(mark_purging) = begin {
+        mark_purging()?;
     }
     Ok(())
 }

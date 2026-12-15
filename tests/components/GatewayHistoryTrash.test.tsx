@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
+import { toast } from "sonner";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import en from "@/i18n/locales/en.json";
@@ -193,6 +194,13 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
     },
   ]);
   await screen.findByRole("heading", { name: "First model" });
+  let finishRefresh!: () => void;
+  vi.mocked(nativeHistoryApi.observations).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishRefresh = () => resolve([{ ...second, model: "Second model" }]);
+      }),
+  );
   fireEvent.click(
     within(button(/First model/).parentElement!).getByRole("button", {
       name: "Move to trash",
@@ -206,6 +214,10 @@ it("deletes one gateway row, merges it with the native bin, and restores the exa
   await waitFor(() =>
     expect(gatewayTrashApi.move).toHaveBeenCalledWith([first]),
   );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.queryByRole("button", { name: /First model/ })).toBeNull();
+  expect(button(/Second model/)).toBeVisible();
+  finishRefresh();
   fireEvent.click(await bin(2));
   const items = await screen.findAllByRole("listitem");
   expect(items).toHaveLength(2);
@@ -295,6 +307,27 @@ it("surfaces active and stale gateway errors and drops a checked version after a
   await waitFor(() => expect(button("Move to trash (0)")).toBeDisabled());
   expect(screen.getAllByRole("checkbox")[0]).not.toBeChecked();
 });
+it("clears the previous trash error after a successful retry", async () => {
+  const { entries } = fixtures();
+  entries.push({ ...first, deletedAt });
+  vi.mocked(gatewayTrashApi.restore).mockRejectedValueOnce(
+    "sessionHistory.changed",
+  );
+  await mount();
+  fireEvent.click(await bin(1));
+  const restore = await screen.findByRole("button", {
+    name: en.sessionHistory.cleanup.restoreGateway,
+  });
+  fireEvent.click(restore);
+  await screen.findByText(en.sessionHistory.changed);
+  await waitFor(() => expect(restore).toBeEnabled());
+  fireEvent.click(restore);
+  await waitFor(() => expect(entries).toHaveLength(0));
+  await waitFor(() =>
+    expect(screen.queryByText(en.sessionHistory.changed)).toBeNull(),
+  );
+});
+
 it("confirms a permanent deletion before purging a gateway entry", async () => {
   const { entries } = fixtures();
   entries.push({ ...first, deletedAt });
@@ -317,7 +350,7 @@ it("confirms a permanent deletion before purging a gateway entry", async () => {
   await waitFor(() => expect(purge).toHaveBeenCalledWith(first));
 });
 
-it.each([
+const historyAgents = [
   "claude",
   "claude-desktop",
   "codex",
@@ -337,7 +370,136 @@ it.each([
   "qwen",
   "zcode",
   "deepseek-harness",
-] as const)(
+  "doubaowork",
+  "t3code",
+  "bosagent",
+] as const;
+
+it.each(["varyOnly", "nativeRecycle"] as const)(
+  "avoids a deletion notice for a retained Qwen session (%s)",
+  async (cleanupEffect) => {
+    const info = vi.spyOn(toast, "info").mockReturnValue(1);
+    const agent = "qwen" as const;
+    const reference = { agent, key: "retained" };
+    const entry = {
+      reference,
+      title: "Retained fixture",
+      project: null,
+      deletedAt,
+      cleanupEffect,
+    };
+    const local = cleanupEffect === "varyOnly";
+    const name = local ? "Clear VaryAI record" : "Delete forever";
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows: [],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(gatewayTrashApi, "list").mockResolvedValue({ entries: [] });
+    let cleared = false;
+    vi.spyOn(historyTrashApi, "list").mockImplementation(async () => ({
+      entries: cleared ? [] : [entry],
+      hiddenMatchKeys: [],
+    }));
+    const purge = vi.spyOn(historyTrashApi, "purge");
+    if (local)
+      purge.mockImplementation(async () => {
+        cleared = true;
+      });
+    else purge.mockRejectedValue("sessionHistory.changed");
+    await mount([
+      {
+        agent,
+        granted: true,
+        hasSavedGrant: true,
+        scope: "scope",
+        home: "/fixture",
+      },
+    ]);
+    fireEvent.click(await bin(1));
+    fireEvent.click(await screen.findByRole("button", { name }));
+    const dialog = screen.getByRole("dialog");
+    if (local) expect(dialog).not.toHaveTextContent(/start a new session/i);
+    fireEvent.click(within(dialog).getByRole("button", { name }));
+    if (local)
+      await waitFor(() => expect(screen.queryByText(entry.title)).toBeNull());
+    else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        en.sessionHistory.changed,
+      );
+      expect(screen.getByText(entry.title)).toBeVisible();
+    }
+    expect(info).not.toHaveBeenCalled();
+  },
+);
+
+it.each(historyAgents)(
+  "removes a confirmed %s purge before refresh and suggests a new session",
+  async (agent) => {
+    const info = vi.spyOn(toast, "info").mockReturnValue(1);
+    const reference = { agent, key: "fixture-trash" };
+    const entry = {
+      reference,
+      title: "Deleted fixture",
+      project: null,
+      deletedAt,
+      cleanupEffect: "nativeRecycle" as const,
+    };
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+      rows: [],
+      next: null,
+      partial: false,
+    });
+    vi.spyOn(gatewayTrashApi, "list").mockResolvedValue({ entries: [] });
+    vi.spyOn(historyTrashApi, "list")
+      .mockResolvedValueOnce({ entries: [entry], hiddenMatchKeys: [] })
+      .mockImplementation(() => new Promise(() => {}));
+    let complete!: () => void;
+    vi.spyOn(historyTrashApi, "purge").mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          complete = resolve;
+        }),
+    );
+    await mount([
+      {
+        agent,
+        granted: true,
+        hasSavedGrant: true,
+        scope: "scope",
+        home: "/fixture",
+      },
+    ]);
+    fireEvent.click(await bin(1));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Delete forever" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      /close .*terminal.*or start a new session in the app/i,
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Delete forever" }),
+    );
+    await waitFor(() =>
+      expect(historyTrashApi.purge).toHaveBeenCalledWith(reference),
+    );
+    expect(info).not.toHaveBeenCalled();
+    expect(screen.getByText(entry.title)).toBeVisible();
+    act(() => complete());
+    await waitFor(() => expect(screen.queryByText(entry.title)).toBeNull());
+    expect(info).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /session deleted.*close .*terminal.*or start a new session in the app/i,
+      ),
+      expect.any(Object),
+    );
+  },
+);
+
+it.each(historyAgents)(
   "shows the %s move outcome in the confirmation and allows a safe retry",
   async (agent) => {
     const reference = { agent, key: "synthetic-session" };
@@ -441,8 +603,20 @@ it.each([
         ? en.sessionHistory.nativeActive
         : en.sessionHistory.changed;
     expect(await dialog.findByRole("alert")).toHaveTextContent(message);
+    let finishRefresh!: () => void;
+    const refresh = new Promise<void>((resolve) => {
+      finishRefresh = resolve;
+    });
+    vi.mocked(historyTrashApi.list).mockImplementationOnce(async () => {
+      await refresh;
+      return { entries: [entry], hiddenMatchKeys: [] };
+    });
     fireEvent.click(dialog.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    try {
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    } finally {
+      finishRefresh();
+    }
     expect(move).toHaveBeenCalledTimes(2);
     expect(move).toHaveBeenLastCalledWith(agent, [reference]);
     expect(await bin(1)).toBeVisible();

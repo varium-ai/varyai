@@ -12,7 +12,7 @@ pub(super) struct Card {
 }
 
 impl Card {
-    fn matches(&self, value: &Value) -> bool {
+    pub(super) fn matches(&self, value: &Value) -> bool {
         value["sessionId"].as_str() == Some(&self.local_id)
             && value["cliSessionId"]
                 .as_str()

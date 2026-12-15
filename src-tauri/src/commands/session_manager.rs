@@ -29,6 +29,9 @@ pub async fn list_native_history(
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         let mut page = history::list(agent, offset, search)?;
+        if agent == access::Agent::T3code {
+            history::usage::t3code(&db, &connections, &mut page.rows);
+        }
         history::usage::native(&db, &store, agent, &mut page.rows, Some(&client));
         if agent == access::Agent::Zcode {
             history::usage::zcode(

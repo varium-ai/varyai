@@ -93,9 +93,9 @@ pub(in crate::session_manager::history) fn card_usage(
                 {
                     let message = &row["message"];
                     let counts = &message["usage"];
-                    tally.add(
+                    tally.snapshot(
                         message["model"].as_str()?,
-                        Some(message["id"].as_str()?),
+                        message["id"].as_str()?,
                         TokenUsage {
                             input_tokens: number(counts, "input_tokens")?,
                             output_tokens: number(counts, "output_tokens")?,
@@ -160,10 +160,48 @@ fn number(value: &Value, field: &str) -> Option<u32> {
 #[derive(Default)]
 pub(super) struct Tally {
     ids: HashSet<String>,
+    snapshots: HashMap<String, (String, TokenUsage)>,
     pub(super) totals: usage::NativeUsage,
 }
 
 impl Tally {
+    fn snapshot(&mut self, model: &str, id: &str, mut tokens: TokenUsage) -> Option<()> {
+        if !tokens.has_billable_tokens() {
+            return Some(());
+        }
+        let model = usage::recorded_model(model)?;
+        let total = self.totals.entry(model.clone()).or_default();
+        if let Some((previous_model, previous)) = self.snapshots.get(id) {
+            if previous_model != &model {
+                return None;
+            }
+            tokens.input_tokens = tokens.input_tokens.max(previous.input_tokens);
+            tokens.output_tokens = tokens.output_tokens.max(previous.output_tokens);
+            tokens.cache_read_tokens = tokens.cache_read_tokens.max(previous.cache_read_tokens);
+            tokens.cache_creation_tokens = tokens
+                .cache_creation_tokens
+                .max(previous.cache_creation_tokens);
+            total.input_tokens = total.input_tokens.checked_sub(previous.input_tokens)?;
+            total.output_tokens = total.output_tokens.checked_sub(previous.output_tokens)?;
+            total.cache_read_tokens = total
+                .cache_read_tokens
+                .checked_sub(previous.cache_read_tokens)?;
+            total.cache_creation_tokens = total
+                .cache_creation_tokens
+                .checked_sub(previous.cache_creation_tokens)?;
+        }
+        total.input_tokens = total.input_tokens.checked_add(tokens.input_tokens)?;
+        total.output_tokens = total.output_tokens.checked_add(tokens.output_tokens)?;
+        total.cache_read_tokens = total
+            .cache_read_tokens
+            .checked_add(tokens.cache_read_tokens)?;
+        total.cache_creation_tokens = total
+            .cache_creation_tokens
+            .checked_add(tokens.cache_creation_tokens)?;
+        self.snapshots.insert(id.to_owned(), (model, tokens));
+        Some(())
+    }
+
     pub(super) fn add(&mut self, model: &str, id: Option<&str>, tokens: TokenUsage) -> Option<()> {
         if !tokens.has_billable_tokens() {
             return Some(());
@@ -191,6 +229,77 @@ impl Tally {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_shaped_history_reconciles_cumulative_message_snapshots() {
+        for agent in [
+            Agent::Claude,
+            Agent::ClaudeDesktop,
+            Agent::Qwen,
+            Agent::Qoder,
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let home = store(root).unwrap();
+            let path = Path::new("snapshots.jsonl");
+            let snapshot = |id: &str, output: u32, cached: u32| {
+                json!({"type":"assistant","sessionId":"fixture","message":{
+                    "id":id,"model":"demo","usage":{"input_tokens":2,
+                    "output_tokens":output,"cache_read_input_tokens":cached,
+                    "cache_creation_input_tokens":50}}})
+            };
+            let rows = [
+                snapshot("first", 1, 0),
+                snapshot("first", 8, 48_000),
+                snapshot("first", 8, 49_000),
+                snapshot("first", 1, 0),
+                snapshot("first", 8, 49_000),
+                snapshot("second", 3, 40_000),
+            ];
+            std::fs::write(
+                root.join(path),
+                rows.iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let file = entry(agent, root, "fixture".into(), path.into(), 0);
+            let mut budget = MAX_BYTES;
+            let usage = card_usage(agent, &home, &file, &mut budget).unwrap();
+            let totals = &usage["demo"];
+            assert_eq!(totals.input_tokens, 4, "{agent:?}");
+            assert_eq!(totals.output_tokens, 11, "{agent:?}");
+            assert_eq!(totals.cache_read_tokens, 89_000, "{agent:?}");
+            assert_eq!(totals.cache_creation_tokens, 100, "{agent:?}");
+            let metrics = serde_json::to_value(usage::HistoryMetrics::native(&usage)).unwrap();
+            let hit_rate = metrics["cacheHitRate"].as_f64().unwrap();
+            assert!((hit_rate - 89_000.0 / 89_104.0).abs() < 1e-12, "{agent:?}");
+            assert!(
+                hit_rate > 0.99,
+                "legitimate high cache reuse remains visible"
+            );
+        }
+    }
+
+    #[test]
+    fn cumulative_snapshots_reject_conflicting_identity_and_overflow() {
+        let mut tally = Tally::default();
+        let tokens = TokenUsage {
+            input_tokens: 2,
+            cache_read_tokens: u32::MAX,
+            ..Default::default()
+        };
+        assert!(tally.snapshot("demo", "first", tokens.clone()).is_some());
+        assert!(tally.snapshot("other", "first", tokens.clone()).is_none());
+        assert!(tally.snapshot("demo", "first", tokens.clone()).is_some());
+        assert!(tally.snapshot("demo", "second", tokens).is_none());
+        let mut empty = Tally::default();
+        assert!(empty
+            .snapshot("demo", "zero", TokenUsage::default())
+            .is_some());
+        assert!(empty.totals.is_empty());
+    }
 
     #[test]
     fn gemini_journal_counts_visible_messages_after_native_edits() {

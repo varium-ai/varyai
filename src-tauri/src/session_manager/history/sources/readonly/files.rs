@@ -10,6 +10,24 @@ fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)?.as_str()
 }
 
+fn timestamp_text(v: &Value) -> Option<String> {
+    for key in ["timestamp", "ts", "created_at"] {
+        let Some(value) = v.get(key) else {
+            continue;
+        };
+        if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
+            return Some(s.to_owned());
+        }
+        if let Some(n) = value.as_i64() {
+            return Some(n.to_string());
+        }
+        if let Some(n) = value.as_f64().filter(|n| n.is_finite()) {
+            return Some(n.to_string());
+        }
+    }
+    None
+}
+
 fn stem(p: &Path) -> Result<&str> {
     compression::logical(p)
         .file_stem()
@@ -119,6 +137,7 @@ fn header(agent: Agent, path: &Path, v: &Value) -> Result<Summary> {
         }
         Agent::Hermes if matches!(kind, Some("session" | "init")) => field(v, "id")
             .or_else(|| field(v, "sessionId"))
+            .or_else(|| field(v, "session_id"))
             .ok_or(UNSUPPORTED)?,
         Agent::Hermes
             if field(v, "role").is_some()
@@ -264,11 +283,12 @@ fn hermes_export(buf: &[u8], whole: bool, id: &str) -> Result<(native::Parsed, O
         && doc["parent_session_id"].is_null())
     .then(|| messages.iter().filter(|m| m["role"] == "user").count());
     for msg in messages.iter().take(MAX_RECORDS) {
+        let at = timestamp_text(msg);
         message(
             &mut parsed,
             field(msg, "role"),
             &msg["content"],
-            field(msg, "timestamp"),
+            at.as_deref(),
         );
     }
     Ok((parsed, field(&doc, "model").and_then(usage::recorded_model)))
@@ -941,13 +961,33 @@ pub(super) fn claude_branch(
     Ok(())
 }
 
+// Older receipts store the original journal as item-0 without its compression suffix.
+pub(in crate::session_manager::history) fn staged_journal_title(
+    agent: Agent,
+    bin: &Dir,
+    path: &Path,
+    id: &str,
+) -> Option<String> {
+    if !matches!(agent, Agent::Qoder | Agent::Qwen) || !matches_path(agent, path) {
+        return None;
+    }
+    let file = sources::pi::regular(bin, Path::new("item-0")).ok()?;
+    let (buf, whole) = compression::prefix(file, path, MAX_BYTES).ok()?;
+    let (native_id, title, _) = identity(agent, path, &buf, whole).ok()?;
+    if native_id != id {
+        return None;
+    }
+    title.and_then(|s| titles::label(&s, id)).or_else(|| {
+        journal_prompt_title(agent, path, id, &buf, whole).and_then(|s| titles::label(&s, id))
+    })
+}
+
 pub(in crate::session_manager::history) fn prompt_title(
     agent: Agent,
     home: &Dir,
     file: &FileEntry,
     budget: &mut usize,
 ) -> Option<String> {
-    let mut parsed = native::Parsed::empty(false, None);
     let path = match agent {
         Agent::Kimi => compression::find(
             home,
@@ -959,21 +999,32 @@ pub(in crate::session_manager::history) fn prompt_title(
     };
     let (buf, whole) = bytes(home, &path, MAX_BYTES.min(*budget)).ok()?;
     *budget = budget.saturating_sub(buf.len());
+    journal_prompt_title(agent, &path, &file.id, &buf, whole)
+}
+
+fn journal_prompt_title(
+    agent: Agent,
+    path: &Path,
+    id: &str,
+    buf: &[u8],
+    whole: bool,
+) -> Option<String> {
+    let mut parsed = native::Parsed::empty(false, None);
     if agent == Agent::Kimi {
-        kimi_wire(&mut parsed, &buf, whole).ok()?;
+        kimi_wire(&mut parsed, buf, whole).ok()?;
     } else if agent == Agent::Qoder {
         if !whole {
             return None;
         }
         if path.components().count() == 3 {
-            claude_branch(agent, &mut parsed, &buf, true, &file.id).ok()?;
+            claude_branch(agent, &mut parsed, buf, true, id).ok()?;
         } else {
-            for row in records(&buf, true) {
+            for row in records(buf, true) {
                 let row = row.ok()?;
                 if row["type"] == "user"
                     && row["isSidechain"] != true
                     && row["isMeta"] != true
-                    && field(&row, "sessionId") == Some(&file.id)
+                    && field(&row, "sessionId") == Some(id)
                 {
                     message(&mut parsed, Some("user"), &row["message"]["content"], None);
                     if parsed.title.is_some() {
@@ -983,7 +1034,7 @@ pub(in crate::session_manager::history) fn prompt_title(
             }
         }
     } else {
-        qwen_branch(&mut parsed, &buf, whole, &file.id).ok()?;
+        qwen_branch(&mut parsed, buf, whole, id).ok()?;
         if parsed.turns.is_empty() {
             return None;
         }
@@ -1177,7 +1228,21 @@ pub(super) fn load(agent: Agent, home: &Dir, file: &FileEntry) -> Result<(native
                 } else if agent == Agent::Openclaw && role.is_none() {
                     parsed.countable_history = false;
                 }
-                message(&mut parsed, role, &msg["content"], at);
+                let hermes_at = (agent == Agent::Hermes)
+                    .then(|| {
+                        timestamp_text(&v).or_else(|| {
+                            (ty == Some("message"))
+                                .then(|| timestamp_text(msg))
+                                .flatten()
+                        })
+                    })
+                    .flatten();
+                message(
+                    &mut parsed,
+                    role,
+                    &msg["content"],
+                    hermes_at.as_deref().or(at),
+                );
             }
             _ => return Err(UNSUPPORTED),
         }

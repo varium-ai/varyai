@@ -11,11 +11,13 @@ import {
   type GatewayHistoryRef,
 } from "@/lib/sessions/gatewayTrash";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { cleanupLabel } from "./historyCleanup";
 import { formatRelativeTime } from "./utils";
 import {
   historyTrashApi,
+  nativeHistoryApi,
   type HistoryAccess,
   type HistoryRef,
   type HistoryTrashEntry,
@@ -53,8 +55,9 @@ function trashEntryKey(entry: BinEntry) {
 
 export function useHistoryTrash(stores: HistoryAccess[]) {
   const client = useQueryClient();
+  const { t } = useTranslation();
   const mutationKey = ["history-trash-change", useId()];
-  const [changeError, setChangeError] = useState<unknown>(null);
+  const [entryErrors, setEntryErrors] = useState(new Map<string, unknown>());
   const pendingChanges = useMutationState({
     filters: { mutationKey, exact: true, status: "pending" },
     select: (mutation) => mutation.state.variables as Change,
@@ -137,38 +140,108 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
               await historyTrashApi.move(g.agent, g.refs);
               removeSuccessful(g.refs);
             })
-          : op.entries.map((entry) =>
-              entry.kind === "gateway"
-                ? gatewayTrashApi.purge(entry.reference)
-                : historyTrashApi.purge(entry.reference),
+          : op.entries.map(async (entry) => {
+              if (entry.kind === "gateway")
+                return gatewayTrashApi.purge(entry.reference);
+              const { agent, key } = entry.reference;
+              await historyTrashApi.purge(entry.reference);
+              const store = granted.find((s) => s.agent === agent);
+              if (store) {
+                client.setQueryData<
+                  Awaited<ReturnType<typeof historyTrashApi.list>>
+                >(
+                  ["native-history-trash", agent, store.scope],
+                  (bin) =>
+                    bin && {
+                      ...bin,
+                      entries: bin.entries.filter(
+                        (item) => item.reference.key !== key,
+                      ),
+                    },
+                );
+              }
+              if (
+                entry.cleanupEffect === "nativeRecycle" ||
+                entry.cleanupEffect === "nativeArchive"
+              ) {
+                if (entry.nativeReference)
+                  removeSuccessful([entry.nativeReference]);
+                toast.info(
+                  t("sessionHistory.cleanup.sessionDeleted", {
+                    agent: agentName(t, agent),
+                  }),
+                  {
+                    id: "history-purge-" + agent,
+                    duration: 10000,
+                  },
+                );
+              }
+            });
+      if (op.kind === "move" && op.gateway.length) {
+        jobs.push(
+          gatewayTrashApi.move(op.gateway).then(() => {
+            const moved = new Map(
+              op.gateway.map((ref) => [historyKey(ref), ref.updated]),
             );
-      if (op.kind === "move" && op.gateway.length)
-        jobs.push(gatewayTrashApi.move(op.gateway));
+            client.setQueryData<
+              Awaited<ReturnType<typeof nativeHistoryApi.observations>>
+            >(["history-route-observations"], (rows) =>
+              rows?.filter((row) => moved.get(historyKey(row)) !== row.updated),
+            );
+          }),
+        );
+      }
       const results = await Promise.allSettled(jobs);
       for (const result of results)
         if (result.status === "rejected") throw result.reason;
     },
-    onError: (error, op) => {
-      if (op.kind !== "move") setChangeError(error);
+    onMutate: (op) => {
+      if (op.kind === "move") return;
+      setEntryErrors((previous) => {
+        const next = new Map(previous);
+        for (const entry of op.kind === "restore" ? [op.entry] : op.entries)
+          next.delete(trashEntryKey(entry));
+        return next;
+      });
     },
-    onSettled: async (_result, _error, op) => {
+    onError: (error, op) => {
+      if (op.kind === "move") return;
+      setEntryErrors((previous) => {
+        const next = new Map(previous);
+        for (const entry of op.kind === "restore" ? [op.entry] : op.entries)
+          next.set(trashEntryKey(entry), error);
+        return next;
+      });
+    },
+    onSettled: (_result, error, op) => {
+      const agents = op.kind === "move" ? byAgent(op.refs) : [];
       const native =
         op.kind === "purge" ||
-        (op.kind === "move" ? op.refs.length > 0 : op.entry.kind === "native");
+        (op.kind === "restore" && op.entry.kind === "native");
       const observation =
         op.kind === "purge" ||
         (op.kind === "move"
           ? op.gateway.length > 0
           : op.entry.kind === "gateway");
       const keys = [
-        ...(native ? ["native-history-trash", "native-history"] : []),
+        ...agents.flatMap(({ agent }) => [
+          ["native-history-trash", agent],
+          ["native-history", agent],
+        ]),
+        ...(native ? [["native-history-trash"], ["native-history"]] : []),
         ...(observation
-          ? ["gateway-history-trash", "history-route-observations"]
+          ? [["gateway-history-trash"], ["history-route-observations"]]
           : []),
       ];
-      await Promise.all(
-        keys.map((key) => client.invalidateQueries({ queryKey: [key] })),
+      const refresh = Promise.all(
+        keys.map((queryKey) => client.invalidateQueries({ queryKey })),
       );
+      // A confirmed move already removed the rows. Only retries need reconciled selections.
+      if (op.kind === "move" && !error) {
+        void refresh.catch(() => undefined);
+        return;
+      }
+      return refresh;
     },
   });
   const entries: BinEntry[] = [
@@ -184,6 +257,9 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
     ),
   ];
   entries.sort((a, b) => b.deletedAt - a.deletedAt);
+  const changeError = entries
+    .map((entry) => entryErrors.get(trashEntryKey(entry)))
+    .find(Boolean);
   const readError = queries.find((q) => q.isError)?.error ?? gateway.error;
   const pending = gateway.isPending || queries.some((q) => q.isPending);
   return {
@@ -201,7 +277,10 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
       ),
     ),
     count: readError || pending ? "…" : entries.length,
-    error: readError ?? changeError ?? change.error,
+    error:
+      readError ??
+      changeError ??
+      (change.variables?.kind === "move" ? change.error : null),
     pending,
     busy: pendingChanges.length > 0,
     moving: pendingChanges.some((op) => op.kind === "move"),
@@ -209,7 +288,7 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
     change,
     refresh: () => {
       change.reset();
-      setChangeError(null);
+      setEntryErrors(new Map());
       return Promise.all(
         ["native-history-trash", "gateway-history-trash"].map((key) =>
           client.invalidateQueries({ queryKey: [key] }),
@@ -415,6 +494,9 @@ export function HistoryTrashView({
                 : "sessionHistory.cleanup.clearVaryConfirm",
               { count: nativePurgeCount || selection.length },
             ),
+            nativePurgeCount > 0
+              ? t("sessionHistory.cleanup.newSessionHint")
+              : "",
             varyOnly
               ? t("sessionHistory.cleanup.varyOnlyPurge", { count: varyOnly })
               : "",

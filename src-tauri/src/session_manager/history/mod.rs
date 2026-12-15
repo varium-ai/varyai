@@ -1,3 +1,6 @@
+mod activity;
+#[cfg(test)]
+mod activity_tests;
 mod codex_events;
 mod codex_list;
 #[cfg(test)]
@@ -52,6 +55,8 @@ struct Turn {
     role: String,
     text: String,
     images: Vec<String>,
+    #[serde(skip)]
+    image_links: Vec<(String, usize)>,
     at: String,
 }
 impl Turn {
@@ -61,6 +66,7 @@ impl Turn {
             text: text.into(),
             at: at.into(),
             images: vec![],
+            image_links: vec![],
             tool: None,
         }
     }
@@ -98,6 +104,8 @@ pub struct Row {
     trashable: bool,
     cleanup_effect: trash::Effect,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     pub provider: Option<String>,
     pub model_gateway: Option<&'static str>,
     #[serde(skip)]
@@ -114,8 +122,12 @@ pub struct Row {
     native_usage_events: Option<Vec<(String, crate::proxy::usage::TokenUsage)>>,
     #[serde(skip)]
     hermes_audit_scope: Option<String>,
+    #[serde(skip)]
+    pub(crate) gateway_session_ids: Vec<String>,
     pub native_id: String,
     pub match_key: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_match_keys: Vec<String>,
 }
 #[derive(Serialize)]
 pub struct Page {
@@ -336,9 +348,22 @@ impl HistorySearch {
             return Ok(true);
         }
         let agent = row.reference.agent;
-        let parsed = if agent == Agent::Codex && codex_pages::uses_pages(file) {
-            load_snapshot(agent, root, home, file, None)?.0
-        } else if matches!(agent, Agent::Codex | Agent::Claude) {
+        if agent == Agent::Codex {
+            if codex_pages::uses_pages(file) {
+                return codex_pages::search(
+                    home,
+                    file,
+                    &publish::Verification::new(root),
+                    &self.text,
+                );
+            }
+            let mut reader =
+                journal::Journal::open(home.open(&file.path).map_err(|_| STALE)?, &file.path)?;
+            let found = native::search_records(&file.id, reader.by_ref(), &self.text)?;
+            reader.finish()?;
+            return Ok(found);
+        }
+        let parsed = if agent == Agent::Claude {
             let (bytes, whole) = read(home, &file.path, MAX_BYTES)?;
             native::decode(agent, &file.id, &bytes, whole)?
         } else {
@@ -404,8 +429,13 @@ fn list_page(
                 .map(|f| (index, f)),
         );
     }
+    let activity = activity::refresh(agent, roots, &mut files);
     files.sort_unstable_by(|(_, a), (_, b)| {
-        b.modified.cmp(&a.modified).then_with(|| a.key.cmp(&b.key))
+        activity
+            .get(&b.key)
+            .unwrap_or(&b.modified)
+            .cmp(activity.get(&a.key).unwrap_or(&a.modified))
+            .then_with(|| a.key.cmp(&b.key))
     });
     let end = offset.saturating_add(PAGE);
     let next = (end < files.len()).then_some(end);
@@ -430,7 +460,8 @@ fn list_page(
         }
         match build_card(agent, root, home, &f, &mut metadata_budget, true) {
             Ok(None) => continue,
-            Ok(Some(row)) => {
+            Ok(Some(mut row)) => {
+                row.updated = activity.get(&f.key).copied().unwrap_or(row.updated);
                 rows.push(row);
                 candidates.push((index, f));
             }
@@ -450,7 +481,7 @@ fn list_page(
             if agent == Agent::Zcode {
                 sources::readonly::zcode_usage(root, home, scoped);
             } else if agent == Agent::T3code {
-                sources::readonly::t3_metadata(root, home, scoped);
+                sources::readonly::t3_metadata(root, home, scoped, &mut metadata_budget);
             } else if agent == Agent::Hermes {
                 sources::readonly::hermes_metadata(root, home, scoped);
             } else {
@@ -533,21 +564,34 @@ fn build_card(
         }
     }
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
-        let (b, whole) = read(home, &f.path, HEAD)?;
-        if hide_empty && whole && b.is_empty() {
+        let (head_path, tail_path, multi_page_chain) =
+            if agent == Agent::Codex && codex_pages::uses_pages(f) {
+                codex_pages::card_paths(root, home, f)
+            } else {
+                (f.path.clone(), f.path.clone(), false)
+            };
+        let (b, whole) = read(home, &head_path, HEAD)?;
+        if hide_empty && whole && b.is_empty() && !multi_page_chain {
             return Ok(None);
         }
         let mut parsed = native::decode(agent, &f.id, &b, whole)?;
-        if hide_empty && whole && !codex_pages::uses_pages(f) && confirmed_empty(&parsed) {
+        if hide_empty && whole && !multi_page_chain && confirmed_empty(&parsed) {
             return Ok(None);
         }
+        if agent == Agent::Codex && parsed.title.is_none() && multi_page_chain {
+            if let Ok((leaf_head, leaf_whole)) = read(home, &tail_path, HEAD) {
+                if let Ok(leaf_parsed) = native::decode(agent, &f.id, &leaf_head, leaf_whole) {
+                    parsed.title = leaf_parsed.title;
+                }
+            }
+        }
         let mut expanded_whole = false;
-        let tail = if whole {
+        let tail = if whole && !multi_page_chain {
             Vec::new()
-        } else if compression::packed(&f.path) {
+        } else if compression::packed(&tail_path) {
             let limit = MAX_BYTES.min(*metadata_budget);
             let (bytes, complete) = if limit > 0 {
-                read(home, &f.path, limit).unwrap_or_default()
+                read(home, &tail_path, limit).unwrap_or_default()
             } else {
                 (Vec::new(), false)
             };
@@ -555,7 +599,7 @@ fn build_card(
             expanded_whole = complete;
             bytes
         } else {
-            titles::tail(home, &f.path, HEAD).unwrap_or_default()
+            titles::tail(home, &tail_path, HEAD).unwrap_or_default()
         };
         model = titles::model(agent, &f.id, &b, &tail);
         if agent == Agent::Claude {
@@ -604,15 +648,17 @@ fn build_card(
             sources::readonly::workbuddy_cost(home, f, metadata_budget, &mut native_usage)
                 .unwrap_or_default();
     }
+    let mut models = Vec::new();
     if agent == Agent::Opencode {
         let need_title = title
             .as_deref()
             .and_then(|s| titles::label(s, &f.id))
             .is_none();
-        if let Ok((name, cost, fallback_title)) =
-            sources::opencode::card_metadata(root, home, f, need_title)
+        if let Ok((name, cost, fallback_title, recorded_models)) =
+            sources::opencode::card_metadata_with_models(root, home, f, need_title)
         {
             model = name;
+            models = recorded_models;
             cost_usd = cost;
             if need_title {
                 title = fallback_title;
@@ -651,6 +697,7 @@ fn build_card(
         .and_then(crate::services::usage_model_labels::history_alias);
     Ok(Some(Row {
         model: model.filter(|_| model_alias.is_none()),
+        models,
         model_alias: model_alias.or(provider_alias),
         response_id,
         provider,
@@ -661,6 +708,7 @@ fn build_card(
         native_usage,
         native_usage_events,
         hermes_audit_scope: None,
+        gateway_session_ids: Vec::new(),
         reference: Reference {
             agent,
             key: f.key.clone(),
@@ -668,6 +716,7 @@ fn build_card(
         title: title.and_then(|s| titles::label(&s, &f.id)),
         native_id: f.id.clone(),
         match_key: None,
+        extra_match_keys: Vec::new(),
         project,
         updated: f.modified,
         archived: f.archived,
@@ -892,3 +941,6 @@ fn safe_cwd(cwd: &str) -> Result<&Path> {
     Ok(p)
 }
 pub use publish::{action, Action, Receipt};
+
+#[cfg(test)]
+mod codex_search_tests;

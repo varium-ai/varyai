@@ -314,15 +314,12 @@ impl Database {
                 include(label, &selector);
             }
         }
-        if groups || hashed {
+        if !for_pricing && (groups || hashed) {
             let catalog = self.intent_routing_catalog_with_providers(None);
             let available = match catalog {
                 Ok(catalog) => {
                     for removed in catalog.removed_groups {
-                        if !for_pricing
-                            && valid_text(&removed.name, 200)
-                            && removed.name != removed.id
-                        {
+                        if valid_text(&removed.name, 200) && removed.name != removed.id {
                             let selector = format!("vary-auto/{}", removed.id);
                             include(
                                 UsageModelLabel {
@@ -346,25 +343,10 @@ impl Database {
             for group in available {
                 if valid_text(&group.name, 200) {
                     let selector = group.alias();
-                    let model = if for_pricing {
-                        if !group.enabled {
-                            continue;
-                        }
-                        let Some(member) = group
-                            .preview(None)
-                            .ok()
-                            .and_then(|plan| plan.candidates.into_iter().next())
-                        else {
-                            continue;
-                        };
-                        member.model_id
-                    } else {
-                        group.name.clone()
-                    };
                     include(
                         UsageModelLabel {
                             id: group.id.to_ascii_lowercase(),
-                            model,
+                            model: group.name.clone(),
                             display_name: group.name,
                             provider_name: String::new(),
                         },

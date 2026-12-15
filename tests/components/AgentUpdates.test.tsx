@@ -1514,6 +1514,40 @@ describe("Agent versions and updates", () => {
     expect(screen.queryByText("agentInstall.missingNode")).toBeNull();
   });
 
+  it("finishes Hermes installation with a local version even if the directory refresh stalls", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      hermes: false,
+      claude: true,
+    });
+    vi.mocked(settingsApi.runToolLifecycleAction).mockImplementation(
+      async () => {
+        vi.mocked(proxyApi.getAgentInstallations).mockReturnValue(
+          new Promise(() => {}),
+        );
+        vi.mocked(settingsApi.getToolVersions).mockImplementation(
+          async (_, __, localOnly) =>
+            localOnly ? versions("hermes") : new Promise(() => {}),
+        );
+      },
+    );
+    mount();
+    const tab = await screen.findByRole("tab", {
+      name: /agentConnections\.directory\.notInstalled/,
+    });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    const row = await screen.findByRole("group", { name: "apps.hermes" });
+    fireEvent.click(
+      within(row).getByRole("button", { name: "agentInstall.install" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "agentInstall.confirm" }),
+    );
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("agentInstall.installed"),
+    );
+  });
+
   it("clears the Hermes install state and reports an installer timeout", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
       claude: true,

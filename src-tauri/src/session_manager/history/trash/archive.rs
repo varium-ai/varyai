@@ -26,6 +26,48 @@ pub(super) fn document(home: &Dir, path: &Path) -> Result<(Vec<u8>, Value)> {
     Ok((bytes, value))
 }
 
+// Some installations compress archived cards between recycle and restore.
+// Recreate the original name only from a single verified archived card.
+pub(super) fn recover_card(
+    home: &Dir,
+    path: &Path,
+    matches: impl FnOnce(&Value) -> bool,
+) -> Result<()> {
+    if files::exists(home, path)? {
+        return Ok(());
+    }
+    let mut found = None;
+    for candidate in compression::variants(path).skip(1) {
+        if files::exists(home, &candidate)? && found.replace(candidate).is_some() {
+            return Err(STALE);
+        }
+    }
+    let compressed = found.ok_or(STALE)?;
+    let (bytes, value) = document(home, &compressed)?;
+    if !matches(&value) {
+        return Err(STALE);
+    }
+    let (dir, name) = files::parent(home, path)?;
+    let (_, source) = files::parent(home, &compressed)?;
+    let temp = format!(".vary-{}.tmp", Uuid::new_v4());
+    let mut file = handoff::pi::new_file(&dir, &temp)?;
+    let result = (|| {
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|_| FAILED)?;
+        drop(file);
+        if document(home, &compressed)?.0 != bytes {
+            return Err(STALE);
+        }
+        handoff::grok::publish(&dir, &temp, &dir, &name)?;
+        dir.remove_file(&source).map_err(|_| FAILED)
+    })();
+    if result.is_err() {
+        let _ = dir.remove_file(temp);
+    }
+    result
+}
+
 pub(super) fn set_flag(
     home: &Dir,
     path: &Path,
@@ -121,6 +163,13 @@ impl Archive {
                 ..
             } => {
                 kimi_idle(home, session_id)?;
+                if !trash {
+                    recover_card(home, &path.join("state.json"), |v| {
+                        kimi_identity(v, session_id)
+                            && v["createdAt"].as_u64() == *created_at
+                            && v["archived"] == true
+                    })?;
+                }
                 set_flag(
                     home,
                     &path.join("state.json"),
@@ -150,7 +199,14 @@ impl Archive {
                 } else {
                     (bin, Path::new("item-0"))
                 };
-                let (_, state) = document(root, &folder.join("state.json"))?;
+                let state_path = folder.join("state.json");
+                recover_card(root, &state_path, |v| {
+                    kimi_identity(v, session_id)
+                        && v["createdAt"].as_u64() == *created_at
+                        && v["updatedAt"].as_u64() == *updated_at
+                        && v["archived"] == true
+                })?;
+                let (_, state) = document(root, &state_path)?;
                 if !kimi_identity(&state, session_id)
                     || state["createdAt"].as_u64() != *created_at
                     || state["updatedAt"].as_u64() != *updated_at

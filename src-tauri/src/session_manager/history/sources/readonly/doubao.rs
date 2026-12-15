@@ -1,6 +1,8 @@
 //! Doubao Work task journals and the active desktop sidebar catalog.
 use super::*;
 mod catalog;
+#[cfg(test)]
+mod list_tests;
 mod store;
 
 pub(super) fn account_owner(home: &Dir, file: &FileEntry) -> Result<String> {
@@ -106,12 +108,25 @@ fn merge_requests(parsed: &mut native::Parsed, saved: Vec<Turn>) {
             parsed.turns = saved;
         }
     } else {
-        let mut remaining = saved.into_iter();
-        let mut users = parsed.turns.iter().filter(|t| t.role == "user").peekable();
-        if users.peek().is_some()
-            && users.all(|t| remaining.next().is_some_and(|r| r.text == t.text))
-        {
-            parsed.turns.extend(remaining);
+        let matches_saved = parsed.turns.iter().any(|t| t.role == "user")
+            && parsed
+                .turns
+                .iter()
+                .filter(|t| t.role == "user")
+                .enumerate()
+                .all(|(i, t)| saved.get(i).is_some_and(|r| r.text == t.text));
+        if matches_saved {
+            let mut saved_iter = saved.into_iter();
+            for turn in &mut parsed.turns {
+                if turn.role == "user" {
+                    if let Some(saved_turn) = saved_iter.next() {
+                        if turn.at.is_empty() {
+                            turn.at = saved_turn.at;
+                        }
+                    }
+                }
+            }
+            parsed.turns.extend(saved_iter);
         }
     }
     if let Some(first) = parsed.turns.iter().find(|t| t.role == "user") {
@@ -154,7 +169,22 @@ fn dialogue(buf: &[u8], whole: bool, preview: bool) -> Result<native::Parsed> {
             first_reply = label(Some(text));
         }
         if !preview {
-            parsed.turns.push(Turn::text(role, text, ""));
+            let at = ["timestamp", "created_at", "create_time"]
+                .into_iter()
+                .find_map(|key| {
+                    let val = value.get(key)?;
+                    if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
+                        return Some(s.to_owned());
+                    }
+                    if let Some(n) = val.as_i64() {
+                        return Some(n.to_string());
+                    }
+                    val.as_f64()
+                        .filter(|n| n.is_finite())
+                        .map(|n| n.to_string())
+                })
+                .unwrap_or_default();
+            parsed.turns.push(Turn::text(role, text, &at));
         }
     }
     parsed.title = parsed.title.or(first_reply);
@@ -173,6 +203,7 @@ pub(super) fn entries(root: &Path, home: &Dir, scan: &mut Scan) -> Result<Vec<Fi
         if name.to_str().is_some_and(profile) && entry.file_type().map_err(|_| FAILED)?.is_dir() {
             match catalog::read(home, Path::new(&name), &mut scan.remaining) {
                 Ok(Some(catalog)) => {
+                    scan.partial |= !catalog.complete;
                     catalogs.insert(PathBuf::from(&name), catalog);
                 }
                 Ok(None) => (),

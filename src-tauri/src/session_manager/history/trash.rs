@@ -5,6 +5,9 @@ mod claude_desktop;
 mod codex;
 mod family;
 pub(super) mod files;
+mod kimi;
+#[cfg(test)]
+mod kimi_tests;
 mod qoder;
 #[cfg(test)]
 mod tests;
@@ -230,6 +233,12 @@ fn owner_root(grant: &Grant, index: usize) -> Result<&Path> {
 }
 
 pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<TrashList> {
+    list_entries(agent, match_key).inspect_err(|code| {
+        log::warn!("[HistoryTrash] agent={agent:?} action=list code={code}");
+    })
+}
+
+fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<TrashList> {
     let grant = Grant::acquire(agent)?;
     let index = load(&grant)?;
     let mut entries = Vec::new();
@@ -259,7 +268,16 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
                     )
                 } else if let Some(hash) = &deleted.manifest {
                     let owner = store(owner_root(&grant, deleted.root_index)?)?;
-                    let plan = files::read(&files::bin(&owner, &deleted.key, false)?, hash)?;
+                    let bin = files::bin(&owner, &deleted.key, false)?;
+                    let mut plan = files::read(&bin, hash)?;
+                    if agent == Agent::Kimi && plan.title.is_none() {
+                        plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
+                    }
+                    if matches!(agent, Agent::Qoder | Agent::Qwen) && plan.title.is_none() {
+                        plan.title = plan.paths.first().and_then(|path| {
+                            sources::readonly::staged_journal_title(agent, &bin, path, &id)
+                        });
+                    }
                     let effect = if (agent == Agent::Qoder && plan.qoder.is_none())
                         || (matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
                             && plan.workbuddy.is_none())
@@ -299,7 +317,9 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
         let mut rows: Vec<_> = files
             .iter()
             .filter(|f| active.contains_key(&f.id) && !duplicates.contains(&f.id))
-            .filter_map(|f| display_row(agent, &grant.root, &home, f, &mut 0).ok())
+            .filter_map(|f| {
+                display_row(agent, &grant.root, &home, f, &mut title_budget(agent)).ok()
+            })
             .collect();
         if agent == Agent::Codex && !rows.is_empty() {
             titles::codex(&home, &grant.root, &mut rows);
@@ -321,7 +341,17 @@ pub(crate) fn list(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<T
 }
 
 pub(crate) fn move_sessions(agent: Agent, references: Vec<Reference>) -> Result<()> {
-    move_at(agent, references, now())
+    move_at(agent, references, now()).inspect_err(|code| {
+        log::warn!("[HistoryTrash] agent={agent:?} action=move code={code}");
+    })
+}
+
+fn title_budget(agent: Agent) -> usize {
+    if matches!(agent, Agent::Kimi | Agent::Qoder | Agent::Qwen) {
+        MAX_BYTES
+    } else {
+        0
+    }
 }
 
 pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64) -> Result<()> {
@@ -343,7 +373,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             if hides_native(&index, &id) {
                 return Err(STALE);
             }
-            let row = display_row(agent, root, &home, file, &mut 0)?;
+            let row = display_row(agent, root, &home, file, &mut title_budget(agent))?;
             let key = digest(Uuid::new_v4().as_bytes());
             let plan = match effect(agent, root, file) {
                 Effect::Unsupported => None,
@@ -410,6 +440,18 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                         && plan.catalogs.iter().all(|c| c.original(&grant.root))
                         && (agent == Agent::Zcode || files::all_at_source(&home, &plan))
                     {
+                        // Grok can keep a readable journal open without allowing a directory move.
+                        // Downgrade only a fully rolled-back I/O failure to a visibility receipt.
+                        if agent == Agent::Grok && error == FAILED {
+                            let receipt =
+                                index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
+                            receipt.manifest = None;
+                            receipt.gateway_cutoff = None;
+                            save_index(&grant, &index)?;
+                            drop(bin);
+                            files::remove_bin(&home, &key)?;
+                            continue;
+                        }
                         index.remove(&id);
                         save_index(&grant, &index)?;
                         files::remove_bin(&home, &key)?;
@@ -438,9 +480,32 @@ pub(crate) fn purge(reference: Reference) -> Result<()> {
 }
 
 fn finish(reference: Reference, purge: bool) -> Result<()> {
+    let agent = reference.agent;
+    let action = if purge { "purge" } else { "restore" };
+    let stage = std::cell::Cell::new("grant");
+    log::info!("[HistoryTrash] agent={agent:?} action={action} stage=start");
+    let result = finish_at(reference, purge, &stage);
+    match result {
+        Ok(()) => log::info!("[HistoryTrash] agent={agent:?} action={action} stage=complete"),
+        Err(code) => log::warn!(
+            "[HistoryTrash] agent={agent:?} action={action} stage={} code={code}",
+            stage.get()
+        ),
+    }
+    result
+}
+
+fn finish_at(
+    reference: Reference,
+    purge: bool,
+    stage: &std::cell::Cell<&'static str>,
+) -> Result<()> {
     let grant = Grant::acquire(reference.agent)?;
+    stage.set("reference");
     reference.validate(grant.agent)?;
+    stage.set("grant_recheck");
     grant.finish(|| {
+        stage.set("index");
         let mut index = load(&grant)?;
         let id = index
             .iter()
@@ -461,18 +526,36 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
         };
         let deleted = index[&id].as_ref().ok_or(STALE)?;
         let phase = deleted.phase;
+        stage.set("owner_root");
         let root = owner_root(&grant, deleted.root_index)?;
+        stage.set("phase");
         let hash = deleted.manifest.clone();
+        let recover_codex =
+            !purge && grant.agent == Agent::Codex && phase == Phase::Purging && hash.is_some();
         if (purge && phase == Phase::Restored)
-            || (!purge && matches!(phase, Phase::StagingPurge | Phase::Purging | Phase::Purged))
+            || (!purge
+                && !recover_codex
+                && matches!(phase, Phase::StagingPurge | Phase::Purging | Phase::Purged))
         {
             return Err(STALE);
         }
+        stage.set("store");
         let home = store(root)?;
         if let Some(hash) = hash {
             if !matches!(phase, Phase::Restored | Phase::Purged) {
+                stage.set("bin");
                 let bin = files::bin(&home, &reference.key, false)?;
+                stage.set("manifest");
                 let plan = files::read(&bin, &hash)?;
+                if phase == Phase::Ready && grant.agent == Agent::ClaudeDesktop {
+                    if let Some(archive::Archive::Claude(card)) = &plan.archive {
+                        stage.set("claude_card");
+                        archive::recover_card(&home, plan.paths.first().ok_or(STALE)?, |value| {
+                            card.matches(value) && value["isArchived"] == true
+                        })?;
+                    }
+                }
+                stage.set("native");
                 if purge && grant.agent == Agent::Qoder && plan.qoder.is_none() {
                     return Err("sessionHistory.qoderLegacyTrash");
                 }
@@ -490,6 +573,7 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                         native.run(grant.agent, root, "delete", phase == Phase::Purging)?;
                         record(&mut index, Phase::Purging)?;
                     } else if let Some(card) = &plan.archive {
+                        stage.set("archive_verify");
                         if phase == Phase::Ready {
                             card.verify_purge(&home, &bin, &plan.paths)?;
                             record(&mut index, Phase::StagingPurge)?;
@@ -498,6 +582,7 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                             if phase == Phase::StagingPurge {
                                 card.verify_purge(&home, &bin, &plan.paths)?;
                             }
+                            stage.set("archive_transfer");
                             if let Err(e) = files::transfer(&home, &bin, &plan, false) {
                                 if files::all_at_source(&home, &plan) {
                                     record(&mut index, Phase::Ready)?;
@@ -508,16 +593,15 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                             record(&mut index, Phase::Purging)?;
                         }
                     } else if grant.agent == Agent::Zcode {
-                        zcode::purge(
-                            &grant,
-                            &id,
-                            &plan.task_scope,
-                            phase == Phase::Purging,
-                            || record(&mut index, Phase::Purging),
-                        )?;
+                        zcode::purge(root, &id, &plan.task_scope, phase == Phase::Purging, || {
+                            record(&mut index, Phase::Purging)
+                        })?;
                     } else if phase == Phase::Ready {
+                        stage.set("staged_files");
                         files::require_staged(&bin, &plan)?;
-                        record(&mut index, Phase::Purging)?;
+                        if grant.agent != Agent::Codex {
+                            record(&mut index, Phase::Purging)?;
+                        }
                     }
                     // Keep the manifest through interrupted purges so the same action can resume.
                     if grant.agent == Agent::Qoder {
@@ -528,11 +612,18 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                         native.run("delete", phase == Phase::Purging)?;
                     }
                     if grant.agent == Agent::Codex {
-                        codex::purge(root, &bin, &plan)?;
+                        stage.set("codex_threads");
+                        codex::purge(root, &bin, &plan, || {
+                            if phase == Phase::Ready {
+                                record(&mut index, Phase::Purging)?;
+                            }
+                            Ok(())
+                        })?;
                     }
                     if grant.agent == Agent::DeepseekHarness {
                         files::purge_recreated_projection_cache(&home, &bin, &plan)?;
                     }
+                    stage.set("remove_files");
                     for i in 0..plan.paths.len() {
                         let slot = format!("item-{i}");
                         match bin.symlink_metadata(&slot) {
@@ -544,19 +635,42 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
                     }
                     record(&mut index, Phase::Purged)?;
                 } else {
+                    if recover_codex {
+                        stage.set("codex_recovery");
+                        codex::recoverable(root, &bin, &plan)?;
+                        record(&mut index, Phase::Ready)?;
+                    }
                     if let Some(native) = &plan.workbuddy {
                         native.restore(grant.agent, root)?;
                     } else if let Some(card) = &plan.archive {
-                        card.set_archived(&home, &plan.paths[0], false)?;
+                        stage.set("archive_restore");
+                        card.set_archived(&home, plan.paths.first().ok_or(STALE)?, false)?;
                     } else if grant.agent == Agent::Zcode {
                         zcode::archive(&grant.root, &id, &plan.task_scope, false)?;
                     } else {
+                        stage.set("restore_files");
+                        if matches!(grant.agent, Agent::Claude | Agent::Codex) {
+                            for path in &plan.paths {
+                                let logical = compression::logical(path);
+                                if logical.extension().is_some_and(|ext| ext == "jsonl") {
+                                    for variant in compression::variants(logical) {
+                                        if !plan.paths.contains(&variant)
+                                            && files::exists(&home, &variant)?
+                                        {
+                                            return Err(STALE);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         files::transfer(&home, &bin, &plan, true)?;
+                        stage.set("restore_catalog");
                         catalog::apply(&plan.catalogs, &grant.root, true)?;
                     }
                     record(&mut index, Phase::Restored)?;
                 }
             }
+            stage.set("remove_bin");
             files::remove_bin(&home, &reference.key)?;
         }
         if purge {
@@ -572,6 +686,7 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
         } else {
             index.remove(&id);
         }
+        stage.set("save_index");
         save_index(&grant, &index)?;
         Ok(())
     })

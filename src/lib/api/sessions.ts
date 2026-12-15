@@ -112,6 +112,7 @@ export type HistoryRoute = {
   metrics?: HistoryMetrics;
 };
 export type HistoryRow = {
+  models?: string[];
   cleanupEffect?: HistoryCleanupEffect;
   modelGateway?: string | null;
   provider?: string | null;
@@ -120,6 +121,7 @@ export type HistoryRow = {
   costUsd?: string | null;
   costCredits?: string | null;
   matchKey?: string | null;
+  extraMatchKeys?: string[];
   reference: HistoryRef;
   title: string | null;
   project: string | null;

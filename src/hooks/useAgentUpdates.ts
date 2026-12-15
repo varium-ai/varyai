@@ -714,6 +714,38 @@ export function useAgentUpdates(
           failureReason = failure.failureReason;
         }
       }
+      if (app === "hermes") {
+        if (cancelled || timedOut || failed || missingNode) {
+          setInstallResult({
+            app,
+            outcome: cancelled
+              ? "cancelled"
+              : timedOut
+                ? "timedOut"
+                : missingNode
+                  ? "missingNode"
+                  : "failed",
+            failureReason,
+          });
+          return;
+        }
+        // The installer has finished. Only the local executable can confirm readiness.
+        const local = await settingsApi
+          .getToolVersions(["hermes"], undefined, true)
+          .catch(() => []);
+        const version = local.find((entry) => entry.name === "hermes");
+        const verified = !!version?.version && !version.installed_but_broken;
+        if (verified) {
+          mergeObservation(["agent-installations"], app, true);
+          client.setQueryData(cliKey(app), version);
+          void client.invalidateQueries({ queryKey: cliKey(app) });
+        }
+        setInstallResult({
+          app,
+          outcome: verified ? "installed" : "unverified",
+        });
+        return;
+      }
       // An exit code alone is not evidence that the selected CLI is usable.
       const [presence, versions] = await Promise.allSettled([
         proxyApi.getAgentInstallations(),

@@ -232,8 +232,23 @@ pub(crate) fn collect_tool_schemas_from_tools(
             }
             ("codex", "read_file" | "write_file") => "path",
             ("gemini", "run_shell_command") => "command",
-            ("gemini", "read_file" | "write_file") => "file_path",
-            ("gemini", "web_fetch") => "url",
+            ("gemini", "read_file" | "write_file" | "replace") => "file_path",
+            ("gemini", "web_fetch") => {
+                let input = tool
+                    .get("parametersJsonSchema")
+                    .or_else(|| tool.get("input_schema"))
+                    .or_else(|| tool.get("parameters"));
+                if input.is_some_and(|input| {
+                    input
+                        .get("required")
+                        .and_then(Value::as_array)
+                        .is_some_and(|required| required.iter().any(|field| field == "prompt"))
+                }) {
+                    "prompt"
+                } else {
+                    "url"
+                }
+            }
             // OpenAI has no built-in client-side tool semantics.
             _ => continue,
         };

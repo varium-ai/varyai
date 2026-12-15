@@ -285,18 +285,33 @@ pub(in crate::session_manager::history) fn card_usage(
     Ok((model, cost))
 }
 
+#[cfg(test)]
 pub(in crate::session_manager::history) fn card_metadata(
     root: &Path,
     home: &Dir,
     f: &FileEntry,
     need_title: bool,
 ) -> Result<(Option<String>, Option<String>, Option<String>)> {
+    let (model, cost, title, _) = card_metadata_with_models(root, home, f, need_title)?;
+    Ok((model, cost, title))
+}
+
+type CardMetadata = (Option<String>, Option<String>, Option<String>, Vec<String>);
+
+pub(in crate::session_manager::history) fn card_metadata_with_models(
+    root: &Path,
+    home: &Dir,
+    f: &FileEntry,
+    need_title: bool,
+) -> Result<CardMetadata> {
     let Store::Database(path, _) = selected(root)? else {
         let (parsed, _) = load(Agent::Opencode, root, home, f, None)?;
+        let models = parsed.model.iter().cloned().collect();
         return Ok((
             parsed.model,
             None,
             need_title.then_some(parsed.title).flatten(),
+            models,
         ));
     };
     let header = if f.path == path.join("session_v2").join(&f.id) {
@@ -334,6 +349,7 @@ pub(in crate::session_manager::history) fn card_metadata(
             .query(rusqlite::params![f.id, MAX_BYTES, MAX_ROWS + 1])
             .map_err(db_error)?;
         let mut model = None;
+        let mut models = std::collections::BTreeSet::new();
         let mut total = rust_decimal::Decimal::ZERO;
         let mut count = 0;
         while let Some(row) = rows.next().map_err(db_error)? {
@@ -348,11 +364,12 @@ pub(in crate::session_manager::history) fn card_metadata(
                 } else {
                     None
                 };
-                return Ok((model, None, fallback));
+                return Ok((model, None, fallback, models.into_iter().collect()));
             }
-            if model.is_none() {
-                let name: Option<String> = row.get(0).map_err(db_error)?;
-                model = name.as_deref().and_then(usage::recorded_model);
+            let name: Option<String> = row.get(0).map_err(db_error)?;
+            if let Some(name) = name.as_deref().and_then(usage::recorded_model) {
+                model.get_or_insert_with(|| name.clone());
+                models.insert(name);
             }
             let cost: Option<String> = row.get(1).map_err(db_error)?;
             if let Some(value) = cost
@@ -375,6 +392,7 @@ pub(in crate::session_manager::history) fn card_metadata(
             model,
             (total > rust_decimal::Decimal::ZERO).then(|| total.normalize().to_string()),
             fallback,
+            models.into_iter().collect(),
         ))
     })
 }
@@ -2312,3 +2330,7 @@ mod title_tests;
 #[cfg(test)]
 #[path = "opencode_cost_tests.rs"]
 mod cost_tests;
+
+#[cfg(test)]
+#[path = "opencode_attribution_tests.rs"]
+mod attribution_tests;

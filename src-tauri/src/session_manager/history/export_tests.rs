@@ -325,6 +325,71 @@ fn rejects_oversize_entries_and_malformed_conversation_records() {
 }
 
 #[test]
+fn codex_three_pages_export_only_the_verified_chain() {
+    let mut head = meta();
+    head["ordinal"] = json!(0);
+    head["payload"]["history_mode"] = json!("paginated");
+    let mut question = item(json!({"type":"message","role":"user","content":"Fixture question"}));
+    question["ordinal"] = json!(1);
+    let mut fixture = Fixture::new(Agent::Codex, &[head.clone(), question]);
+    let root = fixture.root.path();
+    let home = store(root).unwrap();
+    let mut previous = ID.to_string();
+    let mut size = fs::metadata(&fixture.path).unwrap().len();
+    let mut next_ordinal = 2_usize;
+    for (index, text) in ["Middle reply", "Last reply"].into_iter().enumerate() {
+        head["ordinal"] = json!(next_ordinal);
+        head["payload"]["history_base"] = json!({
+            "thread_id": previous,
+            "end_ordinal_exclusive": next_ordinal,
+            "end_byte_offset": size
+        });
+        previous = Uuid::new_v4().to_string();
+        let mut answer = item(json!({"type":"message","role":"assistant","content":text}));
+        answer["ordinal"] = json!(next_ordinal + 1);
+        next_ordinal += 2;
+        let path = root.join(format!("sessions/rollout-{ID}_{previous}.jsonl"));
+        let bytes = format!("{head}\n{answer}\n");
+        size = bytes.len() as u64;
+        fs::write(&path, bytes).unwrap();
+        if index == 0 {
+            compression::pack_fixture(&path);
+        }
+    }
+    let state =
+        rusqlite::Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME))
+            .unwrap();
+    state
+        .execute_batch("CREATE TABLE threads(id TEXT, history_mode TEXT, model_provider TEXT)")
+        .unwrap();
+    state
+        .execute(
+            "INSERT INTO threads VALUES (?1,'paginated','fixture')",
+            [ID],
+        )
+        .unwrap();
+    let projection = rusqlite::Connection::open(root.join("thread_history_1.sqlite")).unwrap();
+    projection.execute_batch("CREATE TABLE thread_history_projection_state(thread_id TEXT, next_rollout_ordinal INTEGER, next_rollout_byte_offset INTEGER)").unwrap();
+    projection
+        .execute(
+            "INSERT INTO thread_history_projection_state VALUES (?1,?2,?3)",
+            rusqlite::params![previous, next_ordinal, size],
+        )
+        .unwrap();
+    let read = || walk(&home, Agent::Codex, root).unwrap().0.pop().unwrap();
+    fixture.file = read();
+    fixture.revision = load_snapshot(Agent::Codex, root, &home, &fixture.file, None)
+        .unwrap()
+        .1;
+    let markdown = fixture.markdown(false).unwrap();
+    assert!(markdown.contains("Fixture question"));
+    assert!(markdown.contains("Middle reply") && markdown.contains("Last reply"));
+    let branch = root.join(format!("sessions/rollout-{ID}_{}.jsonl", Uuid::new_v4()));
+    fs::write(branch, format!("{head}\n")).unwrap();
+    assert!(load_snapshot(Agent::Codex, root, &home, &read(), None).is_err());
+}
+
+#[test]
 fn verified_paginated_projection_must_match_the_complete_native_file() {
     let mut head = meta();
     head["payload"]["history_mode"] = json!("paginated");

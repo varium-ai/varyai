@@ -81,11 +81,11 @@ function mount(node: React.ReactNode) {
     </QueryClientProvider>,
   );
 }
-function transcript(agent: HistoryAgent) {
-  mount(
+function transcript(agent: HistoryAgent, stores = [access(agent)]) {
+  return mount(
     <HistoryTranscript
       row={row(agent)}
-      stores={[access(agent)]}
+      stores={stores}
       trashBusy={false}
       onTrash={vi.fn()}
       onRefresh={vi.fn()}
@@ -2109,7 +2109,7 @@ it.each(inventory)(
     )!;
     expect(summary).toHaveTextContent("fixture-model · Example Provider");
     expect(summary.textContent?.match(/Example Provider/g)).toHaveLength(1);
-    expect(summary).toHaveTextContent("63% cache hit");
+    expect(summary).toHaveTextContent("62.5% cache hit");
     expect(summary).toHaveTextContent("≈$0.12 saved");
     expect(summary).toHaveTextContent("2 redactions");
   },
@@ -2636,14 +2636,15 @@ it.each(inventory)(
       screen.getByRole("region", { name: "Conversation details" }),
     );
     expect(await pane.findByText("155 tokens")).toBeVisible();
-    expect(pane.getByText("Input 100")).toBeVisible();
+    expect(pane.getByText("Uncached input 100")).toBeVisible();
+    expect(pane.getByText("Total input 130")).toBeVisible();
     expect(pane.getByText("Output 25")).toBeVisible();
   },
 );
 
 it.each([
-  ["openclaw", 5372, 39, "5,411 tokens"],
-  ["hermes", 11098, 55, "11,153 tokens"],
+  ["openclaw", 5372, 39, "5,411 recorded tokens (partial)"],
+  ["hermes", 11098, 55, "11,153 recorded tokens (partial)"],
 ] as const)(
   "renders the fresh native %s counters in details",
   async (agent, input, output, total) => {
@@ -2690,12 +2691,12 @@ it("shows gateway-only token consumption in details while keeping its card compa
     </I18nextProvider>,
   );
   const card = await screen.findByRole("button", { name: /Gateway fixture/ });
-  expect(within(card).queryByText("42 tokens")).toBeNull();
+  expect(within(card).queryByText("42 recorded tokens (partial)")).toBeNull();
   fireEvent.click(card);
   expect(
     await within(
       screen.getByRole("region", { name: "Conversation details" }),
-    ).findByText("42 tokens"),
+    ).findByText("42 recorded tokens (partial)"),
   ).toBeVisible();
 });
 
@@ -2718,5 +2719,59 @@ it.each(inventory)(
     const image = await screen.findByRole("img");
     expect(image).toHaveAttribute("src", source);
     expect(screen.getByText("Synthetic image question")).toBeInTheDocument();
+    expect(
+      screen.queryByText("sessionHistory.imagesUnavailable"),
+    ).not.toBeInTheDocument();
   },
 );
+
+it.each(inventory)(
+  "preserves pure and multiple image counts and consent for %s",
+  async (agent) => {
+    const source = "data:image/png;base64,iVBORw0KGgo=";
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        { role: "user", text: "", images: 3, imageUrls: [source, source] },
+      ],
+    });
+    const view = transcript(agent);
+    expect(await screen.findAllByRole("img")).toHaveLength(2);
+    expect(screen.getByText("sessionHistory.imagesUnavailable")).toBeVisible();
+    view.unmount();
+    vi.mocked(nativeHistoryApi.read).mockClear();
+    transcript(agent, [access(agent, false)]);
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(nativeHistoryApi.read).not.toHaveBeenCalled();
+  },
+);
+
+it("renders the corrected Codex history detail through the browser entry", async () => {
+  vi.mocked(nativeHistoryApi.list).mockResolvedValue({
+    rows: [row("codex", "Attachment fixture")],
+    next: null,
+    partial: false,
+  });
+  vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+    ...detail,
+    messages: [
+      {
+        role: "user",
+        text: "这是什么模型",
+        images: 1,
+        imageUrls: ["data:image/png;base64,iVBORw0KGgo="],
+      },
+    ],
+  });
+  browse([access("codex")]);
+  fireEvent.click(
+    await screen.findByRole("heading", { name: "Attachment fixture" }),
+  );
+  expect(await screen.findByText("这是什么模型")).toBeVisible();
+  expect(await screen.findAllByRole("img")).toHaveLength(1);
+  expect(
+    screen.queryByText(
+      /Files mentioned by the user|codex-clipboard|Image attachment|Distinguish instructions|My request:|<image|unavailable/i,
+    ),
+  ).not.toBeInTheDocument();
+});

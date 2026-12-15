@@ -97,8 +97,10 @@ enum Adapter {
     Shell(&'static str),
     Read(&'static str),
     Write(&'static str),
+    GeminiReplace,
     Delete(&'static str),
     Network(&'static str),
+    GeminiFetch,
     Patch,
 }
 impl Adapter {
@@ -114,9 +116,9 @@ impl Adapter {
                 DataSend,
             ],
             Self::Read(_) => vec![FileRead],
-            Self::Write(_) => vec![FileWrite],
+            Self::Write(_) | Self::GeminiReplace => vec![FileWrite],
             Self::Delete(_) => vec![FileDelete],
-            Self::Network(_) => vec![NetworkRequest],
+            Self::Network(_) | Self::GeminiFetch => vec![NetworkRequest],
             Self::Patch => vec![FileWrite, FileDelete],
         }
     }
@@ -216,8 +218,9 @@ fn registered_adapter(obs: &ToolObservation) -> Option<Adapter> {
         ("codex", "apply_patch") => Some(Adapter::Patch),
         ("gemini", "run_shell_command") => Some(Adapter::Shell("command")),
         ("gemini", "read_file") => Some(Adapter::Read("file_path")),
-        ("gemini", "write_file" | "replace") => Some(Adapter::Write("file_path")),
-        ("gemini", "web_fetch") => Some(Adapter::Network("url")),
+        ("gemini", "write_file") => Some(Adapter::Write("file_path")),
+        ("gemini", "replace") => Some(Adapter::GeminiReplace),
+        ("gemini", "web_fetch") => Some(Adapter::GeminiFetch),
         ("openai", "shell") => Some(Adapter::Shell("command")),
         ("openai", "read_file") => Some(Adapter::Read("path")),
         ("openai", "write_file") => Some(Adapter::Write("path")),
@@ -271,12 +274,30 @@ fn apply_adapter(adapter: Adapter, input: &Value) -> AdaptationResult {
         recognized: true,
         possible_types: adapter.possible_types(),
     };
+    if matches!(adapter, Adapter::GeminiFetch) {
+        if input.get("prompt").is_none() && input.get("url").is_some() {
+            return apply_adapter(Adapter::Network("url"), input);
+        }
+        if input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .is_some_and(|prompt| !prompt.trim().is_empty())
+        {
+            // A native fetch prompt establishes a network proposal, not a literal destination.
+            result
+                .operations
+                .push(Operation::new(OperationType::NetworkRequest));
+        }
+        return result;
+    }
     let field = match adapter {
         Adapter::Shell(key)
         | Adapter::Read(key)
         | Adapter::Write(key)
         | Adapter::Delete(key)
         | Adapter::Network(key) => key,
+        Adapter::GeminiReplace => "file_path",
+        Adapter::GeminiFetch => "prompt",
         Adapter::Patch => "input",
     };
     let text = input
@@ -312,7 +333,7 @@ fn apply_adapter(adapter: Adapter, input: &Value) -> AdaptationResult {
         _ => {
             let kind = match adapter {
                 Adapter::Read(_) => OperationType::FileRead,
-                Adapter::Write(_) => OperationType::FileWrite,
+                Adapter::Write(_) | Adapter::GeminiReplace => OperationType::FileWrite,
                 Adapter::Delete(_) => OperationType::FileDelete,
                 _ => OperationType::NetworkRequest,
             };
@@ -322,13 +343,22 @@ fn apply_adapter(adapter: Adapter, input: &Value) -> AdaptationResult {
             } else {
                 op.target_path = Some(text.into());
             }
-            op.overwrite = matches!(adapter, Adapter::Write(_)).then_some(true);
+            op.overwrite =
+                matches!(adapter, Adapter::Write(_) | Adapter::GeminiReplace).then_some(true);
             op.recursive = input.get("recursive").and_then(Value::as_bool);
             result.operations.push(op);
 
             let allowed: &[&str] = match adapter {
                 Adapter::Read(_) => &[field, "offset", "limit"],
                 Adapter::Write(_) => &[field, "content", "old_string", "new_string", "replace_all"],
+                Adapter::GeminiReplace => &[
+                    field,
+                    "instruction",
+                    "old_string",
+                    "new_string",
+                    "allow_multiple",
+                    "replace_all",
+                ],
                 Adapter::Delete(_) => &[field, "recursive"],
                 Adapter::Network(_) => &[field, "prompt"],
                 _ => &[],
@@ -338,12 +368,16 @@ fn apply_adapter(adapter: Adapter, input: &Value) -> AdaptationResult {
                     allowed.contains(&k.as_str())
                         && match k.as_str() {
                             "offset" | "limit" => v.as_u64().is_some(),
-                            "recursive" | "replace_all" => v.is_boolean(),
+                            "recursive" | "replace_all" | "allow_multiple" => v.is_boolean(),
                             _ => v.is_string(),
                         }
                 })
             }) && (!matches!(adapter, Adapter::Delete(_))
                 || input.get("recursive").is_some_and(Value::is_boolean))
+                && (!matches!(adapter, Adapter::GeminiReplace)
+                    || ["instruction", "old_string", "new_string"]
+                        .iter()
+                        .all(|field| input.get(field).is_some_and(Value::is_string)))
             {
                 result.coverage = SemanticCoverage::Complete;
             }

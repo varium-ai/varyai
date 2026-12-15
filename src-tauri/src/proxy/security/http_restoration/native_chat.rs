@@ -255,28 +255,27 @@ fn admit_with_ingress(
             state.budget.clone(),
         )
         .map_err(DlpForwardError::from_token_error)?;
-        if matches!(audit_session, Ok(None))
-            || (audit_session.is_ok() && matches!(app, AppType::Pi))
-        {
-            audit.history_turn =
-                crate::session_manager::history::redactions::request_turn_for_agent(
-                    body,
-                    &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
-                    app.as_str(),
-                );
+        if let Ok(session) = &audit_session {
+            if super::super::should_capture_history_turn(app.as_str(), session.as_deref()) {
+                audit.history_turn =
+                    crate::session_manager::history::redactions::request_turn_for_agent(
+                        body,
+                        &super::super::extractor::CurrentTurn::for_agent(body, app.as_str()),
+                        app.as_str(),
+                    );
+            }
         }
         let audit_state = Arc::new(audit);
         let initial_audit = Arc::new(
-            PendingRequestAudit::capture_with_history(
+            PendingRequestAudit::capture_native_best_effort(
                 body,
                 &snapshot.runtime,
                 refs.as_slice(),
                 authority.lease(),
                 state.budget.clone(),
-                None,
                 app.as_str(),
             )
-            .map_err(DlpForwardError::from_plan_error_native)?,
+            .map_err(DlpForwardError::from_token_error)?,
         );
         Ok(DlpHttpRequest {
             authority,
@@ -620,16 +619,15 @@ impl DlpHttpRequest {
                 .push(rule.as_str())
                 .map_err(DlpForwardError::from_token_error)?;
         }
-        let pending_audit = PendingRequestAudit::capture_with_history(
+        let pending_audit = PendingRequestAudit::capture_native_best_effort(
             enriched,
             &self.runtime,
             rules.as_slice(),
             &lease,
             budget.clone(),
-            None,
             self.audit_state.app.as_str(),
         )
-        .map_err(DlpForwardError::from_plan_error_native)?;
+        .map_err(DlpForwardError::from_token_error)?;
         let prepared = super::super::request_preparation::prepare_observed_request(
             &mut lease,
             &observation,

@@ -12,7 +12,15 @@ const {
   spawnDesktop,
   BrowserPipe,
   nativeBrowserEndpoint,
+  nativeBrowserPortPaths,
+  nativeBrowserPipe,
+  openLoopbackWebSocket,
+  parseAttachPid,
 } = require("./agent.cjs");
+const http = require("node:http");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
 
 for (const name of ["WorkBuddy.exe", "WorkBuddyAI.exe", "Qoder CN.exe"]) {
   test(`${name} launches in desktop mode using the verified image and private pipes`, () => {
@@ -41,19 +49,447 @@ for (const name of ["WorkBuddy.exe", "WorkBuddyAI.exe", "Qoder CN.exe"]) {
   });
 }
 
-test("native lifecycle debugging arguments survive the model-control launch", () => {
+test("native lifecycle debugging arguments survive the model-control launch without unused pipes", () => {
   const args = [
     "--remote-debugging-port=0",
     "--remote-debugging-address=127.0.0.1",
   ];
   spawnDesktop(
     "synthetic-image",
-    {},
-    (_exe, actual) => {
+    { PATH: "synthetic-path", ELECTRON_RUN_AS_NODE: "1" },
+    (_exe, actual, options) => {
       assert.deepEqual(actual, args);
+      assert.deepEqual(options.stdio, ["ignore", "ignore", "ignore"]);
+      assert.equal(options.detached, true);
+      assert.equal(options.windowsHide, false);
+      assert.deepEqual(options.env, { PATH: "synthetic-path" });
     },
     args,
   );
+});
+
+test("attach-pid parser accepts only bounded positive PIDs and fails closed on malformed flags", () => {
+  assert.equal(parseAttachPid([]), null);
+  assert.equal(parseAttachPid(["--remote-debugging-port=0"]), null);
+  assert.equal(parseAttachPid(["--attach-pid=4242"]), 4242);
+  for (const invalid of [
+    ["--attach-pid=0"],
+    ["--attach-pid=-5"],
+    ["--attach-pid=abc"],
+    ["--attach-pid=999999999999"],
+    ["--attach-pid=123", "--extra"],
+  ]) {
+    assert.throws(() => parseAttachPid(invalid), /^Error: invalid_attach_pid$/);
+  }
+});
+
+test("nativeBrowserPortPaths resolves edition-isolated macOS and Windows DevToolsActivePort paths for WorkBuddy, WorkBuddy AI and Qoder", () => {
+  const winEnv = {
+    APPDATA: "C:\\Users\\synthetic\\AppData\\Roaming",
+    LOCALAPPDATA: "C:\\Users\\synthetic\\AppData\\Local",
+    VARYAI_MODEL_CONTROL_PROFILE_ROOT: "D:\\custom\\workbuddy-profile",
+  };
+  const wbWin = nativeBrowserPortPaths(
+    "workbuddy",
+    "D:\\install\\WorkBuddy\\resources",
+    {
+      platform: "win32",
+      home: "C:\\Users\\synthetic",
+      env: winEnv,
+    },
+  );
+  assert.equal(
+    wbWin[0],
+    "D:\\custom\\workbuddy-profile\\app\\session\\DevToolsActivePort",
+  );
+  assert.ok(
+    wbWin.includes(
+      "C:\\Users\\synthetic\\.workbuddy\\app\\session\\DevToolsActivePort",
+    ),
+  );
+  assert.ok(
+    wbWin.includes(
+      "C:\\Users\\synthetic\\.codebuddy\\app\\session\\DevToolsActivePort",
+    ),
+  );
+  assert.ok(
+    wbWin.includes(
+      "C:\\Users\\synthetic\\AppData\\Roaming\\WorkBuddy\\DevToolsActivePort",
+    ),
+  );
+  assert.ok(
+    wbWin.includes(
+      "C:\\Users\\synthetic\\AppData\\Local\\WorkBuddy\\User Data\\DevToolsActivePort",
+    ),
+  );
+  assert.ok(
+    wbWin.every(
+      (p) => !p.includes("WorkBuddy AI") && !p.includes(".workbuddy-ai"),
+    ),
+  );
+
+  const wbaiWin = nativeBrowserPortPaths(
+    "workbuddy-ai",
+    "D:\\install\\WorkBuddyAI\\resources",
+    {
+      platform: "win32",
+      home: "C:\\Users\\synthetic",
+      env: {
+        APPDATA: winEnv.APPDATA,
+        LOCALAPPDATA: winEnv.LOCALAPPDATA,
+      },
+    },
+  );
+  assert.equal(
+    wbaiWin[0],
+    "C:\\Users\\synthetic\\.workbuddy-ai\\app\\session\\DevToolsActivePort",
+  );
+  assert.ok(
+    wbaiWin.includes(
+      "C:\\Users\\synthetic\\AppData\\Roaming\\WorkBuddy AI\\DevToolsActivePort",
+    ),
+  );
+  assert.ok(
+    wbaiWin.includes(
+      "C:\\Users\\synthetic\\AppData\\Local\\WorkBuddyAI\\DevToolsActivePort",
+    ),
+  );
+  assert.ok(
+    wbaiWin.every(
+      (p) => !p.includes("\\.workbuddy\\") && !p.includes("\\WorkBuddy\\"),
+    ),
+  );
+
+  const qoderWin = nativeBrowserPortPaths(
+    "qoder",
+    "C:\\Program Files\\Qoder CN\\resources",
+    {
+      platform: "win32",
+      home: "C:\\Users\\synthetic",
+      env: { APPDATA: winEnv.APPDATA, LOCALAPPDATA: winEnv.LOCALAPPDATA },
+      readFileSync: () =>
+        JSON.stringify({
+          productId: "qoder-cn",
+          dataDirectoryName: "com.qodercn.app.nightly",
+        }),
+    },
+  );
+  assert.equal(
+    qoderWin[0],
+    "C:\\Users\\synthetic\\AppData\\Roaming\\com.qodercn.app.nightly\\DevToolsActivePort",
+  );
+  assert.ok(
+    qoderWin.includes(
+      "C:\\Users\\synthetic\\AppData\\Roaming\\com.qodercn.app.stable\\DevToolsActivePort",
+    ),
+  );
+  assert.ok(
+    qoderWin.includes(
+      "C:\\Users\\synthetic\\AppData\\Local\\com.qodercn.app.stable\\DevToolsActivePort",
+    ),
+  );
+
+  // Traversal in product.json dataDirectoryName must be rejected.
+  const qoderMac = nativeBrowserPortPaths(
+    "qoder",
+    "/Applications/Qoder CN.app/Contents/Resources",
+    {
+      platform: "darwin",
+      home: "/Users/synthetic",
+      env: {},
+      readFileSync: () =>
+        JSON.stringify({
+          productId: "qoder-cn",
+          dataDirectoryName: "com.qodercn.app.stable/../other",
+        }),
+    },
+  );
+  assert.deepEqual(qoderMac, [
+    "/Users/synthetic/Library/Application Support/com.qodercn.app.stable/DevToolsActivePort",
+    "/Users/synthetic/Library/Application Support/com.qodercn.app.stable/User Data/DevToolsActivePort",
+  ]);
+
+  assert.deepEqual(
+    nativeBrowserPortPaths(
+      "doubaowork",
+      "/Applications/DoubaoWork.app/Contents/Resources",
+      {
+        platform: "darwin",
+        home: "/Users/synthetic",
+        env: {},
+      },
+    ),
+    [],
+  );
+});
+
+test("isTarget matches Windows file URLs across drive case and verbatim prefixes while rejecting non-main pages", () => {
+  for (const [app, resources, url] of [
+    [
+      "workbuddy",
+      "D:\\install\\WorkBuddy\\resources",
+      "file:///d:/install/WorkBuddy/resources/app.asar/renderer/index.html?view=chat#top",
+    ],
+    [
+      "workbuddy-ai",
+      "\\\\?\\C:\\Program Files\\WorkBuddy AI\\resources",
+      "file:///c:/Program%20Files/WorkBuddy%20AI/resources/app.asar/renderer/index.html",
+    ],
+    [
+      "qoder",
+      "C:\\Program Files\\Qoder CN\\resources",
+      "file:///c:/program%20files/qoder%20cn/resources/app.asar/out/renderer/index.html",
+    ],
+  ]) {
+    assert.equal(
+      isTarget({ type: "page", url }, resources, app, "win32"),
+      true,
+    );
+    assert.equal(
+      isTarget(
+        { type: "page", url: url.replace("index.html", "preview.html") },
+        resources,
+        app,
+        "win32",
+      ),
+      false,
+    );
+  }
+});
+
+function startMockCdpServer(expectedPath, handler) {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+  const sockets = new Set();
+  const encodeServerFrame = (opcode, payload) => {
+    const body = Buffer.isBuffer(payload)
+      ? payload
+      : Buffer.from(payload, "utf8");
+    let header;
+    if (body.length < 126) {
+      header = Buffer.from([0x80 | opcode, body.length]);
+    } else if (body.length < 65536) {
+      header = Buffer.alloc(4);
+      header[0] = 0x80 | opcode;
+      header[1] = 126;
+      header.writeUInt16BE(body.length, 2);
+    } else {
+      header = Buffer.alloc(10);
+      header[0] = 0x80 | opcode;
+      header[1] = 127;
+      header.writeBigUInt64BE(BigInt(body.length), 2);
+    }
+    return Buffer.concat([header, body]);
+  };
+  server.on("upgrade", (req, socket) => {
+    if (req.url !== expectedPath) {
+      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    const key = req.headers["sec-websocket-key"];
+    const accept = crypto
+      .createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Connection: Upgrade\r\n" +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    let buffer = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 2) {
+        const opcode = buffer[0] & 0x0f;
+        const masked = (buffer[1] & 0x80) !== 0;
+        let len = buffer[1] & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          if (buffer.length < 4) return;
+          len = buffer.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buffer.length < 10) return;
+          len = Number(buffer.readBigUInt64BE(2));
+          offset = 10;
+        }
+        const total = offset + (masked ? 4 : 0) + len;
+        if (buffer.length < total) return;
+        const mask = masked ? buffer.subarray(offset, offset + 4) : null;
+        const raw = Buffer.from(
+          buffer.subarray(offset + (masked ? 4 : 0), total),
+        );
+        buffer = buffer.subarray(total);
+        if (mask) {
+          for (let i = 0; i < raw.length; i++) raw[i] ^= mask[i & 3];
+        }
+        if (opcode === 8) {
+          socket.end(encodeServerFrame(8, Buffer.alloc(0)));
+          return;
+        }
+        if (opcode === 1) {
+          const message = JSON.parse(raw.toString("utf8"));
+          const reply = handler(message);
+          if (reply !== undefined) {
+            socket.write(encodeServerFrame(1, JSON.stringify(reply)));
+          }
+        }
+      }
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({
+        port,
+        close: () =>
+          new Promise((done) => {
+            for (const s of sockets) s.destroy();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+test("pure-Node loopback WebSocket fallback connects and exchanges BrowserPipe RPC without global WebSocket", async () => {
+  const endpointPath = "/devtools/browser/synthetic-fallback";
+  const server = await startMockCdpServer(endpointPath, (msg) => ({
+    id: msg.id,
+    result: { echo: msg.method, large: "x".repeat(400) },
+  }));
+  try {
+    const endpoint = `ws://127.0.0.1:${server.port}${endpointPath}`;
+    const socket = await openLoopbackWebSocket(endpoint, 2000, undefined);
+    const pipe = new BrowserPipe(socket);
+    const result = await pipe.call("SystemInfo.getProcessInfo");
+    assert.equal(result.echo, "SystemInfo.getProcessInfo");
+    assert.equal(result.large.length, 400);
+    pipe.close();
+  } finally {
+    await server.close();
+  }
+});
+
+test("nativeBrowserPipe skips stale or foreign-PID ports and verifies the matching PID across WorkBuddy, WorkBuddy AI and Qoder", async () => {
+  for (const app of ["workbuddy", "workbuddy-ai", "qoder"]) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `varyai-mc-${app}-`));
+    const expectedPid = 43210;
+    const staleServer = await startMockCdpServer(
+      "/devtools/browser/stale-pid",
+      (msg) => ({
+        id: msg.id,
+        result: { processInfo: [{ type: "browser", id: 99999 }] },
+      }),
+    );
+    const liveServer = await startMockCdpServer(
+      "/devtools/browser/live-pid",
+      (msg) => ({
+        id: msg.id,
+        result: { processInfo: [{ type: "browser", id: expectedPid }] },
+      }),
+    );
+    try {
+      const stalePath = path.join(tmp, "stale", "DevToolsActivePort");
+      const livePath = path.join(tmp, "live", "DevToolsActivePort");
+      fs.mkdirSync(path.dirname(stalePath), { recursive: true });
+      fs.mkdirSync(path.dirname(livePath), { recursive: true });
+      fs.writeFileSync(
+        stalePath,
+        `${staleServer.port}\n/devtools/browser/stale-pid\n`,
+      );
+      fs.writeFileSync(
+        livePath,
+        `${liveServer.port}\n/devtools/browser/live-pid\n`,
+      );
+      const pipe = await nativeBrowserPipe(
+        { pid: expectedPid, isAlive: () => true },
+        app,
+        tmp,
+        {
+          candidatePaths: [stalePath, livePath],
+          timeoutMs: 3000,
+          WebSocketClass: undefined,
+        },
+      );
+      const info = await pipe.call("SystemInfo.getProcessInfo");
+      assert.equal(info.processInfo[0].id, expectedPid);
+      pipe.close();
+
+      await assert.rejects(
+        nativeBrowserPipe(
+          { pid: expectedPid, isAlive: () => false },
+          app,
+          tmp,
+          {
+            candidatePaths: [stalePath],
+            timeoutMs: 500,
+          },
+        ),
+        /^Error: target_exited$/,
+      );
+      await assert.rejects(
+        nativeBrowserPipe({ pid: expectedPid, isAlive: () => true }, app, tmp, {
+          candidatePaths: [path.join(tmp, "missing", "DevToolsActivePort")],
+          timeoutMs: 120,
+        }),
+        /^Error: port_timeout$/,
+      );
+    } finally {
+      await staleServer.close();
+      await liveServer.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test("agent.cjs CLI attach mode reports sanitized reasons on missing resources without leaking paths", async () => {
+  const { execFileSync } = require("node:child_process");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "varyai-mc-cli-"));
+  const secretDir = path.join(tmp, "private-user-dir");
+  const controlDir = path.join(tmp, "control");
+  fs.mkdirSync(secretDir, { recursive: true });
+  fs.mkdirSync(controlDir, { recursive: true });
+  const fakeExe = path.join(secretDir, "WorkBuddy.exe");
+  fs.writeFileSync(fakeExe, "synthetic");
+  fs.writeFileSync(
+    path.join(controlDir, "plan.json"),
+    JSON.stringify({
+      app: "workbuddy",
+      revision: "a".repeat(64),
+      model: "synthetic-model",
+      restore: false,
+    }),
+  );
+  try {
+    let stderr = "";
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          path.join(__dirname, "agent.cjs"),
+          fakeExe,
+          controlDir,
+          `--attach-pid=${process.pid}`,
+        ],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+      assert.fail("expected non-zero exit when resources/app.asar is absent");
+    } catch (error) {
+      stderr = error.stderr || "";
+      assert.equal(error.status, 1);
+    }
+    assert.equal(stderr.trim(), "reason=missing_resources");
+    assert.ok(!stderr.includes("private-user-dir"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("native browser connection accepts only bounded loopback discovery", () => {
@@ -238,7 +674,7 @@ test("Qoder fails closed unless exactly one enabled Vary provider is verified an
     /^Error: model_default_unavailable$/,
   );
   assert.equal(calls.length, 1);
-  assert.ok(calls[0].params.expression.includes('providerKey==="varyai"'));
+  assert.ok(calls[0].params.expression.includes('providerKey === "varyai"'));
   const broken = {
     async call() {
       return { exceptionDetails: { text: "synthetic-private-error" } };
@@ -305,6 +741,47 @@ test("Qoder queries cache first with a 15s timeout and falls back to live only w
   assert.equal(key, "byok:varyai/gpt-6.2");
   assert.deepEqual(liveCalls, ["cache"]);
   assert.equal(pipeTimeouts[0].timeoutMs, 15000);
+
+  liveCalls.length = 0;
+  cachedValues.clear();
+  const stale = makeScope({ cache: [], live: [] });
+  stale.qoderDesktop.listChatModels = async (options) => {
+    assert.equal(options.forceRefresh, true);
+    assert.equal(options.executionHostKind, "local");
+    liveCalls.push("full");
+    return [
+      {
+        enabled: true,
+        key: "byok:varyai/fresh",
+        byok: { providerKey: "varyai", modelKey: plan.model },
+      },
+    ];
+  };
+  assert.equal(
+    await apply(makePipe(stale), "session", plan),
+    "byok:varyai/fresh",
+  );
+  assert.deepEqual(liveCalls, ["cache", "live", "full"]);
+  const account = "qoder:chat-composer:selected-model:account:demo%3A1";
+  stale.qoderDesktop.getAuthState = async () => ({
+    status: "signed-in",
+    user: { id: "demo:1" },
+  });
+  cachedValues.set(account, '"byok:varyai/routing"');
+  let reloads = 0;
+  await apply(
+    makePipe(stale),
+    "session",
+    plan,
+    "byok:varyai/fresh",
+    () => reloads++,
+  );
+  assert.equal(reloads, 1);
+  assert.equal(cachedValues.get(account), '"byok:varyai/fresh"');
+  await apply(makePipe(stale), "session", plan, "byok:varyai/fresh");
+  cachedValues.set(account, '"manual"');
+  await apply(makePipe(stale), "session", plan, "byok:varyai/fresh");
+  assert.equal(cachedValues.get(account), '"manual"');
 
   // Cache throws or misses: falls back to live.
   liveCalls.length = 0;

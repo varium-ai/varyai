@@ -383,6 +383,10 @@
   background: var(--mp-card);
   scrollbar-width: none;
 }
+.history-detail-content {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
 .history-scroll-content[data-scrolling="true"] {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--mp-fg) 26%, transparent) transparent;
@@ -1215,6 +1219,8 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   line-height: 1.6;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .history-token-usage strong {
   color: var(--mp-fg-2);
@@ -1227,6 +1233,13 @@
   gap: 4px 12px;
   list-style: none;
   padding: 0;
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.history-token-formula {
+  flex-basis: 100%;
+  min-width: 0;
   margin: 0;
 }
 

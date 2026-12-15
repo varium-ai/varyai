@@ -2,6 +2,88 @@ use super::*;
 use rusqlite::Connection;
 use serde_json::json;
 
+#[test]
+fn journal_trash_titles_match_history() {
+    const NAME: &str = "VARY_JOURNAL_TITLE_FIXTURE";
+    let Some(path) = std::env::var_os(NAME) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::write(root.join("title.marker"), []).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash::tests::journal_trash_titles_match_history",
+            ])
+            .env(NAME, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(path);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(fixture.join("title.marker").is_file());
+    assert!(crate::config::get_device_config_dir().starts_with(&fixture));
+    for (agent, folder, local) in [
+        (Agent::Qoder, "projects/demo", true),
+        (Agent::Qoder, "projects/demo/transcript", false),
+        (Agent::Qwen, "projects/demo/chats", false),
+    ] {
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&fixture));
+        let path = Path::new(folder).join("example.jsonl");
+        let row = json!({"type":"user","sessionId":"example","uuid":"u","parentUuid":null,"cwd":"/fixture","message":{"role":"user","content":"Synthetic question"}});
+        write(&root, &path, format!("{row}\n").as_bytes());
+        age(&root);
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::super::access::update(agent, Some(&scope)).unwrap();
+        let native = super::super::list(agent, 0, None)
+            .unwrap()
+            .rows
+            .pop()
+            .unwrap();
+        assert_eq!(native.title.as_deref(), Some("Synthetic question"));
+        let recycle = || move_sessions(agent, vec![native.reference.clone()]);
+        if local {
+            recycle().unwrap();
+        } else {
+            qoder::with_fixture(recycle).unwrap();
+        }
+        let read = || {
+            list(agent, |_| String::new())
+                .unwrap()
+                .entries
+                .pop()
+                .unwrap()
+        };
+        let entry = read();
+        assert_eq!(entry.title, native.title);
+        assert_eq!(root.join(&path).exists(), local);
+        if !local {
+            let grant = Grant::acquire(agent).unwrap();
+            let mut index = load(&grant).unwrap();
+            let deleted = index.get_mut("example").unwrap().as_mut().unwrap();
+            let bin = files::bin(&store(&root).unwrap(), &deleted.key, false).unwrap();
+            let mut plan = files::read(&bin, deleted.manifest.as_deref().unwrap()).unwrap();
+            plan.title = None;
+            plan.qoder = None;
+            bin.remove_file("manifest.json").unwrap();
+            deleted.manifest = Some(files::save(&bin, &plan).unwrap());
+            save_index(&grant, &index).unwrap();
+            let before = bin.read("manifest.json").unwrap();
+            assert_eq!(read().title, native.title);
+            assert!(
+                sources::readonly::staged_journal_title(agent, &bin, &path, "foreign").is_none()
+            );
+            assert_eq!(bin.read("manifest.json").unwrap(), before);
+        }
+        restore(entry.reference).unwrap();
+        fs::remove_file(root.join(path)).unwrap();
+    }
+}
+
 fn write(root: &Path, path: &Path, bytes: &[u8]) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -123,6 +205,13 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     let root = tmp.path().canonicalize().unwrap();
     let bin_tmp = tempfile::tempdir().unwrap();
     let bin = store(bin_tmp.path()).unwrap();
+    write(
+        &root,
+        Path::new("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("sqlite_home", &root)]))
+            .unwrap()
+            .as_bytes(),
+    );
     let id = Uuid::new_v4().to_string();
     let path = PathBuf::from(format!("sessions/2026/12/12/rollout-{id}.jsonl"));
     write(
@@ -140,8 +229,12 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
         workbuddy: None,
         qoder: None,
     };
+    let manifest_hash = files::save(&bin, &plan).unwrap();
+    let plan = files::read(&bin, &manifest_hash).unwrap();
+    assert_eq!(plan.paths, vec![path.clone()]);
+    assert!(!root.join(&path).exists());
     let db = Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME)).unwrap();
-    db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT); CREATE TABLE thread_dynamic_tools(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE); INSERT INTO threads VALUES('neighbor','/synthetic/neighbor');").unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT); CREATE TABLE thread_dynamic_tools(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE); CREATE TABLE thread_read_receipts(thread_id TEXT); CREATE TABLE session_model_ids(session_id TEXT); CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT); INSERT INTO threads VALUES('neighbor','/synthetic/neighbor'); INSERT INTO thread_dynamic_tools VALUES('neighbor'); INSERT INTO thread_read_receipts VALUES('neighbor'); INSERT INTO session_model_ids VALUES('neighbor'); INSERT INTO thread_spawn_edges VALUES('neighbor','other');").unwrap();
     db.execute(
         "INSERT INTO threads VALUES(?1,?2)",
         rusqlite::params![id, root.join(&path).to_string_lossy()],
@@ -149,7 +242,31 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     .unwrap();
     db.execute("INSERT INTO thread_dynamic_tools VALUES(?1)", [&id])
         .unwrap();
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    db.execute("INSERT INTO thread_read_receipts VALUES(?1)", [&id])
+        .unwrap();
+    db.execute("INSERT INTO session_model_ids VALUES(?1)", [&id])
+        .unwrap();
+    db.execute(
+        "INSERT INTO thread_spawn_edges VALUES(?1,'neighbor')",
+        [&id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO thread_spawn_edges VALUES('neighbor',?1)",
+        [&id],
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT rollout_path FROM threads WHERE id=?1",
+            [&id],
+            |row| { row.get::<_, String>(0) }
+        )
+        .unwrap(),
+        root.join(&plan.paths[0]).to_string_lossy(),
+    );
+    super::codex::recoverable(&root, &bin, &plan).unwrap();
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -159,20 +276,82 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
         db.query_row("SELECT count(*) FROM thread_dynamic_tools", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
-        0
+        1
     );
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    for (table, column) in [
+        ("thread_dynamic_tools", "thread_id"),
+        ("thread_read_receipts", "thread_id"),
+        ("session_model_ids", "session_id"),
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            1,
+        );
+        assert_eq!(
+            db.query_row(&format!("SELECT {column} FROM {table}"), [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            "neighbor",
+        );
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM thread_spawn_edges", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        1,
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges",
+            [],
+            |row| { Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)) }
+        )
+        .unwrap(),
+        ("neighbor".to_owned(), "other".to_owned()),
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT rollout_path FROM threads WHERE id='neighbor'",
+            [],
+            |row| { row.get::<_, String>(0) }
+        )
+        .unwrap(),
+        "/synthetic/neighbor",
+    );
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     db.execute(
         "INSERT INTO threads VALUES(?1,'/synthetic/replaced')",
         [&id],
     )
     .unwrap();
-    assert!(super::codex::purge(&root, &bin, &plan).is_err());
+    db.execute("INSERT INTO thread_dynamic_tools VALUES(?1)", [&id])
+        .unwrap();
+    assert!(super::codex::purge(&root, &bin, &plan, || panic!(
+        "foreign thread must stay restorable"
+    ))
+    .is_err());
+    assert!(super::codex::recoverable(&root, &bin, &plan).is_err());
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM thread_dynamic_tools WHERE thread_id=?1",
+            [&id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        1,
+    );
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         2
     );
+    assert!(bin.read("item-0").is_ok());
+    assert_eq!(files::read(&bin, &manifest_hash).unwrap().paths, plan.paths);
 }
 
 #[test]
@@ -198,9 +377,10 @@ fn codex_purge_resumes_after_staged_rollout_was_removed() {
         workbuddy: None,
         qoder: None,
     };
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     bin.remove_file("item-0").unwrap();
-    super::codex::purge(&root, &bin, &plan).unwrap();
+    assert!(super::codex::recoverable(&root, &bin, &plan).is_err());
+    super::codex::purge(&root, &bin, &plan, || Ok(())).unwrap();
     let db = Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME)).unwrap();
     db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT)")
         .unwrap();
@@ -209,7 +389,7 @@ fn codex_purge_resumes_after_staged_rollout_was_removed() {
         rusqlite::params![id, root.join(&plan.paths[0]).to_string_lossy()],
     )
     .unwrap();
-    assert!(super::codex::purge(&root, &bin, &plan).is_err());
+    assert!(super::codex::purge(&root, &bin, &plan, || Ok(())).is_err());
     assert_eq!(
         db.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -719,6 +899,7 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
         serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(&state)).unwrap()).unwrap()
     };
     assert_eq!(read()["archived"], true);
+    compression::pack_fixture(&root.join(&state));
     card.set_archived(&home, session, false).unwrap();
     assert_eq!(read(), original);
     assert_eq!(fs::read(root.join(&journal)).unwrap(), b"fixture context");
@@ -738,6 +919,7 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
         Err("sessionHistory.nativeActive")
     );
     fs::remove_file(root.join(lock)).unwrap();
+    compression::pack_fixture(&root.join(&state));
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();
     files::transfer(&home, &bin, &manifest, false).unwrap();
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();

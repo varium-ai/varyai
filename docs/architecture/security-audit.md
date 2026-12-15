@@ -10,6 +10,25 @@ The DLP engine inspects supported outbound text extracted from requests handled 
 4. When redaction is required, update only selected text values in a copy and inspect the result again. Return a protocol-shaped error if safe redaction cannot be established.
 5. Queue audit work for bounded asynchronous persistence rather than writing to SQLite in the forwarding hot path.
 
+The RFC1918 built-in uses its regular expression only to locate candidates.
+Each candidate must parse as a valid IPv4 address in `10.0.0.0/8`,
+`172.16.0.0/12` or `192.168.0.0/16`. Invalid octets, noncanonical leading-zero
+spellings and four-octet substrings of longer dotted numeric tokens do not yield
+this finding. The sandbox, legacy inspection/redaction and reversible request
+planning use the same validator. Rule identity, action overrides and masking
+stay unchanged; rejecting an invalid candidate never rewrites its text.
+
+## Native request audit isolation
+
+Native Chat, Anthropic Messages and Gemini admission and attempt preparation use
+supported conversation fields for sanitized request-action summaries. They do
+not use Codex input/prompt carrier planning to collect native audit evidence.
+Audit-only extraction/planning failures yield an unavailable summary and never
+granted forwarding or restoration authority. Core preparation still independently
+enforces explicit blocks, immutable content, mandatory redaction, reference
+ownership and final actual-send validation. An empty audit summary does not mean
+inspection or response restoration succeeded.
+
 ## Codex history provenance
 
 Immutable Codex input is classified as `FreshReadable`, `ExplicitDependency`, or `UnknownPassthrough` before recovery obligations are selected. Fully recognized, unchanged readable tool history can use per-call completion checks, including when `previous_response_id` is present. The cursor itself is still strictly resumed under the same binding and policy; selection never grants authority to unrecorded calls. Authorized references, non-null encrypted context, and cache/history enrichment disable per-call selection and keep all extracted recovery obligations strict. Live recorded calls and plaintext call reasoning attached to otherwise unknown history retain strict resume and completion-witness requirements. Authorized references in unsupported or immutable carriers, capacity exhaustion, internal failures, and explicit `Block` decisions are not downgraded.

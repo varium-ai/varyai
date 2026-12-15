@@ -338,12 +338,81 @@ fn recycle_bin_with_disposable_grants() {
             .any(|v| v.reference.key == r.key));
 
         let expired = chrono::Utc::now().timestamp() as u64 - 7 * 86400;
+        let packed = compression::pack_fixture(&first);
+        idle(&packed);
+        let todo = root.join(format!("todos/{id}-agent.json"));
+        if agent == Agent::Claude {
+            fs::create_dir_all(todo.parent().unwrap()).unwrap();
+            fs::write(&todo, b"[]").unwrap();
+            idle(&todo);
+        }
+        let r = list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.native_id == id)
+            .unwrap()
+            .reference;
         trash::move_at(agent, vec![r.clone()], expired).unwrap();
         let listing_before = listing(&traces).unwrap();
         assert_eq!(listing_before.entries.len(), 1);
         let old_receipt = listing_before.entries[0].reference.clone();
         assert!(trash::purge(moved).is_err());
-        trash::purge(old_receipt.clone()).unwrap();
+        if agent == Agent::Codex {
+            let db = rusqlite::Connection::open(&state_db).unwrap();
+            let saved = first.to_string_lossy();
+            let ordinary = saved.strip_prefix(r"\\?\").unwrap_or(&saved);
+            db.execute(
+                "UPDATE threads SET rollout_path=?1 WHERE id=?2",
+                rusqlite::params![ordinary, id],
+            )
+            .unwrap();
+            let index_path = trash::index_path(agent, &scope);
+            let packed = &packed;
+            fs::write(&first, b"replacement").unwrap();
+            assert_eq!(trash::purge(old_receipt.clone()), Err(STALE));
+            assert_eq!(fs::read(&first).unwrap(), b"replacement");
+            fs::remove_file(&first).unwrap();
+            trash::restore(old_receipt.clone()).unwrap();
+            assert!(packed.is_file());
+            idle(packed);
+            trash::move_at(agent, vec![r.clone()], expired).unwrap();
+            let old_receipt = listing(&traces).unwrap().entries[0].reference.clone();
+            let mut index: serde_json::Value =
+                serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+            index[&id]["phase"] = serde_json::json!("Purging");
+            fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+            trash::restore(old_receipt.clone()).unwrap();
+            assert_eq!(
+                zstd::decode_all(fs::File::open(packed).unwrap()).unwrap(),
+                before
+            );
+            idle(packed);
+            trash::move_at(agent, vec![r.clone()], expired).unwrap();
+        } else {
+            assert!(!todo.exists());
+            fs::write(&first, b"replacement").unwrap();
+            assert_eq!(trash::restore(old_receipt.clone()), Err(STALE));
+            assert_eq!(fs::read(&first).unwrap(), b"replacement");
+            fs::remove_file(&first).unwrap();
+            tauri::async_runtime::block_on(crate::commands::native_history_trash_restore(
+                old_receipt,
+            ))
+            .unwrap();
+            assert_eq!(fs::read(&todo).unwrap(), b"[]");
+            assert_eq!(
+                zstd::decode_all(fs::File::open(&packed).unwrap()).unwrap(),
+                before
+            );
+            idle(&packed);
+            trash::move_at(agent, vec![r.clone()], expired).unwrap();
+        }
+        let old_receipt = listing(&traces).unwrap().entries[0].reference.clone();
+        tauri::async_runtime::block_on(crate::commands::native_history_trash_purge(
+            old_receipt.clone(),
+        ))
+        .unwrap();
+        assert!(!packed.exists() && !todo.exists());
         assert!(trash::restore(old_receipt.clone()).is_err());
         let restarted = Store::default();
         let after = listing(&restarted).unwrap();
@@ -502,6 +571,98 @@ fn native_recycle_actions_follow_the_source_record() {
 }
 
 /// Exercise the normal grant/list/move/restore/purge paths between real client runs in a disposable home.
+#[test]
+fn grok_recycle_after_search_write_failure() {
+    const FIXTURE: &str = "VARY_GROK_RECYCLE_FIXTURE";
+    let Some(dir) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session_manager::history::trash_tests::grok_recycle_after_search_write_failure",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("GROK_HOME", root.join(".grok"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(dir);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let agent = Agent::Grok;
+    let root = agent.home().unwrap();
+    assert_eq!(root, fixture.join(".grok/sessions"));
+    let id = Uuid::new_v4().to_string();
+    let dir = root.join("project").join(&id);
+    fs::create_dir_all(&dir).unwrap();
+    let summary = serde_json::json!({"info":{"id":id,"cwd":"/fixture"}});
+    fs::write(dir.join("summary.json"), summary.to_string()).unwrap();
+    let event = serde_json::json!({"method":"session/update","params":{"sessionId":id,
+        "update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Fixture"}}}});
+    let updates = dir.join("updates.jsonl");
+    fs::write(&updates, event.to_string()).unwrap();
+    idle(&updates);
+    idle(&dir.join("summary.json"));
+    idle(&dir);
+    let db = rusqlite::Connection::open(root.join("session_search.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_docs(session_id TEXT PRIMARY KEY);
+         CREATE TRIGGER reject_delete BEFORE DELETE ON session_docs
+         BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+    )
+    .unwrap();
+    db.execute("INSERT INTO session_docs VALUES (?1)", [&id])
+        .unwrap();
+    super::super::access::list().unwrap();
+    let reference = list(agent, 0, None).unwrap().rows.pop().unwrap().reference;
+    super::super::access::update_global(super::super::access::GlobalMode::Off).unwrap();
+    assert_eq!(
+        trash::move_sessions(agent, vec![reference.clone()]),
+        Err("sessionHistory.denied")
+    );
+    super::super::access::update_global(super::super::access::GlobalMode::On).unwrap();
+    for purge in [false, true] {
+        // Exercise both a rejected DELETE and a successful DELETE followed by a blocked move.
+        #[cfg(windows)]
+        let _journal = purge.then(|| {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            db.execute_batch("DROP TRIGGER reject_delete").unwrap();
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&updates)
+                .unwrap()
+        });
+        trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+        assert!(list(agent, 0, None).unwrap().rows.is_empty());
+        let entry = trash::list(agent, str::to_owned)
+            .unwrap()
+            .entries
+            .pop()
+            .unwrap();
+        assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
+        if purge {
+            trash::purge(entry.reference).unwrap();
+        } else {
+            trash::restore(entry.reference).unwrap();
+        }
+        assert_eq!(list(agent, 0, None).unwrap().rows.is_empty(), purge);
+        assert_eq!(fs::read(&updates).unwrap(), event.to_string().as_bytes());
+        assert!(db
+            .query_row(
+                "SELECT 1 FROM session_docs WHERE session_id=?1",
+                [&id],
+                |_| Ok(())
+            )
+            .is_ok());
+    }
+}
+
 #[test]
 #[ignore = "requires isolated native clients and a loopback model"]
 fn installed_client_recycle_step() {
@@ -663,6 +824,9 @@ fn desktop_cleanup_across_granted_profiles() {
     let recycled = || trash::list(agent, str::to_owned).unwrap().entries;
     let entries = recycled();
     assert_eq!(entries.len(), 2);
+    for (_, path) in &cards {
+        compression::pack_fixture(path);
+    }
     for e in entries {
         trash::restore(e.reference).unwrap();
     }
@@ -680,7 +844,9 @@ fn desktop_cleanup_across_granted_profiles() {
         assert_eq!(native["initialMessage"], "Original message");
         idle(&path);
         trash::move_sessions(agent, vec![r.reference.clone()]).unwrap();
+        let compressed = compression::pack_fixture(&path);
         trash::purge(recycled().pop().unwrap().reference).unwrap();
+        assert!(!compressed.exists());
         assert!(!path.exists());
     }
     assert!(recycled().is_empty() && list(agent, 0, None).unwrap().rows.is_empty());

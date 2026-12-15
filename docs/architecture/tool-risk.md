@@ -6,6 +6,11 @@ The current implementation observes supported tool-call payloads, normalizes the
 
 The rule preview evaluates synthetic or user-entered tool arguments without executing a tool or recording a live observation. It remains available when live tool observation is disabled. Its results do not indicate that live protection is enabled; the panel explicitly identifies the disabled live-observation state. Malformed object, array or quoted JSON input is rejected before evaluation instead of being reinterpreted as plain text. Free-form inputs remain available. OpenAI `write_file` requires `path`; Claude and Gemini use `file_path`. An `unchecked` result indicates missing applicable evidence or rules, not a safety decision.
 
+Changing the preview client, schema reference, tool name or arguments immediately
+clears the previous result and parse error. Resetting the mutation also detaches
+pending older requests, so their later completion cannot restore a stale verdict.
+Only an explicit test of the current input produces a new displayed result.
+
 ## Evidence boundaries
 
 A model response describes a proposed call. It does not prove that a client selected or executed it, that permissions were granted, or that a later hook did not change the arguments. Provider-side execution must not be represented as local pre-execution evidence.
@@ -17,6 +22,19 @@ Parsing a tool name and JSON arguments is separate from understanding the tool's
 Observation is a bounded side channel. It must not pause or rewrite ordinary streaming output, authorize commands, or interrupt forwarding when its own queue/worker fails. Keep raw tool inputs, secrets, untrusted names and model explanations out of ordinary diagnostics. UI records use the sanitized summary and explicit coverage/execution limitations.
 
 Schema collection scans at most 1,024 total catalog entries, including expanded Gemini function declarations. Extension tools count toward this work budget but do not establish built-in semantics. Large supported catalogs retain recognized built-ins without copying tool descriptions or whole schemas. Duplicate aliases (including trimmed Codex aliases), custom namespaces, unsupported argument schemas and per-schema byte/depth overflow still refuse built-in attribution. Catalog overflow disables attribution for that response without interrupting forwarding.
+
+Gemini native `replace` declarations register the required string `file_path`;
+replacement arguments accept the native `instruction`, `old_string`, `new_string`
+and boolean `allow_multiple` fields. The adapter records a file-write proposal
+without retaining those strings. Gemini `web_fetch` declarations with required
+string `prompt` record a network-request proposal with partial semantic coverage
+and an uncertain verdict when applicable rules do not establish a risk hit.
+Natural-language instructions do not establish a literal destination, and URLs
+inside the prompt are not promoted to verified network targets. Existing explicit
+`url` declarations retain their adapter. Both JSON and SSE proposals are recorded
+independently of later client permission denial; neither proposal nor record
+establishes execution. Native-client and OS-notification acceptance remain
+separate from synthetic pipeline verification.
 
 WorkBuddy and WorkBuddy AI native `Bash` calls use separate trusted client schema references with a required string `command` field. Their shell calls use the same rule engine and command lists as Pi and Codex, while retaining the original WorkBuddy edition in event records. This does not register arbitrary OpenAI tools or WorkBuddy PowerShell semantics. A command is only warned about when an enabled rule or blacklist matches; `kubectl delete` is not an implicit Kubernetes destructive-operation rule. An explicit `kubectl delete` prefix blacklist can cover dry-run test commands without executing them during rule preview.
 

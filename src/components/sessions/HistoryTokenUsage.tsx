@@ -31,7 +31,16 @@ export function HistoryTokenUsage({ metrics }: { metrics?: HistoryMetrics }) {
   )
     return null;
   const total = counters.reduce<number>((sum, value) => sum + (value ?? 0), 0);
-  if (!Number.isSafeInteger(total) || total <= 0) return null;
+  if (!Number.isSafeInteger(total)) return null;
+  const inputCounters = [
+    metrics?.inputTokens,
+    metrics?.cacheReadTokens,
+    metrics?.cacheCreationTokens,
+  ];
+  const totalInput = inputCounters.every((value) => value != null)
+    ? inputCounters.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+    : null;
+  const complete = counters.every((value) => value != null);
   const format = (value: number) => value.toLocaleString(i18n.language || "en");
   return (
     <div
@@ -40,9 +49,21 @@ export function HistoryTokenUsage({ metrics }: { metrics?: HistoryMetrics }) {
       aria-label={t("sessionHistory.tokenUsage")}
     >
       <strong>
-        {t("sessionHistory.tokenCount", { amount: format(total) })}
+        {t(
+          complete
+            ? "sessionHistory.tokenCount"
+            : "sessionHistory.partialTokenCount",
+          { amount: format(total) },
+        )}
       </strong>
       <ul>
+        {totalInput != null && (
+          <li>
+            {t("sessionHistory.totalInputTokens", {
+              amount: format(totalInput),
+            })}
+          </li>
+        )}
         {counters.map((value, index) =>
           value == null ? null : (
             <li key={index}>
@@ -59,6 +80,9 @@ export function HistoryTokenUsage({ metrics }: { metrics?: HistoryMetrics }) {
           ),
         )}
       </ul>
+      <p className="history-token-formula">
+        {t("sessionHistory.inputTokenFormula")}
+      </p>
     </div>
   );
 }
