@@ -74,3 +74,20 @@ failures: `added_agents_apply_and_undo_through_their_real_configuration_adapters
 `supported_file_based_agents_apply_as_one_bundle_and_undo_together`. All other
 integration targets pass. These gaps are disclosed before the isolated commit;
 they are outside the target diff and remain open.
+
+### Claude native reader migration
+
+Test-first reproduction retains output `4` instead of `11` for repeated Claude
+snapshots. The requested reader repair reconciles message-counter maxima for
+Claude CLI, Claude desktop JSONL, Qwen and Qoder without changing other adapters.
+Conflicting model identity and overflow have explicit regressions. Existing
+helper/audit results remain applicable because their source and dependencies
+are unchanged. Current reader backend check results are recorded in
+`/tmp/history-batch-reader-*`; known installed-codec and Qwen gaps remain open.
+
+Reader verification: all four native-reader tests pass, including adapter-loop
+snapshot reconciliation and overflow/identity rejection. The full library has
+8,562 passes / 54 ignored / the single existing Qoder codec failure. Renderer
+checks remain 339 files / 6,181 tests passed; check, strict Clippy and rustfmt pass.
+The complete integration run reproduces only the same three Qwen profile-bundle
+failures plus the installed-codec library failure; all other targets pass.
