@@ -550,3 +550,99 @@ fn doubao_proxy_audit_session_id_is_prefixed_without_doubling() {
         Some("doubaowork_123456")
     );
 }
+
+#[test]
+fn doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless() {
+    const FIXTURE: &str = "VARY_DOUBAO_TURN_FALLBACK_FIXTURE";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let ok = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless",
+                "--nocapture",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        return;
+    };
+    let root = Path::new(&path);
+    let data_home = if cfg!(target_os = "macos") {
+        root.join("Library/Application Support/DoubaoWork")
+    } else {
+        root.join(".local/share/DoubaoWork")
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let stamp = chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap()
+        .to_rfc3339();
+    let prompt = "Synthetic Doubao headerless fallback phone 13800138000";
+    let folder = data_home
+        .join("Default/.doubaowork/agent_mode/workspace/.sessions/555666/agents/m_1/system");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("assignment.md"),
+        format!(
+            "# Assignment\n- Agent ID: m_1\n- Role: main\n- Assigned by: user\n- Created: {stamp}\n\n> append-only: fixture\n\n## [{stamp}] 需求\n{prompt}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        folder.join("trajectory.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"role":"user","content":prompt}),
+            json!({"role":"assistant","content":"Reply"}),
+        ),
+    )
+    .unwrap();
+    let states = serde_json::to_value(access::list().unwrap()).unwrap();
+    let scope = states
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "doubaowork")
+        .unwrap()["scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    access::update(Agent::DoubaoWork, Some(&scope)).unwrap();
+
+    let db = Arc::new(Database::init_native_at(&root.join("varyai.db")).unwrap());
+    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
+    security::init_audit_logger(db.clone());
+
+    let mut envelope = json!({"messages":[{"role":"user","content":prompt}]});
+    let _turn =
+        crate::proxy::security::doubao_restoration::DoubaoTurn::prepare(&mut envelope).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let mut rows = list(Agent::DoubaoWork, 0, None).unwrap().rows;
+        usage::native(
+            &db,
+            &crate::proxy::intent::trace::Store::default(),
+            Agent::DoubaoWork,
+            &mut rows,
+            None,
+        );
+        let count = rows
+            .iter()
+            .find(|r| r.native_id == "555666")
+            .and_then(|r| serde_json::to_value(&r.metrics).unwrap()["redactions"].as_u64())
+            .unwrap_or(0);
+        if count == 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "DoubaoTurn without client_meta session did not attribute to assignment.md"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

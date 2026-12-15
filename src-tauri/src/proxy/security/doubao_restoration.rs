@@ -54,7 +54,18 @@ impl DoubaoTurn {
                 .and_then(Value::as_str),
             budget.clone(),
         )
-        .ok();
+        .ok()
+        .map(|mut state| {
+            if local_session.is_none() {
+                state.history_turn =
+                    crate::session_manager::history::redactions::request_turn_for_agent(
+                        envelope,
+                        &super::extractor::CurrentTurn::for_agent(envelope, "doubaowork"),
+                        "doubaowork",
+                    );
+            }
+            state
+        });
         let pending = capture_audit(envelope, runtime, &lease, budget.clone()).ok();
         let result: Result<bool, ()> = (|| {
             let messages = envelope["messages"].as_array().ok_or(())?;
