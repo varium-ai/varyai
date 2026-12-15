@@ -167,3 +167,45 @@ fn hermes_active_state_db_session_started_earlier_still_correlates_headerless() 
         "Active Hermes state.db session started >60s ago must not be filtered out before checking messages"
     );
 }
+
+#[test]
+fn hermes_local_scope_without_generations_table_counts_redactions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT PRIMARY KEY,source TEXT,session_key TEXT,chat_id TEXT,parent_session_id TEXT);
+         INSERT INTO sessions VALUES('local-1','local','agent:main:local:dm:local-1','local-1',NULL);",
+    )
+    .unwrap();
+    let mut page = list_page(
+        Agent::Hermes,
+        0,
+        &[(&root, store(&root).unwrap())],
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let audit = crate::database::Database::memory().unwrap();
+    let scope = format!(
+        "hermes_gwk_{}",
+        &digest(b"cli|agent:main:local:dm:local-1|")[..24]
+    );
+    audit
+        .extension_connection()
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO security_audit_logs(id,timestamp,request_id,app_type,provider_id,rule_id,rule_name,rule_category,risk_level,action_taken,session_id,matched_snippet_masked)
+             VALUES (1,1,'req','hermes','fixture','chinese_phone_number','Phone','pii','HIGH','redact',?1,'[masked]')",
+            [&scope],
+        )
+        .unwrap();
+    let store = crate::proxy::intent::trace::Store::default();
+    usage::native(&audit, &store, Agent::Hermes, &mut page.rows, None);
+    assert_eq!(
+        serde_json::to_value(&page.rows[0].metrics).unwrap()["redactions"],
+        1,
+        "Hermes local scope must resolve even when conversation_generations table is absent"
+    );
+}

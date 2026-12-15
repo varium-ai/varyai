@@ -548,6 +548,52 @@ pub(in crate::session_manager::history) fn workbuddy_credits<'a>(
     }
 }
 
+fn hermes_scope_sql(conn: &Connection, single: bool) -> Option<String> {
+    let columns = schema(conn, "sessions").ok()?;
+    if ![
+        "id",
+        "source",
+        "session_key",
+        "chat_id",
+        "parent_session_id",
+    ]
+    .iter()
+    .all(|col| columns.contains(*col))
+    {
+        return None;
+    }
+    let has_generations = !schema(conn, "conversation_generations")
+        .unwrap_or_default()
+        .is_empty();
+    let (join, generation) = if has_generations {
+        (
+            "LEFT JOIN conversation_generations g ON g.source='cli' AND g.session_key=s.session_key",
+            "COALESCE(g.generation,0)",
+        )
+    } else {
+        ("", "0")
+    };
+    let filter = if single { "s.id=?1 AND " } else { "" };
+    Some(format!(
+        "SELECT s.id, s.session_key, {generation} FROM sessions s
+         {join}
+         WHERE {filter}s.source='local' AND s.parent_session_id IS NULL AND s.chat_id=s.id
+           AND length(s.session_key)<=1024 AND s.session_key LIKE 'agent:%'
+           AND substr(s.session_key,-length(':local:dm:'||s.id))=':local:dm:'||s.id
+           AND NOT EXISTS (SELECT 1 FROM sessions sibling WHERE sibling.session_key=s.session_key AND sibling.id<>s.id)"
+    ))
+}
+
+fn hermes_scope_id(key: &str, generation: i64) -> String {
+    let boundary = if generation > 0 {
+        generation.to_string()
+    } else {
+        String::new()
+    };
+    let hash = digest(format!("cli|{key}|{boundary}").as_bytes());
+    format!("hermes_gwk_{}", &hash[..24])
+}
+
 pub(in crate::session_manager::history) fn bump_hermes_recent_activity(
     root: &Path,
     home: &Dir,
@@ -645,27 +691,14 @@ pub(in crate::session_manager::history) fn hermes_metadata<'a>(
     ).ok();
     // Hermes maps the local DM transport to the CLI cache scope. Only use a route owned by this
     // physical session. A fork or a shared chat key cannot identify a unique conversation.
-    let mut scope = db.conn.prepare(
-        "SELECT s.session_key, COALESCE(g.generation,0) FROM sessions s
-         LEFT JOIN conversation_generations g ON g.source='cli' AND g.session_key=s.session_key
-         WHERE s.id=?1 AND s.source='local' AND s.parent_session_id IS NULL AND s.chat_id=s.id
-           AND length(s.session_key)<=1024 AND s.session_key LIKE 'agent:%'
-           AND substr(s.session_key,-length(':local:dm:'||s.id))=':local:dm:'||s.id
-           AND NOT EXISTS (SELECT 1 FROM sessions sibling WHERE sibling.session_key=s.session_key AND sibling.id<>s.id)"
-    ).ok();
+    let mut scope = hermes_scope_sql(&db.conn, true).and_then(|q| db.conn.prepare(&q).ok());
     for row in rows {
         if let Some(stmt) = scope.as_mut() {
             row.hermes_audit_scope = stmt
                 .query_row([&row.native_id], |r| {
-                    let key: String = r.get(0)?;
-                    let generation: i64 = r.get(1)?;
-                    let boundary = if generation > 0 {
-                        generation.to_string()
-                    } else {
-                        String::new()
-                    };
-                    let hash = digest(format!("cli|{key}|{boundary}").as_bytes());
-                    Ok(format!("hermes_gwk_{}", &hash[..24]))
+                    let key: String = r.get(1)?;
+                    let generation: i64 = r.get(2)?;
+                    Ok(hermes_scope_id(&key, generation))
                 })
                 .ok();
         }
