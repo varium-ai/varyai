@@ -198,3 +198,21 @@ asserts the native history discovery root equals that directory before granting
 access. Existing gateway, count, stale-session and cross-session checks remain.
 The repaired Hermes/Doubao fixture suite passed 9/9 on macOS; native Windows
 acceptance remains pending the new exact-revision CI.
+
+## CI follow-up: isolated Doubao platform data root
+
+The Windows child log failed while unwrapping the missing Doubao consent scope
+at test line 611. The fixture had selected its Linux path on Windows, while the
+native reader correctly searched `<temp>/AppData/Local/DoubaoWork/User Data`.
+The fixture now has an explicit Windows branch, fixes `LOCALAPPDATA` and
+`XDG_DATA_HOME` in the subprocess, and asserts the discovered root matches the
+fixture before granting access. The audit persistence and exactly-one-redaction
+assertions remain unchanged. The fixture suite passed 9/9 on macOS with both
+native-home assertions enabled.
+
+The original macOS CI job was cancelled when the repair was pushed, not passed.
+Local macOS Hermes-filter verification passed 95/95 before fixture changes and
+the final fixture suite passed 9/9 afterward. An additional stricter-than-CI
+`cargo clippy --tests -- -D warnings` reported 20 existing test-code lints in
+other files; these were not suppressed. The required production Clippy and new
+exact-revision remote results are recorded separately.

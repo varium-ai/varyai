@@ -569,13 +569,17 @@ fn doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless()
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("HOME", &root)
             .env("USERPROFILE", &root)
+            .env("LOCALAPPDATA", root.join("AppData/Local"))
+            .env("XDG_DATA_HOME", root.join(".local/share"))
             .status()
             .unwrap();
         assert!(ok.success());
         return;
     };
     let root = Path::new(&path);
-    let data_home = if cfg!(target_os = "macos") {
+    let data_home = if cfg!(target_os = "windows") {
+        root.join("AppData/Local/DoubaoWork/User Data")
+    } else if cfg!(target_os = "macos") {
         root.join("Library/Application Support/DoubaoWork")
     } else {
         root.join(".local/share/DoubaoWork")
@@ -588,6 +592,10 @@ fn doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless()
     let folder = data_home
         .join("Default/.doubaowork/agent_mode/workspace/.sessions/555666/agents/m_1/system");
     fs::create_dir_all(&folder).unwrap();
+    assert_eq!(
+        super::super::sources::readonly::home(Agent::DoubaoWork),
+        Some(data_home),
+    );
     fs::write(
         folder.join("assignment.md"),
         format!(
