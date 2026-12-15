@@ -8147,6 +8147,11 @@ Validation: `pnpm typecheck`, `pnpm build:renderer`, scoped Prettier and diff wh
 
 ## Native transcript image display (2026-12-14)
 
+Acceptance correction: the original image projection did not unwrap the Codex
+attachment envelope and could count an embedded image and its missing clipboard
+reference twice. The [repair inventory and evidence](2026-12-15-codex-attachment-projection.md)
+track this separately; native acceptance remains unverified until recorded there.
+
 Pre-implementation inventory: shared transcript rendering will expose validated embedded images and resolve explicit user attachment markers from the granted native store or the known Tideport attachment directory. Read-only raster files only, no network loads or arbitrary local paths; missing attachments remain explicit. Request, export and continuation payloads retain their original content.
 
 | Agent | Native entry/adapters | Runtime/UI | Verification |

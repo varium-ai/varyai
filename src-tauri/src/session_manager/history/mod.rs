@@ -52,6 +52,8 @@ struct Turn {
     role: String,
     text: String,
     images: Vec<String>,
+    #[serde(skip)]
+    image_links: Vec<(String, usize)>,
     at: String,
 }
 impl Turn {
@@ -61,6 +63,7 @@ impl Turn {
             text: text.into(),
             at: at.into(),
             images: vec![],
+            image_links: vec![],
             tool: None,
         }
     }
