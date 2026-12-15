@@ -28,6 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
+#[path = "session_usage_claude_repair.rs"]
+mod claude_repair;
+
 /// 同步结果
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,6 +214,17 @@ pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppE
         result.files_scanned += 1;
 
         let cursor = cursors.get(file_path.to_string_lossy().as_ref());
+        if let Some(cursor) = cursor {
+            match claude_repair::repair_file(db, file_path, cursor) {
+                Ok((updated, skipped)) => {
+                    result.imported = result.imported.saturating_add(updated);
+                    result.skipped = result.skipped.saturating_add(skipped);
+                }
+                Err(_) => result.errors.push(
+                    "Claude retained usage repair failed; unchanged rows will be retried".into(),
+                ),
+            }
+        }
         match sync_single_file(db, file_path, cursor) {
             Ok(file_sync) => {
                 result.imported += file_sync.imported;

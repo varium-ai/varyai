@@ -8771,6 +8771,10 @@ remain unverified separately from synthetic regression and remote CI results.
 
 ## Claude usage snapshots (2026-12-15)
 
+The existing inventory also applies to the bounded Claude-only retained-row
+[repair safety contract](2026-12-15-claude-retained-repair.md): shared/native
+readers for other Agents remain unchanged; native acceptance is unverified.
+
 Pre-implementation inventory and per-Agent adapter/runtime/UI/verification matrix:
 [Claude usage snapshot reconciliation](2026-12-15-claude-usage-snapshots.md).
 Native client and cross-platform acceptance remain pending; synthetic fixtures

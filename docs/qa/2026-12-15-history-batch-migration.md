@@ -110,3 +110,21 @@ audit, format checks, Cargo check and strict Clippy pass on this source revision
 Full integration reproduces only the same installed-codec library and three
 Qwen profile-bundle failures; all other targets pass. These failures remain
 explicitly disclosed before committing this importer migration.
+
+### Bounded retained usage repair
+
+The [repair contract](2026-12-15-claude-retained-repair.md) records the requested
+patch and UPDATE-only integration constraints. The original helper's upsert and
+gateway-mirror deletion are not allowed for this retained repair. New tests
+exercise SQL INSERT/DELETE rejection, gateway/cursor/rollup preservation, exact
+witness/source boundaries, multiple-row rollback and isolated real sync entry.
+Native/macOS UI, Windows-specific execution and remote CI remain unverified.
+
+Repair verification: 13 focused cases pass; Cargo check, strict Clippy and
+rustfmt pass. Complete Cargo integration: 8,579 library passes / 54 ignored /
+the existing Qoder codec failure, plus the three known Qwen integration failures;
+other targets pass. The separate library run had one additional native callback
+failure, which passes isolated retry and the subsequent complete run. Renderer
+typecheck/build/format/audit and 670 focused cases pass; the two concurrent
+scrollbar test-first cases currently fail (6,226 renderer tests passed), pending
+that worker's implementation. Cargo is released to the parallel pricing worker.
