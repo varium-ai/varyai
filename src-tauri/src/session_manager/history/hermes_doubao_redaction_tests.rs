@@ -646,3 +646,69 @@ fn doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless()
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn hermes_and_doubao_card_counts_deduplicate_links_and_survive_database_reopen() {
+    for (agent, native_id, relative) in [
+        (Agent::Hermes, "fixture", "sessions/fixture.jsonl"),
+        (
+            Agent::DoubaoWork,
+            "123456",
+            "Default/.doubaowork/agent_mode/workspace/.sessions/123456/agents/m_1/system/trajectory.jsonl",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n{}\n",
+                json!({"type":"session","id":native_id}),
+                json!({"role":"user","content":"Synthetic ordinary fixture","timestamp":1700000000}),
+                json!({"role":"assistant","content":"Synthetic reply","timestamp":1700000001})
+            ),
+        )
+        .unwrap();
+        let database_path = root.join("varyai.db");
+        {
+            let db = Database::init_native_at(&database_path).unwrap();
+            let conn = db.extension_connection().lock().unwrap();
+            let session = session_id(agent, native_id).unwrap();
+            for (audit_id, app, action) in [
+                (1, agent.gateway_id(), "redact"),
+                (2, agent.gateway_id(), "audit"),
+                (3, "codex", "redact"),
+            ] {
+                conn.execute(
+                    "INSERT INTO security_audit_logs(id,timestamp,request_id,app_type,provider_id,rule_id,rule_name,rule_category,risk_level,action_taken,session_id,matched_snippet_masked)
+                     VALUES(?1,1,'fixture',?2,'fixture','fixture','Fixture','pii','HIGH',?3,?4,'[masked]')",
+                    rusqlite::params![audit_id, app, action, &session],
+                )
+                .unwrap();
+            }
+            for _ in 0..2 {
+                conn.execute(
+                    "INSERT OR IGNORE INTO security_history_redactions VALUES(1,?1,?2)",
+                    rusqlite::params![agent.gateway_id(), &session],
+                )
+                .unwrap();
+            }
+        }
+        for _ in 0..2 {
+            let db = Database::init_native_at(&database_path).unwrap();
+            let home = store(&root).unwrap();
+            let mut page = list_page(agent, 0, &[(&root, home)], &Default::default(), None).unwrap();
+            usage::native(
+                &db,
+                &crate::proxy::intent::trace::Store::default(),
+                agent,
+                &mut page.rows,
+                None,
+            );
+            let row = page.rows.iter().find(|row| row.native_id == native_id).unwrap();
+            assert_eq!(serde_json::to_value(&row.metrics).unwrap()["redactions"], 1);
+        }
+    }
+}

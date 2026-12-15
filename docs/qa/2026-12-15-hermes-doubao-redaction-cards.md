@@ -110,10 +110,25 @@ the rebased pricing revision `b103de42`. Every Cargo invocation used
   9 passed before the rebase, including isolated subprocess audit persistence.
 - `cargo test --lib --manifest-path src-tauri/Cargo.toml doubao`: 67 passed,
   3 ignored on the rebased tree, including the new CDP transport regression.
+- `cargo test --lib --manifest-path src-tauri/Cargo.toml session_manager::history::redactions`:
+  29 passed, 4 ignored on the rebased tree, including committed gateway events
+  across the shared Agent inventory.
+- `cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings` and
+  `cargo fmt --check --manifest-path src-tauri/Cargo.toml`: passed after repair.
+  Vendored Wry deprecation warnings remain outside the application crate.
 - `pnpm test:unit`: 346 files / 6,361 tests passed before the rebase.
 - `pnpm typecheck`, `pnpm build:renderer`, `pnpm format:check`, scoped test
   Prettier and `pnpm audit --prod`: passed before the rebase.
 - `pnpm test:doubao-history`: 8 passed. Adjacent renderer checks: 19 passed.
+- On the rebased tree, `pnpm typecheck`, the 19 adjacent renderer tests,
+  `pnpm test:doubao-history` (8), `pnpm test:doubao-checkin` (16) and
+  `pnpm audit --prod` passed again.
+
+Each production defect was staged from its exact file sections, committed
+separately and immediately pushed normally on `codex/history-and-agent-fixes`.
+Every push reported local/upstream divergence `0 / 0`; no branch, worktree or PR
+was created. Known-owner Hermes isolation is commit `ce80e339`; established
+Doubao server ACK isolation is commit `900038d6`.
 
 The first expanded Doubao rebuild exhausted disk space. Only regenerable local
 `target/debug/deps` artifacts were reclaimed. The retry was stopped for the
