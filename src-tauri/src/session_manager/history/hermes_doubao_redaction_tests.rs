@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-
 #[test]
 fn hermes_numeric_timestamps_in_jsonl_and_export_correlate_headerless_redactions() {
     let now_ms = chrono::Utc::now().timestamp_millis();
