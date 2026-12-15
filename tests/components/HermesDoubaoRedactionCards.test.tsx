@@ -18,92 +18,95 @@ import zhTW from "@/i18n/locales/zh-TW.json";
 
 afterEach(() => vi.restoreAllMocks());
 
-it("preserves isolated Hermes and Doubao Work badges across transcript switches and reopening", async () => {
-  const user = userEvent.setup();
-  const rowsByAgent: Record<string, HistoryRow[]> = {
-    hermes: [
-      {
-        reference: { agent: "hermes", key: "h-redacted" },
-        nativeId: "fork-1",
-        title: "Hermes masked session",
-        project: null,
-        updated: 10,
-        archived: false,
-        trashable: false,
-        metrics: { redactions: 1 },
-      },
-      {
-        reference: { agent: "hermes", key: "h-plain" },
-        nativeId: "plain-1",
-        title: "Hermes plain session",
-        project: null,
-        updated: 9,
-        archived: false,
-        trashable: false,
-        metrics: { redactions: 0 },
-      },
-    ],
-    doubaowork: [
-      {
-        reference: { agent: "doubaowork", key: "d-redacted" },
-        nativeId: "987654321",
-        title: "Doubao masked session",
-        project: null,
-        updated: 12,
-        archived: false,
-        trashable: false,
-        metrics: { redactions: 1 },
-      },
-      {
-        reference: { agent: "doubaowork", key: "d-plain" },
-        nativeId: "987654320",
-        title: "Doubao plain session",
-        project: null,
-        updated: 11,
-        archived: false,
-        trashable: false,
-        metrics: { redactions: 0 },
-      },
-    ],
-  };
+it.each([
+  ["en", "1 redaction"],
+  ["zh", "已打码 1 处"],
+  ["ja", "1 件マスキング済み"],
+  ["zh-TW", "已遮蔽 1 處"],
+] as const)(
+  "preserves isolated Hermes and Doubao Work badges across transcript switches and reopening in %s",
+  async (lng, expectedLabel) => {
+    const user = userEvent.setup();
+    const rowsByAgent: Record<string, HistoryRow[]> = {
+      hermes: [
+        {
+          reference: { agent: "hermes", key: "h-redacted" },
+          nativeId: "fork-1",
+          title: "Hermes masked session",
+          project: null,
+          updated: 10,
+          archived: false,
+          trashable: false,
+          metrics: { redactions: 1 },
+        },
+        {
+          reference: { agent: "hermes", key: "h-plain" },
+          nativeId: "plain-1",
+          title: "Hermes plain session",
+          project: null,
+          updated: 9,
+          archived: false,
+          trashable: false,
+          metrics: { redactions: 0 },
+        },
+      ],
+      doubaowork: [
+        {
+          reference: { agent: "doubaowork", key: "d-redacted" },
+          nativeId: "987654321",
+          title: "Doubao masked session",
+          project: null,
+          updated: 12,
+          archived: false,
+          trashable: false,
+          metrics: { redactions: 1 },
+        },
+        {
+          reference: { agent: "doubaowork", key: "d-plain" },
+          nativeId: "987654320",
+          title: "Doubao plain session",
+          project: null,
+          updated: 11,
+          archived: false,
+          trashable: false,
+          metrics: { redactions: 0 },
+        },
+      ],
+    };
 
-  vi.spyOn(proxyApi, "getHistoryAgentInstallations").mockResolvedValue({
-    hermes: true,
-    doubaowork: true,
-  });
-  vi.spyOn(nativeHistoryApi, "list").mockImplementation(async (agent) => ({
-    rows: rowsByAgent[agent] ?? [],
-    next: null,
-    partial: false,
-  }));
-  vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
-  vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockResolvedValue({
-    messages: [],
-    next: null,
-    complete: true,
-  });
-  vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
-    targets: [],
-    commandPreview: null,
-    project: null,
-    desktopAvailable: false,
-    terminals: [],
-    messages: [{ role: "user", text: "Synthetic ordinary fixture", images: 0 }],
-    complete: true,
-    next: null,
-    revision: "fixture",
-  });
-  vi.spyOn(historyTrashApi, "list").mockResolvedValue({
-    entries: [],
-    hiddenMatchKeys: [],
-  });
+    vi.spyOn(proxyApi, "getHistoryAgentInstallations").mockResolvedValue({
+      hermes: true,
+      doubaowork: true,
+    });
+    vi.spyOn(nativeHistoryApi, "list").mockImplementation(async (agent) => ({
+      rows: rowsByAgent[agent] ?? [],
+      next: null,
+      partial: false,
+    }));
+    vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
+    vi.spyOn(nativeHistoryApi, "readDoubaoAccount").mockResolvedValue({
+      messages: [],
+      next: null,
+      complete: true,
+    });
+    vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
+      targets: [],
+      commandPreview: null,
+      project: null,
+      desktopAvailable: false,
+      terminals: [],
+      messages: [
+        { role: "user", text: "Synthetic ordinary fixture", images: 0 },
+      ],
+      complete: true,
+      next: null,
+      revision: "fixture",
+    });
+    vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+      entries: [],
+      hiddenMatchKeys: [],
+    });
 
-  for (const [lng, expectedLabel] of [
-    ["en", "1 redaction"],
-    ["zh", "已打码 1 处"],
-    ["ja", "1 件マスキング済み"],
-    ["zh-TW", "已遮蔽 1 處"],
-  ] as const) {
     const i18n = createInstance();
     await i18n.init({
       lng,
@@ -181,5 +184,5 @@ it("preserves isolated Hermes and Doubao Work badges across transcript switches 
       }
     }
     view.unmount();
-  }
-});
+  },
+);

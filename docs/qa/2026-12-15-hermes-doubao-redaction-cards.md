@@ -216,3 +216,16 @@ the final fixture suite passed 9/9 afterward. An additional stricter-than-CI
 `cargo clippy --tests -- -D warnings` reported 20 existing test-code lints in
 other files; these were not suppressed. The required production Clippy and new
 exact-revision remote results are recorded separately.
+
+## CI follow-up: independent renderer locale budgets
+
+The frontend log for `49544973292` reported the combined four-language card test
+exceeding Vitest's default 5,000 ms timeout under the full CI load. The fixture
+now uses `it.each` with independent English, Simplified Chinese, Japanese and
+Traditional Chinese cases. Each case retains both Agents' masked/plain badges,
+all transcript-switch and reopen assertions, and the unchanged default timeout.
+No timeout override or reduced assertion set was introduced.
+
+On macOS, `pnpm typecheck`, scoped Prettier and the three-file adjacent renderer
+suite passed (22 tests, including all four locale cases). This test-only repair
+requires fresh exact-revision CI; prior failed runs do not validate the change.
