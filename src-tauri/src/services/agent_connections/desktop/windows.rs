@@ -33,8 +33,8 @@ trait Runtime {
 fn process_names(app: &str) -> &'static [&'static str] {
     match app {
         "claude-desktop" => &["claude.exe"],
-        "workbuddy" => &["WorkBuddy.exe"],
-        "workbuddy-ai" => &["WorkBuddyAI.exe", "WorkBuddy.exe"],
+        "workbuddy" => &["WorkBuddy.exe", "WorkBuddy-app.exe"],
+        "workbuddy-ai" => &["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "WorkBuddy.exe"],
         "codex" => &["ChatGPT.exe", "Codex.exe"],
         "qoder" => &["Qoder CN.exe", "QoderCN.exe"],
         "trae" => &["Trae CN.exe"],
@@ -214,6 +214,11 @@ fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
     {
         return true;
     }
+    if matches!(app, "workbuddy" | "workbuddy-ai")
+        && matches_versioned_workbuddy_image(app, &image, local, programs)
+    {
+        return true;
+    }
     let programs = normalize(programs);
     if app == "codex" {
         return codex_store_image(&image, &programs);
@@ -246,10 +251,72 @@ fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
         && pieces.last() == Some(&"claude.exe")
 }
 
+fn versioned_workbuddy_executable(app: &str) -> &'static str {
+    match app {
+        "workbuddy" => "WorkBuddy-app.exe",
+        "workbuddy-ai" => "WorkBuddyAI-app.exe",
+        _ => "",
+    }
+}
+
+fn matches_versioned_workbuddy_root(app: &str, image: &str, root: &str) -> bool {
+    let executable = versioned_workbuddy_executable(app);
+    if executable.is_empty() {
+        return false;
+    }
+    let prefix = format!("{}\\versions\\", normalize(root));
+    let suffix = format!("\\{}", executable.to_ascii_lowercase());
+    image
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(&suffix))
+        .is_some_and(|version| !matches!(version, "" | "." | "..") && !version.contains('\\'))
+}
+
+fn matches_versioned_workbuddy_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
+    // Current WorkBuddy installers keep a version-agnostic launcher at the install
+    // root and run the real app from `versions\<version>\<App>-app.exe`. The version
+    // directory is dynamic, so these images are matched by prefix instead of being
+    // enumerated as fixed candidates.
+    let folders: &[&str] = match app {
+        "workbuddy" => &["WorkBuddy"],
+        "workbuddy-ai" => &["WorkBuddyAI", "WorkBuddy AI", "WorkBuddy-AI"],
+        _ => return false,
+    };
+    let mut roots = Vec::new();
+    if !programs.is_empty() {
+        roots.push(programs.to_owned());
+    }
+    if !local.is_empty() {
+        roots.push(format!("{local}\\Programs"));
+        roots.push(local.to_owned());
+    }
+    for root in roots {
+        for folder in folders {
+            if matches_versioned_workbuddy_root(app, image, &format!("{root}\\{folder}")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn matches_registered_image(image: &str, registered: &[String]) -> bool {
     let image = normalize(image);
     registered.iter().any(|path| normalize(path) == image)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn matches_versioned_workbuddy_registered(app: &str, image: &str, registered: &[String]) -> bool {
+    if versioned_workbuddy_executable(app).is_empty() {
+        return false;
+    }
+    let image = normalize(image);
+    registered.iter().any(|executable| {
+        executable
+            .rsplit_once('\\')
+            .is_some_and(|(parent, _)| matches_versioned_workbuddy_root(app, &image, parent))
+    })
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -264,6 +331,7 @@ fn matches_image_with_registered(
     matches_image(app, image, local, programs)
         || (!programs_x86.is_empty() && matches_image(app, image, "", programs_x86))
         || matches_registered_image(image, registered)
+        || matches_versioned_workbuddy_registered(app, image, registered)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -417,6 +485,19 @@ fn attach_target(live: &[Process]) -> Option<(u32, &str)> {
     main_process(live)
         .ok()
         .map(|main| (main.pid, main.image.as_str()))
+}
+
+fn ready_attach_target<'a>(
+    app: &str,
+    live: &'a [Process],
+    has_resources: impl FnOnce(&str) -> bool,
+) -> Option<(u32, &'a str)> {
+    let (pid, image) = attach_target(live)?;
+    // The short-lived WorkBuddy launcher has no Electron renderer to attach to.
+    if matches!(app, "workbuddy" | "workbuddy-ai") && !has_resources(image) {
+        return None;
+    }
+    Some((pid, image))
 }
 
 fn freshness(processes: &[Process], applied_ms: Option<i64>) -> State {
@@ -1171,8 +1252,11 @@ mod tests {
         for (app, names) in [
             ("claude-desktop", &["claude.exe"][..]),
             ("codex", &["ChatGPT.exe", "Codex.exe"]),
-            ("workbuddy", &["WorkBuddy.exe"]),
-            ("workbuddy-ai", &["WorkBuddyAI.exe", "WorkBuddy.exe"]),
+            ("workbuddy", &["WorkBuddy.exe", "WorkBuddy-app.exe"]),
+            (
+                "workbuddy-ai",
+                &["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "WorkBuddy.exe"],
+            ),
             ("qoder", &["Qoder CN.exe", "QoderCN.exe"]),
             ("trae", &["Trae CN.exe"]),
             ("trae-intl", &["Trae.exe"]),
@@ -1538,6 +1622,122 @@ mod tests {
             ));
         }
     }
+
+    #[test]
+    fn workbuddy_versioned_install_images_match_only_the_running_app() {
+        for invalid in ["", ".", "..", r"5.1\nested"] {
+            assert!(!matches_image(
+                "workbuddy-ai",
+                &format!(r"C:\Program Files\WorkBuddyAI\versions\{invalid}\WorkBuddyAI-app.exe"),
+                "",
+                r"C:\Program Files",
+            ));
+        }
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        for (app, image) in [
+            (
+                "workbuddy",
+                format!(r"{local}\Programs\WorkBuddy\versions\5.13.1\WorkBuddy-app.exe"),
+            ),
+            (
+                "workbuddy",
+                format!(r"{local}\WorkBuddy\versions\5.13.1\WorkBuddy-app.exe"),
+            ),
+            (
+                "workbuddy",
+                format!(r"{programs}\WorkBuddy\versions\5.13.1\WorkBuddy-app.exe"),
+            ),
+            (
+                "workbuddy-ai",
+                format!(r"{programs}\WorkBuddyAI\versions\5.12.3\WorkBuddyAI-app.exe"),
+            ),
+            (
+                "workbuddy-ai",
+                format!(r"{programs}\WorkBuddy AI\versions\5.12.3\WorkBuddyAI-app.exe"),
+            ),
+        ] {
+            assert!(
+                matches_image(app, &image, local, programs),
+                "{app} must accept {image}"
+            );
+        }
+        for (app, image) in [
+            (
+                "workbuddy",
+                format!(r"{local}\Programs\WorkBuddy\versions\5.13.1\WorkBuddy.exe"),
+            ),
+            (
+                "workbuddy",
+                format!(r"{local}\Programs\WorkBuddy\WorkBuddy-app.exe"),
+            ),
+            (
+                "workbuddy",
+                format!(r"{programs}\WorkBuddyAI\versions\5.12.3\WorkBuddyAI-app.exe"),
+            ),
+            (
+                "workbuddy",
+                format!(r"{programs}\WorkBuddy\versions\\WorkBuddy-app.exe"),
+            ),
+            (
+                "workbuddy",
+                format!(r"{local}\Programs\WorkBuddy\versions\5.13.1\WorkBuddyUpdateService.exe"),
+            ),
+        ] {
+            assert!(
+                !matches_image(app, &image, local, programs),
+                "{app} must reject {image}"
+            );
+        }
+
+        // Custom install roots are discovered from the registry. The versioned app
+        // runs under the registered executable's directory, so it must match too.
+        let registered = vec![r"D:\Program Files\WorkBuddyAI\WorkBuddyAI.exe".to_owned()];
+        assert!(matches_image_with_registered(
+            "workbuddy-ai",
+            r"D:\Program Files\WorkBuddyAI\versions\5.12.3\WorkBuddyAI-app.exe",
+            local,
+            programs,
+            "",
+            &registered,
+        ));
+        assert!(!matches_image_with_registered(
+            "workbuddy",
+            r"D:\Program Files\WorkBuddyAI\versions\5.12.3\WorkBuddyAI-app.exe",
+            local,
+            programs,
+            "",
+            &registered,
+        ));
+        assert!(!matches_image_with_registered(
+            "workbuddy-ai",
+            r"D:\Program Files\WorkBuddyAI\versions\5.12.3\WorkBuddy.exe",
+            local,
+            programs,
+            "",
+            &registered,
+        ));
+    }
+
+    #[test]
+    fn workbuddy_attach_waits_for_the_app_with_resources() {
+        for (app, folder) in [("workbuddy", "WorkBuddy"), ("workbuddy-ai", "WorkBuddyAI")] {
+            let launcher = process();
+            let live = [Process {
+                image: format!(r"D:\{folder}\versions\5.1\{folder}-app.exe"),
+                ..process()
+            }];
+            assert!(ready_attach_target(app, &[launcher], |_| false).is_none());
+            assert_eq!(
+                ready_attach_target(app, &live, |_| true),
+                Some((10, live[0].image.as_str()))
+            );
+            assert_eq!(freshness(&live, Some(5000)), State::RestartRequired);
+            assert_eq!(freshness(&live, Some(0)), State::Current);
+        }
+        assert!(ready_attach_target("qoder", &[process()], |_| false).is_some());
+    }
+
     const CODEX_STORE_IMAGE: &str = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1002.7124.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
     const CODEX_CLASSIC_IMAGE: &str = r"C:\Program Files\Codex\Codex.exe";
 

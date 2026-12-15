@@ -1,5 +1,18 @@
 # Agent feature coverage
 
+## WorkBuddy versioned desktop processes (2026-12-15)
+
+Scope checked against APP_IDS, APPS and supports_restart. Protocol handling is independent of this local status probe.
+
+| Agent                                                                                                      | Entry and native adapter                                                         | Runtime and UI                                                                                   | Verification                         |
+| ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------ |
+| workbuddy-ai                                                                                               | Agent connections, Windows WorkBuddyAI-app.exe, macOS com.workbuddy.workbuddy-ai | Match the international installation and compare launch time with configuration time for Restart | Windows fixtures passed, native pending |
+| workbuddy                                                                                                  | Agent connections, Windows WorkBuddy-app.exe, macOS com.tencent.workbuddy.mac    | Same freshness check with China identity                                                         | Synthetic passed, native pending    |
+| claude-desktop, codex, qoder, trae, trae-intl, doubaowork, kimi, zcode, deepseek-harness, t3code, bosagent | Existing Windows and macOS desktop adapters                                      | Existing launch and restart states                                                               | Native unverified                    |
+| claude, gemini, grokbuild, opencode, openclaw, hermes, pi, qwen, glm                                       | CLI or unmanaged paths                                                           | Desktop restart inapplicable                                                                     | Outside desktop probe                |
+
+Windows over 338d84e3, Cargo 1.100.0. Desktop fixtures and 17 model helper tests passed. WorkBuddy AI had resources only beside its versioned process. Native restart and model readback remain unverified.
+
 ## Historical command preview localization (items 18 and 8)
 
 The existing complete Agent matrix applies to the shared command-list dialog on

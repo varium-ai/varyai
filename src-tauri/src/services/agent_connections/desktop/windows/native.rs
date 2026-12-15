@@ -702,6 +702,7 @@ impl Native<'_> {
                         crate::commands::registered_windows_desktop_executables(self.app)
                     });
                     matches_registered_image(&process.image, entries)
+                        || matches_versioned_workbuddy_registered(self.app, &process.image, entries)
                 }
             };
             if !matches {
@@ -1010,7 +1011,12 @@ impl Runtime for Native<'_> {
             if !live.is_empty() {
                 let seen_at = *first_seen.get_or_insert_with(Instant::now);
                 if needs_attach {
-                    if let Some((pid, image)) = attach_target(&live) {
+                    if let Some((pid, image)) = ready_attach_target(self.app, &live, |image| {
+                        std::path::Path::new(image)
+                            .with_file_name("resources")
+                            .join("app.asar")
+                            .is_file()
+                    }) {
                         log::info!(
                             "[DesktopRestart] windows wait_back_ok app={} elapsed_ms={} matched={}",
                             self.app,
@@ -1029,7 +1035,8 @@ impl Runtime for Native<'_> {
                         }
                         return Ok(());
                     }
-                    if seen_at.elapsed() < Duration::from_secs(2)
+                    if (matches!(self.app, "workbuddy" | "workbuddy-ai")
+                        || seen_at.elapsed() < Duration::from_secs(2))
                         && start.elapsed() < Duration::from_secs(30)
                     {
                         std::thread::sleep(Duration::from_millis(100));
