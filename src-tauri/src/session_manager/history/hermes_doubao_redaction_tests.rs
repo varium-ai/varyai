@@ -477,3 +477,57 @@ fn hermes_known_affinity_owner_never_falls_back_to_foreign_transcript() {
     .unwrap();
     assert_eq!(candidates.attributable_id(0, &finding), None);
 }
+
+#[test]
+fn doubao_agent_mode_trajectory_and_assignment_correlate_headerless_redactions() {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let stamp = chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap()
+        .to_rfc3339();
+    let prompt = "Synthetic Doubao task phone 13800138000";
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let folder =
+        root.join("Default/.doubaowork/agent_mode/workspace/.sessions/998877/agents/m_run/system");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("assignment.md"),
+        format!(
+            "# Assignment\n- Agent ID: m_run\n- Role: main\n- Assigned by: user\n- Created: {stamp}\n\n> append-only: fixture\n\n## [{stamp}] 需求\n{prompt}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        folder.join("trajectory.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"role":"user","content":prompt}),
+            json!({"role":"assistant","content":"Done"}),
+        ),
+    )
+    .unwrap();
+
+    let finding = Finding {
+        audit_id: 1,
+        agent: Agent::DoubaoWork,
+        at: now_ms,
+        turn: message_key(prompt).unwrap(),
+        explicit_id: None,
+    };
+    let mut candidates = Candidates::new(1);
+    scan(
+        Agent::DoubaoWork,
+        root,
+        &store(root).unwrap(),
+        std::slice::from_ref(&finding),
+        &mut candidates,
+    )
+    .unwrap();
+    assert!(!candidates.ambiguous[0]);
+    assert_eq!(
+        candidates.attributable_id(0, &finding),
+        Some("998877"),
+        "Doubao Work with both assignment.md and trajectory.jsonl (including assistant turn) must keep assignment timestamp for headerless correlation"
+    );
+}
