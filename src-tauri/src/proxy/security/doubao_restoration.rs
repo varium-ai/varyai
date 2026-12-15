@@ -194,6 +194,15 @@ impl DoubaoTurn {
     }
 
     pub(crate) fn bind_session(&self, server: &str) {
+        if self
+            .local_session
+            .as_deref()
+            .and_then(|local| local.strip_prefix("doubaowork_"))
+            .filter(|local| !local.is_empty() && local.bytes().all(|byte| byte.is_ascii_digit()))
+            .is_some_and(|local| local != server)
+        {
+            return;
+        }
         if server.len() <= 128
             && !server.is_empty()
             && server.bytes().all(|b| b.is_ascii_digit())
@@ -260,6 +269,21 @@ mod tests {
     use super::*;
     use crate::proxy::security::types::AuditAction;
     use serde_json::json;
+
+    #[test]
+    fn known_server_session_rejects_foreign_ack_without_consuming_binding() {
+        let runtime = SecurityRuntimeConfig::default();
+        let mut body = serde_json::json!({
+            "messages": [{"role": "user", "content": "Synthetic ordinary fixture"}],
+            "metadata": {"session_id": "doubaowork_123456"}
+        });
+        let turn = DoubaoTurn::prepare_with_policy(&mut body, &runtime, 1).unwrap();
+        turn.bind_session("not-a-server-id");
+        turn.bind_session("654321");
+        assert!(!turn.bound.load(std::sync::atomic::Ordering::Acquire));
+        turn.bind_session("123456");
+        assert!(turn.bound.load(std::sync::atomic::Ordering::Acquire));
+    }
 
     #[test]
     fn temporary_session_ack_requires_matching_local_identity() {
