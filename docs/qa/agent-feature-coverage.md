@@ -1,5 +1,17 @@
 # Agent feature coverage
 
+## Qoder CN composer defaults (2026-12-15)
+
+Scope checked against APP_IDS and the connection registry on Windows and macOS.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| qoder | Authorized Agent model picker and desktop helper | Refresh local BYOK catalog on miss and verify account choice after reload before reporting ready | Windows 0.5.21 package inspected. Stale catalog and account overwrite fixtures passed. Signed-in UI and macOS pending. |
+| workbuddy, workbuddy-ai | Same helper, separate new-task and conversation adapters | Existing launch and restore behavior | Shared helper fixtures passed. Native clients unverified. |
+| claude, claude-desktop, codex, pi, opencode, gemini, grokbuild, openclaw, hermes, kimi, qwen, zcode, deepseek-harness, t3code, bosagent, doubaowork, trae, trae-intl, glm, omp | Independent adapters, unmanaged or history only | Outside the Qoder composer path | Native clients unverified |
+
+Windows working tree over c4ddeb36. All 31 tests in `pnpm test:model-default` and 11 Rust model-control and Qoder refresh tests passed. Qoder adapter revision 2 invalidates older acknowledgements. The helper allows one corrective reload during startup and preserves subsequent manual selections.
+
 ## Kimi recycle-bin title preservation (2026-12-15)
 
 The [Kimi title report](2026-12-15-kimi-trash-titles.md) records the scoped

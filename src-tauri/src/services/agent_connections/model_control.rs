@@ -231,7 +231,7 @@ impl Manager {
         }
         use sha2::{Digest, Sha256};
         let adapter_revision = if receipt.app == "qoder" {
-            1
+            2
         } else {
             ADAPTER_REVISION
         };
@@ -453,13 +453,12 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn existing_workbuddy_conversation_adapter_does_not_change_qoder_revision() -> Result<(), String>
-    {
+    fn desktop_adapters_version_their_persisted_defaults_independently() -> Result<(), String> {
         let dir = tempfile::tempdir().map_err(|_| FAILED)?;
         let manager = Manager {
             root: dir.path().into(),
         };
-        for (app, expected) in [("workbuddy", 3), ("workbuddy-ai", 3), ("qoder", 1)] {
+        for (app, expected) in [("workbuddy", 3), ("workbuddy-ai", 3), ("qoder", 2)] {
             let control = manager.control_dir(app)?;
             atomic_write_private(&control.join("consent.json"), br#"{"version":1}"#)
                 .map_err(|_| FAILED)?;

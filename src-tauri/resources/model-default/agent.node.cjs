@@ -674,7 +674,7 @@ test("Qoder fails closed unless exactly one enabled Vary provider is verified an
     /^Error: model_default_unavailable$/,
   );
   assert.equal(calls.length, 1);
-  assert.ok(calls[0].params.expression.includes('providerKey==="varyai"'));
+  assert.ok(calls[0].params.expression.includes('providerKey === "varyai"'));
   const broken = {
     async call() {
       return { exceptionDetails: { text: "synthetic-private-error" } };
@@ -741,6 +741,47 @@ test("Qoder queries cache first with a 15s timeout and falls back to live only w
   assert.equal(key, "byok:varyai/gpt-6.2");
   assert.deepEqual(liveCalls, ["cache"]);
   assert.equal(pipeTimeouts[0].timeoutMs, 15000);
+
+  liveCalls.length = 0;
+  cachedValues.clear();
+  const stale = makeScope({ cache: [], live: [] });
+  stale.qoderDesktop.listChatModels = async (options) => {
+    assert.equal(options.forceRefresh, true);
+    assert.equal(options.executionHostKind, "local");
+    liveCalls.push("full");
+    return [
+      {
+        enabled: true,
+        key: "byok:varyai/fresh",
+        byok: { providerKey: "varyai", modelKey: plan.model },
+      },
+    ];
+  };
+  assert.equal(
+    await apply(makePipe(stale), "session", plan),
+    "byok:varyai/fresh",
+  );
+  assert.deepEqual(liveCalls, ["cache", "live", "full"]);
+  const account = "qoder:chat-composer:selected-model:account:demo%3A1";
+  stale.qoderDesktop.getAuthState = async () => ({
+    status: "signed-in",
+    user: { id: "demo:1" },
+  });
+  cachedValues.set(account, '"byok:varyai/routing"');
+  let reloads = 0;
+  await apply(
+    makePipe(stale),
+    "session",
+    plan,
+    "byok:varyai/fresh",
+    () => reloads++,
+  );
+  assert.equal(reloads, 1);
+  assert.equal(cachedValues.get(account), '"byok:varyai/fresh"');
+  await apply(makePipe(stale), "session", plan, "byok:varyai/fresh");
+  cachedValues.set(account, '"manual"');
+  await apply(makePipe(stale), "session", plan, "byok:varyai/fresh");
+  assert.equal(cachedValues.get(account), '"manual"');
 
   // Cache throws or misses: falls back to live.
   liveCalls.length = 0;

@@ -180,12 +180,46 @@ function isProcessAlive(pid) {
   }
 }
 
+// Serialized into Qoder. Composer live refreshes can still reuse stale BYOK rows.
+async function resolveQoderModel(model) {
+  const api = globalThis.qoderDesktop;
+  if (!api) return null;
+  const local = { workspaceDirectories: [], executionHostKind: "local" };
+  const queries = [
+    () => api.listChatComposerModels({ ...local, fetchStrategy: "cache" }),
+    () => api.listChatComposerModels({ ...local, fetchStrategy: "live" }),
+    () => api.listChatModels({ ...local, forceRefresh: true }),
+  ];
+  for (const query of queries) {
+    let rows;
+    try {
+      rows = await query();
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(rows)) continue;
+    const own = rows.filter(
+      (row) =>
+        row?.byok?.providerKey === "varyai" && row.byok.modelKey === model,
+    );
+    if (!own.length) continue;
+    const [row] = own;
+    return own.length === 1 &&
+      row.enabled === true &&
+      typeof row.key === "string" &&
+      row.key.startsWith("byok:")
+      ? row.key
+      : null;
+  }
+  return null;
+}
+
 async function nativeKey(pipe, sessionId, model) {
   // Return only one verified managed-provider key, never the native catalog or account state.
   const result = await pipe.call(
     "Runtime.evaluate",
     {
-      expression: `(async()=>{const api=globalThis.qoderDesktop;if(!api?.listChatComposerModels)return null;const find=(rows)=>Array.isArray(rows)?rows.filter(m=>m.enabled&&m.byok?.providerKey==="varyai"&&m.byok.modelKey===${JSON.stringify(model)}&&typeof m.key==="string"&&m.key.startsWith("byok:")):[];for(const fetchStrategy of["cache","live"]){let rows;try{rows=await api.listChatComposerModels({fetchStrategy,workspaceDirectories:[]})}catch{continue}const own=find(rows);if(own.length===1)return own[0].key;if(own.length>1)return null}return null})()`,
+      expression: `(${resolveQoderModel.toString()})(${JSON.stringify(model)})`,
       awaitPromise: true,
       returnByValue: true,
     },
@@ -195,17 +229,33 @@ async function nativeKey(pipe, sessionId, model) {
   return result.result?.value;
 }
 
-async function apply(pipe, sessionId, plan, verifiedKey) {
+async function apply(
+  pipe,
+  sessionId,
+  plan,
+  verifiedKey,
+  reload,
+  corrected = false,
+) {
   const key =
     plan.app === "qoder" && !plan.restore
       ? (verifiedKey ?? (await nativeKey(pipe, sessionId, plan.model)))
       : undefined;
   if (plan.app === "qoder" && !plan.restore && !key)
     throw Error("model_default_unavailable");
+  const rendererPlan = JSON.stringify({
+    ...plan,
+    ...(key ? { nativeKey: key, verifyAccount: !!verifiedKey, corrected } : {}),
+  });
   const result = await pipe.call(
     "Runtime.evaluate",
     {
-      expression: `(async()=>{const plan=${JSON.stringify({ ...plan, ...(key ? { nativeKey: key } : {}) })};(${applyDefault.toString()})(globalThis,plan);return (${applyConversationDefault.toString()})(globalThis,plan)})()`,
+      expression: `(async()=>{
+        const plan = ${rendererPlan};
+        const selection = await (${applyDefault.toString()})(globalThis, plan);
+        if (plan.app === "qoder") return selection;
+        return (${applyConversationDefault.toString()})(globalThis, plan);
+      })()`,
       awaitPromise: true,
       returnByValue: true,
     },
@@ -213,6 +263,10 @@ async function apply(pipe, sessionId, plan, verifiedKey) {
   );
   if (result.exceptionDetails || result.result?.value?.applied !== true)
     throw Error("model_default_unavailable");
+  if (result.result.value.reload) {
+    if (!reload || corrected) throw Error("model_default_unavailable");
+    await reload();
+  }
   return key;
 }
 
@@ -807,6 +861,7 @@ async function run(executable, directory, extraArgs = []) {
   const sessions = new Map();
   const applied = new Map();
   const preloads = new Map();
+  const corrected = new Set();
   let persistedRevision = null;
   let writtenStatus = null;
   const status = (plan, ready) => {
@@ -861,7 +916,18 @@ async function run(executable, directory, extraArgs = []) {
               preloads.delete(item.targetId);
             }
             // Recheck the renderer even when its target ID survives a reload.
-            const key = await apply(pipe, session, plan, applied.get(marker));
+            const key = await apply(
+              pipe,
+              session,
+              plan,
+              applied.get(marker),
+              async () => {
+                ready = false;
+                await pipe.call("Page.reload", {}, session);
+                corrected.add(marker);
+              },
+              corrected.has(marker),
+            );
             applied.set(marker, key);
             if (!plan.restore && !preloads.has(item.targetId)) {
               const source = `(${applyDefault.toString()})(globalThis,${JSON.stringify({ ...plan, ...(key ? { nativeKey: key } : {}) })})`;
@@ -877,7 +943,7 @@ async function run(executable, directory, extraArgs = []) {
             }
           } catch {
             ready = false;
-            applied.delete(marker);
+            if (!preloads.has(item.targetId)) applied.delete(marker);
             if (sessions.delete(item.targetId)) {
               try {
                 await pipe.call("Target.detachFromTarget", {

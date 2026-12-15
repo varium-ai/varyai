@@ -62,8 +62,12 @@ function applyDefault(scope, plan) {
   };
   const storage = scope.localStorage;
   const previous = scope.__varyaiModelDefault;
-  if (previous && previous.revision === plan.revision && !plan.restore)
+  if (previous && previous.revision === plan.revision && !plan.restore) {
+    if (plan.app === "qoder" && plan.verifyAccount && !previous.confirmed) {
+      return previous.confirmAccount(plan.corrected);
+    }
     return { applied: true };
+  }
   const raw = previous?.raw ?? {
     get: storage.getItem.bind(storage),
     set: storage.setItem.bind(storage),
@@ -157,9 +161,27 @@ function applyDefault(scope, plan) {
     writable: true,
     value: wrapped,
   });
-  scope.__varyaiModelDefault = {
+  const state = {
     revision: plan.revision,
     raw,
+    async confirmAccount(corrected) {
+      const auth = await scope.qoderDesktop.getAuthState();
+      if (scope.__varyaiModelDefault !== state)
+        throw Error("model_default_unavailable");
+      const id = auth?.user?.id;
+      if (auth?.status !== "signed-in" || typeof id !== "string" || !id.trim())
+        throw Error("model_default_unavailable");
+      const key = base + ":account:" + encodeURIComponent(id.trim());
+      if (!eligible(key)) throw Error("model_default_unavailable");
+      if (raw.get(key) !== installed) {
+        if (corrected) throw Error("model_default_unavailable");
+        seen.delete(key);
+        seed(key);
+        return { applied: true, reload: true };
+      }
+      state.confirmed = true;
+      return { applied: true };
+    },
     dispose() {
       if (prototype.getItem === wrapped) {
         if (descriptor) Object.defineProperty(prototype, "getItem", descriptor);
@@ -167,6 +189,9 @@ function applyDefault(scope, plan) {
       }
     },
   };
+  scope.__varyaiModelDefault = state;
+  if (plan.app === "qoder" && plan.verifyAccount)
+    return state.confirmAccount(plan.corrected);
   return { applied: true };
 }
 
