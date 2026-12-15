@@ -6410,6 +6410,8 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
+    const EXPECTED_HERMES_UNIX_INSTALL: &str = r#"bash -c 'tmp=$(mktemp) || exit; trap "rm -f -- \"$tmp\"" EXIT; curl -fsSL --connect-timeout 30 --max-time 120 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o "$tmp" && UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}" UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}" bash "$tmp" --non-interactive'"#;
+
     const CLAUDE_UPDATE_BUSY: &str =
         "Error: Another instance is currently performing an update Please wait and try again later";
 
@@ -6438,6 +6440,15 @@ mod tests {
             let command =
                 tool_action_shell_command_for_shell("hermes", action, LifecycleCommandShell::Posix)
                     .unwrap();
+            let expected = match action {
+                ToolLifecycleAction::Install | ToolLifecycleAction::Repair => {
+                    EXPECTED_HERMES_UNIX_INSTALL.to_owned()
+                }
+                ToolLifecycleAction::Update => {
+                    format!("hermes update || {EXPECTED_HERMES_UNIX_INSTALL}")
+                }
+            };
+            assert_eq!(command, expected);
             assert!(command.contains("bash \"$tmp\" --non-interactive"));
             let wsl = hermes_wsl_lifecycle_command(&command);
             assert!(command.contains("UV_HTTP_TIMEOUT"));
@@ -7489,6 +7500,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     mod windows_helpers {
         use super::super::*;
+        use super::EXPECTED_HERMES_UNIX_INSTALL;
 
         #[test]
         fn win_quote_clean_path_stays_bare() {
@@ -7624,7 +7636,7 @@ mod tests {
                 .expect("update should include installer fallback");
             assert!(
                 !fallback.contains("| bash")
-                    && fallback.contains(" -o \"$tmp\" && bash \"$tmp\" --non-interactive")
+                    && fallback.trim() == EXPECTED_HERMES_UNIX_INSTALL
                     && !update_cmd.contains("powershell")
                     && !update_cmd.contains("pip"),
                 "WSL hermes fallback 不能依赖 pipefail/Windows installer/pip,得到: {update_cmd}"
@@ -7637,8 +7649,7 @@ mod tests {
                 "WSL hermes 安装应直接走官方 Unix installer,得到: {install_cmd}"
             );
             assert!(
-                !install_cmd.contains("| bash")
-                    && install_cmd.contains(" -o \"$tmp\" && bash \"$tmp\" --non-interactive"),
+                !install_cmd.contains("| bash") && install_cmd == EXPECTED_HERMES_UNIX_INSTALL,
                 "WSL hermes 安装不应依赖 pipefail,得到: {install_cmd}"
             );
         }
@@ -8440,6 +8451,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     mod install_strategy {
         use super::super::*;
+        use super::EXPECTED_HERMES_UNIX_INSTALL;
 
         #[test]
         fn claude_install_prefers_native_with_npm_fallback() {
@@ -8569,11 +8581,7 @@ mod tests {
             // Hermes 官方 installer 会处理 Python 3.11+/uv 等运行时;不要再从 cc-switch
             // 里走 `python3 || python` pip 链。
             let cmd = install_command_for("hermes");
-            assert!(
-                cmd.starts_with("bash -c 'tmp=$(mktemp) || exit;")
-                    && cmd.contains("install.sh -o \"$tmp\" && bash \"$tmp\" --non-interactive"),
-                "should use official installer: {cmd}"
-            );
+            assert_eq!(cmd, EXPECTED_HERMES_UNIX_INSTALL);
             assert!(
                 !cmd.contains("| bash") && !cmd.contains("python") && !cmd.contains("pip"),
                 "should not depend on pipefail or system Python/pip: {cmd}"

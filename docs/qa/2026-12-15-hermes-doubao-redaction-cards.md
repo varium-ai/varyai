@@ -170,3 +170,20 @@ Local logs: `/tmp/agy-full-cargo.log`, `/tmp/agy-final-unit.log`,
 `/tmp/agy-check.log`, `/tmp/agy-clippy.log`, `/tmp/agy-redactions.log`,
 `/tmp/agy-doubao.log`. Exact-revision CI after the formatting repair/report update
 is pending; this is not a passing all-platform acceptance claim.
+
+## CI follow-up: installer command contract
+
+Run `49534411084` failed on Linux because the installer assertion expected
+`&& bash` immediately after download, before the newly added UV environment
+defaults. The Windows WSL assertion had the same obsolete expectation. Both now
+compare the entire expected command, including official URL, secure temporary
+file cleanup, curl deadlines, `UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}"`,
+`UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}"` and non-interactive bash.
+The expected command is an independent test literal, not the production constant.
+Existing no-pipe/no-pip checks remain. Shared POSIX lifecycle and WSL roundtrip
+tests also enforce this exact command on every host.
+
+The failing installer test was reproduced locally before repair. After repair,
+`CARGO_INCREMENTAL=0 cargo test --lib --manifest-path src-tauri/Cargo.toml hermes_`
+passed 95 tests on macOS. Windows native WSL execution awaits the pushed CI run;
+no installer was executed by these string-contract tests.
