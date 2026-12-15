@@ -8406,3 +8406,10 @@ Codex CLI/Desktop metadata-aware replacement/page discovery, both separators,
 validated chain usage and recorded bill precedence on shared macOS/Windows code.
 Native adapters and deletion capabilities remain unchanged; native self-tests
 remain unverified separately from synthetic regression and remote CI results.
+
+## Claude usage snapshots (2026-12-15)
+
+Pre-implementation inventory and per-Agent adapter/runtime/UI/verification matrix:
+[Claude usage snapshot reconciliation](2026-12-15-claude-usage-snapshots.md).
+Native client and cross-platform acceptance remain pending; synthetic fixtures
+must not be reported as acceptance of the two original conversations.
