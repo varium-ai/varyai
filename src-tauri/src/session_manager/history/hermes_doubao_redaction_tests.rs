@@ -431,3 +431,49 @@ fn hermes_affinity_header_and_different_sources_attribute_redaction_cards() {
     assert_eq!(redaction_count("stale-gwk"), 0);
     assert_eq!(redaction_count("scope-b"), 0);
 }
+
+#[test]
+fn hermes_known_affinity_owner_never_falls_back_to_foreign_transcript() {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT PRIMARY KEY,source TEXT,session_key TEXT,chat_id TEXT,parent_session_id TEXT,started_at REAL);
+         INSERT INTO sessions VALUES('owned','local','agent:main:local:dm:owned','owned',NULL,1);
+         CREATE TABLE messages(session_id TEXT,role TEXT,content TEXT,timestamp REAL);",
+    )
+    .unwrap();
+    drop(db);
+    let prompt = "Synthetic repeated Hermes fixture";
+    fs::create_dir_all(root.join("sessions")).unwrap();
+    fs::write(
+        root.join("sessions/foreign.jsonl"),
+        format!(
+            "{}\n{}\n",
+            json!({"type":"session","id":"foreign"}),
+            json!({"role":"user","content":prompt,"timestamp":now_ms})
+        ),
+    )
+    .unwrap();
+    let finding = Finding {
+        audit_id: 1,
+        agent: Agent::Hermes,
+        at: now_ms,
+        turn: message_key(prompt).unwrap(),
+        explicit_id: Some(format!(
+            "hermes_gwk_{}",
+            &digest(b"cli|agent:main:local:dm:owned|")[..24]
+        )),
+    };
+    let mut candidates = Candidates::new(1);
+    scan(
+        Agent::Hermes,
+        &root,
+        &store(&root).unwrap(),
+        std::slice::from_ref(&finding),
+        &mut candidates,
+    )
+    .unwrap();
+    assert_eq!(candidates.attributable_id(0, &finding), None);
+}

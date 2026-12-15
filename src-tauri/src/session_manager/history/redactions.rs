@@ -444,7 +444,9 @@ fn match_turns_with_scopes(
             if let Some(id) = finding.explicit_id.as_deref() {
                 if is_affinity_id(finding.agent, id) {
                     let scope = affinity_scopes.get(&file.id);
-                    if scope.is_some_and(|scope| scope != id) {
+                    if scope.is_some_and(|scope| scope != id)
+                        || (scope.is_none() && affinity_scopes.values().any(|scope| scope == id))
+                    {
                         continue;
                     }
                 } else if id != file.id {
