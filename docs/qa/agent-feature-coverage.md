@@ -1,5 +1,15 @@
 # Agent feature coverage
 
+## Repeated-session redaction card attribution (2026-12-15)
+
+The [redaction card report](2026-12-15-openclaw-redaction-cards.md) records the
+complete per-Agent entry-point, native/protocol, runtime/UI and verification
+matrix. Shared headerless correlation rejects stale identical prompts, retries
+existing or ambiguous links within the bounded background budget, and preserves
+explicit session identity and native timestamp precision. Six official OpenClaw
+CLI sessions reproduced a missing repeated-session link; repaired-source native
+capture replay is distinct from installed UI and other-Agent native acceptance.
+
 ## History input token labels (2026-12-15)
 
 The [renderer-only input-label matrix](2026-12-15-history-input-labels.md)

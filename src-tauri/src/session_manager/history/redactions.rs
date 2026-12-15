@@ -9,6 +9,7 @@ use std::path::Path;
 
 const TURN_WINDOW_MS: i64 = 60_000;
 const AMBIGUOUS_MARGIN_MS: i64 = 5_000;
+const HEADERLESS_REQUEST_SKEW_MS: i64 = 3_000;
 const MAX_CANDIDATES: usize = 24;
 const MAX_TEXT_BYTES: usize = 128 * 1024;
 
@@ -287,6 +288,12 @@ struct Candidates {
     remaining: usize,
 }
 impl Candidates {
+    fn attributable_id(&self, index: usize, finding: &Finding) -> Option<&str> {
+        if finding.explicit_id.is_none() && self.best_delta[index] > HEADERLESS_REQUEST_SKEW_MS {
+            return None;
+        }
+        self.ids[index].as_deref()
+    }
     fn new(count: usize) -> Self {
         Self {
             ids: vec![None; count],
@@ -484,11 +491,14 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
             .then(|| resolve(Agent::Omp, &group).ok())
             .flatten();
         for (i, finding) in group.into_iter().enumerate() {
-            let own_id = own.as_ref().and_then(|c| c.ids[i].as_deref());
-            let omp_id = omp.as_ref().and_then(|c| c.ids[i].as_deref());
+            let own_id = own.as_ref().and_then(|c| c.attributable_id(i, &finding));
+            let omp_id = omp.as_ref().and_then(|c| c.attributable_id(i, &finding));
             if own.as_ref().is_some_and(|c| c.ambiguous[i])
                 || omp.as_ref().is_some_and(|c| c.ambiguous[i])
             {
+                if finding.explicit_id.is_none() {
+                    pending.push(finding);
+                }
                 continue;
             }
             let target = match (own_id, omp_id) {
@@ -508,6 +518,9 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
                             finding.audit_id,
                             inserted,
                         );
+                        if inserted == 0 && finding.explicit_id.is_none() {
+                            pending.push(finding);
+                        }
                     }
                     Err(err) => {
                         log::info!(
@@ -534,3 +547,7 @@ pub(crate) fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
 #[cfg(test)]
 #[path = "redaction_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "openclaw_redaction_tests.rs"]
+mod openclaw_tests;
