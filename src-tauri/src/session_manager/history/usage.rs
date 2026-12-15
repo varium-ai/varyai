@@ -1132,7 +1132,7 @@ pub(crate) fn gateway(
 mod tests {
     use super::*;
     #[test]
-    fn routing_group_history_prefers_bills_then_default_member_for_every_agent() {
+    fn routing_group_history_requires_recorded_bills_not_current_defaults_for_every_agent() {
         use crate::session_manager::history::{trash, Reference};
         let db = Database::memory().unwrap();
         let store = Store::default();
@@ -1199,7 +1199,7 @@ mod tests {
             let mut rows = [card(agent), card(agent)];
             rows[1].cost_usd = Some("0.05".into());
             native(&db, &store, agent, &mut rows, None);
-            assert_eq!(rows[0].cost_usd.as_deref(), Some("0.00013"), "{agent:?}");
+            assert_eq!(rows[0].cost_usd, None, "{agent:?}");
             assert_eq!(rows[1].cost_usd.as_deref(), Some("0.05"));
             db.conn.lock().unwrap().execute("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,total_cost_usd,latency_ms,status_code,created_at) VALUES(?1,'fixture',?1,'fixture-session','actual','0.07',0,200,1)",[agent.gateway_id()]).unwrap();
             native(&db, &store, agent, &mut rows, None);

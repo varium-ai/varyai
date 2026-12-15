@@ -152,3 +152,33 @@ containing both a positive recorded row and a catalog-estimated zero row, cannot
 overwrite a positive native bill. Its red/green run and final backend checks
 remain pending the explicitly serialized Cargo slot; Cargo and the staging area
 have not been used by this continuation yet.
+
+### Serialized backend verification and restoration
+
+The independent run completed on `16cc8963` plus the pricing working tree:
+all 12 pricing regressions and all 26 shared history-usage tests pass, including
+the corrected Claude UUID fixture and the new mixed-ledger native-bill case.
+The documented DeepSeek lookup and OpenCode v1/v2/shared SQLite preservation
+tests pass separately. Cargo check, strict Clippy, Cargo formatting and diff
+whitespace checks pass with `CARGO_INCREMENTAL=0`.
+
+The complete library and aggregate Cargo runs each report 8,630 passed, six
+failed and 57 ignored. Failures are the Hermes installer expectation, installed
+Qoder codec, Doubao foreign acknowledgement, Hermes affinity ownership, Codex
+purge and ZCode missing preview. Explicit integration targets finish with 164
+passed and three `profile_bundle` failures: added-Agent adapters, current
+supplier selection and combined file-based apply/undo. These failures are not
+suppressed and full backend acceptance remains incomplete.
+
+Before resolving the concurrent remote update, all tracked diffs and untracked
+files were backed up and stashed. The branch was rebased onto `a94879ce`, both
+readonly source merges were reviewed, every other stashed tracked file and all
+untracked files were checked byte-for-byte, and the stash was retained for
+recovery. The DeepSeek and multi-model commits were pushed normally and the
+local/remote divergence count was verified as `0 / 0`.
+
+Mutable routing-group pricing is committed separately: display labels remain
+available but a current preview member is no longer historical pricing evidence.
+The all-Agent regression preserves recorded positive bills, cache counts and
+unknown costs instead of inventing a historical tariff. Native acceptance and
+remote CI remain unverified; Windows-specific execution is skipped by request.

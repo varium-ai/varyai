@@ -59,6 +59,62 @@ fn ledger_models_cover_the_same_requests_as_the_total_for_every_agent() {
 }
 
 #[test]
+fn historical_group_aliases_do_not_price_today_s_preview_model_for_any_agent() {
+    let db = database();
+    let group_id = "00000000-0000-4000-8000-000000000002";
+    let group: crate::services::intent_routing::RoutingGroup = serde_json::from_value(
+        serde_json::json!({
+            "id": group_id, "name": "Synthetic mutable group", "enabled": true,
+            "revision": 0, "members": [{"id":"member", "providerId":"fixture", "modelId":"fixture-a"}],
+            "defaultMemberId":"member", "fallbackMemberIds":[],
+            "intentRecognitionEnabled":false, "classifierTarget":null,
+            "classificationBudgetMs":1000, "rules":[]
+        }),
+    )
+    .unwrap();
+    assert!(group.preview(None).is_ok());
+    db.extension_connection()
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO intent_routing_groups(id,revision,config) VALUES(?1,0,?2)",
+            params![group_id, serde_json::to_string(&group).unwrap()],
+        )
+        .unwrap();
+    assert!(!db
+        .get_usage_model_labels(&[group_id.into()])
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .history_price_models(&[group_id.into()])
+        .unwrap()
+        .is_empty());
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::with_history(temp.path().to_path_buf()).unwrap();
+    for agent in Agent::ALL {
+        for recorded_bill in [None, Some("12.345".to_owned())] {
+            let mut card = row(agent);
+            card.model = None;
+            card.model_alias = Some(format!("vary-auto/{group_id}"));
+            card.cost_usd = recorded_bill.clone();
+            card.native_usage.insert(
+                format!("vary-auto/{group_id}"),
+                TokenUsage {
+                    input_tokens: 100,
+                    cache_read_tokens: 1_000,
+                    ..Default::default()
+                },
+            );
+            let mut cards = [card];
+            native(&db, &store, agent, &mut cards, None);
+            assert_eq!(cards[0].cost_usd, recorded_bill, "{agent:?}");
+            assert_eq!(cards[0].metrics.cache_saved_usd, None, "{agent:?}");
+            assert_eq!(cards[0].metrics.cache_read_tokens, Some(1_000), "{agent:?}");
+        }
+    }
+}
+
+#[test]
 fn native_and_ledger_identity_do_not_duplicate_the_same_model() {
     let db = database();
     db.conn.lock().unwrap().execute_batch("INSERT INTO providers(id,app_type,name,settings_config) VALUES('fixture','claude','Supplier','{}'); INSERT INTO proxy_request_logs(request_id,provider_id,app_type,session_id,model,total_cost_usd,latency_ms,status_code,created_at) VALUES('model-fixture','fixture','claude','pricing-session','fixture-a','0.125',0,200,1);").unwrap();
