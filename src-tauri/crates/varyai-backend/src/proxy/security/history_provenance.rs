@@ -1225,7 +1225,7 @@ pub mod history_allocation_test_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod allocation_tests {
     use super::{
         history_allocation_test_support::fail_metadata_after, MetadataOwner, NamespaceLedger,

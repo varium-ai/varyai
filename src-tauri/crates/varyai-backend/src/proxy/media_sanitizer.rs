@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use crate::model_capabilities::is_confirmed_text_only_model as confirmed_text_only_model;
 use crate::model_capabilities::{image_input_capability_from_settings, ImageInputCapability};
 use crate::provider::Provider;
@@ -433,7 +433,7 @@ fn extract_error_text(body: &str) -> String {
     body.to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::provider::Provider;

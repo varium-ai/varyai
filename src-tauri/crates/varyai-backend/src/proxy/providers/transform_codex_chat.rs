@@ -38,7 +38,7 @@ pub fn responses_to_chat_completions_with_reasoning_and_history(
     .map_err(Into::into)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod history_source_trace_tests {
     use super::*;
     use crate::proxy::security::{

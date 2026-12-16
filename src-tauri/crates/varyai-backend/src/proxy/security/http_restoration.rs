@@ -4554,7 +4554,7 @@ where
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/json_restoration_tests.rs"]
 mod json_restoration_tests;
 
@@ -6342,7 +6342,7 @@ mod private_correctness_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod private_http_exit_tests {
     use super::*;
 
@@ -6475,7 +6475,7 @@ mod private_http_exit_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod private_production_activation_tests {
     use super::*;
 
@@ -6562,7 +6562,7 @@ mod private_production_activation_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod private_guard_owner_tests {
     use super::*;
     use std::sync::{
@@ -6677,7 +6677,7 @@ where
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod response_namespace_boundary_tests {
     use super::*;
     use crate::proxy::providers::{

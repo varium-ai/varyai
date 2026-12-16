@@ -2485,7 +2485,7 @@ fn extract_account_metadata_from_tokens(
     (account_id, email)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

@@ -4,7 +4,7 @@ use tokio::sync::mpsc::{channel, Sender};
 use tokio::time::interval;
 
 use super::aggregation::{AggregateState, PendingAuditEvent};
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use crate::database::AuditLogEvent;
 use crate::database::{AuditBatchOutcome, AuditWrite, AuditWriteReceipt, Database};
 use crate::session_manager::{
@@ -309,7 +309,7 @@ pub fn emit_audit_event(event: PendingAuditEvent) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod notification_tests {
     use super::*;
 
@@ -399,7 +399,7 @@ mod notification_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod retry_tests {
     use super::super::{
         aggregation::{AggregateState, PendingAuditEvent},
@@ -536,7 +536,7 @@ mod retry_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod history_retry_tests {
     use super::*;
     use std::future::ready;
@@ -602,7 +602,7 @@ mod history_retry_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod update_notification_tests {
     use super::super::identity::fingerprint;
     use super::*;

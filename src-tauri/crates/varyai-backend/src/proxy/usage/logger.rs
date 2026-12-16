@@ -541,7 +541,7 @@ impl<'a> UsageLogger<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

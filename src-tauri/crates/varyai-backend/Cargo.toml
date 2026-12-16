@@ -68,7 +68,6 @@ regex = "1.10"
 thiserror = "2.0"
 anyhow = "1.0"
 zip = { version = "2.2", default-features = false, features = ["deflate-flate2", "flate2"] }
-roxmltree = "0.20"
 serde_yaml = "0.9"
 tempfile = "3"
 same-file = "1"
@@ -95,6 +94,7 @@ sys-locale = "0.3"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+roxmltree = "0.20"
 winreg = "0.52"
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
@@ -137,6 +137,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+roxmltree = "0.20"
 varyai-dlp-core = { path = "../varyai-dlp-core", features = ["test-support"] }
 varyai-dlp-payload = { path = "../varyai-dlp-payload", features = ["test-support"] }
 varyai-proxy-core = { path = "../varyai-proxy-core", features = ["test-support"] }

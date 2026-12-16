@@ -435,7 +435,7 @@ fn truncate_summary(mut summary: String) -> String {
     summary
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

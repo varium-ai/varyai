@@ -700,7 +700,7 @@ fn failure_message(status: &BrowserLoginStatus) -> String {
     message.into()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     #[tokio::test]
@@ -850,7 +850,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod exchange_tests {
     use super::*;
     #[tokio::test]

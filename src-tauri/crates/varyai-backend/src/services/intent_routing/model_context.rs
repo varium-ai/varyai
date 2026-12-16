@@ -541,7 +541,7 @@ pub(super) async fn prepare(providers: &mut [Provider], refresh: bool) {
     enrich(providers, &catalog);
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 
@@ -822,7 +822,7 @@ pub async fn model_windows(ids: &[String]) -> BTreeMap<String, u64> {
     editor_windows(ids, &cached, fallback)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod editor_window_tests {
     use super::*;
     #[test]
@@ -861,7 +861,7 @@ mod editor_window_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod kin_capability_tests {
     use super::*;
 

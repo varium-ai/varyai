@@ -6786,7 +6786,6 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "http",
  "log",
  "regex",
  "serde",

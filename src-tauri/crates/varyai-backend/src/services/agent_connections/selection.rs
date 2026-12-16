@@ -432,7 +432,7 @@ pub(super) fn preserve(old: &Receipt, next: &mut Receipt) -> Result<(), String> 
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::services::agent_connections::{FileEdit, Manager};

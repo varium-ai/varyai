@@ -579,7 +579,7 @@ fn write_records(path: &Path, codec: &Codec, records: Records) -> Result<(), &'s
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use std::error::Error;

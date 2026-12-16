@@ -232,7 +232,7 @@ fn read_key(path: &Path) -> Result<Option<Store>, &'static str> {
     Ok(Some(Store { cipher }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};

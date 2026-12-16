@@ -323,7 +323,7 @@ pub fn parse_response(protocol: &str, body: &Value, ctx: &ParseContext) -> Parse
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use serde_json::json;

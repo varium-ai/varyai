@@ -2870,7 +2870,7 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
         && dash_count >= 2
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

@@ -367,7 +367,7 @@ fn strip_unsupported_pi_metadata(provider: &mut Provider) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::database::Database;

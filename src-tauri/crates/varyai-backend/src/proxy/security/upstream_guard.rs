@@ -508,7 +508,7 @@ async fn guard_response(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod error_work_tests {
     use super::*;
     use std::cell::Cell;
@@ -544,7 +544,7 @@ mod error_work_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use bytes::Bytes;

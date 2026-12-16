@@ -940,7 +940,7 @@ fn discovery_names(value: &Value) -> std::collections::BTreeMap<String, String> 
     names
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

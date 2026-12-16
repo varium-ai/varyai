@@ -641,7 +641,7 @@ pub(super) fn client_config(catalog: &[Model], base: &str, token: &str, selected
     json!({"baseUrl":format!("{base}/v1"),"apiKey":token,"protocol":"openai","models":rows})
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

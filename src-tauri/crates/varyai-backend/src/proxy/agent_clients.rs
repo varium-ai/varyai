@@ -299,7 +299,7 @@ pub async fn handle(
 
 #[cfg(test)]
 mod tool_risk_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use axum::{body::to_bytes, routing::post, Router};

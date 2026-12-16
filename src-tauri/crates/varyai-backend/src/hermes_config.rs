@@ -1137,7 +1137,7 @@ pub fn read_memory_limits() -> Result<HermesMemoryLimits, AppError> {
 // Tests
 // ============================================================================
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use serial_test::serial;

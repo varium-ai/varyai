@@ -305,7 +305,7 @@ fn changed_settings() -> String {
     .to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

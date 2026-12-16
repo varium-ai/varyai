@@ -1379,7 +1379,7 @@ fn receipt_path(recovery_dir: &Path, from: &str, to: &str) -> PathBuf {
     recovery_dir.join(format!("codex-thread-transition-{from}-to-{to}.json"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use rusqlite::Connection;

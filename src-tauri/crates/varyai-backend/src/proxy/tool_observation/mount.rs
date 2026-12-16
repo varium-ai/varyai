@@ -10,7 +10,7 @@ pub struct ClientToolSession(pub Option<String>);
 use super::channel::{
     start_response, OutputQuality, ResponseMetadata, ResponseTap, ToolSchemaRef, Transport,
 };
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use super::parsers::{PROTOCOL_OPENAI_CHAT, PROTOCOL_OPENAI_RESPONSES};
 use crate::services::tool_risk::adapters::{
     CLAUDE_DESKTOP_TOOLS_SCHEMA, CLAUDE_TOOLS_SCHEMA, CODEX_TOOLS_SCHEMA, GEMINI_TOOLS_SCHEMA,
@@ -293,7 +293,7 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
     Arc::new(definitions)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod protocol_regression_tests {
     use super::*;
     use serde_json::json;
@@ -421,7 +421,7 @@ mod protocol_regression_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod upstream_stream_tests {
     use super::super::channel::*;
     use super::super::types::*;
@@ -620,7 +620,7 @@ mod upstream_stream_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod pi_tests {
     use super::*;
     #[test]
@@ -641,7 +641,7 @@ mod pi_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod workbuddy_tests {
     use super::*;
     use serde_json::json;

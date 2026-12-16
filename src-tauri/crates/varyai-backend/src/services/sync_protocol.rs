@@ -461,7 +461,7 @@ where
 
 // ─── Tests ───────────────────────────────────────────────────
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 
@@ -931,7 +931,7 @@ pub mod security_publication_test_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod security_publication_tests {
     use super::apply_snapshot;
     use super::security_publication_test_support::{

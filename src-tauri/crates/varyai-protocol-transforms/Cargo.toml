@@ -15,7 +15,6 @@ base64 = "0.22"
 bytes = "1.5"
 futures = "0.3"
 log = "0.4"
-regex = "1.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 sha2 = "0.10"
@@ -23,4 +22,5 @@ thiserror = "2.0"
 uuid = { version = "1.11", features = ["v4", "v7"] }
 
 [dev-dependencies]
+regex = "1.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

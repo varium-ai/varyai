@@ -450,7 +450,7 @@ pub fn write_grok_live_settings(settings: &Value) -> Result<(), AppError> {
     write_text_file(&get_grok_config_path(), config)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use serial_test::serial;

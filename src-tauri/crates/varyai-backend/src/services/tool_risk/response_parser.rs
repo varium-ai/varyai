@@ -318,7 +318,7 @@ fn qualify(mut observations: Vec<ToolObservation>, state: &ResponseState) -> Vec
     observations
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::proxy::tool_observation::channel::*;

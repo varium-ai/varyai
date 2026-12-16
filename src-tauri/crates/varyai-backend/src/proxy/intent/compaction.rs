@@ -812,7 +812,7 @@ pub(super) fn checkpoint_response(op: Operation, seal: String, usage: Option<Val
         .into_response()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use axum::{body::Body, http::StatusCode};

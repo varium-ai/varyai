@@ -1253,7 +1253,7 @@ impl Database {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::{lock_backup_file_operations, Database};
     use crate::error::AppError;

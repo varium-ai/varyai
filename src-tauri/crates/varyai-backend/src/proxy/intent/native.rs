@@ -3,7 +3,7 @@
 use http::{header, HeaderMap, StatusCode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use std::io::Read;
 use std::{
     collections::BTreeMap,
@@ -1402,7 +1402,7 @@ pub async fn handle(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use http::{header, HeaderMap};

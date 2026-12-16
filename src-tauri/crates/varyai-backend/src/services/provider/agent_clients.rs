@@ -546,7 +546,7 @@ pub(super) fn is_agent(app: &AppType) -> bool {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use std::sync::Arc;

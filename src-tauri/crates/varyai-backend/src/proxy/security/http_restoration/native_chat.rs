@@ -1021,7 +1021,7 @@ impl MarkerScan {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod marker_scan_tests {
     use super::*;
 

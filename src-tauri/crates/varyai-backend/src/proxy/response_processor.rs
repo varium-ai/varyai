@@ -922,7 +922,7 @@ fn format_headers(headers: &HeaderMap) -> String {
     format!("[header_count={}]", headers.len())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::database::Database;

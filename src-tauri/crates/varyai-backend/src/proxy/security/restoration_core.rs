@@ -597,5 +597,5 @@ impl StreamTextState {
 mod lifecycle;
 pub(super) use lifecycle::{FinishedInspection, LifecycleLimits, ResponseLifecycle, TextStreamId};
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 pub(super) use lifecycle::LifecycleOperation;

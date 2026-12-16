@@ -3996,7 +3996,7 @@ pub(super) mod identity_test_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod response_scan_tests {
     use super::*;
 

@@ -1356,7 +1356,7 @@ fn native_json_digest(source: &Value) -> Result<[u8; 32], RestoreError> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod c5_native_completion_tests {
     use super::*;
     use crate::proxy::{

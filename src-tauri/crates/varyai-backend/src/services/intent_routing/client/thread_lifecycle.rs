@@ -529,7 +529,7 @@ fn profile_names_provider(config: &toml::Value, provider: &str) -> bool {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

@@ -1004,7 +1004,7 @@ pub struct OpenCodeModelLimit {
     pub output: Option<u64>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::{
         LocalProxyRequestOverrides, OpenCodeProviderConfig, Provider, ProviderManager,

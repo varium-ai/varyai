@@ -654,7 +654,7 @@ pub fn valid_stream(format: &str, source: &str) -> bool {
     saw_event
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use axum::{http::StatusCode as HttpStatus, response::IntoResponse, routing::post, Router};

@@ -1,5 +1,7 @@
 //! Windows lifecycle selection and orchestration are tested without native processes.
-use super::{phase_error, State, CHANGED, OPEN_FAILED, QUIT_FAILED, RUNNING};
+#[cfg(any(target_os = "windows", all(test, not(feature = "slim-macos-pr-tests"))))]
+use super::RUNNING;
+use super::{phase_error, State, CHANGED, OPEN_FAILED, QUIT_FAILED};
 use crate::commands::T3CODE_WINDOWS_LAYOUTS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -966,7 +968,7 @@ pub(super) fn restart(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

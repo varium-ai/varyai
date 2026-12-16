@@ -1062,7 +1062,7 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::provider::ProviderMeta;

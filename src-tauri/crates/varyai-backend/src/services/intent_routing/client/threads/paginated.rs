@@ -229,7 +229,7 @@ pub(super) fn process(
     Ok(report)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use std::fs::File;

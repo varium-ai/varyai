@@ -1211,7 +1211,7 @@ async fn connect(
     result
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::proxy::security::{types::AuditAction, SecurityAuditEngine, SecurityRuntimeConfig};
@@ -1474,7 +1474,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod connection_tests {
     use super::*;
     #[tokio::test]
@@ -1610,7 +1610,7 @@ mod connection_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod restoration_transport_tests {
     use super::*;
     use crate::proxy::security::{

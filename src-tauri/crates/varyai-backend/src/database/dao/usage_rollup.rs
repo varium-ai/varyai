@@ -183,7 +183,7 @@ impl Database {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::compute_local_midnight_cutoff;
     use crate::database::Database;

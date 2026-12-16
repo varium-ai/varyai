@@ -1491,7 +1491,7 @@ pub async fn get_coding_plan_quota(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::{
         detect_provider, parse_afp_tiers, parse_coding_plan_tiers, parse_minimax_tiers,

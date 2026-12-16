@@ -527,7 +527,7 @@ fn generate_new_session_id() -> SessionIdResult {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     #[test]
     fn pi_native_session_headers_are_recognized_without_using_request_ids() {

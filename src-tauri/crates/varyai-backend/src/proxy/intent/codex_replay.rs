@@ -444,7 +444,7 @@ pub fn is_page_context(item: &Value) -> bool {
         && text_parts(&item["output"], &["input_text", "text"])
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use serde_json::json;

@@ -273,7 +273,7 @@ pub async fn flush_for_test(db: &Arc<Database>, mut events: Vec<ToolRiskEventInp
     flush(db, &mut events, super::runtime::collection_generation()).await;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::proxy::tool_observation::types::*;
@@ -1095,7 +1095,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod classification_projection_tests {
     use super::*;
     #[test]
@@ -1112,7 +1112,7 @@ mod classification_projection_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod mixed_hit_regressions {
     use super::super::{classifier::*, runtime::*, types::*};
     use super::tests::obs;

@@ -522,7 +522,7 @@ fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::codex_state_db::CODEX_STATE_DB_FILENAME;

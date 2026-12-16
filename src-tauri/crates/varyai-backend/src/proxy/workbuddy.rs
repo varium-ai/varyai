@@ -480,7 +480,7 @@ fn strip_hop_headers(headers: &mut axum::http::HeaderMap) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use axum::{

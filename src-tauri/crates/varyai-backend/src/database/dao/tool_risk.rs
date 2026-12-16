@@ -1282,7 +1282,7 @@ impl Database {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::services::tool_risk::types::*;
@@ -2141,7 +2141,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod command_list_tests {
     use super::*;
     use crate::services::tool_risk::classifier::{
@@ -2312,7 +2312,7 @@ mod command_list_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod source_scope_duplicate_tests {
     use super::*;
     use crate::services::tool_risk::types::*;
@@ -2349,7 +2349,7 @@ mod source_scope_duplicate_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod policy_audit_tests {
     use super::*;
     use crate::services::tool_risk::{

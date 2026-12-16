@@ -368,7 +368,7 @@ pub fn update_settings(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use crate::database::Database;
@@ -520,7 +520,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod command_list_tests {
     use super::*;
     use crate::services::tool_risk::classifier::{CommandListType, CommandMatchKind};
@@ -711,7 +711,7 @@ mod command_list_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod phase1_publication_tests {
     use super::*;
     use crate::proxy::tool_observation::types::*;
@@ -1050,7 +1050,7 @@ mod phase1_publication_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod phase2_publication_tests {
     use super::*;
     use crate::proxy::tool_observation::types::*;
@@ -1342,7 +1342,7 @@ mod phase2_publication_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod phase3_p0_4_publication_tests {
     use super::*;
     use crate::proxy::tool_observation::types::*;
@@ -1653,7 +1653,7 @@ mod phase3_p0_4_publication_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod policy_receipt_tests {
     use super::*;
     use crate::error::AppError;
@@ -2025,7 +2025,7 @@ mod policy_receipt_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod receipt_boundary_tests {
     use super::*;
     use crate::services::tool_risk::builtin::builtin_rules;
@@ -2127,7 +2127,7 @@ mod receipt_boundary_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod validation_code_tests {
     use super::*;
     use crate::services::tool_risk::builtin::builtin_rules;

@@ -655,7 +655,7 @@ fn is_valid_builtin_action(action: &str) -> bool {
     matches!(action, "audit" | "redact" | "redact_restore" | "allow")
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod home_stats_tests {
     use super::*;
 
@@ -760,7 +760,7 @@ impl Database {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod notification_batch_tests {
     use super::*;
 
@@ -913,7 +913,7 @@ fn apply_audit_writes(
     Ok(receipts)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod redact_restore_tests {
     use super::*;
 
