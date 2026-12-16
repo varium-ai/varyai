@@ -208,8 +208,8 @@ jobs:
       - name: Qoder codec tests
         run: pnpm test:qoder-codec
 
-  frontend-unit-tests:
-    name: Frontend Unit Tests
+  frontend-checks:
+    name: Frontend Checks
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true')
@@ -333,7 +333,7 @@ jobs:
                  src-tauri/target/debug/deps/libvaryai_backend-* || true
 
   backend-build-linux:
-    name: Backend Test Build (ubuntu-22.04)
+    name: Backend Build (ubuntu-22.04)
     runs-on: ubuntu-22.04
     needs: changes
     if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
@@ -406,8 +406,8 @@ jobs:
                  src-tauri/target/debug/deps/macos_* \
                  src-tauri/target/debug/varyai || true
 
-  backend-tests-linux:
-    name: Backend Tests (ubuntu-22.04)
+  backend-checks-linux:
+    name: Backend Checks (ubuntu-22.04)
     runs-on: ubuntu-22.04
     needs: [changes, backend-build-linux]
     if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
@@ -444,7 +444,7 @@ jobs:
           RUST_MIN_STACK: "16777216"
 
   backend-build-windows:
-    name: Backend Test Build (windows-latest)
+    name: Backend Build (windows-latest)
     runs-on: windows-latest
     needs: changes
     if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.wsl == 'true')
@@ -531,8 +531,8 @@ jobs:
                  src-tauri/target/debug/deps/macos_* \
                  src-tauri/target/debug/varyai.exe || true
 
-  backend-tests-windows:
-    name: Backend Tests (windows-latest)
+  backend-checks-windows:
+    name: Backend Checks (windows-latest)
     runs-on: windows-latest
     needs: [changes, backend-build-windows]
     if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
@@ -792,12 +792,12 @@ jobs:
     needs:
       - changes
       - frontend
-      - frontend-unit-tests
+      - frontend-checks
       - backend-clippy
       - backend-build-linux
-      - backend-tests-linux
+      - backend-checks-linux
       - backend-build-windows
-      - backend-tests-windows
+      - backend-checks-windows
       - backend-macos
       - backend-windows-wsl2
     if: always()
@@ -811,12 +811,12 @@ jobs:
           WSL_CHANGED: ${{ needs.changes.outputs.wsl }}
           EVENT_NAME: ${{ github.event_name }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
-          FRONTEND_UNIT_RESULT: ${{ needs.frontend-unit-tests.result }}
+          FRONTEND_CHECKS_RESULT: ${{ needs.frontend-checks.result }}
           BACKEND_CLIPPY_RESULT: ${{ needs.backend-clippy.result }}
           BACKEND_BUILD_LINUX_RESULT: ${{ needs.backend-build-linux.result }}
-          BACKEND_TESTS_LINUX_RESULT: ${{ needs.backend-tests-linux.result }}
+          BACKEND_CHECKS_LINUX_RESULT: ${{ needs.backend-checks-linux.result }}
           BACKEND_BUILD_WINDOWS_RESULT: ${{ needs.backend-build-windows.result }}
-          BACKEND_TESTS_WINDOWS_RESULT: ${{ needs.backend-tests-windows.result }}
+          BACKEND_CHECKS_WINDOWS_RESULT: ${{ needs.backend-checks-windows.result }}
           BACKEND_MACOS_RESULT: ${{ needs.backend-macos.result }}
           WSL_RESULT: ${{ needs.backend-windows-wsl2.result }}
         shell: bash
@@ -851,12 +851,12 @@ jobs:
             windows_build_changed=true
           fi
           verify_result frontend "$FRONTEND_CHANGED" "$FRONTEND_RESULT"
-          verify_result frontend-unit-tests "$FRONTEND_CHANGED" "$FRONTEND_UNIT_RESULT"
+          verify_result frontend-checks "$FRONTEND_CHANGED" "$FRONTEND_CHECKS_RESULT"
           verify_result backend-clippy "$BACKEND_CHANGED" "$BACKEND_CLIPPY_RESULT"
           verify_result backend-build-linux "$BACKEND_CHANGED" "$BACKEND_BUILD_LINUX_RESULT"
-          verify_result backend-tests-linux "$BACKEND_CHANGED" "$BACKEND_TESTS_LINUX_RESULT"
+          verify_result backend-checks-linux "$BACKEND_CHANGED" "$BACKEND_CHECKS_LINUX_RESULT"
           verify_result backend-build-windows "$windows_build_changed" "$BACKEND_BUILD_WINDOWS_RESULT"
-          verify_result backend-tests-windows "$BACKEND_CHANGED" "$BACKEND_TESTS_WINDOWS_RESULT"
+          verify_result backend-checks-windows "$BACKEND_CHANGED" "$BACKEND_CHECKS_WINDOWS_RESULT"
           verify_result backend-macos "$BACKEND_CHANGED" "$BACKEND_MACOS_RESULT"
           # WSL is path-filtered on both PRs and main pushes, but always runs manually.
           wsl_expected=success
