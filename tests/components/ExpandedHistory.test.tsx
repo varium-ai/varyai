@@ -897,7 +897,7 @@ it("omits missing card metrics while retaining an independently available redact
 });
 
 it.each(["workbuddy", "workbuddy-ai"] as const)(
-  "shows native credits alongside attributable USD for %s",
+  "prefers USD and falls back to native credits for %s",
   async (agent) => {
     const i18n = createInstance();
     await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -909,6 +909,7 @@ it.each(["workbuddy", "workbuddy-ai"] as const)(
           reference: { agent, key: "second" },
           costCredits: "1.75",
           costUsd: "0.07",
+          metrics: { redactions: 2 },
         },
       ],
       next: null,
@@ -925,7 +926,8 @@ it.each(["workbuddy", "workbuddy-ai"] as const)(
     expect(within(credit).getByText("1.75 credits")).toBeVisible();
     const priced = screen.getByRole("button", { name: /Priced session/ });
     expect(within(priced).getByText(/\$0\.07/)).toBeVisible();
-    expect(within(priced).getByText("1.75 credits")).toBeVisible();
+    expect(within(priced).queryByText("1.75 credits")).toBeNull();
+    expect(priced.querySelector(".history-redactions")).not.toBeNull();
   },
 );
 it("keeps short matches from another Agent when one scan fails", async () => {

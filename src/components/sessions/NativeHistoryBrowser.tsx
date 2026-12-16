@@ -109,34 +109,25 @@ function HistoryCardMetadata({
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
-    : undefined;
+    : credits;
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
         <HistoryHighlight text={label} term={term} />
       </span>
-      {(!!redactions || cost != null || credits != null) && (
+      {(!!redactions || cost != null) && (
         <span className="history-card-metrics">
           {cost != null && (
             <span
               className="history-card-cost"
-              data-priced={priced || !!credits}
+              data-priced="true"
               title={
                 priced
                   ? t("sessionHistory.costRecorded", { amount: costUsd })
-                  : (credits ?? t("sessionHistory.costUnknown"))
+                  : t("sessionHistory.creditsRecorded")
               }
             >
               {cost}
-            </span>
-          )}
-          {credits != null && (
-            <span
-              className="history-card-cost"
-              data-priced="true"
-              title={t("sessionHistory.creditsRecorded")}
-            >
-              {credits}
             </span>
           )}
           {!!redactions && (

@@ -1282,6 +1282,12 @@ Verification scope: working tree over `438755c0`, macOS 15.3.1 arm64, Rust 1.98.
 
 ## Conversation cost recovery (2026-12-11)
 
+History card layout (2026-12-16). Each Agent below uses the shared Windows and
+macOS metrics row. Display USD first, including zero. Fall back to valid native
+credits for WorkBuddy and WorkBuddy AI. Hide missing costs and show redactions
+independently. Synthetic tests cover both editions and the shared inventory.
+Native client checks are pending.
+
 Matrix recorded before implementation using frontend APP_IDS and shared/desktop
 backend connection registries. Existing native adapters and forwarding are retained
 on macOS and Windows. Costs require native reported amounts or an exact supported
