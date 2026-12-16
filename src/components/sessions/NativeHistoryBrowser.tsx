@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Folder,
+  LoaderCircle,
   MessageSquare,
   Search,
   Zap,
@@ -379,10 +380,11 @@ function HistoryBrowserContent({
   const total = rows.length + gateway.length;
   const hasUnknownCount = (s: (typeof sources)[number]) =>
     s.next !== null || s.partial || s.pending || !!s.error;
+  const loadingMore = filteredSources.some((s) => s.loadingMore);
   const more =
     !term &&
     project.kind !== "gateway" &&
-    filteredSources.some((s) => s.next !== null);
+    (loadingMore || filteredSources.some((s) => s.next !== null));
   const localIncomplete = filteredSources.some(hasUnknownCount);
   const gatewayPending = observations.isLoading || observations.isError;
   const visibleIncomplete =
@@ -1081,11 +1083,21 @@ function HistoryBrowserContent({
             )}
             {more && (
               <button
-                className="history-more"
+                type="button"
+                className="history-more flex items-center justify-center gap-2 leading-5"
+                aria-busy={loadingMore}
+                aria-live="polite"
                 disabled={filteredSources.some((s) => s.pending)}
                 onClick={() => filteredSources.forEach((s) => s.loadMore())}
               >
-                {t("sessionHistory.more")}
+                {loadingMore && (
+                  <LoaderCircle
+                    size={14}
+                    className="motion-safe:animate-spin"
+                    aria-hidden
+                  />
+                )}
+                {t(loadingMore ? "common.loading" : "sessionHistory.more")}
               </button>
             )}
           </HistoryScrollPane>

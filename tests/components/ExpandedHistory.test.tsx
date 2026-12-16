@@ -1969,10 +1969,15 @@ it("offers local recycling without native deletion and hides opaque native IDs a
 });
 
 it("counts native and unmatched gateway sessions once and marks incomplete counts until the last page", async () => {
+  let finishPage!: () => void;
+  const nextPage = new Promise<void>((resolve) => {
+    finishPage = resolve;
+  });
   const i18n = createInstance();
   await i18n.init({ lng: "en", resources: { en: { translation: en } } });
-  vi.mocked(nativeHistoryApi.list).mockImplementation(
-    async (agent, offset) => ({
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent, offset) => {
+    if (offset) await nextPage;
+    return {
       rows: [
         {
           ...row(agent),
@@ -1982,8 +1987,8 @@ it("counts native and unmatched gateway sessions once and marks incomplete count
       ],
       next: agent === "pi" && !offset ? 4 : null,
       partial: false,
-    }),
-  );
+    };
+  });
   vi.mocked(nativeHistoryApi.observations).mockResolvedValue([
     { agent: "pi", key: "match", model: "matched", updated: 100 },
     { agent: "omp", key: "one", model: "gateway", updated: 200 },
@@ -2000,10 +2005,17 @@ it("counts native and unmatched gateway sessions once and marks incomplete count
   expect(
     screen.getByRole("heading", { name: "All projects · 1+ chats" }),
   ).toBeVisible();
-  fireEvent.click(btn("Load more"));
+  const footer = btn("Load more");
+  fireEvent.click(footer);
+  expect(footer).toBeInTheDocument();
+  expect(footer).toBeDisabled();
+  expect(footer).toHaveTextContent(i18n.t("common.loading"));
+  expect(footer).toHaveAttribute("aria-busy", "true");
+  finishPage();
   expect(
     await screen.findByText("By project · 1 projects, 4 conversations"),
   ).toBeVisible();
+  expect(footer).not.toBeInTheDocument();
   expect(
     screen.getByRole("heading", { name: "All projects · 2 chats" }),
   ).toBeVisible();

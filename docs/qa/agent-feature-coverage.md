@@ -8,6 +8,10 @@ recovery, bounded affinity matching, ACK ownership, duplicate-link counting and
 four-language card reopening regressions. Synthetic adapter tests do not establish
 live client or cross-platform acceptance; Windows-only checks are excluded by request.
 
+## Conversation list pagination
+
+The compact history matrix below also covers the shared Windows and macOS conversation list. All listed history sources use the same cursor and footer. Pending next pages keep the button mounted with a disabled loading indicator. Gateway-only views and search use separate navigation. Desktop verification pending.
+
 ## WorkBuddy deletion from the recycle bin (2026-12-16)
 
 Checked APP_IDS, connection APPS and the history registry for Windows and macOS. The shared trash matrix below covers the other history adapters.
