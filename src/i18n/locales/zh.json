@@ -5070,6 +5070,9 @@
     "templateMemberSelected": "已选"
   },
   "sessionHistory": {
+    "compactInput": "输入 {{amount}}",
+    "compactCache": "缓存 {{amount}}",
+    "compactTotal": "总 Token {{amount}}",
     "tokenCount": "{{amount}} Token",
     "inputTokens": "未缓存输入 {{amount}}",
     "totalInputTokens": "输入总量 {{amount}}",

@@ -2637,16 +2637,19 @@ it.each(inventory)(
     const pane = within(
       screen.getByRole("region", { name: "Conversation details" }),
     );
-    expect(await pane.findByText("155 tokens")).toBeVisible();
-    expect(pane.getByText("Uncached input 100")).toBeVisible();
-    expect(pane.getByText("Total input 130")).toBeVisible();
+    const total = await pane.findByText("Total 155 tokens");
+    expect(total).toBeVisible();
+    expect(total.closest(".history-source")).toBeInTheDocument();
+    expect(pane.queryByText("Uncached input 100")).toBeNull();
+    expect(pane.getByRole("button", { name: "Token usage" })).toBeVisible();
+    expect(pane.getByText("Cache 30")).toBeVisible();
     expect(pane.getByText("Output 25")).toBeVisible();
   },
 );
 
 it.each([
-  ["openclaw", 5372, 39, "5,411 recorded tokens (partial)"],
-  ["hermes", 11098, 55, "11,153 recorded tokens (partial)"],
+  ["openclaw", 5372, 39, "5.4K recorded tokens (partial)"],
+  ["hermes", 11098, 55, "11.2K recorded tokens (partial)"],
 ] as const)(
   "renders the fresh native %s counters in details",
   async (agent, input, output, total) => {

@@ -4996,6 +4996,9 @@
     "templateMemberSelected": "選択済み"
   },
   "sessionHistory": {
+    "compactInput": "入力 {{amount}}",
+    "compactCache": "キャッシュ {{amount}}",
+    "compactTotal": "合計 {{amount}} トークン",
     "tokenCount": "{{amount}} トークン",
     "inputTokens": "未キャッシュ入力 {{amount}}",
     "totalInputTokens": "入力合計 {{amount}}",

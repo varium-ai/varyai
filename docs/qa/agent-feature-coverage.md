@@ -21,6 +21,15 @@ Checked APP_IDS, connection APPS and the history registry for Windows and macOS.
 
 Windows working tree over a94879ce. The Rust history trash suite passed 31 tests with two ignored. All 12 WorkBuddy bridge tests and 123 focused renderer and inventory tests passed. Type checking, renderer build and formatting passed. Tests cover offline moves and restores, retry after connection failure, active sessions and identity changes. Older visibility receipts require an unambiguous original reference and a fresh identity check before native deletion. Live desktop deletion and macOS verification remain pending.
 
+## Compact history token summary
+
+Windows and macOS share the history renderer. Checked APP_IDS and the connection and history registries.
+
+| Agents | Entry and adapter | Presentation | Verification |
+| --- | --- | --- | --- |
+| claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, omp, workbuddy, workbuddy-ai, qoder, doubaowork, trae, trae-intl, kimi, qwen, zcode, deepseek-harness, t3code, bosagent | Local transcript and gateway detail, normalized counters | Total tokens, input, output and cache inside the source panel. Hover or focus for exact counts and the formula. | Windows HistoryTokenUsage and ExpandedHistory suites passed 671 tests. Desktop UI and macOS unverified. |
+| glm | Unmanaged | Outside history registry | Inapplicable |
+
 ## Qoder CN and Qwen recycle titles (2026-12-15)
 
 The shared history matrix applies on Windows and macOS. Checked the app and connection inventories against the history registry.

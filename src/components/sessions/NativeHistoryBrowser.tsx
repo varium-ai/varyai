@@ -30,7 +30,6 @@ import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
-import { HistoryTokenUsage } from "./HistoryTokenUsage";
 import { HistoryScrollPane } from "./HistoryScrollPane";
 import { HistoryListSkeleton } from "./HistoryListSkeleton";
 import { HistoryTime, useHistoryClock } from "./HistoryTime";
@@ -1122,7 +1121,6 @@ function HistoryBrowserContent({
                   agentName(t, currentGateway.agent)}
               </h2>
               <HistorySource route={currentGateway} />
-              <HistoryTokenUsage metrics={currentGateway.metrics} />
               <p>{t("sessionHistory.metadataOnly")}</p>
               <small>
                 {agentName(t, currentGateway.agent)} ·{" "}

@@ -4997,6 +4997,9 @@
     "templateMemberSelected": "已選"
   },
   "sessionHistory": {
+    "compactInput": "輸入 {{amount}}",
+    "compactCache": "快取 {{amount}}",
+    "compactTotal": "總 Token {{amount}}",
     "tokenCount": "{{amount}} Token",
     "inputTokens": "未快取輸入 {{amount}}",
     "totalInputTokens": "輸入總量 {{amount}}",
