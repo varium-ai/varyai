@@ -144,7 +144,14 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
               if (entry.kind === "gateway")
                 return gatewayTrashApi.purge(entry.reference);
               const { agent, key } = entry.reference;
-              await historyTrashApi.purge(entry.reference);
+              if (entry.workbuddyToken) {
+                await historyTrashApi.purge(
+                  entry.reference,
+                  entry.workbuddyToken,
+                );
+              } else {
+                await historyTrashApi.purge(entry.reference);
+              }
               const store = granted.find((s) => s.agent === agent);
               if (store) {
                 client.setQueryData<
@@ -162,6 +169,7 @@ export function useHistoryTrash(stores: HistoryAccess[]) {
               }
               if (
                 entry.cleanupEffect === "nativeRecycle" ||
+                entry.cleanupEffect === "workbuddyDeferred" ||
                 entry.cleanupEffect === "nativeArchive"
               ) {
                 if (entry.nativeReference)

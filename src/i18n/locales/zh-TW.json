@@ -2365,9 +2365,6 @@
       "description": "執行期間每小時檢查價格，每天更新；近期對話缺少價格時，更新間隔縮短為 6 小時。",
       "enabled": "已開啟",
       "disabled": "已關閉",
-      "enableConfirmTitle": "開啟自動同步定價？",
-      "enableConfirmMessage": "自動從 models.dev 更新所選模型價格，保留手動價格和已刪除項目。更新失敗時繼續使用上次價格，1 小時後重試。",
-      "enableConfirmAction": "開啟自動同步",
       "configure": "選擇模型",
       "configureTitle": "選擇自動同步定價的模型",
       "configureDescription": "透過搜尋和供應商篩選選擇需要自動更新的模型，選擇結果儲存在本機。",
@@ -4997,6 +4994,9 @@
     "templateMemberSelected": "已選"
   },
   "sessionHistory": {
+    "compactInput": "輸入 {{amount}}",
+    "compactCache": "快取 {{amount}}",
+    "compactTotal": "總 Token {{amount}}",
     "tokenCount": "{{amount}} Token",
     "inputTokens": "未快取輸入 {{amount}}",
     "totalInputTokens": "輸入總量 {{amount}}",
@@ -5017,6 +5017,7 @@
       "unsupported": "此對話暫不支援原生刪除。",
       "nativeRecycle": "回收原生對話檔案。請重新整理 Agent 清單查看結果。",
       "nativeArchive": "封存原生對話，永久刪除前仍保留封存歷史。",
+      "workbuddyDeferred": "移入回收筒後，原對話仍保留在用戶端。永久刪除時會檢查對應版本的連線與登入帳號。",
       "varyOnly": "僅在 VaryAI 隱藏，Agent 中的歷史記錄保留。",
       "gatewayOnly": "僅清理 VaryAI 閘道記錄，Agent 中的歷史記錄保留。",
       "hideOne": "僅在 VaryAI 隱藏",

@@ -50,7 +50,6 @@ import { ModelsDevAutoSyncPanel } from "@/components/usage/ModelsDevAutoSyncPane
 const state = {
   configPath: "C:/Users/test/.cc-switch/model-pricing.json",
   config: {
-    autoSyncEnabled: false,
     includeCommonModels: true,
     selectedModelKeys: [],
     excludedCommonModelKeys: [],
@@ -114,76 +113,21 @@ describe("ModelsDevAutoSyncPanel", () => {
     );
   });
 
-  it("loads automatic sync as disabled by default", async () => {
+  it("shows sync details without an automatic sync switch", async () => {
     renderPanel();
 
     expect(
       await screen.findByText("usage.modelsDevAutoSync.title"),
     ).toBeInTheDocument();
     expect(screen.getByText(state.configPath)).toBeInTheDocument();
-    expect(screen.getByRole("switch")).not.toBeChecked();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(saveModelsDevSyncConfig).not.toHaveBeenCalled();
-  });
-
-  it("persists disabling without showing the overwrite warning", async () => {
-    const enabledState = {
-      ...state,
-      config: { ...state.config, autoSyncEnabled: true },
-    };
-    getModelsDevSyncConfig.mockResolvedValue(enabledState);
-    renderPanel();
-
-    fireEvent.click(await screen.findByRole("switch"));
-    await waitFor(() =>
-      expect(saveModelsDevSyncConfig).toHaveBeenCalledWith({
-        ...enabledState.config,
-        autoSyncEnabled: false,
-      }),
-    );
-    expect(
-      screen.queryByText("usage.modelsDevAutoSync.enableConfirmTitle"),
-    ).not.toBeInTheDocument();
-  });
-
-  it("warns about price overwrites before enabling automatic sync", async () => {
-    renderPanel();
-
-    fireEvent.click(await screen.findByRole("switch"));
-
-    expect(saveModelsDevSyncConfig).not.toHaveBeenCalled();
-    expect(
-      await screen.findByText("usage.modelsDevAutoSync.enableConfirmTitle"),
-    ).toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "usage.modelsDevAutoSync.enableConfirmAction",
-      }),
-    );
-
-    await waitFor(() =>
-      expect(saveModelsDevSyncConfig).toHaveBeenCalledWith({
-        ...state.config,
-        autoSyncEnabled: true,
-      }),
-    );
-  });
-
-  it("keeps automatic sync disabled when the overwrite warning is cancelled", async () => {
-    renderPanel();
-
-    fireEvent.click(await screen.findByRole("switch"));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "common.cancel" }),
-    );
-
-    expect(saveModelsDevSyncConfig).not.toHaveBeenCalled();
-    expect(screen.getByRole("switch")).not.toBeChecked();
   });
 
   it("reloads the automatic sync config after reading the local pricing file", async () => {
     const initialState = {
       ...state,
-      config: { ...state.config, autoSyncEnabled: true },
+      configPath: "old-path",
     };
     getModelsDevSyncConfig
       .mockResolvedValueOnce(initialState)
@@ -200,7 +144,7 @@ describe("ModelsDevAutoSyncPanel", () => {
       expect(getModelsDevSyncConfig).toHaveBeenCalledTimes(2),
     );
     expect(getModelPricing).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.getByRole("switch")).not.toBeChecked());
+    expect(await screen.findByText(state.configPath)).toBeInTheDocument();
   });
 
   it("opens the searchable multi-select dialog with common models selected", async () => {

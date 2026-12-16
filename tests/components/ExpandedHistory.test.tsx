@@ -897,7 +897,7 @@ it("omits missing card metrics while retaining an independently available redact
 });
 
 it.each(["workbuddy", "workbuddy-ai"] as const)(
-  "shows native credits alongside attributable USD for %s",
+  "prefers USD and falls back to native credits for %s",
   async (agent) => {
     const i18n = createInstance();
     await i18n.init({ lng: "en", resources: { en: { translation: en } } });
@@ -909,6 +909,7 @@ it.each(["workbuddy", "workbuddy-ai"] as const)(
           reference: { agent, key: "second" },
           costCredits: "1.75",
           costUsd: "0.07",
+          metrics: { redactions: 2 },
         },
       ],
       next: null,
@@ -925,7 +926,8 @@ it.each(["workbuddy", "workbuddy-ai"] as const)(
     expect(within(credit).getByText("1.75 credits")).toBeVisible();
     const priced = screen.getByRole("button", { name: /Priced session/ });
     expect(within(priced).getByText(/\$0\.07/)).toBeVisible();
-    expect(within(priced).getByText("1.75 credits")).toBeVisible();
+    expect(within(priced).queryByText("1.75 credits")).toBeNull();
+    expect(priced.querySelector(".history-redactions")).not.toBeNull();
   },
 );
 it("keeps short matches from another Agent when one scan fails", async () => {
@@ -1967,10 +1969,15 @@ it("offers local recycling without native deletion and hides opaque native IDs a
 });
 
 it("counts native and unmatched gateway sessions once and marks incomplete counts until the last page", async () => {
+  let finishPage!: () => void;
+  const nextPage = new Promise<void>((resolve) => {
+    finishPage = resolve;
+  });
   const i18n = createInstance();
   await i18n.init({ lng: "en", resources: { en: { translation: en } } });
-  vi.mocked(nativeHistoryApi.list).mockImplementation(
-    async (agent, offset) => ({
+  vi.mocked(nativeHistoryApi.list).mockImplementation(async (agent, offset) => {
+    if (offset) await nextPage;
+    return {
       rows: [
         {
           ...row(agent),
@@ -1980,8 +1987,8 @@ it("counts native and unmatched gateway sessions once and marks incomplete count
       ],
       next: agent === "pi" && !offset ? 4 : null,
       partial: false,
-    }),
-  );
+    };
+  });
   vi.mocked(nativeHistoryApi.observations).mockResolvedValue([
     { agent: "pi", key: "match", model: "matched", updated: 100 },
     { agent: "omp", key: "one", model: "gateway", updated: 200 },
@@ -1998,10 +2005,17 @@ it("counts native and unmatched gateway sessions once and marks incomplete count
   expect(
     screen.getByRole("heading", { name: "All projects · 1+ chats" }),
   ).toBeVisible();
-  fireEvent.click(btn("Load more"));
+  const footer = btn("Load more");
+  fireEvent.click(footer);
+  expect(footer).toBeInTheDocument();
+  expect(footer).toBeDisabled();
+  expect(footer).toHaveTextContent(i18n.t("common.loading"));
+  expect(footer).toHaveAttribute("aria-busy", "true");
+  finishPage();
   expect(
     await screen.findByText("By project · 1 projects, 4 conversations"),
   ).toBeVisible();
+  expect(footer).not.toBeInTheDocument();
   expect(
     screen.getByRole("heading", { name: "All projects · 2 chats" }),
   ).toBeVisible();
@@ -2635,16 +2649,19 @@ it.each(inventory)(
     const pane = within(
       screen.getByRole("region", { name: "Conversation details" }),
     );
-    expect(await pane.findByText("155 tokens")).toBeVisible();
-    expect(pane.getByText("Uncached input 100")).toBeVisible();
-    expect(pane.getByText("Total input 130")).toBeVisible();
+    const total = await pane.findByText("Total 155 tokens");
+    expect(total).toBeVisible();
+    expect(total.closest(".history-source")).toBeInTheDocument();
+    expect(pane.queryByText("Uncached input 100")).toBeNull();
+    expect(pane.getByRole("button", { name: "Token usage" })).toBeVisible();
+    expect(pane.getByText("Cache 30")).toBeVisible();
     expect(pane.getByText("Output 25")).toBeVisible();
   },
 );
 
 it.each([
-  ["openclaw", 5372, 39, "5,411 recorded tokens (partial)"],
-  ["hermes", 11098, 55, "11,153 recorded tokens (partial)"],
+  ["openclaw", 5372, 39, "5.4K recorded tokens (partial)"],
+  ["hermes", 11098, 55, "11.2K recorded tokens (partial)"],
 ] as const)(
   "renders the fresh native %s counters in details",
   async (agent, input, output, total) => {

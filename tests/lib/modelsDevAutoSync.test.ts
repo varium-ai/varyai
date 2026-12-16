@@ -28,7 +28,6 @@ import {
 const state = {
   configPath: "C:/Users/test/.cc-switch/model-pricing.json",
   config: {
-    autoSyncEnabled: true,
     includeCommonModels: true,
     selectedModelKeys: ["relay/custom-model"],
     excludedCommonModelKeys: [],
@@ -71,7 +70,7 @@ describe("syncModelsDevPricing", () => {
     );
   });
 
-  it("skips network access when automatic sync is disabled", async () => {
+  it("syncs despite a legacy disabled setting", async () => {
     getModelsDevSyncConfig.mockResolvedValue({
       ...state,
       config: { ...state.config, autoSyncEnabled: false },
@@ -79,9 +78,9 @@ describe("syncModelsDevPricing", () => {
 
     const result = await syncModelsDevPricing();
 
-    expect(result.skipped).toBe(true);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(updateModelPricingBatch).not.toHaveBeenCalled();
+    expect(result.skipped).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(updateModelPricingBatch).toHaveBeenCalledOnce();
   });
 
   it("skips startup network access when pricing synced within the interval", async () => {
@@ -138,25 +137,6 @@ describe("syncModelsDevPricing", () => {
     expect(fetchOptions).not.toHaveProperty("cache");
   });
 
-  it("stops a startup sync when automatic sync is disabled during download", async () => {
-    getModelsDevSyncConfig.mockResolvedValueOnce(state).mockResolvedValueOnce({
-      ...state,
-      config: { ...state.config, autoSyncEnabled: false, lastSyncAt: 123 },
-    });
-
-    const result = await syncModelsDevPricing();
-
-    expect(result).toEqual({
-      skipped: true,
-      selected: 0,
-      imported: 0,
-      changed: 0,
-      syncedAt: 123,
-    });
-    expect(updateModelPricingBatch).not.toHaveBeenCalled();
-    expect(recordModelsDevSyncResult).not.toHaveBeenCalled();
-  });
-
   it("uses the latest model selection after the download completes", async () => {
     getModelsDevSyncConfig.mockResolvedValueOnce(state).mockResolvedValueOnce({
       ...state,
@@ -175,12 +155,11 @@ describe("syncModelsDevPricing", () => {
     );
   });
 
-  it("uses the latest selection for a forced sync even when automatic sync is disabled", async () => {
+  it("uses the latest selection for a forced sync within the interval", async () => {
     getModelsDevSyncConfig.mockResolvedValueOnce({
       ...state,
       config: {
         ...state.config,
-        autoSyncEnabled: false,
         includeCommonModels: false,
         selectedModelKeys: ["relay/custom-model"],
         lastSyncAt: Date.now(),

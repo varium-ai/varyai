@@ -2364,9 +2364,6 @@
       "description": "実行中は毎時確認し、毎日更新します。最近の利用に料金未登録のモデルがある場合は 6 時間間隔で更新します。",
       "enabled": "有効",
       "disabled": "無効",
-      "enableConfirmTitle": "料金の自動同期を有効にしますか？",
-      "enableConfirmMessage": "選択したモデルの料金を models.dev から自動更新します。手動料金と削除済み項目は保持します。更新失敗時は前回の料金を使い、1 時間後に再試行します。",
-      "enableConfirmAction": "自動同期を有効にする",
       "configure": "モデルを選択",
       "configureTitle": "料金を自動同期するモデルを選択",
       "configureDescription": "検索とプロバイダーの絞り込みで自動更新するモデルを選択します。選択内容はローカルに保存されます。",
@@ -4996,6 +4993,9 @@
     "templateMemberSelected": "選択済み"
   },
   "sessionHistory": {
+    "compactInput": "入力 {{amount}}",
+    "compactCache": "キャッシュ {{amount}}",
+    "compactTotal": "合計 {{amount}} トークン",
     "tokenCount": "{{amount}} トークン",
     "inputTokens": "未キャッシュ入力 {{amount}}",
     "totalInputTokens": "入力合計 {{amount}}",
@@ -5016,6 +5016,7 @@
       "unsupported": "この会話のネイティブ削除は未対応です。",
       "nativeRecycle": "元のセッションファイルをごみ箱へ移動します。Agent の一覧を更新してください。",
       "nativeArchive": "元のセッションをアーカイブします。完全に削除するまで履歴は残ります。",
+      "workbuddyDeferred": "ごみ箱に移しても、元の会話はアプリに残ります。完全に削除するときに、該当するエディションの接続とログイン中のアカウントを確認します。",
       "varyOnly": "VaryAI 内でのみ非表示にします。Agent の履歴は残ります。",
       "gatewayOnly": "VaryAI のゲートウェイ記録のみを消去します。Agent の履歴は残ります。",
       "hideOne": "VaryAI 内で非表示",

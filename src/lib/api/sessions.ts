@@ -224,6 +224,7 @@ async function continueHistory(action: {
 }
 
 export type HistoryTrashEntry = {
+  workbuddyToken?: string;
   nativeReference?: HistoryRef;
   cleanupEffect?: HistoryCleanupEffect;
   reference: HistoryRef;
@@ -234,6 +235,7 @@ export type HistoryTrashEntry = {
 export type HistoryCleanupEffect =
   | "nativeRecycle"
   | "nativeArchive"
+  | "workbuddyDeferred"
   | "varyOnly"
   | "unsupported";
 export const historyTrashApi = {
@@ -247,8 +249,8 @@ export const historyTrashApi = {
     invoke<void>("native_history_trash_move", { agent, references }),
   restore: (reference: HistoryRef) =>
     invoke<void>("native_history_trash_restore", { reference }),
-  purge: (reference: HistoryRef) =>
-    invoke<void>("native_history_trash_purge", { reference }),
+  purge: (reference: HistoryRef, workbuddyToken?: string) =>
+    invoke<void>("native_history_trash_purge", { reference, workbuddyToken }),
   short: (agent: HistoryAgent, references: HistoryRef[]) =>
     invoke<HistoryRef[] | { matches: HistoryRef[]; skippedUnverified: number }>(
       "native_history_short_sessions",
