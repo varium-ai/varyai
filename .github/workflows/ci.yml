@@ -250,7 +250,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        # macOS runs lint + nextest in a single non-queued job (`backend-macos`)
+        # to avoid GitHub's tight macOS runner concurrency queue.
+        os: [ubuntu-22.04, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -283,16 +285,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
             || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
 
-      - name: Configure macOS memory budget
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-no_deduplicate" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-no_deduplicate" >> "$GITHUB_ENV"
-          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
-          echo "CARGO_PROFILE_DEV_CODEGEN_UNITS=4" >> "$GITHUB_ENV"
-          echo "CARGO_PROFILE_TEST_CODEGEN_UNITS=4" >> "$GITHUB_ENV"
-
       - name: Cache Cargo registry and clippy metadata
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -306,8 +298,6 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cargo-v3-clippy-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
             ${{ runner.os }}-${{ runner.arch }}-cargo-v3-clippy-${{ steps.rust.outputs.cachekey }}-nodebug-
             ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-
 
       - name: Create frontend dist placeholder
         shell: bash
@@ -332,21 +322,139 @@ jobs:
                  src-tauri/target/debug/deps/varyai_* \
                  src-tauri/target/debug/deps/libvaryai_* || true
 
-  backend-build:
-    name: Backend Test Build
-    runs-on: ${{ matrix.os }}
+  backend-build-linux:
+    name: Backend Test Build (ubuntu-22.04)
+    runs-on: ubuntu-22.04
     needs: changes
-    if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.wsl == 'true')
+    if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Setup Rust
+        id: rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: nextest
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential lld pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
+            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
+          sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
+            || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo registry and build
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-
+
+      - name: Create frontend dist placeholder
+        shell: bash
+        run: mkdir -p dist
+
+      - name: Build and archive workspace tests
+        run: >-
+          cargo nextest archive
+          --workspace --lib --tests
+          --manifest-path src-tauri/Cargo.toml
+          --archive-file "${{ runner.temp }}/nextest-archive-ubuntu-22.04.tar.zst"
+
+      - name: Upload test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-ubuntu-22.04
+          path: ${{ runner.temp }}/nextest-archive-ubuntu-22.04.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+      - name: Prune stale target artifacts before cache save
+        if: success()
+        shell: bash
+        run: |
+          rm -rf src-tauri/target/debug/incremental \
+                 src-tauri/target/debug/build/varyai \
+                 src-tauri/target/debug/build/varyai-* \
+                 src-tauri/target/debug/deps/cc_switch_lib-* \
+                 src-tauri/target/debug/deps/libcc_switch_lib-* \
+                 src-tauri/target/debug/deps/varyai-* \
+                 src-tauri/target/debug/deps/varyai_* \
+                 src-tauri/target/debug/deps/libvaryai_* \
+                 src-tauri/target/debug/deps/integration-* \
+                 src-tauri/target/debug/deps/macos_* \
+                 src-tauri/target/debug/varyai || true
+
+  backend-tests-linux:
+    name: Backend Tests (ubuntu-22.04)
+    runs-on: ubuntu-22.04
+    needs: [changes, backend-build-linux]
+    if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Linux runtime libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-0 librsvg2-2 libayatana-appindicator3-1
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 \
+            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-0
+          sudo apt-get install -y --no-install-recommends libsoup-3.0-0 \
+            || sudo apt-get install -y --no-install-recommends libsoup2.4-1
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: nextest
+
+      - name: Download test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-archive-ubuntu-22.04
+          path: ${{ runner.temp }}
+
+      - name: Run tests (shard ${{ matrix.shard }}/4)
+        # Invoke cargo-nextest directly to avoid invoking rustup/cargo toolchain checks.
+        run: >-
+          cargo-nextest nextest run
+          --profile ci
+          --archive-file "${{ runner.temp }}/nextest-archive-ubuntu-22.04.tar.zst"
+          --workspace-remap src-tauri
+          --partition hash:${{ matrix.shard }}/4
+        env:
+          RUST_MIN_STACK: "16777216"
+
+  backend-build-windows:
+    name: Backend Test Build (windows-latest)
+    runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.wsl == 'true')
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Exclude workspace from Windows Defender
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           try {
@@ -364,21 +472,120 @@ jobs:
         with:
           tool: nextest
 
-      - name: Install Linux system deps
-        if: runner.os == 'Linux'
+      - name: Cache Cargo registry and build
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-
+
+      - name: Create frontend dist placeholder
+        shell: bash
+        run: mkdir -p dist
+
+      - name: Build and archive workspace tests
+        run: >-
+          cargo nextest archive
+          --workspace --lib --tests
+          --manifest-path src-tauri/Cargo.toml
+          --archive-file "${{ runner.temp }}/nextest-archive-windows-latest.tar.zst"
+
+      - name: Upload test archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive-windows-latest
+          path: ${{ runner.temp }}/nextest-archive-windows-latest.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+      - name: Prune stale target artifacts before cache save
+        if: success()
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential lld pkg-config libssl-dev \
-            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
-            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
-          sudo apt-get install -y --no-install-recommends libsoup-3.0-dev \
-            || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          rm -rf src-tauri/target/debug/incremental \
+                 src-tauri/target/debug/build/varyai \
+                 src-tauri/target/debug/build/varyai-* \
+                 src-tauri/target/debug/deps/cc_switch_lib-* \
+                 src-tauri/target/debug/deps/libcc_switch_lib-* \
+                 src-tauri/target/debug/deps/varyai-* \
+                 src-tauri/target/debug/deps/varyai_* \
+                 src-tauri/target/debug/deps/libvaryai_* \
+                 src-tauri/target/debug/deps/integration-* \
+                 src-tauri/target/debug/deps/macos_* \
+                 src-tauri/target/debug/varyai.exe || true
+
+  backend-tests-windows:
+    name: Backend Tests (windows-latest)
+    runs-on: windows-latest
+    needs: [changes, backend-build-windows]
+    if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Exclude workspace from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "${{ runner.temp }}"
+          } catch {
+            Write-Warning "Skipping Windows Defender exclusion: $_"
+          }
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: nextest
+
+      - name: Download test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-archive-windows-latest
+          path: ${{ runner.temp }}
+
+      - name: Run tests (shard ${{ matrix.shard }}/4)
+        # Invoke cargo-nextest directly to avoid invoking rustup/cargo toolchain checks.
+        run: >-
+          cargo-nextest nextest run
+          --profile ci
+          --archive-file "${{ runner.temp }}/nextest-archive-windows-latest.tar.zst"
+          --workspace-remap src-tauri
+          --partition hash:${{ matrix.shard }}/4
+        env:
+          RUST_MIN_STACK: "16777216"
+
+  backend-macos:
+    name: Backend Checks (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    needs: changes
+    if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Setup Rust
+        id: rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: nextest
 
       - name: Configure macOS linker and memory budget
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           # Avoid Apple ld_prime deduplication overhead and cap concurrent
@@ -397,49 +604,52 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-macos-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-build-${{ steps.rust.outputs.cachekey }}-nodebug-
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-macos-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-macos-${{ steps.rust.outputs.cachekey }}-nodebug-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-clippy-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-clippy-${{ steps.rust.outputs.cachekey }}-nodebug-
 
       - name: Create frontend dist placeholder
         shell: bash
         run: mkdir -p dist
 
-      - name: Build and archive workspace tests
-        run: >-
-          cargo nextest archive
-          --workspace --lib --tests
-          --manifest-path src-tauri/Cargo.toml
-          --archive-file "${{ runner.temp }}/nextest-archive-${{ matrix.os }}.tar.zst"
+      - name: Check Rust formatting
+        run: cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 
-      - name: Run macOS harness-free tests
-        if: runner.os == 'macOS'
-        # cargo-nextest skips `harness = false` targets; run the two lightweight
-        # macOS AppKit/WKWebView smoke binaries directly while compiled artifacts are hot.
+      - name: Clippy
+        run: cargo clippy --workspace --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      - name: Run workspace unit tests
+        # Build and run `--lib` tests before integration tests so macOS never
+        # links varyai-backend, varyai (bin), and integration concurrently in 7 GB RAM.
+        run: >-
+          cargo nextest run
+          --profile ci
+          --workspace --lib
+          --manifest-path src-tauri/Cargo.toml
+        env:
+          RUST_MIN_STACK: "16777216"
+
+      - name: Run integration and macOS harness-free tests
+        # Serialize final integration/smoke test linking (JOBS=1) to keep peak
+        # Apple ld_prime memory below 7 GB while all library rlibs are already hot.
         run: >-
           cargo test
           --manifest-path src-tauri/Cargo.toml
+          --test integration
           --test macos_tray_webview_activation
           --test macos_window_backing_properties
-
-      - name: Upload test archive
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nextest-archive-${{ matrix.os }}
-          path: ${{ runner.temp }}/nextest-archive-${{ matrix.os }}.tar.zst
-          retention-days: 1
-          compression-level: 0
+          --no-fail-fast
+        env:
+          CARGO_BUILD_JOBS: "1"
+          RUST_MIN_STACK: "16777216"
 
       - name: Prune stale target artifacts before cache save
         if: success()
         shell: bash
         run: |
-          # Keep compiled third-party dependencies cached while dropping volatile
-          # incremental sessions and workspace test binaries (both legacy deps/
-          # and per-package build/<pkg>/ layouts) that bloat cache upload time.
           rm -rf src-tauri/target/debug/incremental \
                  src-tauri/target/debug/build/varyai \
                  src-tauri/target/debug/build/varyai-* \
@@ -450,71 +660,13 @@ jobs:
                  src-tauri/target/debug/deps/libvaryai_* \
                  src-tauri/target/debug/deps/integration-* \
                  src-tauri/target/debug/deps/macos_* \
-                 src-tauri/target/debug/varyai \
-                 src-tauri/target/debug/varyai.exe || true
-
-  backend-tests:
-    name: Backend Tests
-    runs-on: ${{ matrix.os }}
-    needs: [changes, backend-build]
-    if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
-        shard: [1, 2, 3, 4]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Exclude workspace from Windows Defender
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "${{ runner.temp }}"
-          } catch {
-            Write-Warning "Skipping Windows Defender exclusion: $_"
-          }
-
-      - name: Install Linux runtime libs
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-0 librsvg2-2 libayatana-appindicator3-1
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 \
-            || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-0
-          sudo apt-get install -y --no-install-recommends libsoup-3.0-0 \
-            || sudo apt-get install -y --no-install-recommends libsoup2.4-1
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with:
-          tool: nextest
-
-      - name: Download test archive
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nextest-archive-${{ matrix.os }}
-          path: ${{ runner.temp }}
-
-      - name: Run tests (shard ${{ matrix.shard }}/4)
-        # Invoke cargo-nextest directly to avoid invoking rustup/cargo toolchain checks.
-        run: >-
-          cargo-nextest nextest run
-          --profile ci
-          --archive-file "${{ runner.temp }}/nextest-archive-${{ matrix.os }}.tar.zst"
-          --workspace-remap src-tauri
-          --partition hash:${{ matrix.shard }}/4
-        env:
-          RUST_MIN_STACK: "16777216"
+                 src-tauri/target/debug/varyai || true
 
   backend-windows-wsl2:
     name: Backend Checks (Windows + WSL2 home)
     runs-on: windows-2025
     timeout-minutes: 20
-    needs: [changes, backend-build]
+    needs: [changes, backend-build-windows]
     # Manual CI runs exercise this contract regardless of changed paths.
     if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.wsl == 'true')
     permissions:
@@ -619,7 +771,17 @@ jobs:
   required:
     name: CI Required
     runs-on: ubuntu-latest
-    needs: [changes, frontend, frontend-unit-tests, backend-clippy, backend-build, backend-tests, backend-windows-wsl2]
+    needs:
+      - changes
+      - frontend
+      - frontend-unit-tests
+      - backend-clippy
+      - backend-build-linux
+      - backend-tests-linux
+      - backend-build-windows
+      - backend-tests-windows
+      - backend-macos
+      - backend-windows-wsl2
     if: always()
     steps:
       - name: Verify all required results
@@ -633,8 +795,11 @@ jobs:
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           FRONTEND_UNIT_RESULT: ${{ needs.frontend-unit-tests.result }}
           BACKEND_CLIPPY_RESULT: ${{ needs.backend-clippy.result }}
-          BACKEND_BUILD_RESULT: ${{ needs.backend-build.result }}
-          BACKEND_TESTS_RESULT: ${{ needs.backend-tests.result }}
+          BACKEND_BUILD_LINUX_RESULT: ${{ needs.backend-build-linux.result }}
+          BACKEND_TESTS_LINUX_RESULT: ${{ needs.backend-tests-linux.result }}
+          BACKEND_BUILD_WINDOWS_RESULT: ${{ needs.backend-build-windows.result }}
+          BACKEND_TESTS_WINDOWS_RESULT: ${{ needs.backend-tests-windows.result }}
+          BACKEND_MACOS_RESULT: ${{ needs.backend-macos.result }}
           WSL_RESULT: ${{ needs.backend-windows-wsl2.result }}
         shell: bash
         run: |
@@ -663,11 +828,18 @@ jobs:
               exit 1
             fi
           }
+          windows_build_changed=false
+          if [[ "$BACKEND_CHANGED" == true || "$WSL_CHANGED" == true ]]; then
+            windows_build_changed=true
+          fi
           verify_result frontend "$FRONTEND_CHANGED" "$FRONTEND_RESULT"
           verify_result frontend-unit-tests "$FRONTEND_CHANGED" "$FRONTEND_UNIT_RESULT"
           verify_result backend-clippy "$BACKEND_CHANGED" "$BACKEND_CLIPPY_RESULT"
-          verify_result backend-build "$BACKEND_CHANGED" "$BACKEND_BUILD_RESULT"
-          verify_result backend-tests "$BACKEND_CHANGED" "$BACKEND_TESTS_RESULT"
+          verify_result backend-build-linux "$BACKEND_CHANGED" "$BACKEND_BUILD_LINUX_RESULT"
+          verify_result backend-tests-linux "$BACKEND_CHANGED" "$BACKEND_TESTS_LINUX_RESULT"
+          verify_result backend-build-windows "$windows_build_changed" "$BACKEND_BUILD_WINDOWS_RESULT"
+          verify_result backend-tests-windows "$BACKEND_CHANGED" "$BACKEND_TESTS_WINDOWS_RESULT"
+          verify_result backend-macos "$BACKEND_CHANGED" "$BACKEND_MACOS_RESULT"
           # WSL is path-filtered on both PRs and main pushes, but always runs manually.
           wsl_expected=success
           if [[ "$EVENT_NAME" != workflow_dispatch && "$WSL_CHANGED" == false ]]; then
