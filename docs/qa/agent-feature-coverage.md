@@ -8592,6 +8592,13 @@ Validation: `pnpm typecheck`, `pnpm build:renderer`, scoped Prettier and diff wh
 
 ## Native transcript image display (2026-12-14)
 
+Attachment path follow-up (2026-12-16). The matrix below also covers Codex
+desktop and CLI rollout detail on Windows and macOS. Match Windows drive
+separators and macOS temporary directory aliases (`/var/folders` and `/tmp`
+with an optional `/private` prefix) during envelope validation and embedded
+image pairing. Other readers share the literal-text
+regression. Installed client verification is pending.
+
 Acceptance correction: the original image projection did not unwrap the Codex
 attachment envelope and could count an embedded image and its missing clipboard
 reference twice. The [repair inventory and evidence](2026-12-15-codex-attachment-projection.md)
