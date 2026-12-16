@@ -51,12 +51,7 @@ async function runSync(
       (initialState.missingModelIds?.length
         ? MODELS_DEV_MISSING_SYNC_INTERVAL_MS
         : MODELS_DEV_STARTUP_SYNC_INTERVAL_MS);
-  if (
-    !force &&
-    (!initialState.config.autoSyncEnabled ||
-      recentlySynced ||
-      Date.now() < retryAfter)
-  ) {
+  if (!force && (recentlySynced || Date.now() < retryAfter)) {
     return {
       skipped: true,
       selected: 0,
@@ -69,15 +64,6 @@ async function runSync(
   try {
     const data = await fetchModelsDevPricing();
     const latestState = await usageApi.getModelsDevSyncConfig();
-    if (!force && !latestState.config.autoSyncEnabled) {
-      return {
-        skipped: true,
-        selected: 0,
-        imported: 0,
-        changed: 0,
-        syncedAt: latestState.config.lastSyncAt,
-      };
-    }
     const entries = flattenModels(data);
     const selectedEntries = resolveModelsDevSelection(
       entries,

@@ -53,6 +53,8 @@ pub struct TrashEntry {
     pub(super) reference: Reference,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) native_reference: Option<Reference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) workbuddy_token: Option<String>,
     title: Option<String>,
     project: Option<String>,
     deleted_at: u64,
@@ -64,6 +66,7 @@ pub struct TrashEntry {
 pub(super) enum Effect {
     NativeRecycle,
     NativeArchive,
+    WorkbuddyDeferred,
     VaryOnly,
     Unsupported,
 }
@@ -82,13 +85,7 @@ pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
         }
         agent if vary_only(agent) => Effect::VaryOnly,
         Agent::Zcode => Effect::NativeArchive,
-        Agent::Workbuddy | Agent::WorkbuddyAi => {
-            if workbuddy::capture(root, &file.id).is_ok() {
-                Effect::NativeArchive
-            } else {
-                Effect::VaryOnly
-            }
-        }
+        Agent::Workbuddy | Agent::WorkbuddyAi => Effect::WorkbuddyDeferred,
         Agent::ClaudeDesktop => {
             match store(root).and_then(|home| claude_desktop::artifacts(&home, file)) {
                 Ok((_, Some(_))) => Effect::NativeArchive,
@@ -283,6 +280,12 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                             && plan.workbuddy.is_none())
                     {
                         Effect::Unsupported
+                    } else if plan
+                        .workbuddy
+                        .as_ref()
+                        .is_some_and(|native| native.deferred)
+                    {
+                        Effect::WorkbuddyDeferred
                     } else if plan.archive.is_some()
                         || plan.workbuddy.is_some()
                         || agent == Agent::Zcode
@@ -297,6 +300,7 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                     (None, None, Effect::VaryOnly)
                 };
             entries.push(TrashEntry {
+                workbuddy_token: None,
                 native_reference: deleted.native_key.map(|key| Reference { agent, key }),
                 reference: Reference {
                     agent,
@@ -314,6 +318,26 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
         let home = store(&grant.root)?;
         let (files, _) = walk(&home, agent, &grant.root)?;
         let duplicates = duplicate_ids(&files);
+        if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
+            for file in &files {
+                let Some(&pos) = active.get(&file.id) else {
+                    continue;
+                };
+                let entry = &mut entries[pos];
+                if duplicates.contains(&file.id)
+                    || !native_eligible(agent, file)
+                    || entry.native_reference.as_ref().map(|r| &r.key) != Some(&file.key)
+                {
+                    continue;
+                }
+                if let Ok(token) = workbuddy::capture(&grant.root, &file.id)
+                    .and_then(|native| native.legacy_token(&entry.reference.key, entry.deleted_at))
+                {
+                    entry.workbuddy_token = Some(token);
+                    entry.cleanup_effect = Effect::WorkbuddyDeferred;
+                }
+            }
+        }
         let mut rows: Vec<_> = files
             .iter()
             .filter(|f| active.contains_key(&f.id) && !duplicates.contains(&f.id))
@@ -378,7 +402,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             let plan = match effect(agent, root, file) {
                 Effect::Unsupported => None,
                 Effect::VaryOnly => None,
-                Effect::NativeRecycle | Effect::NativeArchive => {
+                Effect::NativeRecycle | Effect::NativeArchive | Effect::WorkbuddyDeferred => {
                     // Planning only validates/captures; it has not mutated native data.
                     // An unavailable adapter must not prevent a local recycle receipt.
                     files::plan(&home, root, agent, file, row).ok()
@@ -419,9 +443,10 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             }
             if let Some(plan) = plan {
                 let bin = files::bin(&home, &key, false)?;
-                let result = if let Some(native) = &plan.workbuddy {
-                    native.run(agent, root, "archive", false)
-                } else if let Some(card) = &plan.archive {
+                if plan.workbuddy.is_some() {
+                    continue;
+                }
+                let result = if let Some(card) = &plan.archive {
                     card.set_archived(&home, &plan.paths[0], true)
                 } else if agent == Agent::Zcode {
                     zcode::archive(&grant.root, &id, &plan.task_scope, true)
@@ -435,8 +460,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                 };
                 if let Err(error) = result {
                     // A failed file rollback stays recoverable through its durable receipt.
-                    if plan.workbuddy.is_none()
-                        && bin.entries().map_err(|_| FAILED)?.count() == 1
+                    if bin.entries().map_err(|_| FAILED)?.count() == 1
                         && plan.catalogs.iter().all(|c| c.original(&grant.root))
                         && (agent == Agent::Zcode || files::all_at_source(&home, &plan))
                     {
@@ -473,18 +497,22 @@ fn save_index(grant: &Grant, index: &Index) -> Result<()> {
 }
 
 pub fn restore(reference: Reference) -> Result<()> {
-    finish(reference, false)
+    finish(reference, false, None)
 }
 pub fn purge(reference: Reference) -> Result<()> {
-    finish(reference, true)
+    finish(reference, true, None)
 }
 
-fn finish(reference: Reference, purge: bool) -> Result<()> {
+pub fn purge_workbuddy(reference: Reference, token: &str) -> Result<()> {
+    finish(reference, true, Some(token))
+}
+
+fn finish(reference: Reference, purge: bool, workbuddy_token: Option<&str>) -> Result<()> {
     let agent = reference.agent;
     let action = if purge { "purge" } else { "restore" };
     let stage = std::cell::Cell::new("grant");
     log::info!("[HistoryTrash] agent={agent:?} action={action} stage=start");
-    let result = finish_at(reference, purge, &stage);
+    let result = finish_at(reference, purge, workbuddy_token, &stage);
     match result {
         Ok(()) => log::info!("[HistoryTrash] agent={agent:?} action={action} stage=complete"),
         Err(code) => log::warn!(
@@ -498,6 +526,7 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
 fn finish_at(
     reference: Reference,
     purge: bool,
+    workbuddy_token: Option<&str>,
     stage: &std::cell::Cell<&'static str>,
 ) -> Result<()> {
     let grant = Grant::acquire(reference.agent)?;
@@ -541,6 +570,33 @@ fn finish_at(
         }
         stage.set("store");
         let home = store(root)?;
+        if let Some(token) = workbuddy_token {
+            if !matches!(grant.agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+                || hash.is_some()
+                || phase != Phase::Ready
+            {
+                return Err(STALE);
+            }
+            let original = Reference {
+                agent: grant.agent,
+                key: deleted.native_key.clone().ok_or(STALE)?,
+            };
+            let file = locate(&home, root, &original)?;
+            if file.id != id || !native_eligible(grant.agent, &file) {
+                return Err(STALE);
+            }
+            let native = workbuddy::capture(root, &id)?;
+            if native.legacy_token(&reference.key, deleted.deleted_at)? != token {
+                return Err(STALE);
+            }
+            stage.set("native");
+            native.run(grant.agent, root, "delete", false)?;
+            index
+                .get_mut(&id)
+                .and_then(Option::as_mut)
+                .ok_or(STALE)?
+                .gateway_cutoff = Some(chrono::Utc::now().timestamp_millis().max(0) as u64);
+        }
         if let Some(hash) = hash {
             if !matches!(phase, Phase::Restored | Phase::Purged) {
                 stage.set("bin");

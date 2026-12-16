@@ -98,7 +98,6 @@ export interface ContextPriceTier {
 }
 
 export interface ModelsDevSyncConfig {
-  autoSyncEnabled: boolean;
   includeCommonModels: boolean;
   selectedModelKeys: string[];
   excludedCommonModelKeys: string[];

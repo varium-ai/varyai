@@ -439,12 +439,16 @@ it.each(historyAgents)(
   async (agent) => {
     const info = vi.spyOn(toast, "info").mockReturnValue(1);
     const reference = { agent, key: "fixture-trash" };
+    const deferred = agent === "workbuddy" || agent === "workbuddy-ai";
     const entry = {
       reference,
       title: "Deleted fixture",
       project: null,
       deletedAt,
-      cleanupEffect: "nativeRecycle" as const,
+      cleanupEffect: deferred
+        ? ("workbuddyDeferred" as const)
+        : ("nativeRecycle" as const),
+      workbuddyToken: deferred ? "fixture-token" : undefined,
     };
     vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([]);
     vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
@@ -483,9 +487,14 @@ it.each(historyAgents)(
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Delete forever" }),
     );
-    await waitFor(() =>
-      expect(historyTrashApi.purge).toHaveBeenCalledWith(reference),
-    );
+    await waitFor(() => {
+      if (deferred)
+        expect(historyTrashApi.purge).toHaveBeenCalledWith(
+          reference,
+          "fixture-token",
+        );
+      else expect(historyTrashApi.purge).toHaveBeenCalledWith(reference);
+    });
     expect(info).not.toHaveBeenCalled();
     expect(screen.getByText(entry.title)).toBeVisible();
     act(() => complete());

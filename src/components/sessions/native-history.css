@@ -530,7 +530,7 @@
 }
 .history-source {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   background: var(--mp-card-2);
   color: var(--mp-fg-2);
@@ -539,10 +539,13 @@
   padding: 9px 12px;
 }
 .history-source svg {
+  margin-top: 2px;
   color: var(--mp-accent);
   flex: none;
 }
-.history-source span {
+.history-source-details {
+  min-width: 0;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 .history-more {
@@ -1210,37 +1213,23 @@
 }
 
 .history-token-usage {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px 14px;
-  margin: 8px 0 12px;
-  color: var(--mp-muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.6;
   min-width: 0;
-  overflow-wrap: anywhere;
+  margin-top: 2px;
 }
-.history-token-usage strong {
-  color: var(--mp-fg-2);
-  font-size: 12px;
-  font-weight: 500;
-}
-.history-token-usage ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  min-width: 0;
+.history-token-trigger {
+  display: block;
   max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--mp-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  cursor: help;
 }
-.history-token-formula {
-  flex-basis: 100%;
-  min-width: 0;
-  margin: 0;
+.history-token-trigger:is(:hover, :focus-visible) {
+  color: var(--mp-fg-2);
 }
 
 .history-image-grid {

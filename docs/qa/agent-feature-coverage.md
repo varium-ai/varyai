@@ -8,6 +8,32 @@ recovery, bounded affinity matching, ACK ownership, duplicate-link counting and
 four-language card reopening regressions. Synthetic adapter tests do not establish
 live client or cross-platform acceptance; Windows-only checks are excluded by request.
 
+## Conversation list pagination
+
+The compact history matrix below also covers the shared Windows and macOS conversation list. All listed history sources use the same cursor and footer. Pending next pages keep the button mounted with a disabled loading indicator. Gateway-only views and search use separate navigation. Desktop verification pending.
+
+## WorkBuddy deletion from the recycle bin (2026-12-16)
+
+Checked APP_IDS, connection APPS and the history registry for Windows and macOS. The shared trash matrix below covers the other history adapters.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| workbuddy | China desktop and CLI history, China desktop bridge | Local move and restore, check ownership and connection on confirmed purge, retry in place | Windows fixtures passed, native pending |
+| workbuddy-ai | International desktop and CLI history, international desktop bridge | Same flow with a separate profile and process | Windows fixtures passed, native pending |
+| claude, claude-desktop, codex, gemini, grokbuild, pi, omp, opencode, openclaw, hermes, trae, trae-intl, kimi, qwen, qoder, deepseek-harness, doubaowork, t3code, zcode, bosagent | Existing history adapters | Shared confirmation and receipt handling | Shared renderer regressions passed, native unverified |
+| glm | Unmanaged | Outside history registry | Inapplicable |
+
+Windows working tree over a94879ce. The Rust history trash suite passed 31 tests with two ignored. All 12 WorkBuddy bridge tests and 123 focused renderer and inventory tests passed. Type checking, renderer build and formatting passed. Tests cover offline moves and restores, retry after connection failure, active sessions and identity changes. Older visibility receipts require an unambiguous original reference and a fresh identity check before native deletion. Live desktop deletion and macOS verification remain pending.
+
+## Compact history token summary
+
+Windows and macOS share the history renderer. Checked APP_IDS and the connection and history registries.
+
+| Agents | Entry and adapter | Presentation | Verification |
+| --- | --- | --- | --- |
+| claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, omp, workbuddy, workbuddy-ai, qoder, doubaowork, trae, trae-intl, kimi, qwen, zcode, deepseek-harness, t3code, bosagent | Local transcript and gateway detail, normalized counters | Total tokens, input, output and cache inside the source panel. Hover or focus for exact counts and the formula. | Windows HistoryTokenUsage and ExpandedHistory suites passed 671 tests. Desktop UI and macOS unverified. |
+| glm | Unmanaged | Outside history registry | Inapplicable |
+
 ## Qoder CN and Qwen recycle titles (2026-12-15)
 
 The shared history matrix applies on Windows and macOS. Checked the app and connection inventories against the history registry.
@@ -66,6 +92,11 @@ CLI sessions reproduced a missing repeated-session link; repaired-source native
 capture replay is distinct from installed UI and other-Agent native acceptance.
 
 ## History pricing and model attribution (2026-12-15)
+
+All Agents in the linked matrix share the Windows and macOS pricing scheduler.
+The main window checks for updates at startup, hourly and on focus or visibility changes.
+Legacy disabled flags are ignored. Model selections and manual overrides still apply.
+Native desktop verification is pending.
 
 The [pricing and attribution report](2026-12-15-history-pricing-attribution.md)
 records the complete Agent inventory, configured DeepSeek version mapping,
@@ -1268,6 +1299,12 @@ Source audit only; no deletion implementation or native acceptance is claimed. T
 Verification scope: working tree over `438755c0`, macOS 15.3.1 arm64, Rust 1.98.1, Node 24.11.0, pnpm 10.12.3. This task adds documentation only and preserves concurrent changes. `pnpm exec vitest run tests/config/agentFeatureCoverage.test.ts` passed (one test); an inline Python check confirmed all 23 frontend/history identities in this audit matrix, no duplicate rows, valid local links in the report/new section and clean report trailing whitespace. No native deletion tests or full implementation acceptance are claimed.
 
 ## Conversation cost recovery (2026-12-11)
+
+History card layout (2026-12-16). Each Agent below uses the shared Windows and
+macOS metrics row. Display USD first, including zero. Fall back to valid native
+credits for WorkBuddy and WorkBuddy AI. Hide missing costs and show redactions
+independently. Synthetic tests cover both editions and the shared inventory.
+Native client checks are pending.
 
 Matrix recorded before implementation using frontend APP_IDS and shared/desktop
 backend connection registries. Existing native adapters and forwarding are retained
@@ -8591,6 +8628,13 @@ The screenshot proves conflicting presentation, not image forwarding failure or 
 Validation: `pnpm typecheck`, `pnpm build:renderer`, scoped Prettier and diff whitespace checks passed on macOS arm64 over `5c0839ed` plus this change. Per user instruction, no test suites were executed. Synthetic fixtures cover the active winner, unselected resting seat and completed response title/rate for every APP_IDS identity plus OMP. Native Codex image+text reproduction and native-title binding remain unverified; no backend payload or cooldown admission change was made.
 
 ## Native transcript image display (2026-12-14)
+
+Attachment path follow-up (2026-12-16). The matrix below also covers Codex
+desktop and CLI rollout detail on Windows and macOS. Match Windows drive
+separators and macOS temporary directory aliases (`/var/folders` and `/tmp`
+with an optional `/private` prefix) during envelope validation and embedded
+image pairing. Other readers share the literal-text
+regression. Installed client verification is pending.
 
 Acceptance correction: the original image projection did not unwrap the Codex
 attachment envelope and could count an embedded image and its missing clipboard

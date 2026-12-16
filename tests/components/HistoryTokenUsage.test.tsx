@@ -1,12 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { describe, expect, it } from "vitest";
 import { APP_IDS } from "@/config/appConfig";
-import {
-  HistoryTokenUsage,
-  recordedTokenMetrics,
-} from "@/components/sessions/HistoryTokenUsage";
+import { recordedTokenMetrics } from "@/components/sessions/HistoryTokenUsage";
 import { HistorySource } from "@/components/sessions/HistorySource";
 import type { HistoryMetrics } from "@/lib/api/sessions";
 import en from "@/i18n/locales/en.json";
@@ -38,7 +35,6 @@ async function mount(metrics?: HistoryMetrics, language = "en") {
     i18n,
     ...render(
       <I18nextProvider i18n={i18n}>
-        <HistoryTokenUsage metrics={metrics} />
         <HistorySource route={{ model: "Synthetic model", metrics }} />
       </I18nextProvider>,
     ),
@@ -46,11 +42,33 @@ async function mount(metrics?: HistoryMetrics, language = "en") {
 }
 
 describe("history token presentation", () => {
+  it("shows total tokens before input, output and cache", async () => {
+    await mount(
+      {
+        inputTokens: 5300000,
+        outputTokens: 107000,
+        cacheReadTokens: 72000000,
+        cacheCreationTokens: 1000000,
+      },
+      "zh",
+    );
+    expect(screen.getByRole("button")).toHaveTextContent(
+      "总 Token 78.4M · 输入 5.3M · 输出 107K · 缓存 73M",
+    );
+  });
   it.each(Object.keys(resources))(
     "explains the screenshot example without double counting in %s",
     async (language) => {
       const { i18n } = await mount(example, language);
       const format = (value: number) => value.toLocaleString(language);
+      const formula = i18n.t("sessionHistory.inputTokenFormula");
+      expect(screen.queryByText(formula)).toBeNull();
+      const trigger = screen.getByRole("button", {
+        name: i18n.t("sessionHistory.tokenUsage"),
+      });
+      fireEvent.focus(trigger);
+      const tip = await screen.findByRole("tooltip");
+      expect(tip).toHaveTextContent(formula);
       for (const [key, value] of [
         ["inputTokens", 16],
         ["cacheReadTokens", 12800],
@@ -60,14 +78,13 @@ describe("history token presentation", () => {
         ["tokenCount", 12834],
       ] as const) {
         expect(
-          screen.getByText(
+          within(tip).getByText(
             i18n.t(`sessionHistory.${key}`, { amount: format(value) }),
           ),
-        ).toBeVisible();
+        ).toBeInTheDocument();
       }
-      expect(
-        screen.getByText(i18n.t("sessionHistory.inputTokenFormula")),
-      ).toBeVisible();
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
       expect(screen.getByText(/99[.,]88/)).toBeVisible();
     },
   );
@@ -79,7 +96,7 @@ describe("history token presentation", () => {
       const original = structuredClone(example);
       expect(recordedTokenMetrics(example, gateway)).toBe(example);
       await mount(recordedTokenMetrics(example, gateway));
-      expect(screen.getByText("Total input 12,816")).toBeVisible();
+      expect(screen.getByText("Cache 12.8K")).toBeVisible();
       expect(example).toEqual(original);
     },
   );
@@ -87,7 +104,7 @@ describe("history token presentation", () => {
   it("uses gateway fallback only when native counters are absent, including external oh-my-pi", async () => {
     expect(recordedTokenMetrics({ cacheHitRate: 0.5 }, example)).toBe(example);
     await mount(recordedTokenMetrics(undefined, example));
-    expect(screen.getByText("Total input 12,816")).toBeVisible();
+    expect(screen.getByText("Cache 12.8K")).toBeVisible();
     expect(recordedTokenMetrics({ inputTokens: 0 }, example)).toEqual({
       inputTokens: 0,
     });
@@ -95,8 +112,8 @@ describe("history token presentation", () => {
 
   it("includes cache writes exactly once in input and total tokens", async () => {
     await mount({ ...example, cacheCreationTokens: 100 });
-    expect(screen.getByText("Total input 12,916")).toBeVisible();
-    expect(screen.getByText("12,934 tokens")).toBeVisible();
+    expect(screen.getByText("Cache 12.9K")).toBeVisible();
+    expect(screen.getByText("Total 12.9K tokens")).toBeVisible();
   });
 
   it.each([undefined, null])(
@@ -104,17 +121,21 @@ describe("history token presentation", () => {
     async (cacheCreationTokens) => {
       await mount({ ...example, cacheCreationTokens });
       expect(screen.queryByText(/^Total input [\d,]+$/)).toBeNull();
-      expect(
-        screen.getByText("12,834 recorded tokens (partial)"),
-      ).toBeVisible();
-      expect(screen.queryByText("Cache write 0")).toBeNull();
+      expect(screen.getByText("12.8K recorded tokens (partial)")).toBeVisible();
+      fireEvent.focus(screen.getByRole("button", { name: "Token usage" }));
+      expect(await screen.findByRole("tooltip")).not.toHaveTextContent(
+        "Cache write 0",
+      );
     },
   );
 
   it("keeps known input total when output is missing", async () => {
     await mount({ ...example, outputTokens: undefined });
-    expect(screen.getByText("Total input 12,816")).toBeVisible();
-    expect(screen.getByText("12,816 recorded tokens (partial)")).toBeVisible();
+    expect(screen.getByText("12.8K recorded tokens (partial)")).toBeVisible();
+    fireEvent.focus(screen.getByRole("button"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Total input 12,816",
+    );
   });
 
   it.each([
@@ -138,8 +159,8 @@ describe("history token presentation", () => {
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
     });
-    expect(screen.getByText("Total input 0")).toBeVisible();
-    expect(screen.getByText("0 tokens")).toBeVisible();
+    expect(screen.getByText("Cache 0")).toBeVisible();
+    expect(screen.getByText("Total 0 tokens")).toBeVisible();
   });
 
   it.each([Number.NaN, Number.POSITIVE_INFINITY, -0.5, 1.5])(

@@ -19,6 +19,22 @@ fn marker_path(marker: &str) -> Option<&str> {
     rest.strip_suffix("\">")
 }
 
+fn same_attachment_path(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    // Compare macOS temporary aliases only for display, without resolving files.
+    if left.starts_with('/') {
+        let short = left.strip_prefix("/private").unwrap_or(left);
+        return (short.starts_with("/var/folders/") || short.starts_with("/tmp/"))
+            && short == right.strip_prefix("/private").unwrap_or(right)
+            && !short.split('/').any(|part| part == "..");
+    }
+    // Codex can use different separators in the heading and the native marker.
+    matches!(left.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        && left.split(['/', '\\']).eq(right.split(['/', '\\']))
+}
+
 fn envelope(text: &str) -> Option<(&str, Vec<&str>)> {
     let rest = text
         .trim_start()
@@ -45,7 +61,7 @@ fn envelope(text: &str) -> Option<(&str, Vec<&str>)> {
             .unwrap_or(body)
             .trim_end_matches('\n');
         let start = body.rfind("<image name=[Image #")?;
-        if marker_path(&body[start..]) != Some(*path)
+        if !same_attachment_path(path, marker_path(&body[start..])?)
             || (start > 0 && !body[..start].ends_with('\n'))
         {
             return None;
@@ -164,7 +180,9 @@ pub(super) fn messages(turns: impl Iterator<Item = Turn>, roots: &[PathBuf]) -> 
                 let linked = turn
                     .image_links
                     .iter()
-                    .find(|(candidate, index)| candidate == path && !consumed.contains(index))
+                    .find(|(candidate, index)| {
+                        !consumed.contains(index) && same_attachment_path(path, candidate)
+                    })
                     .map(|(_, index)| *index);
                 let image = linked
                     .and_then(|index| {

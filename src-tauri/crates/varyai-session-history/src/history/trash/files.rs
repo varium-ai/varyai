@@ -159,9 +159,7 @@ pub(super) fn plan(
         return Err(STALE);
     }
     if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-        let native = super::workbuddy::capture(root, &f.id)?;
-        native.run(agent, root, "probe", false)?;
-        workbuddy = Some(native);
+        workbuddy = Some(super::workbuddy::capture(root, &f.id)?);
     } else if agent == Agent::Opencode {
         paths = sources::opencode::recycle_paths(root, home, f)?;
     } else if agent == Agent::ClaudeDesktop {

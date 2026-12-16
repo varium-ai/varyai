@@ -25,8 +25,17 @@ fn embedded(label: &str) -> String {
 }
 
 fn rollout(paths: &[&str], body: &str, urls: &[Option<String>]) -> Vec<u8> {
+    rollout_with_markers(paths, paths, body, urls)
+}
+
+fn rollout_with_markers(
+    paths: &[&str],
+    markers: &[&str],
+    body: &str,
+    urls: &[Option<String>],
+) -> Vec<u8> {
     let mut content = vec![json!({"type":"input_text","text":envelope(paths, body)})];
-    for (index, path) in paths.iter().enumerate() {
+    for (index, path) in markers.iter().enumerate() {
         content.push(json!({"type":"input_text","text":marker(index + 1, path)}));
         if let Some(Some(url)) = urls.get(index) {
             content.push(json!({"type":"input_image","image_url":url}));
@@ -65,6 +74,57 @@ fn codex_native_envelope_and_embedded_clipboard_mirror_are_one_image() {
         assert_eq!(result[0].text, body);
         assert_eq!(result[0].images, 1);
         assert_eq!(result[0].image_urls, [embedded("one")]);
+    }
+}
+
+#[test]
+fn codex_windows_attachment_separators_match_in_both_directions() {
+    let bytes = rollout_with_markers(
+        &["C:/Temp/one.png", r"D:\Temp\two.png"],
+        &[r"C:\Temp\one.png", "D:/Temp/two.png"],
+        "Question",
+        &[Some(embedded("one")), Some(embedded("two"))],
+    );
+    let result = project(&bytes, &[]);
+    assert_eq!(result[0].text, "Question");
+    assert_eq!(result[0].images, 2);
+    assert_eq!(result[0].image_urls, [embedded("one"), embedded("two")]);
+}
+
+#[test]
+fn codex_macos_temporary_aliases_pair_embedded_images() {
+    for path in [
+        "/var/folders/aa/fixture/T/clipboard.png",
+        "/tmp/clipboard.png",
+    ] {
+        let private = format!("/private{path}");
+        for (header, tag) in [(path, private.as_str()), (private.as_str(), path)] {
+            let bytes =
+                rollout_with_markers(&[header], &[tag], "Question", &[Some(embedded("one"))]);
+            let result = project(&bytes, &[]);
+            assert_eq!(result[0].text, "Question");
+            assert_eq!(result[0].images, 1);
+            assert_eq!(result[0].image_urls, [embedded("one")]);
+        }
+    }
+}
+
+#[test]
+fn codex_distinct_attachment_paths_preserve_literal_text() {
+    for (header, tag) in [
+        ("/tmp/a.png", "/private/tmp/other/a.png"),
+        ("/tmp2/a.png", "/private/tmp2/a.png"),
+        ("/Users/a.png", "/private/Users/a.png"),
+        ("/tmp/../a.png", "/private/tmp/../a.png"),
+        ("C:/Temp/a.png", r"D:\Temp\a.png"),
+        ("C:/Temp/a.png", r"C:\Other\a.png"),
+        ("/tmp/a.png", r"/tmp\a.png"),
+        ("dir/a.png", r"dir\a.png"),
+    ] {
+        let bytes = rollout_with_markers(&[header], &[tag], "Question", &[Some(embedded("one"))]);
+        let result = project(&bytes, &[]);
+        assert!(result[0].text.contains(header));
+        assert!(result[0].text.contains(tag));
     }
 }
 
@@ -235,8 +295,9 @@ fn codex_attachment_detail_entry_enforces_consent_and_preserves_journal() {
     let sessions = home.join(".codex/sessions");
     std::fs::create_dir_all(&sessions).unwrap();
     let id = uuid::Uuid::new_v4().to_string();
-    let bytes = String::from_utf8(rollout(
-        &["/missing/codex-clipboard-fixture.png"],
+    let bytes = String::from_utf8(rollout_with_markers(
+        &["C:/Temp/codex-clipboard-fixture.png"],
+        &[r"C:\Temp\codex-clipboard-fixture.png"],
         "这是什么模型",
         &[Some(embedded("entry"))],
     ))
