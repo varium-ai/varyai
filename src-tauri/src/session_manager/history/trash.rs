@@ -267,6 +267,15 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                     let owner = store(owner_root(&grant, deleted.root_index)?)?;
                     let bin = files::bin(&owner, &deleted.key, false)?;
                     let mut plan = files::read(&bin, hash)?;
+                    if agent == Agent::Codex && plan.title.is_none() {
+                        plan.title = codex::legacy_title(
+                            owner_root(&grant, deleted.root_index)?,
+                            &owner,
+                            &bin,
+                            &plan,
+                            &id,
+                        );
+                    }
                     if agent == Agent::Kimi && plan.title.is_none() {
                         plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
                     }
@@ -397,7 +406,10 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             if hides_native(&index, &id) {
                 return Err(STALE);
             }
-            let row = display_row(agent, root, &home, file, &mut title_budget(agent))?;
+            let mut row = display_row(agent, root, &home, file, &mut title_budget(agent))?;
+            if agent == Agent::Codex {
+                titles::codex(&home, root, std::iter::once(&mut row));
+            }
             let key = digest(Uuid::new_v4().as_bytes());
             let plan = match effect(agent, root, file) {
                 Effect::Unsupported => None,

@@ -2,6 +2,32 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
+pub(super) fn legacy_title(
+    root: &Path,
+    home: &Dir,
+    bin: &Dir,
+    plan: &files::Manifest,
+    id: &str,
+) -> Option<String> {
+    // The logical pathname retains archive decoding; validate the staged
+    // session before reading its optional native title metadata.
+    let (slot, path) = plan.paths.iter().enumerate().find(|(_, path)| {
+        compression::logical(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.starts_with("rollout-") && stem.ends_with(id))
+    })?;
+    let file = sources::pi::regular(bin, Path::new(&format!("item-{slot}"))).ok()?;
+    let (bytes, whole) = compression::prefix(file, path, HEAD).ok()?;
+    let parsed = native::decode(Agent::Codex, id, &bytes, whole).ok()?;
+    titles::codex_title(home, root, id).or_else(|| {
+        // A bounded root prefix cannot resolve the selected page chain.
+        (!parsed.paginated && plan.paths.len() == 1)
+            .then(|| parsed.title.and_then(|title| titles::label(&title, id)))
+            .flatten()
+    })
+}
+
 fn same_rollout(saved: &Path, expected: &Path) -> bool {
     if saved == expected {
         return true;

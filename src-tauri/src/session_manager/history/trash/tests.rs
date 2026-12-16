@@ -930,3 +930,187 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     assert!(!root.join(session).exists());
     assert!(root.join(sibling).is_file());
 }
+
+#[test]
+fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts() {
+    const FIXTURE: &str = "VARY_CODEX_TRASH_TITLE_FIXTURE";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session_manager::history::trash::tests::codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts"])
+            .env(FIXTURE, &root).env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root).env("CODEX_HOME", root.join("codex"))
+            .env_remove("CODEX_SQLITE_HOME").status().unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(path);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let root = Agent::Codex.home().unwrap();
+    assert!(root.starts_with(&fixture));
+    fs::create_dir_all(&root).unwrap();
+    let db = Connection::open(root.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME)).unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY,name TEXT,title TEXT,model TEXT)")
+        .unwrap();
+    for (kind, packed) in [
+        ("explicit", false),
+        ("index", true),
+        ("generated", false),
+        ("prompt", true),
+    ] {
+        let id = Uuid::new_v4().to_string();
+        let path = PathBuf::from(format!("sessions/rollout-{id}.jsonl"));
+        let turns = [Turn::text("user", "Synthetic prompt title", "")];
+        write(
+            &root,
+            &path,
+            &native::encode(Agent::Codex, &id, "/fixture", "test", &turns).unwrap(),
+        );
+        if packed {
+            compression::pack_fixture(&root.join(&path));
+        }
+        let expected = match kind {
+            "explicit" => "Synthetic explicit title",
+            "index" => "Synthetic index title",
+            "generated" => "Synthetic generated title",
+            _ => "Synthetic prompt title",
+        };
+        if kind != "prompt" {
+            db.execute(
+                "INSERT INTO threads VALUES(?1,?2,'Synthetic generated title',NULL)",
+                rusqlite::params![id, (kind == "explicit").then_some(expected)],
+            )
+            .unwrap();
+            write(
+                &root,
+                Path::new("session_index.jsonl"),
+                format!(
+                    "{}\n",
+                    json!({"id":id,"thread_name":"Synthetic index title"})
+                )
+                .as_bytes(),
+            );
+            if kind == "generated" {
+                fs::remove_file(root.join("session_index.jsonl")).unwrap();
+            }
+        } else {
+            let _ = fs::remove_file(root.join("session_index.jsonl"));
+        }
+        age(&root);
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::super::access::update(Agent::Codex, Some(&scope)).unwrap();
+        let card = super::super::list(Agent::Codex, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.native_id == id)
+            .unwrap();
+        assert_eq!(card.title.as_deref(), Some(expected), "{kind} history");
+        move_sessions(Agent::Codex, vec![card.reference.clone()]).unwrap();
+        let read = || {
+            list(Agent::Codex, str::to_owned)
+                .unwrap()
+                .entries
+                .into_iter()
+                .find(|entry| {
+                    entry
+                        .native_reference
+                        .as_ref()
+                        .is_some_and(|reference| reference.key == card.reference.key)
+                })
+                .unwrap()
+        };
+        let entry = read();
+        assert_eq!(entry.title, card.title, "{kind} recycle");
+        let grant = Grant::acquire(Agent::Codex).unwrap();
+        let mut index = load(&grant).unwrap();
+        let deleted = index.get_mut(&id).unwrap().as_mut().unwrap();
+        let bin = files::bin(&store(&root).unwrap(), &deleted.key, false).unwrap();
+        let mut plan = files::read(&bin, deleted.manifest.as_deref().unwrap()).unwrap();
+        assert!(codex::legacy_title(
+            &root,
+            &store(&root).unwrap(),
+            &bin,
+            &plan,
+            &Uuid::new_v4().to_string()
+        )
+        .is_none());
+        db.execute(
+            "UPDATE threads SET name='Later synthetic title' WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+        assert_eq!(read().title, card.title, "stored title must remain stable");
+        db.execute(
+            "UPDATE threads SET name=?1 WHERE id=?2",
+            rusqlite::params![(kind == "explicit").then_some(expected), id],
+        )
+        .unwrap();
+        plan.title = None;
+        bin.remove_file("manifest.json").unwrap();
+        deleted.manifest = Some(files::save(&bin, &plan).unwrap());
+        save_index(&grant, &index).unwrap();
+        let before = bin.read("manifest.json").unwrap();
+        assert_eq!(read().title, card.title, "{kind} legacy");
+        assert_eq!(bin.read("manifest.json").unwrap(), before);
+        let staged = bin.read("item-0").unwrap();
+        bin.write("item-0", b"malformed synthetic journal\n")
+            .unwrap();
+        assert_eq!(read().title, None, "staged identity is required");
+        bin.write("item-0", &staged).unwrap();
+        restore(entry.reference).unwrap();
+        let restored = super::super::list(Agent::Codex, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.native_id == id)
+            .unwrap();
+        assert_eq!(restored.title, card.title, "{kind} restore");
+    }
+}
+
+#[test]
+fn gemini_large_journal_recycle_card_keeps_the_list_prompt_title() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = Path::new("tmp/project/chats/session-fixture.jsonl");
+    let records = [
+        json!({"sessionId":"fixture"}),
+        json!({"id":"setup","type":"user","content":format!("<session_context>{}</session_context>","x".repeat(HEAD))}),
+        json!({"id":"question","type":"user","content":"Synthetic visible question"}),
+        json!({"id":"answer","type":"gemini","content":"Synthetic reply","model":"fixture"}),
+    ];
+    write(
+        root,
+        path,
+        records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>()
+            .as_bytes(),
+    );
+    let home = store(root).unwrap();
+    let card = list_page(
+        Agent::Gemini,
+        0,
+        &[(root, home.try_clone().unwrap())],
+        &Index::new(),
+        None,
+    )
+    .unwrap()
+    .rows
+    .pop()
+    .unwrap();
+    let file = walk(&home, Agent::Gemini, root).unwrap().0.pop().unwrap();
+    let recycled = display_row(
+        Agent::Gemini,
+        root,
+        &home,
+        &file,
+        &mut title_budget(Agent::Gemini),
+    )
+    .unwrap();
+    assert_eq!(card.title.as_deref(), Some("Synthetic visible question"));
+    assert_eq!(recycled.title, card.title);
+}

@@ -9055,3 +9055,27 @@ identity and page-chain rules remain owned by each existing native reader.
 TRAE China/international preserve their inventory clocks; unavailable native
 bodies keep explicit native-index/fallback behavior. macOS and Windows share the
 implementation; native UI and Windows execution remain unverified.
+
+## Codex recycle-bin titles (2026-12-16)
+
+Pre-implementation inventory: frontend APP_IDS, backend connection APPS and the
+22 history identities. The existing shared trash matrix applies to every Agent,
+CLI/desktop variant and domestic/international edition on macOS and Windows.
+Codex desktop/CLI receipts must capture the same native title precedence as the
+history card before moving files; old untitled receipts may recover optional
+labels from their identity-checked staged rollout and native title stores.
+Claude, Claude Desktop, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi,
+oh-my-pi, Bosagent CN/global, WorkBuddy China/international, Qoder, Doubao Work,
+TRAE China/international, Kimi, Qwen, ZCode, DeepSeek Harness and T3 Code retain
+their existing native/visibility title paths. GLM remains gateway-only. Shared
+UI state and restore/purge permissions are unchanged. Verification plan: native
+Codex index/database precedence, plain/compressed journals, untitled legacy
+receipts, stale identity, stored-title preservation and restore/list parity.
+Synthetic regressions and native client/platform acceptance remain separate;
+macOS/Windows live client acceptance is pending. See the [verification record](2026-12-16-codex-trash-titles.md).
+
+Gemini follow-up: a synthetic large native journal also reproduced list/recycle
+title divergence. Its shared display-row path now performs the same optional
+Gemini metadata read as list discovery before saving a new receipt. Existing
+untitled staged Gemini receipt recovery remains missing. Other Agents retain
+their existing adapters; exhaustive native title parity is unverified.
