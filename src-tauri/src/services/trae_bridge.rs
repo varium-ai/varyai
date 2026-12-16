@@ -540,7 +540,9 @@ fn ensure_ready_for(edition: shared::Edition) -> Result<(), AppError> {
     let _guard = starter.lock().map_err(|_| unavailable())?;
     let client = shared::Client(edition);
     let note = |stage, outcome, code| connection_log::record(edition, stage, outcome, code);
-    use connection_log::Outcome::{Failed, Ready, Waiting};
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    use connection_log::Outcome::Failed;
+    use connection_log::Outcome::{Ready, Waiting};
     if let Ok(health) = client.request(&json!({"op":"health"})) {
         if health["revision"] == HELPER_REVISION
             && health["modelVerification"] == 1

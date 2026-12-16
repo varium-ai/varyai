@@ -60,3 +60,13 @@ elevation, application replacement or security-policy relaxation was performed.
 The already pushed Hermes commit has separate CI and does not validate these
 uncommitted TRAE changes. Live Windows logs and successful native delivery must
 be verified after building the repaired revision.
+
+## PR 156 Linux CI correction
+
+The Linux job for `e0ec9785` failed strict Clippy at `trae_bridge.rs:543` because
+`Outcome::Failed` was imported outside the macOS/Windows-only helper startup
+block. The import now uses the same platform condition as its call sites.
+`Ready` and `Waiting` remain available on Linux for existing helper-state checks.
+No warning suppression, assertion change or runtime-policy change is involved.
+Local macOS strict Clippy passed for this correction; focused connection-log
+tests and the corrected revision's remote platform matrix are tracked separately.
