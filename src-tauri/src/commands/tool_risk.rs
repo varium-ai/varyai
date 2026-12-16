@@ -425,6 +425,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn event_query_forwards_four_typed_verdicts() {
         let db = event_query_db();
         for (wire, expected, expected_id) in [
@@ -446,6 +447,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn event_query_omitted_and_null_verdict_preserve_all_event_pagination() {
         let db = event_query_db();
         for payload in [

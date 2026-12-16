@@ -1,14 +1,34 @@
-import i18n from "i18next";
+import i18n, { type BackendModule } from "i18next";
 import { initReactI18next } from "react-i18next";
-
-import en from "./locales/en.json";
-import ja from "./locales/ja.json";
-import zh from "./locales/zh.json";
-import zhTW from "./locales/zh-TW.json";
 
 type Language = "zh" | "zh-TW" | "en" | "ja";
 
 const DEFAULT_LANGUAGE: Language = "zh";
+
+async function importLocale(lang: string): Promise<Record<string, unknown>> {
+  switch (lang) {
+    case "en":
+      return (await import("./locales/en.json")).default;
+    case "ja":
+      return (await import("./locales/ja.json")).default;
+    case "zh-TW":
+      return (await import("./locales/zh-TW.json")).default;
+    case "zh":
+    default:
+      return (await import("./locales/zh.json")).default;
+  }
+}
+
+const dynamicLocaleBackend: BackendModule = {
+  type: "backend",
+  init() {},
+  read(language, _namespace, callback) {
+    importLocale(language).then(
+      (resources) => callback(null, resources),
+      (error) => callback(error as Error, null),
+    );
+  },
+};
 
 const getInitialLanguage = (): Language => {
   if (typeof window !== "undefined") {
@@ -61,32 +81,23 @@ const getInitialLanguage = (): Language => {
   return DEFAULT_LANGUAGE;
 };
 
-const resources = {
-  en: {
-    translation: en,
-  },
-  ja: {
-    translation: ja,
-  },
-  zh: {
-    translation: zh,
-  },
-  "zh-TW": {
-    translation: zhTW,
-  },
-};
+export const i18nReady = i18n
+  .use(dynamicLocaleBackend)
+  .use(initReactI18next)
+  .init({
+    lng: getInitialLanguage(),
+    supportedLngs: ["zh", "zh-TW", "en", "ja"],
+    fallbackLng: "en",
+    load: "currentOnly",
+    ns: ["translation"],
+    defaultNS: "translation",
+    partialBundledLanguages: true,
 
-i18n.use(initReactI18next).init({
-  resources,
-  lng: getInitialLanguage(), // 根据本地存储或系统语言选择默认语言
-  fallbackLng: "en", // 如果缺少中文翻译则退回英文
+    interpolation: {
+      escapeValue: false,
+    },
 
-  interpolation: {
-    escapeValue: false, // React 已经默认转义
-  },
-
-  // 开发模式下显示调试信息
-  debug: false,
-});
+    debug: false,
+  });
 
 export default i18n;

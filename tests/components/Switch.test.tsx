@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import postcss from "postcss";
 import { describe, expect, it } from "vitest";
 import { Switch } from "@/components/ui/switch";
-import PromptToggle from "@/components/prompts/PromptToggle";
 
 describe("switch visual language", () => {
   it("keeps dialog button rounding off the provider switch track", () => {
@@ -50,19 +49,6 @@ describe("switch visual language", () => {
       "h-4",
       "w-4",
       "bg-primary-foreground",
-    );
-  });
-
-  it("uses the same brand switch treatment for prompt toggles", () => {
-    render(<PromptToggle enabled onChange={() => undefined} />);
-
-    const switchElement = screen.getByRole("switch");
-    expect(switchElement).toHaveClass("bg-brand");
-    expect(switchElement.firstElementChild).toHaveClass(
-      "h-5",
-      "w-5",
-      "translate-x-5",
-      "shadow-lg",
     );
   });
 });

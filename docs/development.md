@@ -23,6 +23,10 @@ Console and file logs display application module targets as `vary_ai_lib` or `va
 
 The optional `setup.sh` changes the host environment: it can install system packages, activate global tools and select a Rust toolchain. Review it before running it. Manual setup is sufficient for contribution checks; this guide does not claim that every installer path has been validated.
 
+### Optional local Rust build acceleration
+
+For faster clean builds and multi-worktree development (`.worktrees/`), install `sccache` and set `RUSTC_WRAPPER=sccache` in your shell or `~/.cargo/config.toml` so C/C++ crates (`aws-lc-sys`, `zstd-sys`, `libsqlite3-sys`, `ring`, `rquickjs-sys`) and Rust dependencies are shared across branches and worktrees. On Linux and Windows, configuring `lld`/`mold` or `lld-link` in `~/.cargo/config.toml` further speeds up linking. To reclaim stale multi-hash artifacts in `src-tauri/target/debug` without deleting active dependency caches, run `cargo clean --manifest-path src-tauri/Cargo.toml -p varyai` or `cargo sweep --time 7`. If you need source-level DWARF line numbers in a local debugger, override `[profile.dev]` temporarily with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`.
+
 A temporary test home also redirects native client paths. A nonempty `CC_SWITCH_TEST_HOME` takes priority over an inherited `DSH_HOME` for Harness configuration so tests launched inside Harness stay isolated. An empty test home represents a machine without configured clients, not just a fresh VaryAI installation. To verify an existing-client installation, prepare private client configuration copies or synthetic existing-client fixtures inside that home. Do not copy rotating OAuth sessions into parallel test clients; use a test API-key provider or a separate authorization. Changing the VaryAI application data root must leave native client paths unchanged. Do not create empty production client files as a substitute for setup, and do not grant OS trust or connection authorization as part of routine checks.
 
 ## Renderer design tokens
@@ -108,16 +112,16 @@ Before submitting, also run the CI formatting, Clippy and integration-test check
 
 ```bash
 pnpm format:check
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --workspace --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo test --workspace --manifest-path src-tauri/Cargo.toml
 ```
 
 ### Commit and CI acceptance
 
 PRs retain path-filtered frontend, three-platform backend and applicable WSL2 checks. A main push skips duplicate heavy checks only when GitHub identifies its exact commit as a merged PR and that PR's latest CI run succeeded. Direct pushes, unsuccessful or pending PR CI, and API lookup failures retain the checks. Manual runs always run the full suite. Repository merge protection must continue to require PR CI; this optimization does not validate changes combined after the checked PR run.
 
-CI disables development/test debug information to reduce compilation and cache size while retaining assertions and test coverage. Cargo cache keys include the OS, architecture, compiler, manifests, profile and revision, with compatible-prefix restoration so successful builds can save refreshed caches. PR caches remain scoped to their PR; a manual run on main can seed the default-branch cache. The first run with a new compiler or cache profile still requires compilation.
+CI disables development/test debug information to reduce compilation and cache size while retaining assertions and test coverage. Linux and Windows backend checks compile workspace test binaries once (with integration tests isolated in `varyai-tests` so test builds do not link the desktop executable) and execute them across 8 balanced in-process shards, while Windows-to-WSL2 reuses the compiled Windows backend test binary. On pull requests, macOS runs full workspace formatting and Clippy, all macOS-specific tests, AppKit/WKWebView tests, integration tests, and all extracted workspace crates while enabling `varyai-backend/slim-macos-pr-tests` to skip strictly cross-platform unit tests inside `varyai-backend` that already run in full on Linux and Windows PR jobs; pushes to `main` and manual runs execute the complete macOS suite. Cargo cache keys are scoped by OS, architecture, compiler, profile and manifest/lockfile hash (using deterministic git-blob mtimes so unchanged crates hit cache across shallow checkouts). PR caches remain scoped to their PR; a manual run on main can seed the default-branch cache. The first run with a new compiler or cache profile still requires compilation.
 
 Before committing, run the applicable checks above on the final changes and compare them with `.github/workflows/ci.yml`. Include the helper tests and production dependency audit, rather than reporting only renderer and Rust unit tests. Record the checked revision or working-tree changes, OS, toolchain, commands, outcomes and unavailable checks. Fix relevant failures before committing; disclose any required check that cannot run. Changes made after verification require rerunning the affected checks.
 
@@ -138,7 +142,7 @@ Clippy check alongside macOS and Windows checks when changing platform guards.
 The profile-bundle bridge fixture reads the bundled helper revision instead of
 hardcoding it, so helper upgrades continue to exercise a connected current client.
 
-For Rust compatibility changes, run the backend checks with the exact CI toolchain as well as the previously supported local toolchain; passing on one version does not establish compatibility with another. DLP accounting uses the private `src-tauri/src/proxy/security/atomic_update.rs` compare-and-exchange helper to avoid both the deprecated `fetch_update` API and a replacement newer than the declared minimum Rust version. Its tests cover retry observations, refusal without mutation, budget bounds and saturated owners. API compatibility alone is not evidence that the entire dependency graph has been tested on the minimum version.
+For Rust compatibility changes, run the backend checks with the exact CI toolchain as well as the previously supported local toolchain; passing on one version does not establish compatibility with another. DLP accounting uses the private `src-tauri/crates/varyai-dlp-core/src/atomic_update.rs` compare-and-exchange helper to avoid both the deprecated `fetch_update` API and a replacement newer than the declared minimum Rust version. Its tests cover retry observations, refusal without mutation, budget bounds and saturated owners. API compatibility alone is not evidence that the entire dependency graph has been tested on the minimum version.
 
 Codex default-model restart checks must use the same platform guard as the app-server freshness module (`macos`, `windows`, or `test`). Normal Linux builds have no model-application timestamp and must not request a desktop restart. Keep the normal Linux Clippy build in CI: unit-test builds enable the freshness module and cannot detect an unguarded reference.
 

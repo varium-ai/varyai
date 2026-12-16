@@ -1,10 +1,14 @@
 //! Give `tauri dev` a real bundle identity without losing hot reload or its PID.
+use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     io::Write,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+const STAMP_SUFFIX: &str = ".dev-stamp";
 
 pub fn reexec_if_needed(config: &tauri::Config) -> io::Result<()> {
     if !tauri::is_dev() {
@@ -14,30 +18,33 @@ pub fn reexec_if_needed(config: &tauri::Config) -> io::Result<()> {
     if app_for_executable(&source).is_some() {
         return Ok(());
     }
-    let executable = prepare_bundle(
+    let executable = sync_bundle(
         &source,
         config,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/icon.icns"),
+        codesign_bundle,
     )?;
-    let bundle = app_for_executable(&executable)
-        .ok_or_else(|| io::Error::other("invalid development app layout"))?;
-    // A freshly compiled executable needs a fresh ad-hoc signature. No installed
-    // app is changed, and no certificate or notarization credentials are needed.
-    let signed = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&bundle)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    if !signed.success() {
-        return Err(io::Error::other("development app signing failed"));
-    }
     // exec preserves the PID watched by Tauri, inherited environment, working
     // directory, stdout/stderr and app arguments. It creates no second gateway.
     use std::os::unix::process::CommandExt;
     Err(Command::new(executable)
         .args(std::env::args_os().skip(1))
         .exec())
+}
+
+fn codesign_bundle(bundle: &Path) -> io::Result<()> {
+    // A freshly compiled executable needs a fresh ad-hoc signature. No installed
+    // app is changed, and no certificate or notarization credentials are needed.
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(bundle)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !signed.success() {
+        return Err(io::Error::other("development app signing failed"));
+    }
+    Ok(())
 }
 
 fn app_for_executable(executable: &Path) -> Option<PathBuf> {
@@ -69,37 +76,36 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn prepare_bundle(source: &Path, config: &tauri::Config, icon: &Path) -> io::Result<PathBuf> {
-    let parent = source
-        .parent()
-        .ok_or_else(|| io::Error::other("missing executable directory"))?;
-    let name = config.product_name.as_deref().unwrap_or("Vary AI");
-    if name.contains('/') || name.contains('\0') {
-        return Err(io::Error::other("invalid development app name"));
+fn file_fingerprint(path: &Path) -> io::Result<String> {
+    let meta = fs::metadata(path)?;
+    Ok(format!(
+        "{}:{}:{}:{}:{}:{}",
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+        meta.ino()
+    ))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
     }
-    let binary = source
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::other("invalid development executable name"))?;
-    let contents = parent
-        .join("bundle/dev")
-        .join(format!("{name}.app"))
-        .join("Contents");
-    let macos = contents.join("MacOS");
-    let resources = contents.join("Resources");
-    fs::create_dir_all(&macos)?;
-    fs::create_dir_all(&resources)?;
-    let executable = macos.join(binary);
-    // Replace the file rather than truncate an image that may still be running.
-    let staged = tempfile::NamedTempFile::new_in(&macos)?;
-    fs::copy(source, staged.path())?;
-    staged.persist(&executable).map_err(|error| error.error)?;
-    write_atomic(&resources.join("icon.icns"), &fs::read(icon)?)?;
+    hex
+}
+
+fn render_plist(name: &str, identifier: &str, binary: &str) -> String {
     let name = xml(name);
-    let identifier = xml(&config.identifier);
+    let identifier = xml(identifier);
     let binary = xml(binary);
     let version = xml(env!("CARGO_PKG_VERSION"));
-    write_atomic(&contents.join("Info.plist"), format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>{identifier}</string>
@@ -120,8 +126,105 @@ fn prepare_bundle(source: &Path, config: &tauri::Config, icon: &Path) -> io::Res
 <key>CFBundleIconFile</key><string>icon.icns</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
-</dict></plist>"#).as_bytes())?;
+</dict></plist>"#
+    )
+}
+
+/// Copy `source` to a fresh non-existent path inside a temporary sibling directory so
+/// macOS `std::fs::copy` can use APFS `clonefile` (zero-copy CoW), then atomically
+/// replace `executable` without truncating any currently running image.
+fn stage_executable_atomic(source: &Path, executable: &Path) -> io::Result<()> {
+    let macos = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("missing MacOS directory"))?;
+    let binary = executable
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing executable file name"))?;
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".varyai-stage-")
+        .tempdir_in(macos)?;
+    let staged = stage_dir.path().join(binary);
+    fs::copy(source, &staged)?;
+    fs::rename(&staged, executable)?;
+    Ok(())
+}
+
+fn sync_bundle<F>(
+    source: &Path,
+    config: &tauri::Config,
+    icon: &Path,
+    mut sign: F,
+) -> io::Result<PathBuf>
+where
+    F: FnMut(&Path) -> io::Result<()>,
+{
+    let parent = source
+        .parent()
+        .ok_or_else(|| io::Error::other("missing executable directory"))?;
+    let name = config.product_name.as_deref().unwrap_or("Vary AI");
+    if name.contains('/') || name.contains('\0') {
+        return Err(io::Error::other("invalid development app name"));
+    }
+    let binary = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("invalid development executable name"))?;
+    let dev_bundle_dir = parent.join("bundle/dev");
+    let app_dir = dev_bundle_dir.join(format!("{name}.app"));
+    let contents = app_dir.join("Contents");
+    let macos = contents.join("MacOS");
+    let resources = contents.join("Resources");
+    let executable = macos.join(binary);
+    let plist_path = contents.join("Info.plist");
+    let icon_dest = resources.join("icon.icns");
+    // Store the stamp outside the `.app` bundle so writing it after `codesign`
+    // never adds an unsealed file inside `Contents/`.
+    let stamp_path = dev_bundle_dir.join(format!(".{name}{STAMP_SUFFIX}"));
+
+    let plist = render_plist(name, &config.identifier, binary);
+    let input_stamp = format!(
+        "v1|src={}|icon={}|plist={}",
+        file_fingerprint(source)?,
+        file_fingerprint(icon)?,
+        sha256_hex(plist.as_bytes()),
+    );
+
+    if executable.is_file() && plist_path.is_file() && icon_dest.is_file() {
+        if let (Ok(saved), Ok(exe_fp)) = (
+            fs::read_to_string(&stamp_path),
+            file_fingerprint(&executable),
+        ) {
+            if saved.trim() == format!("{input_stamp}|exe={exe_fp}") {
+                return Ok(executable);
+            }
+        }
+    }
+
+    fs::create_dir_all(&macos)?;
+    fs::create_dir_all(&resources)?;
+    stage_executable_atomic(source, &executable)?;
+
+    let icon_bytes = fs::read(icon)?;
+    if fs::read(&icon_dest).ok().as_deref() != Some(icon_bytes.as_slice()) {
+        write_atomic(&icon_dest, &icon_bytes)?;
+    }
+    if fs::read(&plist_path).ok().as_deref() != Some(plist.as_bytes()) {
+        write_atomic(&plist_path, plist.as_bytes())?;
+    }
+
+    let bundle = app_for_executable(&executable)
+        .ok_or_else(|| io::Error::other("invalid development app layout"))?;
+    sign(&bundle)?;
+
+    // Record the stamp only after signing succeeds so interrupted/failed runs re-sign.
+    let final_stamp = format!("{input_stamp}|exe={}", file_fingerprint(&executable)?);
+    write_atomic(&stamp_path, final_stamp.as_bytes())?;
     Ok(executable)
+}
+
+#[cfg(test)]
+fn prepare_bundle(source: &Path, config: &tauri::Config, icon: &Path) -> io::Result<PathBuf> {
+    sync_bundle(source, config, icon, |_| Ok(()))
 }
 
 #[cfg(test)]
@@ -242,5 +345,110 @@ mod tests {
         let mut old_bytes = Vec::new();
         std::io::Read::read_to_end(&mut old_image, &mut old_bytes).unwrap();
         assert_eq!(old_bytes, b"old binary");
+    }
+
+    #[test]
+    fn skips_copy_and_codesign_when_bundle_inputs_and_executable_are_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("varyai");
+        let icon = temp.path().join("icon.icns");
+        std::fs::write(&source, b"binary-v1").unwrap();
+        std::fs::write(&icon, b"icon-v1").unwrap();
+        let config: tauri::Config = serde_json::from_str(
+            r#"{"identifier":"com.varyai.desktop","productName":"Vary AI","version":"0.5.0"}"#,
+        )
+        .unwrap();
+
+        let mut sign_calls = 0usize;
+        let first = sync_bundle(&source, &config, &icon, |bundle| {
+            sign_calls += 1;
+            // Ensure no stamp file pollutes the `.app` bundle itself.
+            assert!(!bundle.join("Contents/.varyai-dev-stamp").exists());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sign_calls, 1);
+        let first_ino = fs::metadata(&first).unwrap().ino();
+
+        let second = sync_bundle(&source, &config, &icon, |_| {
+            sign_calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(
+            sign_calls, 1,
+            "unchanged bundle must skip re-copy and codesign"
+        );
+        assert_eq!(
+            fs::metadata(&second).unwrap().ino(),
+            first_ino,
+            "unchanged bundle must keep the same executable inode"
+        );
+    }
+
+    #[test]
+    fn refreshes_and_resigns_after_failed_sign_or_input_and_executable_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("varyai");
+        let icon = temp.path().join("icon.icns");
+        std::fs::write(&source, b"binary-v1").unwrap();
+        std::fs::write(&icon, b"icon-v1").unwrap();
+        let mut config: tauri::Config = serde_json::from_str(
+            r#"{"identifier":"com.varyai.desktop","productName":"Vary AI","version":"0.5.0"}"#,
+        )
+        .unwrap();
+
+        // A failed codesign must not persist a valid stamp.
+        let err = sync_bundle(&source, &config, &icon, |_| {
+            Err(io::Error::other("synthetic sign failure"))
+        });
+        assert!(err.is_err());
+
+        let mut sign_calls = 0usize;
+        let exe = sync_bundle(&source, &config, &icon, |_| {
+            sign_calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sign_calls, 1);
+
+        // Changing source binary refreshes and re-signs.
+        std::fs::write(&source, b"binary-v2-longer").unwrap();
+        sync_bundle(&source, &config, &icon, |_| {
+            sign_calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sign_calls, 2);
+        assert_eq!(fs::read(&exe).unwrap(), b"binary-v2-longer");
+
+        // Changing icon refreshes and re-signs.
+        std::fs::write(&icon, b"icon-v2-updated").unwrap();
+        sync_bundle(&source, &config, &icon, |_| {
+            sign_calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sign_calls, 3);
+
+        // Changing bundle metadata (identifier) refreshes and re-signs.
+        config.identifier = "com.varyai.desktop.dev".to_string();
+        sync_bundle(&source, &config, &icon, |_| {
+            sign_calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sign_calls, 4);
+
+        // Modifying the bundled executable directly invalidates the stamp.
+        std::fs::write(&exe, b"tampered").unwrap();
+        sync_bundle(&source, &config, &icon, |_| {
+            sign_calls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(sign_calls, 5);
+        assert_eq!(fs::read(&exe).unwrap(), b"binary-v2-longer");
     }
 }

@@ -158,8 +158,8 @@ Large-payload regression tests verify clean-text passthrough and detection/redac
 
 ## Implementation references
 
-- [Rules](../../src-tauri/src/proxy/security/builtin_rules.rs)
-- [Extraction](../../src-tauri/src/proxy/security/extractor.rs)
+- [Rules](../../src-tauri/crates/varyai-dlp-core/src/builtin_rules.rs)
+- [Extraction](../../src-tauri/crates/varyai-dlp-core/src/extractor.rs)
 - [Engine and redaction](../../src-tauri/src/proxy/security/engine.rs)
 - [Runtime policy](../../src-tauri/src/proxy/security/runtime.rs)
 - [Audit worker](../../src-tauri/src/proxy/security/audit_logger.rs)

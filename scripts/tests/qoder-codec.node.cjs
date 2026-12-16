@@ -10,7 +10,7 @@ const worker =
   "/Applications/Qoder CN.app/Contents/Resources/app.asar.unpacked/node_modules/@qoder-ai/qoder-cn-agent-sdk/dist/_worker/qoder-worker-runtime.obf.mjs";
 const script = path.resolve(
   __dirname,
-  "../../src-tauri/src/proxy/qoder_codec.cjs",
+  "../../src-tauri/crates/varyai-backend/src/proxy/qoder_codec.cjs",
 );
 function run(input, workerPath = worker) {
   return spawnSync(process.execPath, [script], {

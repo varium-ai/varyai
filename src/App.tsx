@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { trayPanelApi } from "@/lib/trayPanel";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,12 +7,6 @@ import {
   type WorkspaceView,
 } from "@/components/layout/WorkspaceNavigation";
 import { AgentConnectionsPage } from "@/components/agents/AgentConnectionsPage";
-import { RoutingUpstreamsPanel } from "@/components/providers/RoutingUpstreamsPanel";
-import { RoutingPage } from "@/components/routing/RoutingPage";
-import { SecurityCenterPage } from "@/components/security/SecurityCenterPage";
-import { HistoryAccessPage } from "@/components/sessions/HistoryAccessPage";
-import { StatisticsPage } from "@/components/statistics/StatisticsPage";
-import { SettingsPage } from "@/components/settings/SettingsPage";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
 import { GatewayRuntimeStatus } from "@/components/GatewayRuntimeStatus";
@@ -25,10 +19,45 @@ import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useSyncLanguage } from "@/hooks/useSyncLanguage";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { isMac, DRAG_REGION_ATTR } from "@/lib/platform";
-import { GlobalSecurityToggle } from "@/components/security/GlobalSecurityToggle";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { StarInvitation } from "@/components/StarInvitation";
 import type { EditingState } from "@/hooks/useWorkspaceEditing";
+
+const RoutingUpstreamsPanel = lazy(() =>
+  import("@/components/providers/RoutingUpstreamsPanel").then((m) => ({
+    default: m.RoutingUpstreamsPanel,
+  })),
+);
+const RoutingPage = lazy(() =>
+  import("@/components/routing/RoutingPage").then((m) => ({
+    default: m.RoutingPage,
+  })),
+);
+const SecurityCenterPage = lazy(() =>
+  import("@/components/security/SecurityCenterPage").then((m) => ({
+    default: m.SecurityCenterPage,
+  })),
+);
+const GlobalSecurityToggle = lazy(() =>
+  import("@/components/security/GlobalSecurityToggle").then((m) => ({
+    default: m.GlobalSecurityToggle,
+  })),
+);
+const HistoryAccessPage = lazy(() =>
+  import("@/components/sessions/HistoryAccessPage").then((m) => ({
+    default: m.HistoryAccessPage,
+  })),
+);
+const StatisticsPage = lazy(() =>
+  import("@/components/statistics/StatisticsPage").then((m) => ({
+    default: m.StatisticsPage,
+  })),
+);
+const SettingsPage = lazy(() =>
+  import("@/components/settings/SettingsPage").then((m) => ({
+    default: m.SettingsPage,
+  })),
+);
 
 export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
   const { t, i18n } = useTranslation();
@@ -148,30 +177,32 @@ export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
               onAddProvider={addProvider}
             />
           )}
-          {view === "providers" && (
-            <RoutingUpstreamsPanel
-              startAdding={addingProvider}
-              onEditingChange={setEditor}
-            />
-          )}
-          {view === "routing" && (
-            <RoutingPage
-              onEditingChange={setEditor}
-              onAddProvider={addProvider}
-            />
-          )}
-          {view === "sessions" && <HistoryAccessPage />}
-          {view === "stats" && <StatisticsPage />}
-          {view === "security" && (
-            <SecurityCenterPage headerAction={<GlobalSecurityToggle />} />
-          )}
-          {view === "settings" && (
-            <SettingsPage
-              open
-              onOpenChange={() => setView("agents")}
-              globalResourcesOnly
-            />
-          )}
+          <Suspense fallback={null}>
+            {view === "providers" && (
+              <RoutingUpstreamsPanel
+                startAdding={addingProvider}
+                onEditingChange={setEditor}
+              />
+            )}
+            {view === "routing" && (
+              <RoutingPage
+                onEditingChange={setEditor}
+                onAddProvider={addProvider}
+              />
+            )}
+            {view === "sessions" && <HistoryAccessPage />}
+            {view === "stats" && <StatisticsPage />}
+            {view === "security" && (
+              <SecurityCenterPage headerAction={<GlobalSecurityToggle />} />
+            )}
+            {view === "settings" && (
+              <SettingsPage
+                open
+                onOpenChange={() => setView("agents")}
+                globalResourcesOnly
+              />
+            )}
+          </Suspense>
         </main>
       </div>
       <footer className="workspace-footer">

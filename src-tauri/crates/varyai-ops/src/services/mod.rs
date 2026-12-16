@@ -1,0 +1,23 @@
+pub mod agent_rewards;
+pub mod balance;
+pub mod diagnostics;
+pub mod env_manager;
+pub mod profile;
+pub mod prompt;
+pub mod s3;
+pub mod s3_auto_sync;
+pub mod s3_sync;
+pub mod session_usage;
+pub mod session_usage_codex;
+pub mod session_usage_gemini;
+pub mod session_usage_grokbuild;
+pub mod session_usage_opencode;
+pub mod session_usage_pi;
+pub mod speedtest;
+pub mod webdav;
+pub mod webdav_auto_sync;
+pub mod webdav_sync;
+pub mod workbuddy_checkin;
+
+pub use prompt::PromptService;
+pub use speedtest::{EndpointLatency, SpeedtestService};

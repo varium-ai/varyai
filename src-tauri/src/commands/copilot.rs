@@ -1,15 +1,10 @@
 //! Copilot model discovery and quota commands.
 //! Authentication uses the shared managed-auth command interface.
 
-use crate::proxy::providers::copilot_auth::{
-    CopilotAuthManager, CopilotModel, CopilotUsageResponse,
-};
-use std::sync::Arc;
+use crate::proxy::providers::copilot_auth::{CopilotModel, CopilotUsageResponse};
 use tauri::State;
-use tokio::sync::RwLock;
 
-/// Backend-owned Copilot authentication state.
-pub struct CopilotAuthState(pub Arc<RwLock<CopilotAuthManager>>);
+pub use varyai_backend::oauth_state::CopilotAuthState;
 
 /// List models using the default account.
 #[tauri::command]

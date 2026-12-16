@@ -5,7 +5,7 @@ import { APP_IDS } from "@/config/appConfig";
 it("keeps every feature coverage matrix aligned with the full Agent inventory", () => {
   const ledger = readFileSync("docs/qa/agent-feature-coverage.md", "utf8");
   const backend = readFileSync(
-    "src-tauri/src/services/agent_connections.rs",
+    "src-tauri/crates/varyai-backend/src/services/agent_connections.rs",
     "utf8",
   ).match(/const APPS: [^=]+?= &\[([\s\S]*?)\];/);
   expect(backend).not.toBeNull();

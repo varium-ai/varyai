@@ -75,6 +75,15 @@ export function rendererChunk(id: string): string | undefined {
   if (relative === "components/agents/updatePrompts.ts") return "app-shared";
   // Provider and routing screens share icons without depending on each other's UI.
   if (relative === "components/providers/UpstreamIcon.tsx") return "app-shared";
+  // Sessions and security both read installed history agents and localized agent labels.
+  if (
+    [
+      "components/sessions/useInstalledHistoryAgents.ts",
+      "components/sessions/historyDisplay.ts",
+    ].includes(relative)
+  ) {
+    return "app-shared";
+  }
   if (
     [
       "components/providers/forms/ConnectionPresetPicker.tsx",

@@ -1,0 +1,52 @@
+[package]
+name = "varyai-tests"
+version = "0.5.0"
+edition = "2021"
+publish = false
+
+# Integration and macOS AppKit/WKWebView tests live in their own workspace
+# member (without a [[bin]] target) so `cargo test --workspace --lib --tests`
+# never compiles or links the 250 MB `varyai` binary executable.
+[lib]
+test = false
+doctest = false
+
+[dev-dependencies]
+varyai = { path = "../.." }
+varyai-backend = { path = "../varyai-backend", features = ["test-support"] }
+dirs = "6.0"
+futures = "0.3"
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+serial_test = "3"
+tauri = { version = "2.8.2", features = ["test"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "process", "io-util", "net"] }
+toml = "0.8"
+toml_edit = "0.22"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "libc",
+    "objc2-quartz-core",
+    "NSApplication",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSNotification",
+    "NSObject",
+] }
+tao = { version = "0.34.6", default-features = false }
+wry = { version = "0.54.3", default-features = false }
+
+[[test]]
+name = "macos_tray_webview_activation"
+harness = false
+
+[[test]]
+name = "macos_window_backing_properties"
+harness = false

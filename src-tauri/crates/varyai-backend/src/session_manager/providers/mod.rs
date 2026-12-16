@@ -1,0 +1,14 @@
+pub mod claude;
+pub mod claude_events;
+pub mod codex;
+pub mod deepseek_harness;
+pub mod gemini;
+pub mod grokbuild;
+pub mod hermes;
+pub mod openclaw;
+pub mod opencode;
+pub mod pi;
+pub mod trae;
+mod utils;
+pub mod workbuddy;
+pub mod zcode;

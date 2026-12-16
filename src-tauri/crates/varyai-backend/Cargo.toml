@@ -1,0 +1,148 @@
+[package]
+name = "varyai-backend"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+default = []
+# Opt-in CI profile for PR macOS runners: omits large strictly cross-platform
+# unit test suites (already run in full on Linux and Windows PR jobs, and on
+# macOS for main/manual runs) while keeping every macOS-specific test active.
+slim-macos-pr-tests = []
+test-hooks = []
+test-support = [
+    "varyai-dlp-core/test-support",
+    "varyai-dlp-payload/test-support",
+    "varyai-proxy-core/test-support",
+    "varyai-tool-risk-core/test-support",
+]
+
+[dependencies]
+varyai-tool-risk-core = { path = "../varyai-tool-risk-core" }
+varyai-protocol-transforms = { path = "../varyai-protocol-transforms" }
+varyai-dlp-core = { path = "../varyai-dlp-core" }
+varyai-dlp-payload = { path = "../varyai-dlp-payload" }
+varyai-protocol-bridge = { path = "../varyai-protocol-bridge" }
+varyai-proxy-core = { path = "../varyai-proxy-core" }
+varyai-usage-script = { path = "../varyai-usage-script" }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+serde = { version = "1.0", features = ["derive"] }
+log = { version = "0.4", features = ["std"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+tauri = { version = "2.8.2", features = ["macos-private-api", "tray-icon", "protocol-asset", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-store = "2"
+dirs = "6.0"
+toml = "0.8"
+toml_edit = "0.22"
+reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
+arboard = { version = "3.6", default-features = false }
+flate2 = "1"
+brotli = "8"
+zstd = "0.13"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "process", "io-util", "net"] }
+futures = "0.3"
+tokio-tungstenite = "0.26"
+async-stream = "0.3"
+bytes = "1.5"
+axum = "0.7"
+tower = "0.5"
+hyper = { version = "1.0", features = ["full"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1", "client-legacy"] }
+hyper-rustls = { version = "0.27", features = ["http1", "tls12", "ring", "webpki-tokio"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+httparse = "1"
+tokio-rustls = "0.26"
+rustls = { version = "0.23", features = ["aws_lc_rs", "prefer-post-quantum"] }
+regex = "1.10"
+thiserror = "2.0"
+anyhow = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate-flate2", "flate2"] }
+serde_yaml = "0.9"
+tempfile = "3"
+same-file = "1"
+url = "2.5"
+percent-encoding = "2"
+deunicode = "1.6"
+auto-launch = "0.5"
+once_cell = "1.21.3"
+base64 = "0.22"
+rusqlite = { version = "0.31", features = ["bundled", "backup", "hooks"] }
+indexmap = { version = "2", features = ["serde"] }
+rust_decimal = "1.33"
+uuid = { version = "1.11", features = ["v4", "v7"] }
+sha2 = "0.10"
+ring = "0.17"
+hmac = "0.12"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+getrandom = "0.2"
+json5 = "0.4"
+json-five = "0.3.1"
+sys-locale = "0.3"
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+roxmltree = "0.20"
+winreg = "0.52"
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Globalization",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_IO",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_RemoteDesktop",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSPropertyList",
+    "NSString",
+    "NSThread",
+    "NSURL",
+] }
+
+[dev-dependencies]
+roxmltree = "0.20"
+varyai-dlp-core = { path = "../varyai-dlp-core", features = ["test-support"] }
+varyai-dlp-payload = { path = "../varyai-dlp-payload", features = ["test-support"] }
+varyai-proxy-core = { path = "../varyai-proxy-core", features = ["test-support"] }
+varyai-tool-risk-core = { path = "../varyai-tool-risk-core", features = ["test-support"] }
+tauri = { version = "2.8.2", features = ["test"] }
+serial_test = "3"
+tempfile = "3"

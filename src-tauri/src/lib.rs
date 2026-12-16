@@ -1,24 +1,4 @@
-mod app_config;
-mod app_store;
-mod auto_launch;
-mod claude_desktop_config;
-mod claude_mcp;
-mod claude_plugin;
-mod codex_client;
-mod codex_config;
-mod codex_history_migration;
-mod codex_rollout;
-mod codex_state_db;
 mod commands;
-mod config;
-mod database;
-mod deeplink;
-mod error;
-mod gemini_config;
-mod gemini_mcp;
-mod grok_config;
-pub mod hermes_config;
-mod init_status;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
@@ -26,70 +6,73 @@ mod linux_fix;
 mod macos_dev_bundle;
 #[cfg(target_os = "macos")]
 mod macos_quit;
-mod mcp;
-mod model_capabilities;
-mod openclaw_config;
-mod opencode_config;
-mod panic_hook;
-mod pi_config;
-mod prompt;
-mod prompt_files;
-mod provider;
-mod proxy;
-mod qoder_config;
-mod security_events;
-mod services;
-pub use services::profile_bundle::ProfileBundleService;
-mod session_manager;
-mod settings;
-mod star_invitation;
-mod storage_setup;
-mod store;
-mod telemetry;
-mod tool_risk_events;
-
 mod tray;
 mod tray_panel;
-mod usage_events;
-mod usage_script;
-mod workbuddy_config;
 
-pub use app_config::{AppType, InstalledSkill, McpApps, McpServer, MultiAppConfig, SkillApps};
-pub use codex_config::{
-    extract_codex_experimental_bearer_token, get_codex_auth_path, get_codex_config_path,
-    read_codex_live_settings, write_codex_live_atomic,
+#[allow(unused_imports)]
+pub use varyai_backend::{
+    app_config, app_store, auto_launch, claude_desktop_config, claude_mcp, claude_plugin,
+    codex_client, codex_config, codex_rollout, codex_state_db, config, database, error,
+    extract_codex_experimental_bearer_token, gemini_config, gemini_mcp, get_claude_mcp_path,
+    get_claude_settings_path, get_codex_auth_path, get_codex_config_path, get_grok_config_path,
+    grok_config, hermes_config, import_from_claude, import_from_codex, import_from_gemini,
+    import_from_grokbuild, init_status, log_redaction, mcp, migrate_skills_to_ssot,
+    model_capabilities, openclaw_config, opencode_config, panic_hook, pi_config, prompt,
+    prompt_files, provider, proxy, qoder_config, read_codex_live_settings, read_json_file,
+    reapply_current_codex_official_live, redact_known_secrets, redact_known_secrets_strict,
+    redact_url_for_log, redact_url_for_log_with_secrets, redact_url_origin_for_log,
+    remove_server_from_claude, remove_server_from_codex, remove_server_from_gemini,
+    remove_server_from_grokbuild, security_events, session_manager, settings, star_invitation,
+    startup, storage_setup, store, sync_enabled_to_claude, sync_enabled_to_codex,
+    sync_enabled_to_gemini, sync_single_server_to_claude, sync_single_server_to_codex,
+    sync_single_server_to_gemini, sync_single_server_to_grokbuild, tool_risk_events,
+    update_settings, url_for_log, url_for_log_with_secrets, usage_events, usage_script,
+    workbuddy_config, write_codex_live_atomic, AppError, AppSettings, AppState, AppType,
+    ConfigService, Database, ImportSkillSelection, InstalledSkill, McpApps, McpServer, McpService,
+    MultiAppConfig, Profile, ProfileBundleService, ProfilePayload, ProfileScope, Prompt, Provider,
+    ProviderMeta, ProviderService, ProxyService, RedactedUrl, SkillApps, SkillService,
 };
+#[allow(unused_imports)]
+pub use varyai_ops::{
+    codex_history_migration, deeplink, import_provider_from_deeplink, parse_deeplink_url,
+    telemetry, DeepLinkImportRequest, EndpointLatency, ProfileService, PromptService,
+    SpeedtestService,
+};
+pub mod services {
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub use varyai_backend::services::codex_app_server;
+    #[allow(unused_imports)]
+    pub use varyai_backend::services::{
+        agent_clients, agent_connections, checkin_history, codex_oauth_models, codex_provider,
+        codex_proxy_diagnostic, coding_plan, config, deepseek_harness, doubao_checkin, doubao_work,
+        env_checker, grok_subscription, intent_routing, mcp, model_fetch, model_pricing,
+        native_subscription, omo, pi_prompt_files, pi_routing, pi_state, profile_bundle, provider,
+        provider_icons, provider_import, provider_protocol_detection, proxy, qoder_certificate,
+        qoder_proxy, quota_panel, routing_provider_quota, routing_upstreams, skill, sql_helpers,
+        stream_check, subscription, subscription_grok, subscription_login_page, subscription_plan,
+        subscription_provider, sync_hooks, sync_protocol, tool_risk, trae_bridge,
+        upstream_protocol, usage_cache, usage_model_labels, usage_stats, workbuddy_proxy,
+        ConfigService, DailyStats, DiscoverableSkill, LogFilters, McpService, ModelStats,
+        OmoService, PaginatedLogs, ProviderLimitStatus, ProviderService, ProviderSortUpdate,
+        ProviderStats, ProxyService, RequestLogDetail, Skill, SkillRepo, SkillService,
+        SwitchResult, UsageCache, UsageSummary, UsageSummaryByApp,
+    };
+    #[allow(unused_imports)]
+    pub use varyai_ops::services::{
+        agent_rewards, balance, diagnostics, env_manager, profile, prompt, s3, s3_auto_sync,
+        s3_sync, session_usage, session_usage_codex, session_usage_gemini, session_usage_grokbuild,
+        session_usage_opencode, session_usage_pi, speedtest, webdav, webdav_auto_sync, webdav_sync,
+        workbuddy_checkin, EndpointLatency, PromptService, SpeedtestService,
+    };
+}
 pub use commands::open_provider_terminal;
 pub use commands::*;
-pub use config::{get_claude_mcp_path, get_claude_settings_path, read_json_file};
-pub use database::{Database, Profile};
-pub use deeplink::{import_provider_from_deeplink, parse_deeplink_url, DeepLinkImportRequest};
-pub use error::AppError;
-pub use grok_config::get_grok_config_path;
-pub use mcp::{
-    import_from_claude, import_from_codex, import_from_gemini, import_from_grokbuild,
-    remove_server_from_claude, remove_server_from_codex, remove_server_from_gemini,
-    remove_server_from_grokbuild, sync_enabled_to_claude, sync_enabled_to_codex,
-    sync_enabled_to_gemini, sync_single_server_to_claude, sync_single_server_to_codex,
-    sync_single_server_to_gemini, sync_single_server_to_grokbuild,
-};
-pub use prompt::Prompt;
-pub use provider::{Provider, ProviderMeta};
-pub use services::{
-    profile::{ProfilePayload, ProfileScope, ProfileService},
-    provider::reapply_current_codex_official_live,
-    skill::{migrate_skills_to_ssot, ImportSkillSelection},
-    ConfigService, EndpointLatency, McpService, PromptService, ProviderService, ProxyService,
-    SkillService, SpeedtestService,
-};
-pub use settings::{update_settings, AppSettings};
-pub use store::AppState;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{fmt, sync::Arc};
+use std::sync::Arc;
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::RunEvent;
 use tauri::{Emitter, Manager};
@@ -108,142 +91,6 @@ fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
         log::warn!("设置 Windows AppUserModelID 失败: 0x{result:08X}");
     } else {
         log::debug!("Windows AppUserModelID 已设置为 {app_id}");
-    }
-}
-
-pub(crate) struct RedactedUrl<'a> {
-    url: &'a str,
-    known_secrets: &'a [String],
-}
-
-impl fmt::Display for RedactedUrl<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&redact_url_for_log_with_secrets(
-            self.url,
-            self.known_secrets,
-        ))
-    }
-}
-
-/// 为日志提供惰性 URL 脱敏包装；只有日志实际输出时才解析和重建 URL。
-pub(crate) fn url_for_log(url: &str) -> RedactedUrl<'_> {
-    RedactedUrl {
-        url,
-        known_secrets: &[],
-    }
-}
-
-/// 为持有确切认证材料的调用方提供优先精确匹配、再启发式兜底的 URL 脱敏。
-pub(crate) fn url_for_log_with_secrets<'a>(
-    url: &'a str,
-    known_secrets: &'a [String],
-) -> RedactedUrl<'a> {
-    RedactedUrl { url, known_secrets }
-}
-
-/// 已知密钥参与子串脱敏的最短长度：过短的值(如 "api")当作子串会误伤无关文本，
-/// 所以只对足够长、几乎不可能是普通词的值做替换。
-const MIN_KNOWN_SECRET_LEN: usize = 8;
-
-/// 唯一的密钥脱敏原语：把字符串里出现的、我们确切握有的密钥值替换为 [REDACTED]。
-/// 不做任何“看起来像密钥”的形状猜测——只隐藏已知值，天然收敛、不误伤正常路径。
-pub(crate) fn redact_known_secrets(text: &str, known_secrets: &[String]) -> String {
-    redact_known_secrets_with_min_length(text, known_secrets, MIN_KNOWN_SECRET_LEN)
-}
-
-/// Exact-value redaction for user-visible error text. Unlike URL logging, a
-/// short known credential must still be hidden because the result reaches the
-/// UI rather than a diagnostic-only path.
-pub(crate) fn redact_known_secrets_strict(text: &str, known_secrets: &[String]) -> String {
-    redact_known_secrets_with_min_length(text, known_secrets, 1)
-}
-
-fn redact_known_secrets_with_min_length(
-    text: &str,
-    known_secrets: &[String],
-    minimum_chars: usize,
-) -> String {
-    let mut output = text.to_string();
-    for secret in known_secrets {
-        if secret.chars().count() >= minimum_chars {
-            output = output.replace(secret.as_str(), "[REDACTED]");
-        }
-    }
-    output
-}
-
-/// 无 scheme 的裸 authority 形态(如 `user:pass@host/path`)剥掉 userinfo：
-/// 仅当 `@` 出现在第一个 `/` 之前时才视为凭据。
-fn strip_bare_userinfo(input: &str) -> &str {
-    let authority_end = input.find('/').unwrap_or(input.len());
-    match input[..authority_end].rfind('@') {
-        Some(at) => &input[at + 1..],
-        None => input,
-    }
-}
-
-pub(crate) fn redact_url_for_log(url_str: &str) -> String {
-    redact_url_for_log_with_secrets(url_str, &[])
-}
-
-/// 为日志脱敏 URL：剥掉 userinfo(user:pass@) 与整个 query/fragment，保留
-/// scheme/host/port/path 供诊断(如 base_url 配错路径导致 404)，最后再抹掉已知密钥值。
-pub(crate) fn redact_url_for_log_with_secrets(url_str: &str, known_secrets: &[String]) -> String {
-    let scheme_relative = url_str.starts_with("//");
-    let parsed = if scheme_relative {
-        url::Url::parse(&format!("https:{url_str}"))
-    } else {
-        url::Url::parse(url_str)
-    };
-
-    let sanitized = match parsed {
-        Ok(mut url) if url.has_host() => {
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            url.set_query(None);
-            url.set_fragment(None);
-            let rendered = url.as_str();
-            if scheme_relative {
-                rendered
-                    .strip_prefix("https:")
-                    .unwrap_or(rendered)
-                    .to_string()
-            } else {
-                rendered.to_string()
-            }
-        }
-        _ => {
-            // 解析失败(相对路径、含裸 userinfo 的非法 URL 等)：丢掉 query/fragment，
-            // 尽力剥掉 userinfo，其余原样保留。
-            let without_tail = url_str.split(['?', '#']).next().unwrap_or(url_str);
-            strip_bare_userinfo(without_tail).to_string()
-        }
-    };
-
-    redact_known_secrets(&sanitized, known_secrets)
-}
-
-/// 只保留 `scheme://host:port`，丢掉 path/query/userinfo。用于我们手里没有任何
-/// 已知密钥可脱敏 path 的场景——凭据可能整个内嵌在 base_url 的 path 里，此时
-/// 记录 path 无法保证不泄漏，只能退回到 origin。
-pub(crate) fn redact_url_origin_for_log(url_str: &str) -> String {
-    let scheme_relative = url_str.starts_with("//");
-    let parsed = if scheme_relative {
-        url::Url::parse(&format!("https:{url_str}"))
-    } else {
-        url::Url::parse(url_str)
-    };
-
-    match parsed {
-        Ok(url) if url.has_host() => {
-            let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
-            if scheme_relative {
-                format!("//{authority}")
-            } else {
-                format!("{}://{authority}", url.scheme())
-            }
-        }
-        _ => "[invalid target]".to_string(),
     }
 }
 
@@ -286,7 +133,20 @@ fn runtime_log_record_allows(target: &str, level: log::Level, max_level: log::Le
 }
 
 fn display_log_target(target: &str) -> std::borrow::Cow<'_, str> {
-    for (legacy, current) in [("cc_switch_lib", "vary_ai_lib"), ("cc_switch", "vary_ai")] {
+    for (legacy, current) in [
+        ("cc_switch_lib", "vary_ai_lib"),
+        ("cc_switch", "vary_ai"),
+        ("varyai_backend", "vary_ai_lib"),
+        ("varyai_dlp_core", "vary_ai_lib::proxy::security"),
+        ("varyai_dlp_payload", "vary_ai_lib::proxy::security"),
+        ("varyai_ops", "vary_ai_lib"),
+        ("varyai_protocol_bridge", "vary_ai_lib::proxy"),
+        ("varyai_protocol_transforms", "vary_ai_lib::proxy"),
+        ("varyai_proxy_core", "vary_ai_lib::proxy"),
+        ("varyai_session_history", "vary_ai_lib::session_manager"),
+        ("varyai_tool_risk_core", "vary_ai_lib::services::tool_risk"),
+        ("varyai_usage_script", "vary_ai_lib::usage_script"),
+    ] {
         if target == legacy {
             return std::borrow::Cow::Borrowed(current);
         }
@@ -388,6 +248,603 @@ async fn update_tray_menu(
             log::error!("创建托盘菜单失败: {err}");
             Ok(false)
         }
+    }
+}
+
+macro_rules! invoke_command_name {
+    ($cmd:ident) => {
+        stringify!($cmd)
+    };
+    ($a:ident :: $cmd:ident) => {
+        stringify!($cmd)
+    };
+    ($a:ident :: $b:ident :: $cmd:ident) => {
+        stringify!($cmd)
+    };
+    ($a:ident :: $b:ident :: $c:ident :: $cmd:ident) => {
+        stringify!($cmd)
+    };
+}
+
+// Split the Tauri IPC handler table across domain submodules so each group
+// compiles in its own codegen unit (parallel on clean builds) and editing one
+// command module only re-typechecks and re-monomorphizes its own small group.
+macro_rules! define_invoke_groups {
+    (
+        $(
+            mod $group:ident {
+                $( $p0:ident $(:: $p:ident)* ),* $(,)?
+            }
+        )*
+    ) => {
+        $(
+            mod $group {
+                #[allow(unused_imports)]
+                use super::*;
+
+                #[inline(never)]
+                pub(super) fn handle(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+                    fn call<F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool>(
+                        handler: F,
+                        invoke: tauri::ipc::Invoke<tauri::Wry>,
+                    ) -> bool {
+                        handler(invoke)
+                    }
+                    call(
+                        tauri::generate_handler![
+                            $( $p0 $(:: $p)* ),*
+                        ],
+                        invoke,
+                    )
+                }
+            }
+        )*
+
+        fn dispatch_invoke(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+            match invoke.message.command() {
+                $(
+                    $( invoke_command_name!($p0 $(:: $p)*) )|* => $group::handle(invoke),
+                )*
+                _ => false,
+            }
+        }
+    };
+}
+
+define_invoke_groups! {
+    mod dispatch_shell_ui {
+        tray_panel::tray_panel_resize,
+        tray_panel::tray_panel_hide,
+        tray_panel::tray_panel_open,
+        tray_panel::take_workspace_navigation,
+        tray_panel::broadcast_workspace_change,
+        tray_panel::tray_panel_quit,
+        update_tray_menu,
+        commands::set_window_theme,
+        commands::enter_lightweight_mode,
+        commands::exit_lightweight_mode,
+        commands::is_lightweight_mode,
+    }
+    mod dispatch_agent_connections {
+        commands::list_agent_connections,
+        commands::get_agent_connection,
+        commands::diagnose_codex_proxy,
+        commands::get_agent_native_model,
+        commands::get_agent_model_control,
+        commands::authorize_agent_model_control,
+        commands::get_agent_model_catalog,
+        commands::get_agent_native_models,
+        commands::get_agent_model_visibility,
+        commands::set_agent_model_visibility,
+        commands::set_agent_connection,
+        commands::reapply_agent_connection,
+        commands::restart_agent_connection,
+    }
+    mod dispatch_gateway {
+        commands::list_gateway_keys,
+        commands::get_gateway_catalog,
+        commands::bind_gateway_agent,
+        commands::list_gateway_usage,
+        commands::create_gateway_key,
+        commands::reveal_gateway_key,
+        commands::update_gateway_key,
+        commands::revoke_gateway_key,
+        commands::delete_gateway_key,
+    }
+    mod dispatch_upstreams_and_quota {
+        commands::list_routing_upstreams,
+        commands::native_subscription_accounts,
+        commands::native_subscription_start,
+        commands::native_subscription_poll,
+        commands::native_subscription_cancel,
+        commands::native_subscription_callback,
+        commands::native_subscription_import,
+        commands::native_subscription_remove,
+        commands::native_subscription_project,
+        commands::native_subscription_models,
+        commands::native_subscription_quota,
+        commands::preview_provider_import,
+        commands::import_provider_sources,
+        commands::routing_upstream_editor,
+        commands::routing_upstream_keys,
+        commands::routing_upstream_quota,
+        commands::reveal_routing_upstream_key,
+        commands::save_codex_provider,
+        commands::create_codex_provider,
+        commands::codex_browser_login_start,
+        commands::codex_browser_login_poll,
+        commands::codex_browser_login_callback,
+        commands::codex_browser_login_cancel,
+        commands::codex_provider_models,
+        commands::forget_codex_provider_account,
+        commands::codex_provider_quota,
+        commands::quota_panel_history,
+        commands::quota_panel_note,
+        commands::quota_panel_codex,
+        commands::quota_panel_policy,
+        commands::quota_panel_reset,
+        commands::import_codex_provider_account,
+        commands::test_codex_provider_model,
+        commands::discover_routing_upstream_models,
+        commands::probe_routing_upstream,
+        commands::save_routing_upstream,
+        commands::fetch_provider_icon,
+        commands::delete_routing_upstream,
+    }
+    mod dispatch_intent_routing {
+        commands::list_intent_routing_providers,
+        commands::routing_trace_snapshot,
+        commands::routing_trace_history,
+        commands::list_intent_routing_groups,
+        commands::refresh_intent_routing_catalogs,
+        commands::set_intent_routing_auto_create,
+        commands::restore_discovered_routing_group,
+        commands::set_routing_context_settings,
+        commands::get_routing_context_settings,
+        commands::get_routing_auto_group_skip,
+        commands::set_routing_auto_group_skip,
+        commands::set_discovered_routing_group_enabled,
+        commands::save_intent_routing_group,
+        commands::arrange_routing_groups,
+        commands::delete_intent_routing_group,
+        commands::preview_intent_routing_plan,
+        commands::resolve_routing_group_matches,
+        commands::trial_intent_routing_classification,
+        commands::intent_routing_client_status,
+        commands::connect_intent_routing_client,
+        commands::disconnect_intent_routing_client,
+        commands::cleanup_intent_routing_orphan,
+        commands::start_intent_routing_session,
+        commands::stop_intent_routing_session,
+    }
+    mod dispatch_providers {
+        commands::get_providers,
+        commands::get_current_provider,
+        commands::add_provider,
+        commands::duplicate_provider,
+        commands::submit_provider_request,
+        commands::update_provider,
+        commands::delete_provider,
+        commands::remove_provider_from_live_config,
+        commands::switch_provider,
+        commands::import_default_config,
+        commands::get_claude_desktop_status,
+        commands::get_claude_desktop_default_routes,
+        commands::import_claude_desktop_providers_from_claude,
+        commands::ensure_claude_desktop_official_provider,
+        commands::ensure_codex_official_provider,
+        commands::ensure_grokbuild_official_provider,
+        commands::get_claude_config_status,
+        commands::get_config_status,
+        commands::get_claude_code_config_path,
+        commands::read_live_provider_settings,
+        commands::get_model_context_windows,
+        commands::fetch_models_for_config,
+        commands::detect_provider_protocols,
+        commands::get_custom_endpoints,
+        commands::add_custom_endpoint,
+        commands::remove_custom_endpoint,
+        commands::update_endpoint_last_used,
+        commands::update_providers_sort_order,
+        commands::sync_current_providers_live,
+        commands::open_provider_terminal,
+        commands::get_universal_providers,
+        commands::get_universal_provider,
+        commands::upsert_universal_provider,
+        commands::delete_universal_provider,
+        commands::sync_universal_provider,
+    }
+    mod dispatch_settings_and_misc {
+        commands::get_config_dir,
+        commands::open_config_folder,
+        commands::pick_directory,
+        commands::get_notification_permission_status,
+        commands::request_notification_permission,
+        commands::open_notification_settings,
+        commands::send_system_notification,
+        commands::open_external,
+        star_invitation::is_star_invitation_eligible,
+        star_invitation::star_varyai_repository,
+        commands::get_init_error,
+        storage_setup::get_storage_setup,
+        storage_setup::complete_storage_setup,
+        commands::get_app_config_path,
+        commands::get_default_app_data_dir,
+        commands::open_app_config_folder,
+        commands::get_claude_common_config_snippet,
+        commands::set_claude_common_config_snippet,
+        commands::get_common_config_snippet,
+        commands::set_common_config_snippet,
+        commands::update_toml_common_config_snippet,
+        commands::extract_common_config_snippet,
+        commands::get_settings,
+        commands::get_telemetry_preferences,
+        commands::set_telemetry_enabled,
+        commands::acknowledge_analytics_report,
+        commands::save_settings,
+        commands::has_codex_unify_history_backup,
+        commands::restore_codex_unified_history,
+        commands::get_rectifier_config,
+        commands::set_rectifier_config,
+        commands::get_optimizer_config,
+        commands::set_optimizer_config,
+        commands::get_log_config,
+        commands::set_log_config,
+        commands::export_application_log,
+        commands::restart_app,
+        commands::install_update_and_restart,
+        commands::cancel_update_download,
+        commands::check_app_update_available,
+        commands::check_for_updates,
+        commands::is_portable_mode,
+        commands::copy_text_to_clipboard,
+        commands::queryProviderUsage,
+        commands::testUsageScript,
+        commands::get_app_config_dir_override,
+        commands::set_app_config_dir_override,
+        commands::set_auto_launch,
+        commands::get_auto_launch_status,
+        commands::get_agent_installations,
+        commands::get_agent_versions,
+        commands::get_desktop_agent_installers,
+        commands::install_desktop_agent,
+        commands::cancel_desktop_agent_install,
+        commands::cancel_tool_lifecycle_action,
+        commands::resume_desktop_agent_install,
+        commands::update_desktop_agent,
+        commands::get_tool_versions,
+        commands::run_tool_lifecycle_action,
+        commands::probe_tool_installations,
+        commands::list_connection_presets,
+        commands::save_connection_preset,
+        commands::delete_connection_preset,
+        commands::scan_local_proxies,
+    }
+    mod dispatch_skills {
+        commands::get_skills_migration_result,
+        commands::get_installed_skills,
+        commands::get_skill_backups,
+        commands::delete_skill_backup,
+        commands::install_skill_unified,
+        commands::uninstall_skill_unified,
+        commands::restore_skill_backup,
+        commands::toggle_skill_app,
+        commands::scan_unmanaged_skills,
+        commands::import_skills_from_apps,
+        commands::discover_available_skills,
+        commands::check_skill_updates,
+        commands::update_skill,
+        commands::migrate_skill_storage,
+        commands::search_skills_sh,
+        commands::get_skills,
+        commands::get_skills_for_app,
+        commands::install_skill,
+        commands::install_skill_for_app,
+        commands::uninstall_skill,
+        commands::uninstall_skill_for_app,
+        commands::get_skill_repos,
+        commands::add_skill_repo,
+        commands::remove_skill_repo,
+        commands::install_skills_from_zip,
+    }
+    mod dispatch_usage_and_auth {
+        commands::get_copilot_optimizer_config,
+        commands::set_copilot_optimizer_config,
+        commands::get_subscription_quota,
+        commands::get_codex_oauth_quota,
+        commands::get_codex_oauth_models,
+        commands::get_xai_oauth_models,
+        commands::get_xai_oauth_quota,
+        commands::get_coding_plan_quota,
+        commands::get_balance,
+        commands::get_tray_usage,
+        commands::get_usage_summary,
+        commands::get_usage_summary_by_app,
+        commands::get_usage_trends,
+        commands::get_provider_stats,
+        commands::get_model_stats,
+        commands::get_usage_model_labels,
+        commands::get_request_logs,
+        commands::get_request_detail,
+        commands::get_model_pricing,
+        commands::update_model_pricing,
+        commands::update_model_pricing_batch,
+        commands::delete_model_pricing,
+        commands::get_models_dev_sync_config,
+        commands::save_models_dev_sync_config,
+        commands::record_models_dev_sync_result,
+        commands::check_provider_limits,
+        commands::sync_session_usage,
+        commands::rebuild_codex_usage,
+        commands::get_usage_data_sources,
+        commands::auth_start_login,
+        commands::auth_poll_for_account,
+        commands::auth_cancel_login,
+        commands::auth_get_status,
+        commands::auth_remove_account,
+        commands::auth_set_default_account,
+        commands::auth_logout,
+        commands::copilot_get_models,
+        commands::copilot_get_models_for_account,
+        commands::copilot_get_usage,
+        commands::copilot_get_usage_for_account,
+    }
+    mod dispatch_session_history {
+        varyai_session_history::history::export::preview_native_history_markdown,
+        varyai_session_history::history::export::native_history_markdown,
+        varyai_session_history::history::export::save_native_history_markdown,
+        commands::list_session_history_access,
+        commands::set_session_history_access,
+        commands::set_global_session_history_access,
+        commands::list_native_history,
+        commands::native_history_trash_list,
+        commands::native_history_trash_move,
+        commands::native_history_trash_restore,
+        commands::native_history_trash_purge,
+        commands::native_history_short_sessions,
+        commands::recent_history_observations,
+        commands::gateway_history_trash_list,
+        commands::gateway_history_trash_move,
+        commands::gateway_history_trash_restore,
+        commands::gateway_history_trash_purge,
+        commands::read_native_history,
+        commands::read_doubao_account_history,
+        commands::continue_native_history,
+    }
+    mod dispatch_mcp_prompts_pi {
+        commands::get_claude_plugin_status,
+        commands::read_claude_plugin_config,
+        commands::apply_claude_plugin_config,
+        commands::is_claude_plugin_applied,
+        commands::apply_claude_onboarding_skip,
+        commands::clear_claude_onboarding_skip,
+        commands::get_claude_mcp_status,
+        commands::read_claude_mcp_config,
+        commands::upsert_claude_mcp_server,
+        commands::delete_claude_mcp_server,
+        commands::validate_mcp_command,
+        commands::get_mcp_config,
+        commands::upsert_mcp_server_in_config,
+        commands::delete_mcp_server_in_config,
+        commands::set_mcp_enabled,
+        commands::get_mcp_servers,
+        commands::upsert_mcp_server,
+        commands::delete_mcp_server,
+        commands::toggle_mcp_app,
+        commands::import_mcp_from_apps,
+        commands::get_prompts,
+        commands::upsert_prompt,
+        commands::delete_prompt,
+        commands::enable_prompt,
+        commands::import_prompt_from_file,
+        commands::get_current_prompt_file_content,
+        commands::get_pi_prompt_file,
+        commands::replace_pi_prompt_file,
+        commands::delete_pi_prompt_file,
+        commands::list_pi_prompt_templates,
+        commands::upsert_pi_prompt_template,
+        commands::delete_pi_prompt_template,
+        commands::get_pi_current_state,
+        commands::get_pi_routing_status,
+        commands::preview_pi_routing,
+        commands::configure_pi_routing,
+        commands::disable_pi_routing,
+        commands::update_pi_provider_usage_script,
+        commands::get_pi_session_discovery,
+        commands::test_api_endpoints,
+    }
+    mod dispatch_sync_and_profiles {
+        commands::list_profiles,
+        commands::create_profile,
+        commands::update_profile,
+        commands::delete_profile,
+        commands::clear_current_profile,
+        commands::apply_profile,
+        commands::capture_profile_bundle,
+        commands::preview_profile_bundle,
+        commands::apply_profile_bundle,
+        commands::undo_profile_bundle,
+        commands::export_config_to_file,
+        commands::import_config_from_file,
+        commands::webdav_test_connection,
+        commands::webdav_sync_upload,
+        commands::webdav_sync_download,
+        commands::webdav_sync_save_settings,
+        commands::webdav_sync_fetch_remote_info,
+        commands::s3_test_connection,
+        commands::s3_sync_upload,
+        commands::s3_sync_download,
+        commands::s3_sync_save_settings,
+        commands::s3_sync_fetch_remote_info,
+        commands::save_file_dialog,
+        commands::open_file_dialog,
+        commands::open_zip_file_dialog,
+        commands::create_db_backup,
+        commands::list_db_backups,
+        commands::restore_db_backup,
+        commands::rename_db_backup,
+        commands::delete_db_backup,
+        commands::parse_deeplink,
+        commands::merge_deeplink_config,
+        commands::import_from_deeplink,
+        commands::import_from_deeplink_unified,
+        commands::check_env_conflicts,
+        commands::delete_env_vars,
+        commands::restore_env_backup,
+    }
+    mod dispatch_ecosystem_agents {
+        commands::get_opencode_models,
+        commands::get_qoder_certificate_status,
+        commands::clear_qoder_certificate,
+        commands::rebuild_qoder_certificate,
+        commands::launch_doubao_work_for_audit,
+        commands::import_opencode_providers_from_live,
+        commands::get_opencode_live_provider_ids,
+        commands::get_qoder_live_provider_ids,
+        commands::get_qoder_settings,
+        commands::save_qoder_settings,
+        commands::get_workbuddy_live_provider_ids,
+        commands::get_workbuddy_settings,
+        commands::get_workbuddy_checkin_status,
+        commands::check_in_workbuddy,
+        commands::set_workbuddy_auto_checkin,
+        commands::get_workbuddy_checkin_accounts,
+        commands::start_workbuddy_checkin_login,
+        commands::poll_workbuddy_checkin_login,
+        commands::cancel_workbuddy_checkin_login,
+        commands::remove_workbuddy_checkin_account,
+        commands::get_doubao_checkin_accounts,
+        commands::get_agent_rewards,
+        commands::connect_qoder_native_rewards,
+        commands::claim_agent_rewards,
+        commands::set_agent_rewards_auto,
+        commands::start_agent_rewards_login,
+        commands::poll_agent_rewards_login,
+        commands::cancel_agent_rewards_login,
+        commands::forget_agent_rewards_account,
+        commands::check_in_doubao,
+        commands::set_doubao_auto_checkin,
+        commands::save_workbuddy_settings,
+        commands::get_workbuddy_default_config_dir,
+        commands::import_hermes_providers_from_live,
+        commands::get_hermes_live_provider_ids,
+        commands::get_hermes_live_provider,
+        commands::get_hermes_model_config,
+        commands::open_hermes_web_ui,
+        commands::launch_hermes_dashboard,
+        commands::get_hermes_memory,
+        commands::set_hermes_memory,
+        commands::get_hermes_memory_limits,
+        commands::set_hermes_memory_enabled,
+        commands::read_omo_local_file,
+        commands::get_current_omo_provider_id,
+        commands::disable_current_omo,
+        commands::read_omo_slim_local_file,
+        commands::get_current_omo_slim_provider_id,
+        commands::disable_current_omo_slim,
+    }
+    mod dispatch_proxy {
+        commands::start_proxy_server,
+        commands::stop_proxy_server,
+        commands::stop_proxy_with_restore,
+        commands::get_proxy_takeover_status,
+        commands::set_proxy_takeover_for_app,
+        commands::get_proxy_status,
+        commands::get_proxy_config,
+        commands::update_proxy_config,
+        commands::get_global_proxy_config,
+        commands::update_global_proxy_config,
+        commands::get_proxy_config_for_app,
+        commands::update_proxy_config_for_app,
+        commands::get_default_cost_multiplier,
+        commands::set_default_cost_multiplier,
+        commands::get_pricing_model_source,
+        commands::set_pricing_model_source,
+        commands::is_proxy_running,
+        commands::is_live_takeover_active,
+        commands::switch_proxy_provider,
+        commands::get_provider_health,
+        commands::reset_circuit_breaker,
+        commands::get_circuit_breaker_config,
+        commands::update_circuit_breaker_config,
+        commands::get_circuit_breaker_stats,
+        commands::get_failover_queue,
+        commands::get_available_providers_for_failover,
+        commands::add_to_failover_queue,
+        commands::remove_from_failover_queue,
+        commands::get_auto_failover_enabled,
+        commands::set_auto_failover_enabled,
+        commands::stream_check_provider,
+        commands::stream_check_all_providers,
+        commands::get_stream_check_config,
+        commands::save_stream_check_config,
+        commands::get_global_proxy_url,
+        commands::set_global_proxy_url,
+        commands::test_proxy_url,
+        commands::get_upstream_proxy_status,
+    }
+    mod dispatch_openclaw {
+        commands::import_openclaw_providers_from_live,
+        commands::get_openclaw_live_provider_ids,
+        commands::get_openclaw_live_provider,
+        commands::scan_openclaw_config_health,
+        commands::get_openclaw_default_model,
+        commands::set_openclaw_default_model,
+        commands::get_openclaw_model_catalog,
+        commands::set_openclaw_model_catalog,
+        commands::get_openclaw_agents_defaults,
+        commands::set_openclaw_agents_defaults,
+        commands::get_openclaw_env,
+        commands::set_openclaw_env,
+        commands::get_openclaw_tools,
+        commands::set_openclaw_tools,
+        commands::read_workspace_file,
+        commands::write_workspace_file,
+        commands::list_daily_memory_files,
+        commands::read_daily_memory_file,
+        commands::write_daily_memory_file,
+        commands::delete_daily_memory_file,
+        commands::search_daily_memory_files,
+        commands::open_workspace_directory,
+    }
+    mod dispatch_security {
+        commands::get_security_events,
+        commands::get_security_events_summary,
+        commands::clear_security_events,
+        commands::get_security_audit_settings,
+        commands::update_security_audit_settings,
+        commands::get_security_audit_logs,
+        commands::get_security_audit_notification_batch,
+        commands::get_security_event_count,
+        commands::clear_security_audit_logs,
+        commands::get_security_rules,
+        commands::update_builtin_security_rule_action,
+        commands::update_custom_security_rule_action,
+        commands::save_custom_security_rule,
+        commands::toggle_custom_security_rule,
+        commands::delete_custom_security_rule,
+        commands::test_security_rule_match,
+        commands::get_security_audit_alerts,
+    }
+    mod dispatch_tool_risk {
+        commands::get_tool_risk_rules,
+        commands::get_tool_risk_rule,
+        commands::save_custom_tool_risk_rule,
+        commands::delete_custom_tool_risk_rule,
+        commands::toggle_tool_risk_rule,
+        commands::reset_builtin_tool_risk_rule,
+        commands::test_tool_risk_rule_match,
+        commands::get_tool_risk_settings,
+        commands::update_tool_risk_settings,
+        commands::get_tool_risk_events,
+        commands::get_tool_risk_events_after,
+        commands::clear_tool_risk_events,
+        commands::get_tool_risk_policy_changes,
+        commands::clear_tool_risk_policy_changes,
+        commands::get_tool_risk_command_lists,
+        commands::save_tool_risk_command_list,
+        commands::delete_tool_risk_command_list,
+        commands::preview_tool_risk_command_pattern,
     }
 }
 
@@ -904,185 +1361,8 @@ pub fn run() {
                 log::info!("✓ First-run welcome notice pending");
             }
 
-            // 1.6. 自动同步累加模式应用的原生 providers 到数据库
-            //
-            // additive 模式的 import 函数按 id 幂等——
-            // 新 id 执行导入，已有 id 则更新 settings 和 display name，所以每次
-            // 启动都跑是安全的：既保证新装用户开箱可见 live 中的供应商，也让外部
-            // 修改的 live 文件能在重启后同步到数据库（与之前依赖前端"导入当前配置"
-            // 按钮手动触发不同）。
-            //
-            // 底层 read_*_config 在文件不存在时返回默认空配置，因此新装且无
-            // live 文件的用户走 Ok(0) 路径，不会产生错误日志噪音。
-            if app_state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
-            match crate::services::provider::import_opencode_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenCode provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenCode provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenCode providers: {e}"),
-            }
-            }
-            if app_state.db.owns_native_client(&AppType::OpenClaw).unwrap_or(false) {
-            match crate::services::provider::import_openclaw_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenClaw provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenClaw provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenClaw providers: {e}"),
-            }
-            }
-            if app_state.db.owns_native_client(&AppType::Hermes).unwrap_or(false) {
-            match crate::services::provider::import_hermes_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Hermes provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No Hermes provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import Hermes providers: {e}"),
-            }
-            }
-            if app_state.db.owns_native_client(&AppType::Pi).unwrap_or(false) {
-            match crate::services::provider::import_pi_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Pi provider(s) from native config");
-                }
-                Ok(_) => log::debug!("○ No Pi provider changes from native config"),
-                Err(e) => log::warn!("✗ Failed to import Pi providers: {e}"),
-            }
-            }
-
-            // 2. OMO 配置导入（当数据库中无 OMO provider 时，从本地文件导入）
-            {
-                let has_omo = app_state
-                    .db
-                    .get_all_providers("opencode")
-                    .map(|providers| providers.values().any(|p| p.category.as_deref() == Some("omo")))
-                    .unwrap_or(false);
-                if !has_omo && app_state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::STANDARD) {
-                        Ok(provider) => {
-                            log::info!("✓ Imported OMO config from local as provider '{}'", provider.name);
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO config from local: {e}");
-                        }
-                    }
-                }
-            }
-
-            // 2.3 OMO Slim config import (when no omo-slim provider in DB, import from local)
-            {
-                let has_omo_slim = app_state
-                    .db
-                    .get_all_providers("opencode")
-                    .map(|providers| {
-                        providers
-                            .values()
-                            .any(|p| p.category.as_deref() == Some("omo-slim"))
-                    })
-                    .unwrap_or(false);
-                if !has_omo_slim && app_state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::SLIM) {
-                        Ok(provider) => {
-                            log::info!(
-                                "✓ Imported OMO Slim config from local as provider '{}'",
-                                provider.name
-                            );
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO Slim config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO Slim config from local: {e}");
-                        }
-                    }
-                }
-            }
-
-            // 3. 导入 MCP 服务器配置（表空时触发）
-            if !app_state.db.is_native_storage().unwrap_or(true) && app_state.db.is_mcp_table_empty().unwrap_or(false) {
-                log::info!("MCP table empty, importing from live configurations...");
-
-                match crate::services::mcp::McpService::import_from_claude(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Claude");
-                    }
-                    Ok(_) => log::debug!("○ No Claude MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Claude MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_codex(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Codex");
-                    }
-                    Ok(_) => log::debug!("○ No Codex MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Codex MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_gemini(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Gemini");
-                    }
-                    Ok(_) => log::debug!("○ No Gemini MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Gemini MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_grokbuild(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Grok Build");
-                    }
-                    Ok(_) => log::debug!("○ No Grok Build MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Grok Build MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_opencode(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from OpenCode");
-                    }
-                    Ok(_) => log::debug!("○ No OpenCode MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import OpenCode MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_hermes(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Hermes");
-                    }
-                    Ok(_) => log::debug!("○ No Hermes MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Hermes MCP: {e}"),
-                }
-            }
-
-            // 4. 导入提示词文件（表空时触发）
-            if !app_state.db.is_native_storage().unwrap_or(true) && app_state.db.is_prompts_table_empty().unwrap_or(false) {
-                log::info!("Prompts table empty, importing from live configurations...");
-
-                for app in [
-                    crate::app_config::AppType::Claude,
-                    crate::app_config::AppType::Codex,
-                    crate::app_config::AppType::Gemini,
-                    crate::app_config::AppType::GrokBuild,
-                    crate::app_config::AppType::OpenCode,
-                    crate::app_config::AppType::OpenClaw,
-                    crate::app_config::AppType::Hermes,
-                    crate::app_config::AppType::Pi,
-                ] {
-                    match crate::services::prompt::PromptService::import_from_file_on_first_launch(
-                        &app_state,
-                        app.clone(),
-                    ) {
-                        Ok(count) if count > 0 => {
-                            log::info!("✓ Imported {count} prompt(s) for {}", app.as_str());
-                        }
-                        Ok(_) => log::debug!("○ No prompt file found for {}", app.as_str()),
-                        Err(e) => log::warn!("✗ Failed to import prompt for {}: {e}", app.as_str()),
-                    }
-                }
-            }
-
-            // 启动阶段不再无条件保存,避免意外覆盖用户配置。
+            // Defer external-client live sync, OMO import, and legacy empty-table
+            // MCP/Prompt imports past window display so cold startup is not blocked by disk I/O.
 
             // 注册 deep-link URL 处理器（使用正确的 DeepLinkExt API）
             log::info!("=== Registering deep-link URL handler ===");
@@ -1318,6 +1598,28 @@ pub fn run() {
                 }
             }
 
+            varyai_backend::services::sync_hooks::register_webdav_notify(
+                varyai_ops::services::webdav_auto_sync::notify_db_changed,
+            );
+            varyai_backend::services::sync_hooks::register_s3_notify(
+                varyai_ops::services::s3_auto_sync::notify_db_changed,
+            );
+            varyai_backend::session_manager::history_shared::register_settler(
+                varyai_session_history::history::redactions::settle,
+            );
+            varyai_backend::tray_hooks::register_tray_hooks(
+                |app, app_state| {
+                    if let Ok(new_menu) = crate::tray::create_tray_menu(app, app_state) {
+                        if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
+                            if let Err(e) = tray.set_menu(Some(new_menu)) {
+                                log::error!("[Failover] 更新托盘菜单失败: {e}");
+                            }
+                        }
+                    }
+                },
+                crate::tray::update_security_audit_icon,
+            );
+
             // 异常退出恢复 + 代理状态自动恢复
             let startup_restore_guard = app
                 .state::<AppState>()
@@ -1348,6 +1650,145 @@ pub fn run() {
                         log::info!("Live 配置已恢复");
                     }
                 }
+
+                // Sync additive-mode native providers after crash recovery and before
+                // proxy/Pi restoration so live files are consistent and setup() stays
+                // non-blocking for window display.
+                let synced_apps = {
+                    let sync_handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let state = sync_handle.state::<AppState>();
+                        let mut synced_apps: Vec<&'static str> = Vec::new();
+
+                        if state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
+                            match crate::services::provider::import_opencode_providers_from_live(
+                                &state,
+                            ) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("opencode");
+                                    log::info!(
+                                        "✓ Synced {count} OpenCode provider(s) from live config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No OpenCode provider changes from live config")
+                                }
+                                Err(e) => {
+                                    log::warn!("✗ Failed to import OpenCode providers: {e}")
+                                }
+                            }
+                        }
+                        if state.db.owns_native_client(&AppType::OpenClaw).unwrap_or(false) {
+                            match crate::services::provider::import_openclaw_providers_from_live(
+                                &state,
+                            ) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("openclaw");
+                                    log::info!(
+                                        "✓ Synced {count} OpenClaw provider(s) from live config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No OpenClaw provider changes from live config")
+                                }
+                                Err(e) => {
+                                    log::warn!("✗ Failed to import OpenClaw providers: {e}")
+                                }
+                            }
+                        }
+                        if state.db.owns_native_client(&AppType::Hermes).unwrap_or(false) {
+                            match crate::services::provider::import_hermes_providers_from_live(
+                                &state,
+                            ) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("hermes");
+                                    log::info!(
+                                        "✓ Synced {count} Hermes provider(s) from live config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No Hermes provider changes from live config")
+                                }
+                                Err(e) => log::warn!("✗ Failed to import Hermes providers: {e}"),
+                            }
+                        }
+                        if state.db.owns_native_client(&AppType::Pi).unwrap_or(false) {
+                            match crate::services::provider::import_pi_providers_from_live(&state) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("pi");
+                                    log::info!(
+                                        "✓ Synced {count} Pi provider(s) from native config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No Pi provider changes from native config")
+                                }
+                                Err(e) => log::warn!("✗ Failed to import Pi providers: {e}"),
+                            }
+                        }
+
+                        if state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
+                            let opencode_providers =
+                                state.db.get_all_providers("opencode").unwrap_or_default();
+                            let has_omo = opencode_providers
+                                .values()
+                                .any(|p| p.category.as_deref() == Some("omo"));
+                            if !has_omo {
+                                match crate::services::OmoService::import_from_local(
+                                    &state,
+                                    &crate::services::omo::STANDARD,
+                                ) {
+                                    Ok(provider) => {
+                                        if !synced_apps.contains(&"opencode") {
+                                            synced_apps.push("opencode");
+                                        }
+                                        log::info!(
+                                            "✓ Imported OMO config from local as provider '{}'",
+                                            provider.name
+                                        );
+                                    }
+                                    Err(AppError::OmoConfigNotFound) => {
+                                        log::debug!("○ No OMO config to import");
+                                    }
+                                    Err(e) => {
+                                        log::warn!("✗ Failed to import OMO config from local: {e}");
+                                    }
+                                }
+                            }
+                            let has_omo_slim = opencode_providers
+                                .values()
+                                .any(|p| p.category.as_deref() == Some("omo-slim"));
+                            if !has_omo_slim {
+                                match crate::services::OmoService::import_from_local(
+                                    &state,
+                                    &crate::services::omo::SLIM,
+                                ) {
+                                    Ok(provider) => {
+                                        if !synced_apps.contains(&"opencode") {
+                                            synced_apps.push("opencode");
+                                        }
+                                        log::info!(
+                                            "✓ Imported OMO Slim config from local as provider '{}'",
+                                            provider.name
+                                        );
+                                    }
+                                    Err(AppError::OmoConfigNotFound) => {
+                                        log::debug!("○ No OMO Slim config to import");
+                                    }
+                                    Err(e) => {
+                                        log::warn!(
+                                            "✗ Failed to import OMO Slim config from local: {e}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        synced_apps
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
 
                 // Rename legacy Kimi groups after recovery and before routes are rebuilt.
                 {
@@ -1393,6 +1834,106 @@ pub fn run() {
                     .await;
                 drop(_startup_restore_guard);
                 let _ = app_handle.emit("agent-connections-updated", ());
+                if !synced_apps.is_empty() {
+                    tray::refresh_tray_menu(&app_handle);
+                    for app_type in synced_apps {
+                        let _ = app_handle.emit(
+                            "provider-switched",
+                            serde_json::json!({
+                                "appType": app_type,
+                                "providerId": "",
+                            }),
+                        );
+                    }
+                }
+
+                // Defer legacy first-launch MCP and prompt imports off the critical path.
+                {
+                    let import_handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let state = import_handle.state::<AppState>();
+                        if !state.db.is_native_storage().unwrap_or(true)
+                            && state.db.is_mcp_table_empty().unwrap_or(false)
+                        {
+                            log::info!("MCP table empty, importing from live configurations...");
+                            for (label, result) in [
+                                (
+                                    "Claude",
+                                    crate::services::mcp::McpService::import_from_claude(&state),
+                                ),
+                                (
+                                    "Codex",
+                                    crate::services::mcp::McpService::import_from_codex(&state),
+                                ),
+                                (
+                                    "Gemini",
+                                    crate::services::mcp::McpService::import_from_gemini(&state),
+                                ),
+                                (
+                                    "Grok Build",
+                                    crate::services::mcp::McpService::import_from_grokbuild(&state),
+                                ),
+                                (
+                                    "OpenCode",
+                                    crate::services::mcp::McpService::import_from_opencode(&state),
+                                ),
+                                (
+                                    "Hermes",
+                                    crate::services::mcp::McpService::import_from_hermes(&state),
+                                ),
+                            ] {
+                                match result {
+                                    Ok(count) if count > 0 => {
+                                        log::info!("✓ Imported {count} MCP server(s) from {label}");
+                                    }
+                                    Ok(_) => {
+                                        log::debug!("○ No {label} MCP servers found to import")
+                                    }
+                                    Err(e) => log::warn!("✗ Failed to import {label} MCP: {e}"),
+                                }
+                            }
+                        }
+
+                        if !state.db.is_native_storage().unwrap_or(true)
+                            && state.db.is_prompts_table_empty().unwrap_or(false)
+                        {
+                            log::info!(
+                                "Prompts table empty, importing from live configurations..."
+                            );
+                            for app in [
+                                crate::app_config::AppType::Claude,
+                                crate::app_config::AppType::Codex,
+                                crate::app_config::AppType::Gemini,
+                                crate::app_config::AppType::GrokBuild,
+                                crate::app_config::AppType::OpenCode,
+                                crate::app_config::AppType::OpenClaw,
+                                crate::app_config::AppType::Hermes,
+                                crate::app_config::AppType::Pi,
+                            ] {
+                                match crate::services::prompt::PromptService::import_from_file_on_first_launch(
+                                    &state,
+                                    app.clone(),
+                                ) {
+                                    Ok(count) if count > 0 => {
+                                        log::info!(
+                                            "✓ Imported {count} prompt(s) for {}",
+                                            app.as_str()
+                                        );
+                                    }
+                                    Ok(_) => {
+                                        log::debug!("○ No prompt file found for {}", app.as_str())
+                                    }
+                                    Err(e) => {
+                                        log::warn!(
+                                            "✗ Failed to import prompt for {}: {e}",
+                                            app.as_str()
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
 
                 // Keep each edition's catalog and cleanup progressing while the other is busy.
                 for edition in crate::services::trae_bridge::shared::Edition::ALL {
@@ -1540,550 +2081,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(telemetry::guard_invoke_handler(tauri::generate_handler![
-            tray_panel::tray_panel_resize,
-            tray_panel::tray_panel_hide,
-            tray_panel::tray_panel_open,
-            tray_panel::take_workspace_navigation,
-            tray_panel::broadcast_workspace_change,
-            tray_panel::tray_panel_quit,
-            commands::list_agent_connections,
-            commands::get_agent_connection,
-            commands::diagnose_codex_proxy,
-            commands::get_agent_native_model,
-            commands::get_agent_model_control,
-            commands::authorize_agent_model_control,
-            commands::get_agent_model_catalog,
-            commands::get_agent_native_models,
-            commands::get_agent_model_visibility,
-            commands::set_agent_model_visibility,
-            commands::set_agent_connection,
-            commands::reapply_agent_connection,
-            commands::restart_agent_connection,
-            commands::list_gateway_keys,
-            commands::list_routing_upstreams,
-            commands::native_subscription_accounts,
-            commands::native_subscription_start,
-            commands::native_subscription_poll,
-            commands::native_subscription_cancel,
-            commands::native_subscription_callback,
-            commands::native_subscription_import,
-            commands::native_subscription_remove,
-            commands::native_subscription_project,
-            commands::native_subscription_models,
-            commands::native_subscription_quota,
-            commands::preview_provider_import,
-            commands::import_provider_sources,
-            commands::routing_upstream_editor,
-            commands::routing_upstream_keys,
-            commands::routing_upstream_quota,
-            commands::reveal_routing_upstream_key,
-            commands::save_codex_provider,
-            commands::create_codex_provider,
-            commands::codex_browser_login_start,
-            commands::codex_browser_login_poll,
-            commands::codex_browser_login_callback,
-            commands::codex_browser_login_cancel,
-            commands::codex_provider_models,
-            commands::forget_codex_provider_account,
-            commands::codex_provider_quota,
-            commands::quota_panel_history,
-            commands::quota_panel_note,
-            commands::quota_panel_codex,
-            commands::quota_panel_policy,
-            commands::quota_panel_reset,
-            commands::import_codex_provider_account,
-            commands::test_codex_provider_model,
-            commands::discover_routing_upstream_models,
-            commands::probe_routing_upstream,
-            commands::save_routing_upstream,
-            commands::fetch_provider_icon,
-            commands::delete_routing_upstream,
-            commands::list_intent_routing_providers,
-            commands::routing_trace_snapshot,
-            commands::routing_trace_history,
-            commands::list_intent_routing_groups,
-            commands::refresh_intent_routing_catalogs,
-            commands::set_intent_routing_auto_create,
-            commands::restore_discovered_routing_group,
-            commands::set_routing_context_settings,
-            commands::get_routing_context_settings,
-            commands::get_routing_auto_group_skip,
-            commands::set_routing_auto_group_skip,
-            commands::set_discovered_routing_group_enabled,
-            commands::save_intent_routing_group,
-            commands::arrange_routing_groups,
-            commands::delete_intent_routing_group,
-            commands::preview_intent_routing_plan,
-            commands::resolve_routing_group_matches,
-            commands::trial_intent_routing_classification,
-            commands::intent_routing_client_status,
-            commands::connect_intent_routing_client,
-            commands::disconnect_intent_routing_client,
-            commands::cleanup_intent_routing_orphan,
-            commands::start_intent_routing_session,
-            commands::stop_intent_routing_session,
-            commands::get_gateway_catalog,
-            commands::bind_gateway_agent,
-            commands::list_gateway_usage,
-            commands::create_gateway_key,
-            commands::reveal_gateway_key,
-            commands::update_gateway_key,
-            commands::revoke_gateway_key,
-            commands::delete_gateway_key,
-            commands::get_providers,
-            commands::get_current_provider,
-            commands::add_provider,
-            commands::duplicate_provider,
-            commands::submit_provider_request,
-            commands::update_provider,
-            commands::delete_provider,
-            commands::remove_provider_from_live_config,
-            commands::switch_provider,
-            commands::import_default_config,
-            commands::get_claude_desktop_status,
-            commands::get_claude_desktop_default_routes,
-            commands::import_claude_desktop_providers_from_claude,
-            commands::ensure_claude_desktop_official_provider,
-            commands::ensure_codex_official_provider,
-            commands::ensure_grokbuild_official_provider,
-            commands::get_claude_config_status,
-            commands::get_config_status,
-            commands::get_claude_code_config_path,
-            commands::get_config_dir,
-            commands::open_config_folder,
-            commands::pick_directory,
-            commands::get_notification_permission_status,
-            commands::request_notification_permission,
-            commands::open_notification_settings,
-            commands::send_system_notification,
-            commands::open_external,
-            star_invitation::is_star_invitation_eligible,
-            star_invitation::star_varyai_repository,
-            commands::get_init_error,
-            storage_setup::get_storage_setup,
-            storage_setup::complete_storage_setup,
-            commands::get_skills_migration_result,
-            commands::get_app_config_path,
-            commands::get_default_app_data_dir,
-            commands::open_app_config_folder,
-            commands::get_claude_common_config_snippet,
-            commands::set_claude_common_config_snippet,
-            commands::get_common_config_snippet,
-            commands::set_common_config_snippet,
-            commands::update_toml_common_config_snippet,
-            commands::extract_common_config_snippet,
-            commands::read_live_provider_settings,
-            commands::get_settings,
-            commands::get_telemetry_preferences,
-            commands::set_telemetry_enabled,
-            commands::acknowledge_analytics_report,
-            commands::save_settings,
-            commands::has_codex_unify_history_backup,
-            commands::restore_codex_unified_history,
-            commands::get_rectifier_config,
-            commands::set_rectifier_config,
-            commands::get_optimizer_config,
-            commands::set_optimizer_config,
-            commands::get_copilot_optimizer_config,
-            commands::set_copilot_optimizer_config,
-            commands::get_log_config,
-            commands::set_log_config,
-            commands::export_application_log,
-            commands::restart_app,
-            commands::install_update_and_restart,
-            commands::cancel_update_download,
-            commands::check_app_update_available,
-            commands::check_for_updates,
-            commands::is_portable_mode,
-            commands::copy_text_to_clipboard,
-            session_manager::history::export::preview_native_history_markdown,
-            session_manager::history::export::native_history_markdown,
-            session_manager::history::export::save_native_history_markdown,
-            commands::get_claude_plugin_status,
-            commands::read_claude_plugin_config,
-            commands::apply_claude_plugin_config,
-            commands::is_claude_plugin_applied,
-            commands::apply_claude_onboarding_skip,
-            commands::clear_claude_onboarding_skip,
-            // Claude MCP management
-            commands::get_claude_mcp_status,
-            commands::read_claude_mcp_config,
-            commands::upsert_claude_mcp_server,
-            commands::delete_claude_mcp_server,
-            commands::validate_mcp_command,
-            // usage query
-            commands::queryProviderUsage,
-            commands::testUsageScript,
-            // subscription quota
-            commands::get_subscription_quota,
-            commands::get_codex_oauth_quota,
-            commands::get_codex_oauth_models,
-            commands::get_xai_oauth_models,
-            commands::get_xai_oauth_quota,
-            commands::get_coding_plan_quota,
-            commands::get_balance,
-            // New MCP via config.json (SSOT)
-            commands::get_mcp_config,
-            commands::upsert_mcp_server_in_config,
-            commands::delete_mcp_server_in_config,
-            commands::set_mcp_enabled,
-            // Unified MCP management
-            commands::get_mcp_servers,
-            commands::upsert_mcp_server,
-            commands::delete_mcp_server,
-            commands::toggle_mcp_app,
-            commands::import_mcp_from_apps,
-            // Prompt management
-            commands::get_prompts,
-            commands::upsert_prompt,
-            commands::delete_prompt,
-            commands::enable_prompt,
-            commands::import_prompt_from_file,
-            commands::get_current_prompt_file_content,
-            commands::get_pi_prompt_file,
-            commands::replace_pi_prompt_file,
-            commands::delete_pi_prompt_file,
-            commands::list_pi_prompt_templates,
-            commands::upsert_pi_prompt_template,
-            commands::delete_pi_prompt_template,
-            // Pi native provider and session views
-            commands::get_pi_current_state,
-            commands::get_pi_routing_status,
-            commands::preview_pi_routing,
-            commands::configure_pi_routing,
-            commands::disable_pi_routing,
-            commands::update_pi_provider_usage_script,
-            commands::get_pi_session_discovery,
-            // Profile management (项目配置方案)
-            commands::list_profiles,
-            commands::create_profile,
-            commands::update_profile,
-            commands::delete_profile,
-            commands::clear_current_profile,
-            commands::apply_profile,
-            commands::capture_profile_bundle,
-            commands::preview_profile_bundle,
-            commands::apply_profile_bundle,
-            commands::undo_profile_bundle,
-            // Fetch OpenAI-compatible and Anthropic model lists. Response data structure:
-            // data[].id, data[]?.owned_by. Special: supports Zhipu OpenAI Responses models[].slug.
-            commands::get_model_context_windows,
-            commands::fetch_models_for_config,
-            commands::detect_provider_protocols,
-            commands::get_opencode_models,
-            // ours: endpoint speed test + custom endpoint management
-            commands::test_api_endpoints,
-            commands::get_custom_endpoints,
-            commands::add_custom_endpoint,
-            commands::remove_custom_endpoint,
-            commands::update_endpoint_last_used,
-            // app_config_dir override via Store
-            commands::get_app_config_dir_override,
-            commands::set_app_config_dir_override,
-            // provider sort order management
-            commands::update_providers_sort_order,
-            // theirs: config import/export and dialogs
-            commands::export_config_to_file,
-            commands::import_config_from_file,
-            commands::webdav_test_connection,
-            commands::webdav_sync_upload,
-            commands::webdav_sync_download,
-            commands::webdav_sync_save_settings,
-            commands::webdav_sync_fetch_remote_info,
-            commands::s3_test_connection,
-            commands::s3_sync_upload,
-            commands::s3_sync_download,
-            commands::s3_sync_save_settings,
-            commands::s3_sync_fetch_remote_info,
-            commands::save_file_dialog,
-            commands::open_file_dialog,
-            commands::open_zip_file_dialog,
-            commands::create_db_backup,
-            commands::list_db_backups,
-            commands::restore_db_backup,
-            commands::rename_db_backup,
-            commands::delete_db_backup,
-            commands::sync_current_providers_live,
-            // Deep link import
-            commands::parse_deeplink,
-            commands::merge_deeplink_config,
-            commands::import_from_deeplink,
-            commands::import_from_deeplink_unified,
-            update_tray_menu,
-            // Environment variable management
-            commands::check_env_conflicts,
-            commands::delete_env_vars,
-            commands::restore_env_backup,
-            // Skill management (v3.10.0+ unified)
-            commands::get_installed_skills,
-            commands::get_skill_backups,
-            commands::delete_skill_backup,
-            commands::install_skill_unified,
-            commands::uninstall_skill_unified,
-            commands::restore_skill_backup,
-            commands::toggle_skill_app,
-            commands::scan_unmanaged_skills,
-            commands::import_skills_from_apps,
-            commands::discover_available_skills,
-            commands::check_skill_updates,
-            commands::update_skill,
-            commands::migrate_skill_storage,
-            commands::search_skills_sh,
-            // Skill management (legacy API compatibility)
-            commands::get_skills,
-            commands::get_skills_for_app,
-            commands::install_skill,
-            commands::install_skill_for_app,
-            commands::uninstall_skill,
-            commands::uninstall_skill_for_app,
-            commands::get_skill_repos,
-            commands::add_skill_repo,
-            commands::remove_skill_repo,
-            commands::install_skills_from_zip,
-            // Auto launch
-            commands::set_auto_launch,
-            commands::get_auto_launch_status,
-            // Proxy server management
-            commands::start_proxy_server,
-            commands::stop_proxy_server,
-            commands::stop_proxy_with_restore,
-            commands::get_proxy_takeover_status,
-            commands::get_agent_installations,
-            commands::get_agent_versions,
-            commands::get_desktop_agent_installers,
-            commands::install_desktop_agent,
-            commands::cancel_desktop_agent_install,
-            commands::cancel_tool_lifecycle_action,
-            commands::resume_desktop_agent_install,
-            commands::update_desktop_agent,
-            commands::get_qoder_certificate_status,
-            commands::clear_qoder_certificate,
-            commands::rebuild_qoder_certificate,
-            commands::set_proxy_takeover_for_app,
-            commands::launch_doubao_work_for_audit,
-            commands::get_proxy_status,
-            commands::get_proxy_config,
-            commands::update_proxy_config,
-            // Global & Per-App Config
-            commands::get_global_proxy_config,
-            commands::update_global_proxy_config,
-            commands::get_proxy_config_for_app,
-            commands::update_proxy_config_for_app,
-            commands::get_default_cost_multiplier,
-            commands::set_default_cost_multiplier,
-            commands::get_pricing_model_source,
-            commands::set_pricing_model_source,
-            commands::is_proxy_running,
-            commands::is_live_takeover_active,
-            commands::switch_proxy_provider,
-            // Proxy failover commands
-            commands::get_provider_health,
-            commands::reset_circuit_breaker,
-            commands::get_circuit_breaker_config,
-            commands::update_circuit_breaker_config,
-            commands::get_circuit_breaker_stats,
-            // Failover queue management
-            commands::get_failover_queue,
-            commands::get_available_providers_for_failover,
-            commands::add_to_failover_queue,
-            commands::remove_from_failover_queue,
-            commands::get_auto_failover_enabled,
-            commands::set_auto_failover_enabled,
-            // Usage statistics
-            commands::get_tray_usage,
-            commands::get_usage_summary,
-            commands::get_usage_summary_by_app,
-            commands::get_usage_trends,
-            commands::get_provider_stats,
-            commands::get_model_stats,
-            commands::get_usage_model_labels,
-            commands::get_request_logs,
-            commands::get_request_detail,
-            commands::get_model_pricing,
-            commands::update_model_pricing,
-            commands::update_model_pricing_batch,
-            commands::delete_model_pricing,
-            commands::get_models_dev_sync_config,
-            commands::save_models_dev_sync_config,
-            commands::record_models_dev_sync_result,
-            commands::check_provider_limits,
-            // Session usage sync
-            commands::sync_session_usage,
-            commands::rebuild_codex_usage,
-            commands::get_usage_data_sources,
-            // Stream health check
-            commands::stream_check_provider,
-            commands::stream_check_all_providers,
-            commands::get_stream_check_config,
-            commands::save_stream_check_config,
-            // The legacy all-Agent, raw-path, delete and shell IPCs are not workspace capabilities.
-            commands::list_session_history_access,
-            commands::set_session_history_access,
-            commands::set_global_session_history_access,
-            commands::list_native_history,
-            commands::native_history_trash_list,
-            commands::native_history_trash_move,
-            commands::native_history_trash_restore,
-            commands::native_history_trash_purge,
-            commands::native_history_short_sessions,
-            commands::recent_history_observations,
-            commands::gateway_history_trash_list,
-            commands::gateway_history_trash_move,
-            commands::gateway_history_trash_restore,
-            commands::gateway_history_trash_purge,
-            commands::read_native_history,
-            commands::read_doubao_account_history,
-            commands::continue_native_history,
-            commands::get_tool_versions,
-            commands::run_tool_lifecycle_action,
-            commands::probe_tool_installations,
-            // Provider terminal
-            commands::open_provider_terminal,
-            // Connection preset management
-            commands::list_connection_presets,
-            commands::save_connection_preset,
-            commands::delete_connection_preset,
-            // Universal Provider management
-            commands::get_universal_providers,
-            commands::get_universal_provider,
-            commands::upsert_universal_provider,
-            commands::delete_universal_provider,
-            commands::sync_universal_provider,
-            // OpenCode specific
-            commands::import_opencode_providers_from_live,
-            commands::get_opencode_live_provider_ids,
-            commands::get_qoder_live_provider_ids,
-            commands::get_qoder_settings,
-            commands::save_qoder_settings,
-            commands::get_workbuddy_live_provider_ids,
-            commands::get_workbuddy_settings,
-            commands::get_workbuddy_checkin_status,
-            commands::check_in_workbuddy,
-            commands::set_workbuddy_auto_checkin,
-            commands::get_workbuddy_checkin_accounts,
-            commands::start_workbuddy_checkin_login,
-            commands::poll_workbuddy_checkin_login,
-            commands::cancel_workbuddy_checkin_login,
-            commands::remove_workbuddy_checkin_account,
-            commands::get_doubao_checkin_accounts,
-            commands::get_agent_rewards,
-            commands::connect_qoder_native_rewards,
-            commands::claim_agent_rewards,
-            commands::set_agent_rewards_auto,
-            commands::start_agent_rewards_login,
-            commands::poll_agent_rewards_login,
-            commands::cancel_agent_rewards_login,
-            commands::forget_agent_rewards_account,
-            commands::check_in_doubao,
-            commands::set_doubao_auto_checkin,
-            commands::save_workbuddy_settings,
-            commands::get_workbuddy_default_config_dir,
-            // OpenClaw specific
-            commands::import_openclaw_providers_from_live,
-            commands::get_openclaw_live_provider_ids,
-            commands::get_openclaw_live_provider,
-            commands::scan_openclaw_config_health,
-            commands::get_openclaw_default_model,
-            commands::set_openclaw_default_model,
-            commands::get_openclaw_model_catalog,
-            commands::set_openclaw_model_catalog,
-            commands::get_openclaw_agents_defaults,
-            commands::set_openclaw_agents_defaults,
-            commands::get_openclaw_env,
-            commands::set_openclaw_env,
-            commands::get_openclaw_tools,
-            commands::set_openclaw_tools,
-            // Hermes specific
-            commands::import_hermes_providers_from_live,
-            commands::get_hermes_live_provider_ids,
-            commands::get_hermes_live_provider,
-            commands::get_hermes_model_config,
-            commands::open_hermes_web_ui,
-            commands::launch_hermes_dashboard,
-            commands::get_hermes_memory,
-            commands::set_hermes_memory,
-            commands::get_hermes_memory_limits,
-            commands::set_hermes_memory_enabled,
-            // Global upstream proxy
-            commands::get_global_proxy_url,
-            commands::set_global_proxy_url,
-            commands::test_proxy_url,
-            commands::get_upstream_proxy_status,
-            commands::scan_local_proxies,
-            // Window theme control
-            commands::set_window_theme,
-            // Generic managed auth commands
-            commands::auth_start_login,
-            commands::auth_poll_for_account,
-            commands::auth_cancel_login,
-            commands::auth_get_status,
-            commands::auth_remove_account,
-            commands::auth_set_default_account,
-            commands::auth_logout,
-            // Copilot model and usage commands
-            commands::copilot_get_models,
-            commands::copilot_get_models_for_account,
-            commands::copilot_get_usage,
-            commands::copilot_get_usage_for_account,
-            // OMO commands
-            commands::read_omo_local_file,
-            commands::get_current_omo_provider_id,
-            commands::disable_current_omo,
-            commands::read_omo_slim_local_file,
-            commands::get_current_omo_slim_provider_id,
-            commands::disable_current_omo_slim,
-            // Workspace files (OpenClaw)
-            commands::read_workspace_file,
-            commands::write_workspace_file,
-            // Daily memory files (OpenClaw workspace)
-            commands::list_daily_memory_files,
-            commands::read_daily_memory_file,
-            commands::write_daily_memory_file,
-            commands::delete_daily_memory_file,
-            commands::search_daily_memory_files,
-            commands::open_workspace_directory,
-            // lightweight mode (for testing or low-resource environments)
-            commands::enter_lightweight_mode,
-            commands::exit_lightweight_mode,
-            commands::is_lightweight_mode,
-            // Security Audit & DLP commands
-            commands::get_security_events,
-            commands::get_security_events_summary,
-            commands::clear_security_events,
-            commands::get_security_audit_settings,
-            commands::update_security_audit_settings,
-            commands::get_security_audit_logs,
-            commands::get_security_audit_notification_batch,
-            commands::get_security_event_count,
-            commands::clear_security_audit_logs,
-            commands::get_security_rules,
-            commands::update_builtin_security_rule_action,
-            commands::update_custom_security_rule_action,
-            commands::save_custom_security_rule,
-            commands::toggle_custom_security_rule,
-            commands::delete_custom_security_rule,
-            commands::test_security_rule_match,
-            commands::get_security_audit_alerts,
-            commands::get_tool_risk_rules,
-            commands::get_tool_risk_rule,
-            commands::save_custom_tool_risk_rule,
-            commands::delete_custom_tool_risk_rule,
-            commands::toggle_tool_risk_rule,
-            commands::reset_builtin_tool_risk_rule,
-            commands::test_tool_risk_rule_match,
-            commands::get_tool_risk_settings,
-            commands::update_tool_risk_settings,
-            commands::get_tool_risk_events,
-            commands::get_tool_risk_events_after,
-            commands::clear_tool_risk_events,
-            commands::get_tool_risk_policy_changes,
-            commands::clear_tool_risk_policy_changes,
-            commands::get_tool_risk_command_lists,
-            commands::save_tool_risk_command_list,
-            commands::delete_tool_risk_command_list,
-            commands::preview_tool_risk_command_pattern,
-        ]));
+        .invoke_handler(telemetry::guard_invoke_handler(dispatch_invoke));
 
     let app = builder
         .build(context)
@@ -2326,7 +2324,11 @@ pub(crate) fn remove_tray_icon_before_exit(app_handle: &tauri::AppHandle) {
 ///
 /// 检查 `proxy_config.enabled` 字段，如果有任一应用的状态为 `true`，
 /// 则自动启动代理服务并接管对应应用的 Live 配置。
-const PROXY_STARTUP_APP_TYPES: [&str; 4] = ["claude", "codex", "gemini", "grokbuild"];
+#[allow(unused_imports)]
+use varyai_backend::startup::{
+    enabled_proxy_apps_on_startup, restore_proxy_state_on_startup, shared_connections_need_resume,
+    startup_agent_eligible, PROXY_STARTUP_APP_TYPES,
+};
 
 fn initialize_optional_agent_visibility(db: &database::Database) -> Result<(), error::AppError> {
     let mut settings = settings::get_settings();
@@ -2360,166 +2362,6 @@ fn initialize_optional_agent_visibility(db: &database::Database) -> Result<(), e
     }
     settings.visible_apps = Some(visible);
     settings::update_settings(settings)
-}
-
-fn startup_agent_eligible(app: &str, visible: &settings::VisibleApps, installed: bool) -> bool {
-    installed
-        && app
-            .parse::<app_config::AppType>()
-            .is_ok_and(|app| visible.is_visible(&app))
-}
-
-async fn enabled_proxy_apps_on_startup(db: &database::Database) -> Vec<&'static str> {
-    let mut apps = Vec::new();
-    if db
-        .get_bool_flag(crate::claude_desktop_config::ROUTING_ENABLED_KEY)
-        .unwrap_or(false)
-    {
-        apps.push("claude-desktop");
-    }
-    for app_type in PROXY_STARTUP_APP_TYPES {
-        if db
-            .get_proxy_config_for_app(app_type)
-            .await
-            .is_ok_and(|config| config.enabled)
-        {
-            apps.push(app_type);
-        }
-    }
-    if db
-        .get_bool_flag(services::workbuddy_proxy::ENABLED_KEY)
-        .unwrap_or(false)
-    {
-        apps.push("workbuddy");
-    }
-    if db
-        .get_bool_flag(services::qoder_proxy::ENABLED_KEY)
-        .unwrap_or(false)
-    {
-        apps.push("qoder");
-    }
-    if db
-        .get_bool_flag(services::doubao_work::ENABLED_KEY)
-        .unwrap_or(false)
-    {
-        apps.push("doubaowork");
-    }
-    if db
-        .get_bool_flag(services::trae_bridge::ENABLED_KEY)
-        .unwrap_or(false)
-    {
-        apps.push("trae");
-    }
-    for app in services::agent_clients::APPS {
-        if db
-            .get_bool_flag(&services::agent_clients::enabled_key(app))
-            .unwrap_or(false)
-        {
-            apps.push(*app);
-        }
-    }
-    apps
-}
-
-fn shared_connections_need_resume(manager: &services::agent_connections::Manager) -> bool {
-    manager.bridge_enabled()
-        || manager
-            .bridge_for(services::trae_bridge::shared::Edition::International)
-            .bridge_enabled()
-        || crate::services::agent_connections::APPS
-            .iter()
-            .filter(|app| **app != "codex")
-            .any(|app| manager.load(app).is_ok_and(|receipt| receipt.is_some()))
-}
-
-async fn restore_proxy_state_on_startup(state: &store::AppState) {
-    if !claude_desktop_config::routing_enabled(&state.db).unwrap_or(false) {
-        if let Err(error) = claude_desktop_config::suspend_routing(&state.db) {
-            log::warn!("Claude Desktop routing recovery failed: {error}");
-        }
-    }
-    let manager = state.proxy_service.agent_connections.clone();
-    let shared = tokio::task::spawn_blocking(move || shared_connections_need_resume(&manager))
-        .await
-        .unwrap_or(false);
-    let trae_responses = services::trae_bridge::shared::Edition::ALL
-        .into_iter()
-        .any(|edition| {
-            state
-                .db
-                .get_bool_flag(edition.consent_key())
-                .unwrap_or(false)
-                && services::trae_bridge::selection::has_managed_responses(&state.db, edition)
-                    .unwrap_or(false)
-        });
-    if shared || trae_responses {
-        if state.proxy_service.start().await.is_ok() {
-            if shared {
-                state.proxy_service.sync_shared_agent_catalogs().await;
-            }
-        } else {
-            log::warn!("Shared Agent connections could not resume");
-        }
-    }
-    let manager = state.proxy_service.agent_connections.clone();
-    if let Ok(Ok(Some(selected))) =
-        tokio::task::spawn_blocking(move || manager.codex_intent()).await
-    {
-        if state.proxy_service.start().await.is_err()
-            || state
-                .proxy_service
-                .connect_codex_agent(true, false, selected)
-                .await
-                .is_err()
-        {
-            log::warn!("Codex shared connection could not resume; reconnect is required");
-        }
-    }
-    // 收集需要恢复接管的应用列表（从 proxy_config.enabled 读取）
-    let apps_to_restore = enabled_proxy_apps_on_startup(&state.db).await;
-
-    if apps_to_restore.is_empty() {
-        log::debug!("启动时无需恢复代理状态");
-        return;
-    }
-
-    log::info!("检测到上次代理状态需要恢复，应用列表: {apps_to_restore:?}");
-
-    // 逐个恢复接管状态
-    let visible = settings::get_settings().visible_apps.unwrap_or_default();
-    for app_type in apps_to_restore {
-        if state.proxy_service.agent_connections.owns(app_type) {
-            continue;
-        }
-        if !startup_agent_eligible(app_type, &visible, commands::is_agent_installed(app_type)) {
-            log::debug!("跳过未加入或未安装的 Agent: {app_type}");
-            continue;
-        }
-        match state
-            .proxy_service
-            .set_takeover_for_app(app_type, true)
-            .await
-        {
-            Ok(()) => {
-                log::info!("✓ 已恢复 {app_type} 的代理接管状态");
-            }
-            Err(e) => {
-                log::error!("✗ 恢复 {app_type} 的代理接管状态失败: {e}");
-                if app_type == "trae" {
-                    // Keep the user's intent while waiting for the local connection helper to reconnect.
-                    continue;
-                }
-                // 失败时清除该应用的状态，避免下次启动再次尝试
-                if let Err(clear_err) = state
-                    .proxy_service
-                    .set_takeover_for_app(app_type, false)
-                    .await
-                {
-                    log::error!("清除 {app_type} 代理状态失败: {clear_err}");
-                }
-            }
-        }
-    }
 }
 
 fn initialize_common_config_snippets(state: &store::AppState) {
@@ -2965,6 +2807,18 @@ mod tests {
             ),
             ("cc_switch", "vary_ai"),
             ("cc_switch::startup", "vary_ai::startup"),
+            (
+                "varyai_dlp_core::builtin_rules",
+                "vary_ai_lib::proxy::security::builtin_rules",
+            ),
+            (
+                "varyai_protocol_transforms::transform",
+                "vary_ai_lib::proxy::transform",
+            ),
+            (
+                "varyai_tool_risk_core::engine",
+                "vary_ai_lib::services::tool_risk::engine",
+            ),
             ("vary_ai_lib::app_store", "vary_ai_lib::app_store"),
             ("webview:reportFrontendError", "webview:reportFrontendError"),
             ("cc_switch_library", "cc_switch_library"),
