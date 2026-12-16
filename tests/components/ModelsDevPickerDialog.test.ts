@@ -352,7 +352,6 @@ describe("flattenModels", () => {
       },
     });
     const selected = resolveModelsDevSelection(entries, {
-      autoSyncEnabled: true,
       includeCommonModels: true,
       selectedModelKeys: ["relay/vendor/GPT-5", "relay/custom-model"],
       excludedCommonModelKeys: ["openai/gpt-5"],

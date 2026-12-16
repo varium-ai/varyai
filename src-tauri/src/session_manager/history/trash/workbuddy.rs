@@ -14,9 +14,16 @@ pub(super) struct Native {
     created: i64,
     cwd: String,
     was_archived: bool,
+    // Older receipts archived the conversation through the desktop bridge.
+    #[serde(default)]
+    pub(super) deferred: bool,
 }
 
 pub(super) fn capture(root: &Path, id: &str) -> Result<Native> {
+    capture_session(root, id, false)
+}
+
+fn capture_session(root: &Path, id: &str, require_idle: bool) -> Result<Native> {
     let db = metadata_db::Database::open(&root.join("workbuddy.db"))?;
     let row = db
         .conn
@@ -40,10 +47,12 @@ pub(super) fn capture(root: &Path, id: &str) -> Result<Native> {
     if row.0.is_empty() || row.1 <= 0 || row.4.is_some_and(|v| v >= 0) || row.5 != "local" {
         return Err(UNAVAILABLE);
     }
-    if matches!(
-        row.3.as_str(),
-        "working" | "running" | "planning" | "pending" | "in_progress"
-    ) {
+    if require_idle
+        && matches!(
+            row.3.as_str(),
+            "working" | "running" | "planning" | "pending" | "in_progress"
+        )
+    {
         return Err("sessionHistory.nativeActive");
     }
     Ok(Native {
@@ -52,6 +61,7 @@ pub(super) fn capture(root: &Path, id: &str) -> Result<Native> {
         created: row.1,
         cwd: row.2,
         was_archived: row.3 == "archived",
+        deferred: true,
     })
 }
 
@@ -273,6 +283,15 @@ pub(in crate::session_manager::history) fn with_native<T>(
 }
 
 impl Native {
+    pub(super) fn legacy_token(&self, key: &str, deleted_at: u64) -> Result<String> {
+        // Bind the confirmation to the identity shown in the bin, including the original move.
+        if self.created / 1000 > deleted_at as i64 {
+            return Err(STALE);
+        }
+        let bytes = serde_json::to_vec(&(key, self)).map_err(|_| FAILED)?;
+        Ok(digest(&bytes))
+    }
+
     fn verify(&self, root: &Path, operation: &str) -> Result<()> {
         let db = metadata_db::Database::open(&root.join("workbuddy.db"))?;
         let row = db.conn.query_row("SELECT user_id,created_at,cwd,status,deleted_at,transport FROM sessions WHERE id=?1", [&self.id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,String>(5)?))).optional().map_err(|_| UNAVAILABLE)?;
@@ -307,6 +326,15 @@ impl Native {
         operation: &str,
         allow_missing: bool,
     ) -> Result<()> {
+        if self.deferred && operation == "delete" && !allow_missing {
+            let current = capture_session(root, &self.id, true)?;
+            if current.owner != self.owner
+                || current.created != self.created
+                || current.cwd != self.cwd
+            {
+                return Err(STALE);
+            }
+        }
         let input = json!({"edition":agent.gateway_id(),"root":root,"id":self.id,"owner":self.owner,
             "created":self.created,"cwd":self.cwd,"operation":operation,"allowMissing":allow_missing});
         #[cfg(test)]
@@ -339,6 +367,9 @@ impl Native {
         })
     }
     pub(super) fn restore(&self, agent: Agent, root: &Path) -> Result<()> {
+        if self.deferred {
+            return Ok(());
+        }
         self.run(
             agent,
             root,
@@ -458,11 +489,17 @@ mod tests {
                 "UPDATE sessions SET transport='cloud'",
                 "UPDATE sessions SET transport='local',deleted_at=123",
                 "UPDATE sessions SET deleted_at=NULL,user_id=''",
-                "UPDATE sessions SET user_id='owner',status='working'",
             ] {
                 db.execute_batch(sql).unwrap();
                 assert!(capture(&root, "one").is_err());
             }
+            db.execute_batch("UPDATE sessions SET user_id='owner',status='working'")
+                .unwrap();
+            let pending = capture(&root, "one").unwrap();
+            assert_eq!(
+                pending.run(agent, &root, "delete", false),
+                Err("sessionHistory.nativeActive")
+            );
         }
     }
 }

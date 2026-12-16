@@ -51,6 +51,7 @@ export function useHistoryRows(
     let next: number | null = 0;
     let partial = false;
     let pending = false;
+    let loadingMore = false;
     let error: Error | null = null;
     // A refresh may change a cursor. Only its currently reachable pages belong in the list.
     while (next !== null) {
@@ -64,6 +65,7 @@ export function useHistoryRows(
       }
       if (!page.data) {
         pending = true;
+        loadingMore = next > 0;
         next = null;
         break;
       }
@@ -82,6 +84,7 @@ export function useHistoryRows(
       rows,
       partial,
       pending,
+      loadingMore,
       error,
       next,
       loadMore() {

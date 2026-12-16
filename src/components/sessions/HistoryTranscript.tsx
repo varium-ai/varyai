@@ -8,7 +8,6 @@ import { HistoryHighlight } from "./HistoryHighlight";
 import { copyPendingText, copyText } from "@/lib/clipboard";
 import { HistorySource } from "./HistorySource";
 import { HistoryStatus } from "./HistoryStatus";
-import { HistoryTokenUsage, recordedTokenMetrics } from "./HistoryTokenUsage";
 import { HistoryExport } from "./HistoryExport";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -740,9 +739,6 @@ function GrantedTranscript({
         </div>
       </div>
       <HistorySource row={row} route={route} project={first.project} />
-      <HistoryTokenUsage
-        metrics={recordedTokenMetrics(row.metrics, route?.metrics)}
-      />
       <HistoryScrollPane sessionKey={row.reference.key}>
         {!launchable && !groupedStatus && !desktopHistory && (
           <p className="history-continuation-note">

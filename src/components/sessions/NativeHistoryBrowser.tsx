@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Folder,
+  LoaderCircle,
   MessageSquare,
   Search,
   Zap,
@@ -30,7 +31,6 @@ import { HistoryAgentIcon } from "./HistoryAgentIcon";
 import { HistoryAgentFilter } from "./HistoryAgentFilter";
 import { HistorySource } from "./HistorySource";
 import { HistoryTranscript } from "./HistoryTranscript";
-import { HistoryTokenUsage } from "./HistoryTokenUsage";
 import { HistoryScrollPane } from "./HistoryScrollPane";
 import { HistoryListSkeleton } from "./HistoryListSkeleton";
 import { HistoryTime, useHistoryClock } from "./HistoryTime";
@@ -109,34 +109,25 @@ function HistoryCardMetadata({
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
-    : undefined;
+    : credits;
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
         <HistoryHighlight text={label} term={term} />
       </span>
-      {(!!redactions || cost != null || credits != null) && (
+      {(!!redactions || cost != null) && (
         <span className="history-card-metrics">
           {cost != null && (
             <span
               className="history-card-cost"
-              data-priced={priced || !!credits}
+              data-priced="true"
               title={
                 priced
                   ? t("sessionHistory.costRecorded", { amount: costUsd })
-                  : (credits ?? t("sessionHistory.costUnknown"))
+                  : t("sessionHistory.creditsRecorded")
               }
             >
               {cost}
-            </span>
-          )}
-          {credits != null && (
-            <span
-              className="history-card-cost"
-              data-priced="true"
-              title={t("sessionHistory.creditsRecorded")}
-            >
-              {credits}
             </span>
           )}
           {!!redactions && (
@@ -389,10 +380,11 @@ function HistoryBrowserContent({
   const total = rows.length + gateway.length;
   const hasUnknownCount = (s: (typeof sources)[number]) =>
     s.next !== null || s.partial || s.pending || !!s.error;
+  const loadingMore = filteredSources.some((s) => s.loadingMore);
   const more =
     !term &&
     project.kind !== "gateway" &&
-    filteredSources.some((s) => s.next !== null);
+    (loadingMore || filteredSources.some((s) => s.next !== null));
   const localIncomplete = filteredSources.some(hasUnknownCount);
   const gatewayPending = observations.isLoading || observations.isError;
   const visibleIncomplete =
@@ -1091,11 +1083,21 @@ function HistoryBrowserContent({
             )}
             {more && (
               <button
-                className="history-more"
+                type="button"
+                className="history-more flex items-center justify-center gap-2 leading-5"
+                aria-busy={loadingMore}
+                aria-live="polite"
                 disabled={filteredSources.some((s) => s.pending)}
                 onClick={() => filteredSources.forEach((s) => s.loadMore())}
               >
-                {t("sessionHistory.more")}
+                {loadingMore && (
+                  <LoaderCircle
+                    size={14}
+                    className="motion-safe:animate-spin"
+                    aria-hidden
+                  />
+                )}
+                {t(loadingMore ? "common.loading" : "sessionHistory.more")}
               </button>
             )}
           </HistoryScrollPane>
@@ -1131,7 +1133,6 @@ function HistoryBrowserContent({
                   agentName(t, currentGateway.agent)}
               </h2>
               <HistorySource route={currentGateway} />
-              <HistoryTokenUsage metrics={currentGateway.metrics} />
               <p>{t("sessionHistory.metadataOnly")}</p>
               <small>
                 {agentName(t, currentGateway.agent)} ·{" "}

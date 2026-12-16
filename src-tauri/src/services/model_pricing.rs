@@ -47,8 +47,6 @@ pub struct ModelPricingInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsDevSyncConfig {
-    #[serde(default)]
-    pub auto_sync_enabled: bool,
     #[serde(default = "default_true")]
     pub include_common_models: bool,
     #[serde(default)]
@@ -64,7 +62,6 @@ pub struct ModelsDevSyncConfig {
 impl Default for ModelsDevSyncConfig {
     fn default() -> Self {
         Self {
-            auto_sync_enabled: false,
             include_common_models: true,
             selected_model_keys: Vec::new(),
             excluded_common_model_keys: Vec::new(),
@@ -616,7 +613,6 @@ mod tests {
             update_model_pricing_batch(&db, entries.clone()).expect("apply reviewed prices");
         if std::env::var("VARY_ENABLE_REVIEWED_PRICE_SYNC").as_deref() == Ok("1") {
             let mut config = get_models_dev_sync_state(&db).expect("sync state").config;
-            config.auto_sync_enabled = true;
             for entry in &entries {
                 let key = format!("openai/{}", entry.model_id);
                 if !config.selected_model_keys.contains(&key) {
@@ -729,15 +725,20 @@ mod tests {
 
     #[test]
     #[serial]
-    fn creates_local_file_with_auto_sync_disabled_by_default() {
+    fn creates_local_file_without_auto_sync_switch() {
         with_test_home(|db, path| {
             let state = get_models_dev_sync_state(db).expect("sync state");
             assert!(path.exists());
-            assert!(!state.config.auto_sync_enabled);
             assert!(state.config.include_common_models);
             assert_eq!(state.config_path, path.display().to_string());
 
             let content = fs::read_to_string(path).expect("read pricing file");
+            assert!(!content.contains("autoSyncEnabled"));
+            let legacy: ModelsDevSyncConfig = serde_json::from_str(
+                r#"{"autoSyncEnabled":false,"selectedModelKeys":["openai/test"]}"#,
+            )
+            .expect("read legacy sync preferences");
+            assert_eq!(legacy.selected_model_keys, ["openai/test"]);
             let file: ModelPricingFile = serde_json::from_str(&content).expect("parse file");
             assert!(file.models.is_empty());
         });
@@ -949,10 +950,9 @@ mod tests {
 
     #[test]
     #[serial]
-    fn recording_sync_result_preserves_user_selection_and_switches() {
+    fn recording_sync_result_preserves_user_selection() {
         with_test_home(|db, _path| {
             let config = ModelsDevSyncConfig {
-                auto_sync_enabled: false,
                 include_common_models: false,
                 selected_model_keys: vec!["relay/custom-model".to_string()],
                 excluded_common_model_keys: vec!["openai/gpt-5".to_string()],
@@ -963,7 +963,6 @@ mod tests {
 
             record_models_dev_sync_result(db, Some(456), None).expect("record success");
             let state = get_models_dev_sync_state(db).expect("read sync state");
-            assert_eq!(state.config.auto_sync_enabled, config.auto_sync_enabled);
             assert_eq!(
                 state.config.include_common_models,
                 config.include_common_models

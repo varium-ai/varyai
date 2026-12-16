@@ -1,4 +1,5 @@
 import { historyModel } from "./historyDisplay";
+import { HistoryTokenUsage, recordedTokenMetrics } from "./HistoryTokenUsage";
 import { Terminal, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { HistoryRoute, HistoryRow } from "@/lib/api/sessions";
@@ -49,7 +50,12 @@ export function HistorySource({
   return (
     <div className="history-source">
       {route ? <Zap size={14} /> : <Terminal size={14} />}
-      <span>{fields.filter(Boolean).join(" · ")}</span>
+      <div className="history-source-details">
+        <span>{fields.filter(Boolean).join(" · ")}</span>
+        <HistoryTokenUsage
+          metrics={recordedTokenMetrics(row?.metrics, route?.metrics)}
+        />
+      </div>
     </div>
   );
 }
