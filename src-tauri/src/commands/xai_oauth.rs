@@ -1,14 +1,11 @@
 //! xAI OAuth state and xAI-specific commands.
 
-use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
 use crate::services::grok_subscription;
 use crate::services::model_fetch::FetchedModel;
 use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
-use std::sync::Arc;
 use tauri::State;
-use tokio::sync::RwLock;
 
-pub struct XaiOAuthState(pub Arc<RwLock<XaiOAuthManager>>);
+pub use varyai_backend::oauth_state::XaiOAuthState;
 
 /// Read the selected managed Grok account through the CLI billing contract.
 /// A rejected access token is renewed once; transient failures retain cached usage.

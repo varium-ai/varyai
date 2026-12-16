@@ -352,7 +352,7 @@ pub async fn rebuild_codex_usage(
         .await;
     tauri::async_runtime::spawn_blocking(move || {
         db.backup_database_file()?;
-        db.reset_codex_usage()?;
+        crate::services::session_usage_codex::reset_codex_usage(&db)?;
         let result = crate::services::session_usage_codex::sync_codex_usage(&db);
         finish_codex_rebuild(result)
     })

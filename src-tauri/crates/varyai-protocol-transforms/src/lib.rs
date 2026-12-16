@@ -6,6 +6,7 @@ pub mod gemini_schema;
 pub mod gemini_shadow;
 pub mod json_canonical;
 pub mod reasoning_bridge;
+pub mod shared_types;
 pub mod sse;
 pub mod streaming;
 pub mod streaming_gemini;

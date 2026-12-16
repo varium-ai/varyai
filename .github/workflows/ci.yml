@@ -92,8 +92,24 @@ jobs:
               - "src-tauri/src/services/*_files.rs"
               - "src-tauri/src/services/webdav*.rs"
               - "src-tauri/src/services/webdav_sync/**"
+              - "src-tauri/crates/varyai-backend/src/config.rs"
+              - "src-tauri/crates/varyai-backend/src/settings.rs"
+              - "src-tauri/crates/varyai-backend/src/*_config.rs"
+              - "src-tauri/crates/varyai-backend/src/pi_config/**"
+              - "src-tauri/crates/varyai-backend/src/claude_mcp.rs"
+              - "src-tauri/crates/varyai-backend/src/prompt_files.rs"
+              - "src-tauri/crates/varyai-backend/src/database/**"
+              - "src-tauri/crates/varyai-backend/src/services/config.rs"
+              - "src-tauri/crates/varyai-backend/src/services/profile*.rs"
+              - "src-tauri/crates/varyai-backend/src/services/profile_bundle/**"
+              - "src-tauri/crates/varyai-backend/src/services/*_files.rs"
+              - "src-tauri/crates/varyai-backend/src/services/webdav_sync_archive.rs"
+              - "src-tauri/crates/varyai-ops/src/services/profile*.rs"
+              - "src-tauri/crates/varyai-ops/src/services/webdav*.rs"
+              - "src-tauri/crates/varyai-ops/src/services/s3*.rs"
               - "src-tauri/tests/**"
               - "src-tauri/Cargo.toml"
+              - "src-tauri/crates/*/Cargo.toml"
               - "src-tauri/Cargo.lock"
               - "src-tauri/build.rs"
               - "rust-toolchain.toml"
@@ -308,11 +324,11 @@ jobs:
           TMP: ${{ runner.temp }}
         shell: pwsh
         run: |
-          $testBinary = cargo test --lib --manifest-path src-tauri/Cargo.toml --no-run --message-format=json |
+          $testBinary = cargo test --lib -p varyai-backend --manifest-path src-tauri/Cargo.toml --no-run --message-format=json |
             ForEach-Object {
               if ($_ -match '"reason":"compiler-artifact"') {
                 $artifact = $_ | ConvertFrom-Json
-                if ($artifact.executable -and $artifact.profile.test -and $artifact.target.name -eq 'cc_switch_lib') {
+                if ($artifact.executable -and $artifact.profile.test -and $artifact.target.name -eq 'varyai_backend') {
                   $artifact.executable
                 }
               }
@@ -321,7 +337,7 @@ jobs:
             exit $LASTEXITCODE
           }
           if (-not $testBinary) {
-            throw "cc_switch_lib test binary not found in cargo compiler artifacts"
+            throw "varyai_backend test binary not found in cargo compiler artifacts"
           }
           "CC_SWITCH_TEST_EXE=$testBinary" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 

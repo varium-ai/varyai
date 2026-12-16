@@ -486,4 +486,88 @@ Saved `cargo-timings` HTML reports from this session:
 - **Not yet verified remotely:**
   - Three-platform GitHub Actions CI (`ubuntu-22.04` with `lld`, `windows-latest`, `macos-latest`, plus `backend-windows-wsl2`) has not yet been triggered because changes remain uncommitted in the local worktree.
 
+---
+
+## 9. Round 2 Deep Compilation Speedup (11-Crate Workspace & 17-CGU IPC Split, 2026-12-16)
+
+Implemented on the same single branch `perf/build-and-startup-optimization` (on top of `e89d51b1e` and test-pruning commit `92a8a4391`).
+
+### 9.1 Architectural & Dependency Changes
+
+- **Dependency & Feature Surgery:**
+  - Restricted `arboard = { version = "3.6", default-features = false }` (only `set_text` is used, dropping `image-data` and `tiff`), removed unused `tower-http 0.5`, deduplicated `tower = "0.5"` and `webpki-roots = "1"`.
+  - Trimmed **47 unused/test-only direct dependencies** from top-level `src-tauri/Cargo.toml` (reducing `varyai` coherence-checking scope) and **13 exclusive dependencies** from `crates/varyai-backend/Cargo.toml` (`leveldb-core`, `v8_valueserializer`, `snap`, `crc32c`, `cap-std`, `winx` moved exclusively to `varyai-session-history`; `rquickjs` moved exclusively to `varyai-usage-script`; unused `security-framework`, `block2`, `objc2-user-notifications`, `tauri-plugin-notification`, `aho-corasick`, `webpki-roots`, `rustls-native-certs` removed).
+  - Updated `[profile.release-fast]` to `opt-level = "s"`, `lto = false`, `codegen-units = 64`, and `[profile.release-fast.build-override] opt-level = 0` after empirical `--timings` showed `opt-level = 2` more than doubled LLVM compile time (`253.68 s` → `187.99 s`, `-65.7 s`).
+- **17-CGU Tauri IPC Dispatcher (`src-tauri/src/lib.rs`):**
+  - Replaced the single monolithic 500-command `tauri::generate_handler![...]` closure inside `run()` (previously generating 36,876 symbols and invalidating all 500 async command wrappers on any 1-line edit) with `define_invoke_groups!`, partitioning commands across **17 `#[inline(never)]` domain submodules** (`mod dispatch_*`) routed via a single `match invoke.message.command()`.
+- **11-Crate Cargo Workspace (`src-tauri/Cargo.toml`):**
+  - Separated the thin Tauri desktop shell (`varyai` / `cc_switch_lib`, `22,662 LOC`) from the backend (`varyai-backend`) and extracted **7 additional focused workspace crates** (total **11 crates**, extracting **170,471 LOC** out of the monolith while preserving all `pub(in crate::proxy::security)` sealed DLP proofs and `vary_ai_lib::...` log target formatting):
+
+| Workspace Crate | Files | Total LOC | Responsibility |
+| --- | ---: | ---: | --- |
+| `varyai` (`cc_switch_lib`) | 66 | 22,662 | Thin Tauri shell, 17-CGU IPC router, tray/panel, startup hooks |
+| `varyai-backend` | 532 | 489,750 | Core storage, proxy runtime, sealed DLP security engine, intent routing, agent connections |
+| `varyai-session-history` | 79 | 37,790 | Native conversation history readers, consent/access, trash, handoff, export (`leveldb`/`v8`/`cap-std`) |
+| `varyai-protocol-bridge` | 25 | 27,110 | Protocol IR/bridge, Grok/Codex/Anthropic/Moonshot/xAI streaming & schema adapters, thinking optimizer |
+| `varyai-ops` | 42 | 25,464 | Session usage importers, WebDAV/S3 sync transports, deeplink, checkins/rewards, diagnostics, telemetry |
+| `varyai-protocol-transforms` | 16 | 23,799 | Shared protocol types, SSE/JSON transforms, Responses/Gemini converters, usage parsing |
+| `varyai-proxy-core` | 19 | 12,563 | HTTP/TLS client, circuit breaker, content encoding, OAuth/Copilot helpers, system proxy |
+| `varyai-tool-risk-core` | 14 | 11,822 | Tool-risk semantics, classifiers, observation types, and evaluation engine |
+| `varyai-dlp-payload` | 12 | 6,051 | Bounded DLP payload budgets, buffers, text/JSON carriers, completion evidence |
+| `varyai-dlp-core` | 11 | 2,459 | Builtin DLP rules, extractor, PII scanners, token format, restore diagnostics |
+| `varyai-usage-script` | 1 | 751 | Isolated QuickJS (`rquickjs`) usage-query sandbox |
+
+- **Test Isolation & CI Alignment:**
+  - Extended production test-isolation guards in `varyai-backend` (`ProxyService`, `QuotaPanel`, `agent_clients`, `claude_policy`, `trae_bridge`, `intent_routing`, `antigravity_models`, `doubao_*`, `codex_client`, `codex_config`, `desktop_apps`, `agent_versions`, `error_i18n`, `Store::default`) from `cfg(test)` to `any(test, feature = "test-support")` so cross-crate unit and integration tests never probe host applications or user `$HOME`.
+  - Added explicit `reload_security_runtime(&db)` + `#[serial_test::serial]` to 6 order-dependent `tool_risk`/`security_events` DAO tests and updated `reversible_integration_tests` log-target suffix matching for `varyai_protocol_bridge`.
+  - Updated `tests/config/{agentFeatureCoverage,updateDistribution}.test.ts`, `scripts/tests/qoder-codec.node.cjs`, and `.github/workflows/{ci,wsl2-manual}.yml` (`wsl` path filters and `backend-windows-wsl2` target crate `-p varyai-backend` / `varyai_backend`) for the workspace layout.
+
+### 9.2 Round 2 Measured Results (Apple M4 Pro, macOS 15.3.1, `rustc 1.98.1`, `node v24.11.0`)
+
+| Metric | Original Baseline (`192336ef`) | After Phase 1–4 (`92a8a4391`) | After Round 2 (11 Crates) | Cumulative Improvement |
+| --- | ---: | ---: | ---: | --- |
+| Clean `dev` build (`cargo build --timings`) | 112.53 s | 97.91 s | **98.71 s** | **-12.3%** |
+| Largest single crate `dev` compile | 78.90 s (`cc_switch_lib`) | 56.67 s (`cc_switch_lib`) | **35.09 s** (`varyai-backend`) | **-55.5%** |
+| `libcc_switch_lib.rlib` size | 654 MiB (+971 MiB `.a`) | 401 MiB (`0 B` `.a`) | **102 MiB** (`254 MiB` `varyai-backend`) | **-84.4%** shell `.rlib` |
+| `target/debug` disk footprint | 14 GB | 4.4 GB | **4.4 GB** | **-68.6%** |
+| 1-line edit (`commands/provider.rs`) → full `varyai` bin | ~74 s (no-inc) | 25.52 s | **8.21 s** (7.28 s steady) | **3.1×–3.5× faster** vs. Phase 1–4 |
+| 1-line edit (`varyai-session-history`) → full `varyai` bin | ~74 s | ~25 s | **6.02 s** | **~4.2× faster** |
+| 1-line edit (`varyai-ops`) → full `varyai` bin | ~74 s | ~25 s | **9.52 s** | **~2.7× faster** |
+| Sub-crate TDD (1-line edit + crate unit suite) | >45 s (monolith test link) | 4.75–7.09 s (3 crates) | **0.49 s – 3.29 s** (7 crates; `session-history` **12.02 s** incl. 9.5 s runtime) | **14×–90× faster** TDD loop |
+| Clean `release` build (`--release`, arm64, ThinLTO) | Deferred (`cgu=1` + `staticlib`) | 200.39 s (`113.79 s` lib) | **190.66 s** (`45.32 s` `varyai-backend`, `71 MiB` bin, `3.1 GB` target) | **-60.2%** backend release compile (`-116.5 s` vs. `opt=3` build-override) |
+| Clean `release-fast` (`opt="s"`, `lto=false`, `cgu=64`) | N/A | 253.68 s (`opt=2`) | **187.99 s** (`79 MiB` bin, `2.4 GB` target, **~1.6 s** bin link) | **-65.7 s** vs. `opt=2` & eliminates 45 s ThinLTO on incremental QA builds |
+| `pnpm test:unit` (after test pruning + Round 2) | 72.64 s | 40.66 s | **41–52 s** (231 files / 5,089 tests) | **~-40%** |
+
+Saved Round 2 `cargo-timings` HTML reports:
+- `cargo-timing-dev-11crates-20261216.html`
+- `cargo-timing-release-11crates-20261216.html`
+- `cargo-timing-release-fast-11crates-20261216.html` (`opt-level = 2` diagnostic)
+- `cargo-timing-release-fast-fixed-20261216.html` (`opt-level = "s"`, `lto = false`, `codegen-units = 64`)
+
+### 9.3 Round 2 Verification Record (macOS Local, `perf/build-and-startup-optimization`)
+
+- **Host & toolchain:** macOS 15.3.1 (Apple M4 Pro, 12 cores, 24 GiB RAM), `rustc 1.98.1`, `cargo 1.98.1`, `node v24.11.0`, `pnpm 10.12.3`.
+- **Passed:**
+  - Frontend & scripts: `pnpm format:check`, `pnpm typecheck`, `pnpm build:renderer` (0 circular chunk warnings), `pnpm audit --prod` (0 vulnerabilities), `pnpm test:unit` (**231/231 files, 5,089/5,089 tests**), `bash -n package-macos.sh`, `pnpm test:dev` (8/8), `pnpm test:macos-dmg` (5/5), `pnpm test:trae-bridge` (94/94), `pnpm test:model-default` (31/31), `pnpm test:pi-session` (2/2), `pnpm test:workbuddy-checkin-auth` (8/8), `pnpm test:workbuddy-history` (12/12), `pnpm test:doubao-checkin` (16/16), `pnpm test:qoder-history` (4/4), `pnpm test:doubao-history` (8/8), `pnpm test:agent-rewards` (17/17), `node --test scripts/tests/ci-policy.node.mjs` (6/6), `python3 -B scripts/tests/recover-shared-v23.test.py` (5/5).
+  - Rust workspace checks: `cargo fmt --all --check`, `cargo clippy --workspace -- -D warnings` (0 errors, 0 workspace warnings), `cargo check --workspace --all-targets`, clean `cargo build`, clean `cargo build --release`, clean `cargo build --profile release-fast`.
+  - Rust workspace tests (`RUST_MIN_STACK=16777216 cargo test --workspace --no-fail-fast`):
+    - `varyai` (`cc_switch_lib`): **190/190 passed**
+    - `varyai` `integration` (`tests/integration/main.rs`): **124/124 passed** (including the 3 Qwen `profile_bundle` tests previously failing locally, now isolated via `test-support`)
+    - `varyai` `macos_tray_webview_activation` & `macos_window_backing_properties`: **passed**
+    - `varyai-dlp-core`: **16/16 passed**
+    - `varyai-dlp-payload`: **8/8 passed**
+    - `varyai-tool-risk-core`: **340/340 passed**
+    - `varyai-protocol-transforms`: **419/419 passed**
+    - `varyai-protocol-bridge`: **427/427 passed**
+    - `varyai-proxy-core`: **265/265 passed**
+    - `varyai-usage-script`: **4/4 passed**
+    - `varyai-ops`: **309/309 passed**
+    - `varyai-session-history`: **310/310 passed** (2 ignored)
+    - `varyai-backend`: **6,145 passed**, plus targeted re-run **8/8 passed** for the 6 fixed DAO tests and 2 fixed `reversible_integration_tests` (total **6,153 passed**; only 1 pre-existing host failure below).
+- **Disclosed pre-existing host-environment failure (unrelated to this optimization):**
+  - `varyai-backend`: `proxy::qoder_codec::tests::qoder_installed_runtime_decodes_redacts_and_resigns_large_native_payload` and `scripts/tests/qoder-codec.node.cjs` test 3 (`qoder_codec_unavailable` against host-installed Qoder CN `0.5.21`; skipped on CI runners without Qoder CN).
+- **Not yet verified remotely:**
+  - Three-platform GitHub Actions CI (`ubuntu-22.04`, `windows-latest`, `macos-latest`, and `backend-windows-wsl2`) has not yet run on this revision; remote CI verification is required before merging.
+
+
 

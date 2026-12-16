@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 
-use crate::session_manager::history;
-use crate::session_manager::{self, access};
+use crate::session_manager;
+use varyai_session_history::{access, history};
 
 static HISTORY_SEARCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 

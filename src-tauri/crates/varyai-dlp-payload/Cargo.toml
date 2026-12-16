@@ -1,0 +1,21 @@
+[package]
+name = "varyai-dlp-payload"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+# Exposes thread-local allocation and payload fault injection hooks for downstream crate tests.
+test-support = ["varyai-dlp-core/test-support"]
+
+[dependencies]
+varyai-dlp-core = { path = "../varyai-dlp-core" }
+varyai-protocol-transforms = { path = "../varyai-protocol-transforms" }
+log = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }

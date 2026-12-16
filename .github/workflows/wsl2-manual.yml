@@ -42,9 +42,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}-${{ github.sha }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
 
       - name: Create frontend dist placeholder
         shell: bash
@@ -57,7 +57,7 @@ jobs:
           TMP: ${{ runner.temp }}
         shell: pwsh
         run: |
-          $testBinaries = @(cargo test --tests --manifest-path src-tauri/Cargo.toml --no-run --message-format=json |
+          $testBinaries = @(cargo test --workspace --tests --lib --manifest-path src-tauri/Cargo.toml --no-run --message-format=json |
             ForEach-Object {
               if ($_ -match '"reason":"compiler-artifact"') {
                 $artifact = $_ | ConvertFrom-Json
