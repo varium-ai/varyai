@@ -13,6 +13,13 @@
   </p>
 
   <p>
+    <a href="https://www.varyai.net/zh/">中文官网</a> •
+    <a href="https://www.varyai.net/">English Website</a> •
+    <a href="https://www.varyai.net/zh/tools/api-endpoint-checker/">免费 API 端点检测工具</a> •
+    <a href="https://www.varyai.net/docs">官方文档</a>
+  </p>
+
+  <p>
     <a href="https://github.com/varium-ai/varyai/releases"><img src="https://img.shields.io/github/v/release/varium-ai/varyai?style=flat-square" alt="Latest Release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/varium-ai/varyai?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=flat-square" alt="Platforms" />
@@ -58,12 +65,12 @@
 | **OpenAI Responses API**    |         ✅         |           ✅            |       原生直连       |                ✅                 |
 | **Gemini Native**           |         ✅         |           ✅            |          ✅          |             原生直连              |
 
-- 完整支持流式 SSE、图片输入、并行工具调用（Parallel Tool Calls）与推理深度（Reasoning / Thinking）控制。
-- **一键配置探测**：自动拉取上游模型目录并探测真实协议兼容性，告别盲猜接口地址。
+- 完整支持流式 SSE、图片输入、并行工具调用（Parallel Tool Calls）与推理深度（Reasoning / Thinking）控制（排查见[协议不匹配修复指南](https://www.varyai.net/guides/fix-api-protocol-mismatch/)）。
+- **一键配置探测**：自动拉取上游模型目录并探测真实协议兼容性，告别盲猜接口地址——也可先用官网[免费 API 端点检测工具](https://www.varyai.net/zh/tools/api-endpoint-checker/)在线预检。
 
 ### 2. 🛡️ 本地防泄露（DLP）与工具风险审计
 
-在请求离开 `127.0.0.1` 之前，为你的代码库与本机环境加上一道安全防线：
+在请求离开 `127.0.0.1` 之前，为你的代码库与本机环境加上一道安全防线（机制详解见 [Local DLP for AI Coding](https://www.varyai.net/security/local-dlp-for-ai-coding/)）：
 
 - **出站 DLP 敏感信息拦截与脱敏**：自动检测并脱敏或审计提示词及工具结果中的 API Key、私钥、数据库连接串、密码、手机号、身份证号及自定义正则规则。
 - **工具风险实时观测**：持续监控 Agent 发起的工具调用与 Shell 命令，在 **安全中心（Security Center）** 中高亮标记高危操作。
@@ -97,20 +104,20 @@
 
 | 类别                   | 已支持客户端                                                                                            |
 | :--------------------- | :------------------------------------------------------------------------------------------------------ |
-| **CLI 与终端 Agent**   | Claude Code, Codex, Gemini CLI, OpenCode, OpenClaw, Grok Build, Hermes, Pi, Kimi Code, Qwen Code, ZCode |
-| **桌面端与 IDE Agent** | Claude Desktop (macOS / Windows), TRAE CN, Qoder CN, WorkBuddy, DoubaoWork（仅审计）, T3Code            |
+| **CLI 与终端 Agent**   | [Claude Code](https://www.varyai.net/docs/claude-code), [Codex](https://www.varyai.net/docs/codex), [Gemini CLI](https://www.varyai.net/docs/gemini-cli), [OpenCode](https://www.varyai.net/docs/opencode), OpenClaw, Grok Build, Hermes, Pi, Kimi Code, Qwen Code, ZCode |
+| **桌面端与 IDE Agent** | Claude Desktop (macOS / Windows), [TRAE CN](https://www.varyai.net/docs/trae), Qoder CN, WorkBuddy, DoubaoWork（仅审计）, T3Code            |
 
-> **30 秒零门槛迁移**：如果你已经在用 **Claude Code、Codex、OpenCode、CC Switch 或 Magpie**，首次启动引导支持一键导入现有供应商与密钥，绝不覆盖未托管的原生配置。
+> **30 秒零门槛迁移**：如果你已经在用 **Claude Code、Codex、OpenCode、CC Switch 或 Magpie**，首次启动引导支持一键导入现有供应商与密钥，绝不覆盖未托管的原生配置。参考：[AI 服务商一键切换指南](https://www.varyai.net/guides/switch-ai-providers/) · [VaryAI vs. CC Switch 对比](https://www.varyai.net/alternatives/cc-switch/)。
 
 ---
 
 ## 🚀 30 秒快速上手
 
-1. **下载安装**：前往 [GitHub Releases](https://github.com/varium-ai/varyai/releases) 下载对应 **macOS、Windows 或 Linux** 的安装包。
+1. **下载安装**：前往 [VaryAI 中文官网](https://www.varyai.net/zh/) 或 [GitHub Releases](https://github.com/varium-ai/varyai/releases) 下载对应 **macOS、Windows 或 Linux** 的安装包。
 2. **一键导入**：通过首次启动向导自动导入现有的供应商配置与 API Key。
 3. **开启路由**：为已检测到的 Agent 打开本地路由开关——VaryAI 会安全写入配置，并支持随时一键断开并还原原始设置。
 
-更多使用说明请查阅：[新手引导](docs/guides/onboarding.md)、[供应商路由指南](docs/guides/provider-routing.md)、[跨 Agent 配置方案](docs/guides/profiles.md) 与 [网关密钥管理](docs/guides/gateway-keys.md)。
+更多使用说明请查阅：[在线官方文档](https://www.varyai.net/docs)、[新手引导](docs/guides/onboarding.md)、[供应商路由指南](docs/guides/provider-routing.md)、[跨 Agent 配置方案](docs/guides/profiles.md) 与 [网关密钥管理](docs/guides/gateway-keys.md)。
 
 ---
 

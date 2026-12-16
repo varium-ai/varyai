@@ -13,6 +13,13 @@
   </p>
 
   <p>
+    <a href="https://www.varyai.net/">English Website</a> •
+    <a href="https://www.varyai.net/zh/">Chinese Website</a> •
+    <a href="https://www.varyai.net/tools/api-endpoint-checker/">Free API Endpoint Checker</a> •
+    <a href="https://www.varyai.net/docs">Documentation</a>
+  </p>
+
+  <p>
     <a href="https://github.com/varium-ai/varyai/releases"><img src="https://img.shields.io/github/v/release/varium-ai/varyai?style=flat-square" alt="Latest Release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/varium-ai/varyai?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=flat-square" alt="Platforms" />
@@ -58,12 +65,12 @@ Use **any provider with any agent**. VaryAI runs a local loopback gateway that t
 | **OpenAI Responses API**    |         ✅         |           ✅            |        Native        |                ✅                 |
 | **Gemini Native**           |         ✅         |           ✅            |          ✅          |              Native               |
 
-- Supports streaming SSE, images, parallel tool calls, and reasoning/thinking controls.
-- **One-Click Configuration Detection**: Automatically fetches model catalogs and probes upstream protocol compatibility so you don't have to guess endpoints.
+- Supports streaming SSE, images, parallel tool calls, and reasoning/thinking controls (see [Fixing API Protocol Mismatches](https://www.varyai.net/guides/fix-api-protocol-mismatch/)).
+- **One-Click Configuration Detection**: Automatically fetches model catalogs and probes upstream protocol compatibility so you don't have to guess endpoints—or pre-check your base URL online with our [Free API Endpoint Checker](https://www.varyai.net/tools/api-endpoint-checker/).
 
 ### 2. 🛡️ Local DLP & Tool Risk Guard
 
-Protect your codebase and machine before traffic ever leaves `127.0.0.1`:
+Protect your codebase and machine before traffic ever leaves `127.0.0.1` (deep dive: [Local DLP for AI Coding](https://www.varyai.net/security/local-dlp-for-ai-coding/)):
 
 - **Outbound DLP Inspection**: Detects and redacts/audits API keys, private keys, database connection strings, passwords, phone numbers, ID cards, and custom patterns in prompts and tool results.
 - **Tool Risk Observation**: Monitors agent tool calls and shell commands in real time, surfacing high-risk operations in the **Security Center**.
@@ -97,20 +104,20 @@ Protect your codebase and machine before traffic ever leaves `127.0.0.1`:
 
 | Category                  | Supported Tools                                                                                         |
 | :------------------------ | :------------------------------------------------------------------------------------------------------ |
-| **CLI & Terminal Agents** | Claude Code, Codex, Gemini CLI, OpenCode, OpenClaw, Grok Build, Hermes, Pi, Kimi Code, Qwen Code, ZCode |
-| **Desktop & IDE Agents**  | Claude Desktop (macOS / Windows), TRAE CN, Qoder CN, WorkBuddy, DoubaoWork (Audit-only), T3Code         |
+| **CLI & Terminal Agents** | [Claude Code](https://www.varyai.net/docs/claude-code), [Codex](https://www.varyai.net/docs/codex), [Gemini CLI](https://www.varyai.net/docs/gemini-cli), [OpenCode](https://www.varyai.net/docs/opencode), OpenClaw, Grok Build, Hermes, Pi, Kimi Code, Qwen Code, ZCode |
+| **Desktop & IDE Agents**  | Claude Desktop (macOS / Windows), [TRAE CN](https://www.varyai.net/docs/trae), Qoder CN, WorkBuddy, DoubaoWork (Audit-only), T3Code         |
 
-> **30-Second Zero-Friction Migration**: Already using **Claude Code, Codex, OpenCode, CC Switch, or Magpie**? Import your existing providers and keys in one click during onboarding—without overwriting your unmanaged native configs.
+> **30-Second Zero-Friction Migration**: Already using **Claude Code, Codex, OpenCode, CC Switch, or Magpie**? Import your existing providers and keys in one click during onboarding—without overwriting your unmanaged native configs. See [How to Switch AI Providers Safely](https://www.varyai.net/guides/switch-ai-providers/) and [VaryAI vs. CC Switch](https://www.varyai.net/alternatives/cc-switch/).
 
 ---
 
 ## 🚀 Quick Start
 
-1. **Download** the latest installer for **macOS**, **Windows**, or **Linux** from [GitHub Releases](https://github.com/varium-ai/varyai/releases).
+1. **Download** the latest installer for **macOS**, **Windows**, or **Linux** from the [VaryAI Official Website](https://www.varyai.net/) or [GitHub Releases](https://github.com/varium-ai/varyai/releases).
 2. **Import** your existing providers and API keys automatically via the Onboarding Wizard.
 3. **Toggle On** local routing for any detected agent—VaryAI applies the configuration safely and lets you disconnect and restore your original settings at any time.
 
-For detailed walkthroughs, see the [Onboarding Guide](docs/guides/onboarding.md), [Provider Routing Guide](docs/guides/provider-routing.md), [Cross-Agent Profiles](docs/guides/profiles.md), and [Gateway Keys](docs/guides/gateway-keys.md).
+For detailed walkthroughs, see the [Online Documentation](https://www.varyai.net/docs), [Onboarding Guide](docs/guides/onboarding.md), [Provider Routing Guide](docs/guides/provider-routing.md), [Cross-Agent Profiles](docs/guides/profiles.md), and [Gateway Keys](docs/guides/gateway-keys.md).
 
 ---
 
