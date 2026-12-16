@@ -666,7 +666,7 @@ jobs:
   backend-windows-wsl2:
     name: Backend Checks (Windows + WSL2 home)
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 12
     needs: [changes, backend-build-windows]
     # Manual CI runs exercise this contract regardless of changed paths.
     if: needs.changes.outputs.duplicate_merge != 'true' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.wsl == 'true')
@@ -683,6 +683,7 @@ jobs:
           }
 
       - name: Setup WSL2
+        timeout-minutes: 5
         uses: Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364 # v7
         with:
           distribution: Ubuntu-24.04

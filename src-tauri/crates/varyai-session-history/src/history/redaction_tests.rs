@@ -55,6 +55,15 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
             && root.join(MARKER).is_file()
     );
     assert!(varyai_backend::config::get_device_config_dir().starts_with(root));
+    // Initialize SQLite migrations and the background audit logger before
+    // sampling fixture timestamps so slow disk I/O never pushes headerless
+    // transcript stamps outside HEADERLESS_REQUEST_SKEW_MS (3s).
+    let database = root.join("varyai.db");
+    let db = Arc::new(Database::init_native_at(&database).unwrap());
+    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
+    varyai_backend::session_manager::history_shared::register_settler(settle);
+    security::init_audit_logger(db.clone());
+
     let now = chrono::Utc::now().to_rfc3339();
     let prompt = "Vary local fixture fixture-phone 13800138000";
     let ambiguous = "Shared synthetic prompt 13900139000";
@@ -169,11 +178,6 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
             .to_owned();
         access::update(agent, Some(&scope)).unwrap();
     }
-    let database = root.join("varyai.db");
-    let db = Arc::new(Database::init_native_at(&database).unwrap());
-    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
-    varyai_backend::session_manager::history_shared::register_settler(settle);
-    security::init_audit_logger(db.clone());
 
     let send = |app: &AppType, id: Option<&str>, input: &str, masked: bool| {
         let mut headers = http::HeaderMap::new();

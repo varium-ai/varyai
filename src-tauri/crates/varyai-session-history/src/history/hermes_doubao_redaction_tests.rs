@@ -249,6 +249,14 @@ fn hermes_affinity_header_and_different_sources_attribute_redaction_cards() {
         .to_owned();
     access::update(Agent::Hermes, Some(&scope)).unwrap();
 
+    // Initialize the SQLite database and background audit worker before
+    // sampling fixture timestamps so slow disk migrations never push transcript
+    // stamps outside HEADERLESS_REQUEST_SKEW_MS (3s).
+    let db = Arc::new(Database::init_native_at(&root.join("varyai.db")).unwrap());
+    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
+    varyai_backend::session_manager::history_shared::register_settler(settle);
+    security::init_audit_logger(db.clone());
+
     let now_ms = chrono::Utc::now().timestamp_millis();
     let now_secs = now_ms as f64 / 1000.0;
     let prompt_fork = "Synthetic Hermes fork gwk phone 13800138001";
@@ -337,11 +345,6 @@ fn hermes_affinity_header_and_different_sources_attribute_redaction_cards() {
         .to_string(),
     )
     .unwrap();
-
-    let db = Arc::new(Database::init_native_at(&root.join("varyai.db")).unwrap());
-    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
-    varyai_backend::session_manager::history_shared::register_settler(settle);
-    security::init_audit_logger(db.clone());
 
     let send = |header_name: Option<&str>, header_val: Option<&str>, text: &str| {
         let mut headers = http::HeaderMap::new();
@@ -585,10 +588,6 @@ fn doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless()
     } else {
         root.join(".local/share/DoubaoWork")
     };
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let stamp = chrono::DateTime::from_timestamp_millis(now_ms)
-        .unwrap()
-        .to_rfc3339();
     let prompt = "Synthetic Doubao headerless fallback phone 13800138000";
     let folder = data_home
         .join("Default/.doubaowork/agent_mode/workspace/.sessions/555666/agents/m_1/system");
@@ -597,6 +596,29 @@ fn doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless()
         super::super::sources::readonly::home(Agent::DoubaoWork),
         Some(data_home),
     );
+    let states = serde_json::to_value(access::list().unwrap()).unwrap();
+    let scope = states
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "doubaowork")
+        .unwrap()["scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    access::update(Agent::DoubaoWork, Some(&scope)).unwrap();
+
+    // Initialize SQLite and the audit logger before stamping assignment.md so
+    // slow migration I/O never exceeds HEADERLESS_REQUEST_SKEW_MS (3s).
+    let db = Arc::new(Database::init_native_at(&root.join("varyai.db")).unwrap());
+    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
+    varyai_backend::session_manager::history_shared::register_settler(settle);
+    security::init_audit_logger(db.clone());
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let stamp = chrono::DateTime::from_timestamp_millis(now_ms)
+        .unwrap()
+        .to_rfc3339();
     fs::write(
         folder.join("assignment.md"),
         format!(
@@ -613,22 +635,6 @@ fn doubao_turn_without_client_meta_session_falls_back_to_assignment_headerless()
         ),
     )
     .unwrap();
-    let states = serde_json::to_value(access::list().unwrap()).unwrap();
-    let scope = states
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["agent"] == "doubaowork")
-        .unwrap()["scope"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    access::update(Agent::DoubaoWork, Some(&scope)).unwrap();
-
-    let db = Arc::new(Database::init_native_at(&root.join("varyai.db")).unwrap());
-    security::runtime::set_security_runtime_for_test(SecurityRuntimeConfig::default());
-    varyai_backend::session_manager::history_shared::register_settler(settle);
-    security::init_audit_logger(db.clone());
 
     let mut envelope = json!({"messages":[{"role":"user","content":prompt}]});
     let _turn =
