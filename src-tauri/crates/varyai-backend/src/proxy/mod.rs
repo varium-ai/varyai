@@ -93,11 +93,23 @@ mod proxy_panic_guard_tests {
             ),
             ("usage/logger.rs", include_str!("usage/logger.rs")),
         ];
-        let boundary = "\n#[cfg(test)]\nmod tests {";
+        let boundaries = [
+            "\n#[cfg(test)]\nmod tests {",
+            "\n#[cfg(all(test, not(feature = \"slim-macos-pr-tests\")))]\nmod tests {",
+        ];
         let forbidden = regex::Regex::new(r"\.\s*(?:unwrap|expect)\s*\(").unwrap();
         let mut violations = Vec::new();
         for (path, source) in sources {
-            assert_eq!(source.matches(boundary).count(), 1, "{path}: test boundary");
+            let matches: Vec<_> = boundaries
+                .iter()
+                .filter_map(|boundary| {
+                    let count = source.matches(boundary).count();
+                    (count > 0).then_some((boundary, count))
+                })
+                .collect();
+            let total_matches: usize = matches.iter().map(|(_, count)| *count).sum();
+            assert_eq!(total_matches, 1, "{path}: test boundary");
+            let boundary = matches[0].0;
             let (production, _) = source.split_once(boundary).unwrap();
             for call in forbidden.find_iter(production) {
                 let line = production[..call.start()]
