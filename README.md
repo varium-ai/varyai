@@ -13,6 +13,13 @@
   </p>
 
   <p>
+    <a href="https://www.varyai.net/">English Website</a> •
+    <a href="https://www.varyai.net/zh/">Chinese Website</a> •
+    <a href="https://www.varyai.net/tools/api-endpoint-checker/">Free API Endpoint Checker</a> •
+    <a href="https://www.varyai.net/docs">Documentation</a>
+  </p>
+
+  <p>
     <a href="https://github.com/varium-ai/varyai/releases"><img src="https://img.shields.io/github/v/release/varium-ai/varyai?style=flat-square" alt="Latest Release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/varium-ai/varyai?style=flat-square" alt="License" /></a>
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue?style=flat-square" alt="Platforms" />
