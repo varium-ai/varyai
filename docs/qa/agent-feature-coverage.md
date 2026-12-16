@@ -1,5 +1,35 @@
 # Agent feature coverage
 
+## Bundled Hermes installer (2026-12-16)
+
+Pre-implementation inventory: APP_IDS and the backend connection registry. Install and fallback execution use a pinned bundled official script. No protocol, security policy or UI changes. Native acceptance remains separate from synthetic checks. See the [verification record](2026-12-16-bundled-hermes-installer.md), including the unrelated installed-Qoder failure and incomplete full-suite acceptance.
+
+| Agent | Entry points / adapters | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| claude-desktop | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| codex | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| gemini | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| grokbuild | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| opencode | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| openclaw | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| hermes | Windows PowerShell; macOS/Linux bash; Windows-to-WSL Unix adapter | Stage embedded pinned installers into a private temporary directory; retain noninteractive flags, uv defaults, update preference, cancellation, deadlines and local readiness check | 99 Hermes-filtered Rust regressions passed on macOS; native Windows and WSL execution unverified |
+| pi | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| workbuddy | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| workbuddy-ai | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| qoder | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| doubaowork | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| trae | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| trae-intl | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| kimi | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| qwen | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| zcode | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| deepseek-harness | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| glm | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| t3code | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| bosagent | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| omp | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+
 ## Hermes and Doubao redaction card ownership (2026-12-15)
 
 The [Hermes and Doubao report](2026-12-15-hermes-doubao-redaction-cards.md)
