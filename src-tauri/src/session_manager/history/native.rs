@@ -153,6 +153,7 @@ impl Parsed {
                 images: std::mem::take(images),
                 image_links: vec![],
                 direct_codex_content: false,
+                inline_body_end: None,
                 tool: None,
             });
         }
@@ -202,8 +203,8 @@ impl Parsed {
             "message" => {
                 let start = self.turns.len();
                 self.blocks(field(p, "role"), &p["content"], at, false);
-                if let (Some(turn), Some([first, rest @ ..])) = (
-                    self.turns.get_mut(start),
+                if let ([turn], Some([first, rest @ ..])) = (
+                    &mut self.turns[start..],
                     p["content"].as_array().map(Vec::as_slice),
                 ) {
                     turn.direct_codex_content = turn.role == "user"
@@ -211,6 +212,7 @@ impl Parsed {
                         && rest
                             .iter()
                             .all(|block| field(block, "type") == "input_image");
+                    turn.inline_body_end = super::images::inline_body_end(turn, &p["content"]);
                 }
             }
             "reasoning" if self.export_tools == Some(true) => {

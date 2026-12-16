@@ -8639,6 +8639,22 @@ images. Detail should show the request and each image once. The remaining
 readers in the matrix below retain their existing text and image handling.
 Native UI verification is pending.
 
+Tideport follow-up (2026-12-16). The matrix below applies to the display of
+Codex user messages with embedded images and no file list. Codex CLI and
+desktop history use the same rollout reader for plain and paginated records on
+macOS and Windows. Hide paired native wrapper blocks in detail, retain literal
+text and show each image once. The other active rows cover shared rendering
+and consent. GLM is a compatibility ID without a history entry.
+
+On macOS 15.3.1 arm64 (Rust 1.98.1, Node 24.11.0, pnpm 10.12.3), the
+working tree based on `d57d42e0` passed all 16 history image tests and 6,361
+renderer tests. Both new inline fixtures failed before the fix. The detail
+fixture covers consent revocation and journal integrity. Windows paths were
+tested with synthetic data. Installed clients and Windows execution remain
+unverified. The full checks also reported a Qoder codec failure and three
+`profile_bundle` failures. The original Qoder helper and all three profile
+tests reproduced the failures on the base revision.
+
 Attachment path follow-up (2026-12-16). The matrix below also covers Codex
 desktop and CLI rollout detail on Windows and macOS. Match Windows drive
 separators and macOS temporary directory aliases (`/var/folders` and `/tmp`

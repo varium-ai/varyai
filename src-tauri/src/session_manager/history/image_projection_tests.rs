@@ -34,7 +34,12 @@ fn rollout_with_markers(
     body: &str,
     urls: &[Option<String>],
 ) -> Vec<u8> {
-    let mut content = vec![json!({"type":"input_text","text":envelope(paths, body)})];
+    let text = if paths.is_empty() {
+        body.to_owned()
+    } else {
+        envelope(paths, body)
+    };
+    let mut content = vec![json!({"type":"input_text","text":text})];
     for (index, path) in markers.iter().enumerate() {
         content.push(json!({"type":"input_text","text":marker(index + 1, path)}));
         if let Some(Some(url)) = urls.get(index) {
@@ -116,6 +121,54 @@ fn codex_direct_image_blocks_display_only_the_request_and_embedded_images() {
     assert_eq!(result[0].text, "Two");
     assert_eq!(result[0].images, 2);
     assert_eq!(result[0].image_urls, [embedded("one"), embedded("two")]);
+}
+
+#[test]
+fn codex_tideport_inline_images_hide_only_native_wrappers() {
+    let paths = [
+        "/Users/fixture/Library/Application Support/Tideport Preview/agent-session-attachments/id/one.png",
+        r"C:\Users\fixture\AppData\Roaming\Tideport\agent-session-attachments\id\two.png",
+    ];
+    for body in ["[Image #1] Explain this", "", "Question with a newline\n"] {
+        let bytes = rollout_with_markers(
+            &[],
+            &paths,
+            body,
+            &[Some(embedded("first")), Some(embedded("second"))],
+        );
+        let parsed = native::decode(super::super::Agent::Codex, "fixture", &bytes, true).unwrap();
+        assert!(parsed.turns[0].text.contains(&marker(1, paths[0])));
+        let detail = messages(parsed.turns.into_iter(), &[]);
+        assert_eq!(detail[0].text, body);
+        assert_eq!(detail[0].images, 2);
+        assert_eq!(
+            detail[0].image_urls,
+            [embedded("first"), embedded("second")]
+        );
+    }
+}
+
+#[test]
+fn codex_tideport_inline_images_require_structured_pairs() {
+    let path = "/fixture/example.png";
+    let literal = format!("Example:\n{}\n</image>", marker(1, path));
+    let bytes = rollout_with_markers(&[], &[path], &literal, &[Some(embedded("one"))]);
+    assert_eq!(project(&bytes, &[])[0].text, literal);
+    let bytes = rollout_with_markers(&[], &[path], "Question", &[None]);
+    assert_eq!(
+        project(&bytes, &[])[0].text,
+        format!("Question\n{}", marker(1, path))
+    );
+    let bytes = rollout_with_markers(
+        &[],
+        &[path],
+        "Question",
+        &[Some("https://example.invalid/image.png".into())],
+    );
+    let result = project(&bytes, &[]);
+    assert_eq!(result[0].text, "Question");
+    assert_eq!(result[0].images, 1);
+    assert!(result[0].image_urls.is_empty());
 }
 
 #[test]
@@ -366,6 +419,14 @@ fn codex_attachment_detail_entry_enforces_consent_and_preserves_journal() {
     ))
     .unwrap()
     .replace("\"fixture\"", &format!("\"{id}\""));
+    let inline = String::from_utf8(rollout_with_markers(
+        &[],
+        &["/fixture/Tideport Preview/agent-session-attachments/id/paste.png"],
+        "[Image #1] Inspect this",
+        &[Some(embedded("paste"))],
+    ))
+    .unwrap();
+    let bytes = bytes + inline.split_once('\n').unwrap().1;
     let path = sessions.join(format!("rollout-2026-{id}.jsonl"));
     std::fs::write(&path, &bytes).unwrap();
     access::update_global(access::GlobalMode::On).unwrap();
@@ -374,11 +435,14 @@ fn codex_attachment_detail_entry_enforces_consent_and_preserves_journal() {
     assert_eq!(page.rows.len(), 1);
     let reference = page.rows[0].reference.clone();
     let detail = super::super::detail(reference.clone(), 0).unwrap();
-    assert_eq!(detail.turn_count, Some(1));
-    assert_eq!(detail.messages.len(), 1);
+    assert_eq!(detail.turn_count, Some(2));
+    assert_eq!(detail.messages.len(), 2);
     assert_eq!(detail.messages[0].text, "这是什么模型");
     assert_eq!(detail.messages[0].images, 1);
     assert_eq!(detail.messages[0].image_urls, [embedded("entry")]);
+    assert_eq!(detail.messages[1].text, "[Image #1] Inspect this");
+    assert_eq!(detail.messages[1].images, 1);
+    assert_eq!(detail.messages[1].image_urls, [embedded("paste")]);
     access::update(super::super::Agent::Codex, None).unwrap();
     assert!(matches!(
         super::super::detail(reference, 0),

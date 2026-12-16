@@ -59,6 +59,8 @@ struct Turn {
     image_links: Vec<(String, usize)>,
     #[serde(skip)]
     direct_codex_content: bool,
+    #[serde(skip)]
+    inline_body_end: Option<usize>,
     at: String,
 }
 impl Turn {
@@ -70,6 +72,7 @@ impl Turn {
             images: vec![],
             image_links: vec![],
             direct_codex_content: false,
+            inline_body_end: None,
             tool: None,
         }
     }
