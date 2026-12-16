@@ -93,6 +93,11 @@ capture replay is distinct from installed UI and other-Agent native acceptance.
 
 ## History pricing and model attribution (2026-12-15)
 
+All Agents in the linked matrix share the Windows and macOS pricing scheduler.
+The main window checks for updates at startup, hourly and on focus or visibility changes.
+Legacy disabled flags are ignored. Model selections and manual overrides still apply.
+Native desktop verification is pending.
+
 The [pricing and attribution report](2026-12-15-history-pricing-attribution.md)
 records the complete Agent inventory, configured DeepSeek version mapping,
 native cache savings, multi-model billing labels and verification limits.

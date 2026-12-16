@@ -12,7 +12,6 @@ import {
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
   Dialog,
   DialogContent,
@@ -424,10 +423,8 @@ export function ModelsDevAutoSyncPanel() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
-  const [showEnableConfirm, setShowEnableConfirm] = useState(false);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
@@ -437,19 +434,6 @@ export function ModelsDevAutoSyncPanel() {
 
   const updateCachedState = (state: ModelsDevSyncState) => {
     queryClient.setQueryData(MODELS_DEV_SYNC_CONFIG_QUERY_KEY, state);
-  };
-
-  const saveConfig = async (config: ModelsDevSyncConfig) => {
-    if (!data) return;
-    setIsSaving(true);
-    try {
-      await usageApi.saveModelsDevSyncConfig(config);
-      updateCachedState({ ...data, config });
-    } catch (saveError) {
-      toast.error(String(saveError));
-    } finally {
-      setIsSaving(false);
-    }
   };
 
   const syncNow = async () => {
@@ -538,39 +522,16 @@ export function ModelsDevAutoSyncPanel() {
     ? new Date(data.config.lastSyncAt).toLocaleString(i18n.resolvedLanguage)
     : t("usage.modelsDevAutoSync.neverSynced");
 
-  const handleAutoSyncChange = (autoSyncEnabled: boolean) => {
-    if (autoSyncEnabled) {
-      setShowEnableConfirm(true);
-      return;
-    }
-    void saveConfig({ ...data.config, autoSyncEnabled: false });
-  };
-
   return (
     <>
       <div className="space-y-3 rounded-lg border border-border/50 bg-muted/15 p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h5 className="text-sm font-medium">
-              {t("usage.modelsDevAutoSync.title")}
-            </h5>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t("usage.modelsDevAutoSync.description")}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-muted-foreground">
-              {data.config.autoSyncEnabled
-                ? t("usage.modelsDevAutoSync.enabled")
-                : t("usage.modelsDevAutoSync.disabled")}
-            </span>
-            <Switch
-              checked={data.config.autoSyncEnabled}
-              disabled={isSaving}
-              onCheckedChange={handleAutoSyncChange}
-              aria-label={t("usage.modelsDevAutoSync.title")}
-            />
-          </div>
+        <div>
+          <h5 className="text-sm font-medium">
+            {t("usage.modelsDevAutoSync.title")}
+          </h5>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t("usage.modelsDevAutoSync.description")}
+          </p>
         </div>
 
         <div className="grid gap-2 text-xs text-muted-foreground md:grid-cols-2">
@@ -652,18 +613,6 @@ export function ModelsDevAutoSyncPanel() {
           onSaved={updateCachedState}
         />
       )}
-      <ConfirmDialog
-        isOpen={showEnableConfirm}
-        title={t("usage.modelsDevAutoSync.enableConfirmTitle")}
-        message={t("usage.modelsDevAutoSync.enableConfirmMessage")}
-        confirmText={t("usage.modelsDevAutoSync.enableConfirmAction")}
-        variant="destructive"
-        onConfirm={() => {
-          setShowEnableConfirm(false);
-          void saveConfig({ ...data.config, autoSyncEnabled: true });
-        }}
-        onCancel={() => setShowEnableConfirm(false)}
-      />
     </>
   );
 }
