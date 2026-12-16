@@ -1,5 +1,35 @@
 # Agent feature coverage
 
+## TRAE launch preparation and Windows directory protection (2026-12-16)
+
+Pre-implementation matrix from APP_IDS and connection registries. See [implementation and verification](2026-12-16-trae-launch-preparation.md). Fix both editions on Windows and retain macOS preparation and consent guards. Native directory protection must not depend on a subprocess, relax the private DACL or replace directory ownership. Reapply must finish launch preparation before returning success; client delivery stays pending until native readiness.
+
+| Agent | Entry points and adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| claude-desktop | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| codex | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| gemini | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| grokbuild | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| opencode | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| openclaw | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| hermes | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| pi | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| workbuddy | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| workbuddy-ai | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| qoder | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| doubaowork | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| trae | Independent edition launch file, private bridge directory, native Windows ACL and macOS filesystem | Await consented launch preparation on Reapply; preserve account, model, recovery and native chat adapters | 80 TRAE Rust and 95 bridge Node tests passed; native ACL Windows-target compilation passed; native Windows/macOS acceptance pending |
+| trae-intl | Independent edition launch file, private bridge directory, native Windows ACL and macOS filesystem | Await consented launch preparation on Reapply; preserve account, model, recovery and native chat adapters | 80 TRAE Rust and 95 bridge Node tests passed; native ACL Windows-target compilation passed; native Windows/macOS acceptance pending |
+| kimi | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| qwen | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| zcode | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| deepseek-harness | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| glm | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| t3code | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| bosagent | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| omp | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+
 ## Bundled Hermes installer (2026-12-16)
 
 Pre-implementation inventory: APP_IDS and the backend connection registry. Install and fallback execution use a pinned bundled official script. No protocol, security policy or UI changes. Native acceptance remains separate from synthetic checks. See the [verification record](2026-12-16-bundled-hermes-installer.md), including the unrelated installed-Qoder failure and incomplete full-suite acceptance.

@@ -1407,6 +1407,39 @@ If setup stays pending, look for the edition and stage in the `[TraeBridge]` log
 
 ### TRAE CN stays pending after opening the client
 
+For either TRAE edition, **Reapply** now completes launch preparation before
+returning success. A preparation failure returns an error and retains the previous
+connection intent. Client/model delivery still requires the corresponding chat
+window to be available and a full TRAE restart after first launch preparation.
+
+Windows bridge directory protection uses the native file security API rather than
+starting PowerShell. It preserves owner/group, denies junction targets and sets
+an inheritable, protected DACL granting only the current process user full access.
+An access-denied error remains a failure; the application does not silently
+elevate or grant other users access.
+
+Connection logs under the device directory `~/.varyai/logs` use `[TraeBridge]`
+with `app=trae` or `app=trae-intl`, `stage`, `outcome` and optional `os_code`,
+`reason` or `elapsed_ms`. `waiting` means the native client/window is not ready;
+`failed` means a concrete operation failed. Repeated backend state and helper
+errors are limited to once per 30 seconds, with state changes retained.
+
+| Stage | Meaning |
+| --- | --- |
+| `create`, `open`, `metadata`, `directory_type` | Bridge directory creation/open/type validation |
+| `token`, `token_size`, `token_user`, `initialize_acl`, `add_user_ace`, `set_dacl` | Windows user identity and private DACL application; OS code 5 is access denied |
+| `read_argv`, `parse_argv`, `argv_shape`, `port_conflict`, `write_backup`, `write_argv` | Launch setting and recovery preparation |
+| `reapply_prepare` | Explicit Reapply preparation completed or failed, with elapsed milliseconds |
+| `debug_port_file`, `debug_port_format`, `debug_endpoint_format` | Missing/unreadable or malformed local endpoint record |
+| `client_process`, `helper_runtime`, `helper_spawn`, `helper_exit` | Corresponding native executable/runtime/helper lifecycle |
+| `pipe_connect`, `pipe_write`, `pipe_read`, `socket_connect` | Local bridge transport operation |
+| `chat_window`, `helper_startup`, `helper_health` | Native window or bridge readiness |
+| `startup`, `target_discovery`, `chat_bootstrap`, `pipe_server` | Sanitized helper failure, such as connection timeout or unsupported internal client interface |
+
+Only fixed diagnostic fields are accepted from helper stderr. Unknown text, paths,
+credentials, native payloads and chat contents are discarded. Native model rejection
+logs contain allowlisted categories and numeric codes rather than raw error values.
+
 A reachable local helper does not establish that message inspection is enabled. TRAE CN 3.4.13 renamed its private request converter, so an older bridge can connect while failing to enable inspection. The current bridge retains support for the original method and can identify a renamed converter from the native request envelope, checking the expected protocol keys in its source before attaching. Unknown or ambiguous layouts remain unsupported; they are not reported as protected.
 
 Load a Vary AI build containing this fix. Vary AI refreshes the older resident helper and restores already-enabled auditing without restarting TRAE. The first local debugging configuration still requires one complete client restart. This integration depends on internal TRAE interfaces: method renaming alone no longer requires a name-specific patch, but structural client changes may require another compatibility update.
