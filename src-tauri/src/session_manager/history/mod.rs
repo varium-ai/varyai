@@ -57,6 +57,10 @@ struct Turn {
     images: Vec<String>,
     #[serde(skip)]
     image_links: Vec<(String, usize)>,
+    #[serde(skip)]
+    direct_codex_content: bool,
+    #[serde(skip)]
+    inline_body_end: Option<usize>,
     at: String,
 }
 impl Turn {
@@ -67,6 +71,8 @@ impl Turn {
             at: at.into(),
             images: vec![],
             image_links: vec![],
+            direct_codex_content: false,
+            inline_body_end: None,
             tool: None,
         }
     }
@@ -529,7 +535,14 @@ fn display_row(
     f: &FileEntry,
     metadata_budget: &mut usize,
 ) -> Result<Row> {
-    build_card(agent, root, home, f, metadata_budget, false)?.ok_or(STALE)
+    let mut row = build_card(agent, root, home, f, metadata_budget, false)?.ok_or(STALE)?;
+    if agent == Agent::Gemini && f.model.is_none() {
+        let mut budget = MAX_BYTES;
+        if let Some((title, _)) = sources::readonly::gemini_card(home, f, &mut budget) {
+            row.title = title.and_then(|value| titles::label(&value, &f.id));
+        }
+    }
+    Ok(row)
 }
 
 fn confirmed_empty(parsed: &native::Parsed) -> bool {

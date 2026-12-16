@@ -421,6 +421,16 @@ fn replay_native_qwen_redaction_capture() {
     replay_native_capture(Agent::Qwen, "VARY_TEST_QWEN_REDACTION_CAPTURE", ".qwen");
 }
 
+#[test]
+#[ignore = "requires an isolated OpenClaw TUI loopback capture"]
+fn replay_native_openclaw_redaction_capture() {
+    replay_native_capture(
+        Agent::Openclaw,
+        "VARY_TEST_OPENCLAW_REDACTION_CAPTURE",
+        "state",
+    );
+}
+
 fn replay_native_capture(agent: Agent, variable: &str, home: &str) {
     let dir = std::path::PathBuf::from(std::env::var_os(variable).unwrap())
         .canonicalize()
@@ -457,11 +467,14 @@ fn replay_native_capture(agent: Agent, variable: &str, home: &str) {
         agent,
         &root,
         &store(&root).unwrap(),
-        &[finding],
+        std::slice::from_ref(&finding),
         &mut candidates,
     )
     .unwrap();
-    assert!(!candidates.ambiguous[0] && candidates.ids[0].as_deref() == meta["sessionId"].as_str());
+    assert!(
+        !candidates.ambiguous[0]
+            && candidates.attributable_id(0, &finding) == meta["sessionId"].as_str()
+    );
 }
 
 #[test]

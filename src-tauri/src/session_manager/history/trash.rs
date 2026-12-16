@@ -3,6 +3,8 @@ mod archive;
 mod catalog;
 mod claude_desktop;
 mod codex;
+#[cfg(test)]
+mod codex_pages_tests;
 mod family;
 pub(super) mod files;
 mod kimi;
@@ -26,6 +28,7 @@ enum Phase {
     Purged,
     GatewayCutoff,
     NativeDeleting,
+    CodexStaging,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,9 +121,6 @@ pub(super) fn eligible(_agent: Agent, _file: &FileEntry) -> bool {
 }
 
 fn native_eligible(agent: Agent, file: &FileEntry) -> bool {
-    if agent == Agent::Codex && codex_pages::uses_pages(file) {
-        return false;
-    }
     match agent {
         agent if vary_only(agent) => true,
         Agent::Claude
@@ -267,6 +267,15 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                     let owner = store(owner_root(&grant, deleted.root_index)?)?;
                     let bin = files::bin(&owner, &deleted.key, false)?;
                     let mut plan = files::read(&bin, hash)?;
+                    if agent == Agent::Codex && plan.title.is_none() {
+                        plan.title = codex::legacy_title(
+                            owner_root(&grant, deleted.root_index)?,
+                            &owner,
+                            &bin,
+                            &plan,
+                            &id,
+                        );
+                    }
                     if agent == Agent::Kimi && plan.title.is_none() {
                         plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
                     }
@@ -296,8 +305,15 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                     };
                     (plan.title, plan.project, effect)
                 } else {
+                    // A missing or changed source must surface a native deletion error,
+                    // never turn an old Codex receipt into a successful local-only purge.
+                    let cleanup = if agent == Agent::Codex && deleted.native_key.is_some() {
+                        Effect::NativeRecycle
+                    } else {
+                        Effect::VaryOnly
+                    };
                     active.insert(id, entries.len());
-                    (None, None, Effect::VaryOnly)
+                    (None, None, cleanup)
                 };
             entries.push(TrashEntry {
                 workbuddy_token: None,
@@ -397,7 +413,10 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
             if hides_native(&index, &id) {
                 return Err(STALE);
             }
-            let row = display_row(agent, root, &home, file, &mut title_budget(agent))?;
+            let mut row = display_row(agent, root, &home, file, &mut title_budget(agent))?;
+            if agent == Agent::Codex {
+                titles::codex(&home, root, std::iter::once(&mut row));
+            }
             let key = digest(Uuid::new_v4().as_bytes());
             let plan = match effect(agent, root, file) {
                 Effect::Unsupported => None,
@@ -405,7 +424,11 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                 Effect::NativeRecycle | Effect::NativeArchive | Effect::WorkbuddyDeferred => {
                     // Planning only validates/captures; it has not mutated native data.
                     // An unavailable adapter must not prevent a local recycle receipt.
-                    files::plan(&home, root, agent, file, row).ok()
+                    if agent == Agent::Codex {
+                        Some(files::plan(&home, root, agent, file, row)?)
+                    } else {
+                        files::plan(&home, root, agent, file, row).ok()
+                    }
                 }
             };
             let mut manifest = None;
@@ -554,11 +577,11 @@ fn finish_at(
             save_index(&grant, index)
         };
         let deleted = index[&id].as_ref().ok_or(STALE)?;
-        let phase = deleted.phase;
+        let mut phase = deleted.phase;
         stage.set("owner_root");
         let root = owner_root(&grant, deleted.root_index)?;
         stage.set("phase");
-        let hash = deleted.manifest.clone();
+        let mut hash = deleted.manifest.clone();
         let recover_codex =
             !purge && grant.agent == Agent::Codex && phase == Phase::Purging && hash.is_some();
         if (purge && phase == Phase::Restored)
@@ -570,6 +593,44 @@ fn finish_at(
         }
         stage.set("store");
         let home = store(root)?;
+        if purge
+            && grant.agent == Agent::Codex
+            && hash.is_none()
+            && phase == Phase::Ready
+            && deleted.native_key.is_some()
+        {
+            stage.set("codex_legacy_upgrade");
+            let original = Reference {
+                agent: grant.agent,
+                key: deleted.native_key.clone().ok_or(STALE)?,
+            };
+            let file = locate(&home, root, &original)?;
+            if file.id != id {
+                return Err(STALE);
+            }
+            let mut row = display_row(
+                grant.agent,
+                root,
+                &home,
+                &file,
+                &mut title_budget(grant.agent),
+            )?;
+            titles::codex(&home, root, std::iter::once(&mut row));
+            let plan = files::plan(&home, root, grant.agent, &file, row)?;
+            // Upgrade the durable receipt before detaching any native artifact.
+            // An interrupted upgrade can resume through the normal staged path.
+            files::remove_bin(&home, &reference.key)?;
+            let bin = files::bin(&home, &reference.key, true)?;
+            let saved = files::save(&bin, &plan)?;
+            let receipt = index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
+            receipt.manifest = Some(saved.clone());
+            receipt.phase = Phase::CodexStaging;
+            receipt.gateway_cutoff = Some(chrono::Utc::now().timestamp_millis().max(0) as u64);
+            save_index(&grant, &index)?;
+            hash = Some(saved);
+            phase = Phase::CodexStaging;
+        }
+        let deleted = index[&id].as_ref().ok_or(STALE)?;
         if let Some(token) = workbuddy_token {
             if !matches!(grant.agent, Agent::Workbuddy | Agent::WorkbuddyAi)
                 || hash.is_some()
@@ -622,6 +683,16 @@ fn finish_at(
                     return Err("sessionHistory.workbuddyLegacyTrash");
                 }
                 if purge {
+                    if grant.agent == Agent::Codex && phase == Phase::CodexStaging {
+                        stage.set("codex_stage");
+                        catalog::apply(&plan.catalogs, root, false)?;
+                        files::transfer(&home, &bin, &plan, false).or_else(|error| {
+                            catalog::apply(&plan.catalogs, root, true)?;
+                            Err(error)
+                        })?;
+                        record(&mut index, Phase::Ready)?;
+                        phase = Phase::Ready;
+                    }
                     if let Some(native) = &plan.workbuddy {
                         if phase == Phase::Ready {
                             record(&mut index, Phase::NativeDeleting)?;

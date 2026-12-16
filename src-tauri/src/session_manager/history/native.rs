@@ -152,6 +152,8 @@ impl Parsed {
                 at: at.into(),
                 images: std::mem::take(images),
                 image_links: vec![],
+                direct_codex_content: false,
+                inline_body_end: None,
                 tool: None,
             });
         }
@@ -198,7 +200,21 @@ impl Parsed {
 
     fn response(&mut self, p: &Value, at: &str) {
         match field(p, "type") {
-            "message" => self.blocks(field(p, "role"), &p["content"], at, false),
+            "message" => {
+                let start = self.turns.len();
+                self.blocks(field(p, "role"), &p["content"], at, false);
+                if let ([turn], Some([first, rest @ ..])) = (
+                    &mut self.turns[start..],
+                    p["content"].as_array().map(Vec::as_slice),
+                ) {
+                    turn.direct_codex_content = turn.role == "user"
+                        && field(first, "type") == "input_text"
+                        && rest
+                            .iter()
+                            .all(|block| field(block, "type") == "input_image");
+                    turn.inline_body_end = super::images::inline_body_end(turn, &p["content"]);
+                }
+            }
             "reasoning" if self.export_tools == Some(true) => {
                 export::thinking_step(&mut self.turns)
             }

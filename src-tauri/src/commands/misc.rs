@@ -447,10 +447,15 @@ const CANCELLED: &str = "cancelled";
 const UPDATER_BUSY: &str = "updaterBusy";
 
 fn run_lifecycle_process(
-    cmd: std::process::Command,
+    mut cmd: std::process::Command,
     bounded: bool,
     cancel: &tool_cancel::CancelFlag,
 ) -> Result<(), String> {
+    // Keep staged sources alive until process-tree completion or cleanup.
+    let bundled = bounded.then(BundledHermesInstaller::stage).transpose()?;
+    if let Some(installer) = &bundled {
+        installer.configure(&mut cmd);
+    }
     let deadline = bounded.then(|| CommandDeadline::new(HERMES_LIFECYCLE_TIMEOUT));
     let output = lifecycle_output(cmd, deadline, Some(cancel))?;
     #[cfg(windows)]
@@ -826,11 +831,8 @@ const OPENCODE_INSTALL_UNIX: &str =
 const GROK_INSTALL_UNIX: &str =
     "bash -c 'tmp=$(mktemp) && curl -fsSL https://x.ai/cli/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 
-/// Hermes 官方安装器会自带/选择合适的 Python 运行时。不要再用
-/// `python3 -m pip ... || python -m pip ...`:Hermes PyPI 包要求 Python >=3.11,
-/// 但 macOS 系统 `python3` 常是 3.9,而 pyenv 下 `python` shim 还可能不存在,会把
-/// 真正的 Python 版本问题盖成 "python command exists in these Python versions"。
-const HERMES_INSTALL_UNIX: &str = r#"bash -c 'tmp=$(mktemp) || exit; trap "rm -f -- \"$tmp\"" EXIT; curl -fsSL --connect-timeout 30 --max-time 120 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o "$tmp" && UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}" UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}" bash "$tmp" --non-interactive'"#;
+// Bootstrap sources are embedded at build time; upstream runtime downloads remain.
+const HERMES_INSTALL_UNIX: &str = r#"bash -c 'UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}" UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}" bash "${VARYAI_HERMES_UNIX_INSTALLER:?Bundled Hermes installer unavailable}" --non-interactive'"#;
 
 #[cfg(any(target_os = "windows", test))]
 const HERMES_INSTALL_WINDOWS_SCRIPT: &str = r#"
@@ -838,19 +840,77 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if (!$env:UV_HTTP_TIMEOUT) { $env:UV_HTTP_TIMEOUT = '120' }
 if (!$env:UV_CONCURRENT_DOWNLOADS) { $env:UV_CONCURRENT_DOWNLOADS = '4' }
-$directory = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
-$installer = Join-Path $directory 'install.ps1'
-try {
-    New-Item -ItemType Directory -Path $directory | Out-Null
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Uri 'https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1' -OutFile $installer
-    $LASTEXITCODE = 0
-    & $installer -NonInteractive
-    exit $LASTEXITCODE
-} finally {
-    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $directory -Force -ErrorAction SilentlyContinue
+$installer = $env:VARYAI_HERMES_WINDOWS_INSTALLER
+if (!$installer -or !(Test-Path -LiteralPath $installer -PathType Leaf)) {
+    throw 'Bundled Hermes installer unavailable'
 }
+$LASTEXITCODE = 0
+& $installer -NonInteractive
+exit $LASTEXITCODE
 "#;
+
+struct BundledHermesInstaller {
+    directory: tempfile::TempDir,
+}
+impl BundledHermesInstaller {
+    fn stage() -> Result<Self, String> {
+        let directory = tempfile::Builder::new()
+            .prefix("varyai-hermes-")
+            .tempdir()
+            .map_err(|_| "Could not prepare bundled Hermes installer.".to_owned())?;
+        for (name, bytes) in [
+            (
+                "install.sh",
+                include_bytes!("../../resources/hermes-installer/install.sh").as_slice(),
+            ),
+            (
+                "install.ps1",
+                include_bytes!("../../resources/hermes-installer/install.ps1").as_slice(),
+            ),
+            (
+                "LICENSE",
+                include_bytes!("../../resources/hermes-installer/LICENSE").as_slice(),
+            ),
+        ] {
+            std::fs::write(directory.path().join(name), bytes)
+                .map_err(|_| "Could not prepare bundled Hermes installer.".to_owned())?;
+        }
+        Ok(Self { directory })
+    }
+
+    fn configure(&self, command: &mut std::process::Command) {
+        command.env(
+            "VARYAI_HERMES_UNIX_INSTALLER",
+            self.directory.path().join("install.sh"),
+        );
+        command.env(
+            "VARYAI_HERMES_WINDOWS_INSTALLER",
+            self.directory.path().join("install.ps1"),
+        );
+        #[cfg(windows)]
+        {
+            // WSL translates the host temporary path into the selected distro.
+            let inherited = std::env::var("WSLENV").unwrap_or_default();
+            command.env("WSLENV", hermes_wslenv(&inherited));
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn hermes_wslenv(inherited: &str) -> String {
+    let mut entries: Vec<&str> = inherited
+        .split(':')
+        .filter(|entry| {
+            !entry.is_empty()
+                && !entry
+                    .split('/')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("VARYAI_HERMES_UNIX_INSTALLER"))
+        })
+        .collect();
+    entries.push("VARYAI_HERMES_UNIX_INSTALLER/p");
+    entries.join(":")
+}
 #[cfg(target_os = "windows")]
 const GROK_INSTALL_WINDOWS_SCRIPT: &str = "irm https://x.ai/cli/install.ps1 | iex";
 
@@ -4393,7 +4453,7 @@ fn static_fallback_command(tool: &str) -> String {
 ///   把这层认知补进来,让 install 表与 update 端的锚定决策树共用同一份"上游事实"。
 /// - Hermes 使用官方 installer,避免用系统 Python/pip 安装时踩 Python >=3.11 与 pyenv
 ///   `python` shim 问题;更新路径若能锚定已安装 CLI,则走 `<hermes> update`。
-///   **Hermes 没有 npm 包,install 端不享受 `||` 降级**——上游 installer 不可达就只能等。
+///   Hermes uses bundled bootstrap sources; runtime downloads still require network access.
 /// - 对**有 npm 包**的工具(claude/grok/opencode),短路链(POSIX `||`)保证官方脚本不可达/
 ///   防火墙拦截时仍能装上,降级到裸 `npm i -g`。官方脚本本身不用 pipe,
 ///   所以这条路径在 WSL 的 `sh -c` 子 shell 中也不依赖外层 `pipefail`。
@@ -6410,7 +6470,90 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    const EXPECTED_HERMES_UNIX_INSTALL: &str = r#"bash -c 'tmp=$(mktemp) || exit; trap "rm -f -- \"$tmp\"" EXIT; curl -fsSL --connect-timeout 30 --max-time 120 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o "$tmp" && UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-120}" UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}" bash "$tmp" --non-interactive'"#;
+    const EXPECTED_HERMES_UNIX_INSTALL: &str = HERMES_INSTALL_UNIX;
+
+    #[test]
+    fn hermes_bootstrap_runs_bundled_files_without_fetching_installers() {
+        assert!(!HERMES_INSTALL_UNIX.contains("curl"));
+        assert!(HERMES_INSTALL_UNIX.contains("VARYAI_HERMES_UNIX_INSTALLER"));
+        assert!(!HERMES_INSTALL_WINDOWS_SCRIPT.contains("Invoke-WebRequest"));
+        assert!(HERMES_INSTALL_WINDOWS_SCRIPT.contains("VARYAI_HERMES_WINDOWS_INSTALLER"));
+    }
+
+    #[test]
+    fn hermes_bundled_sources_are_exact_and_removed_after_run() {
+        let installer = BundledHermesInstaller::stage().unwrap();
+        let root = installer.directory.path().to_owned();
+        assert_eq!(
+            std::fs::read(root.join("install.sh")).unwrap(),
+            include_bytes!("../../resources/hermes-installer/install.sh")
+        );
+        assert_eq!(
+            std::fs::read(root.join("install.ps1")).unwrap(),
+            include_bytes!("../../resources/hermes-installer/install.ps1")
+        );
+        drop(installer);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn hermes_wsl_path_translation_preserves_unrelated_environment_entries() {
+        assert_eq!(hermes_wslenv(""), "VARYAI_HERMES_UNIX_INSTALLER/p");
+        assert_eq!(
+            hermes_wslenv(
+                "KEEP/u:VARYAI_HERMES_UNIX_INSTALLER/pw:OTHER/l::varyai_hermes_unix_installer/w"
+            ),
+            "KEEP/u:OTHER/l:VARYAI_HERMES_UNIX_INSTALLER/p"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hermes_local_unix_bootstrap_preserves_arguments_environment_and_exit() {
+        let installer = BundledHermesInstaller::stage().unwrap();
+        let fixture = installer
+            .directory
+            .path()
+            .join("synthetic installer ' spaced.sh");
+        std::fs::write(&fixture, "test \"$1\" = --non-interactive || exit 91\ntest \"$UV_HTTP_TIMEOUT\" = 321 || exit 92\ntest \"$UV_CONCURRENT_DOWNLOADS\" = 2 || exit 93\nexit 7\n").unwrap();
+        let mut command = std::process::Command::new("bash");
+        command.args(["-c", HERMES_INSTALL_UNIX]);
+        installer.configure(&mut command);
+        command.env("VARYAI_HERMES_UNIX_INSTALLER", &fixture);
+        command.env("UV_HTTP_TIMEOUT", "321");
+        command.env("UV_CONCURRENT_DOWNLOADS", "2");
+        let result = command.output().unwrap();
+        assert_eq!(result.status.code(), Some(7));
+        command.env_remove("VARYAI_HERMES_UNIX_INSTALLER");
+        assert!(!command.output().unwrap().status.success());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hermes_local_windows_bootstrap_preserves_arguments_environment_and_exit() {
+        let installer = BundledHermesInstaller::stage().unwrap();
+        let fixture = installer
+            .directory
+            .path()
+            .join("synthetic installer ' spaced.ps1");
+        std::fs::write(&fixture, "param([switch]$NonInteractive)\nif (!$NonInteractive) { exit 91 }\nif ($env:UV_HTTP_TIMEOUT -ne '321') { exit 92 }\nif ($env:UV_CONCURRENT_DOWNLOADS -ne '2') { exit 93 }\nexit 7\n").unwrap();
+        let mut command = std::process::Command::new("powershell");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-EncodedCommand",
+            &powershell_encoded_command(HERMES_INSTALL_WINDOWS_SCRIPT),
+        ]);
+        installer.configure(&mut command);
+        command.env("VARYAI_HERMES_WINDOWS_INSTALLER", &fixture);
+        command.env("UV_HTTP_TIMEOUT", "321");
+        command.env("UV_CONCURRENT_DOWNLOADS", "2");
+        assert_eq!(command.output().unwrap().status.code(), Some(7));
+        command.env_remove("VARYAI_HERMES_WINDOWS_INSTALLER");
+        assert!(!command.output().unwrap().status.success());
+    }
 
     const CLAUDE_UPDATE_BUSY: &str =
         "Error: Another instance is currently performing an update Please wait and try again later";
@@ -6429,12 +6572,12 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-        assert!(script.contains("-OutFile $installer"));
+        assert!(!script.contains("Invoke-WebRequest"));
         assert!(script.contains("$env:UV_HTTP_TIMEOUT = '120'"));
         assert!(script.contains("$env:UV_CONCURRENT_DOWNLOADS = '4'"));
         assert!(script.contains("& $installer -NonInteractive"));
         assert!(script.contains("exit $LASTEXITCODE"));
-        assert!(script.contains("Remove-Item -LiteralPath $installer"));
+        assert!(script.contains("VARYAI_HERMES_WINDOWS_INSTALLER"));
         assert!(!script.contains("iex"));
         for action in [ToolLifecycleAction::Install, ToolLifecycleAction::Update] {
             let command =
@@ -6449,7 +6592,7 @@ mod tests {
                 }
             };
             assert_eq!(command, expected);
-            assert!(command.contains("bash \"$tmp\" --non-interactive"));
+            assert!(command.contains("--non-interactive"));
             let wsl = hermes_wsl_lifecycle_command(&command);
             assert!(command.contains("UV_HTTP_TIMEOUT"));
             assert!(command.contains("UV_CONCURRENT_DOWNLOADS"));
@@ -7627,7 +7770,7 @@ mod tests {
             let update_cmd =
                 wsl_tool_action_shell_command("hermes", ToolLifecycleAction::Update).unwrap();
             assert!(
-                update_cmd.starts_with("hermes update || bash -c 'tmp=$(mktemp) || exit;"),
+                update_cmd.starts_with("hermes update || bash -c 'UV_HTTP_TIMEOUT="),
                 "WSL hermes 更新应先尝试 CLI 自更新再回退官方 installer,得到: {update_cmd}"
             );
             let fallback = update_cmd
@@ -7645,7 +7788,7 @@ mod tests {
             let install_cmd =
                 wsl_tool_action_shell_command("hermes", ToolLifecycleAction::Install).unwrap();
             assert!(
-                install_cmd.starts_with("bash -c 'tmp=$(mktemp) || exit;"),
+                install_cmd.starts_with("bash -c 'UV_HTTP_TIMEOUT="),
                 "WSL hermes 安装应直接走官方 Unix installer,得到: {install_cmd}"
             );
             assert!(
@@ -8594,7 +8737,7 @@ mod tests {
             // installer。这样 pyenv 的 `python` shim 不会参与错误路径。
             let cmd = static_fallback_command("hermes");
             assert!(
-                cmd.starts_with("hermes update || bash -c 'tmp=$(mktemp) || exit;"),
+                cmd.starts_with("hermes update || bash -c 'UV_HTTP_TIMEOUT="),
                 "should try CLI update before official installer: {cmd}"
             );
             let fallback = cmd

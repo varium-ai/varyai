@@ -1,5 +1,95 @@
 # Agent feature coverage
 
+## Codex complete native recycle for paginated histories (2026-12-16)
+
+Pre-implementation inventory checked against APP_IDS and native connection/history registries. Codex CLI/Desktop on macOS and Windows must recycle every owned rollout page and explicit subagent, restore all staged artifacts, purge exact native thread/catalog records and keep neighboring threads and forks. Codex preparation failures must not silently create visibility-only receipts. Existing Codex visibility receipts are upgraded on native purge with a durable staging phase. See [verification record](2026-12-16-codex-paginated-trash.md).
+
+| Agent | Entry and adapters | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| claude-desktop | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| codex | Codex CLI/Desktop, legacy and paginated native JSONL, compression, native SQLite | Consistent recycle, restore and native purge; retain ownership, idle, grant and conflict guards | Shared macOS/Windows implementation; 318 history tests, cargo check, format and strict Clippy passed; unrelated full-suite failures disclosed; native macOS/Windows unverified |
+| gemini | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| grokbuild | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| opencode | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| openclaw | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| hermes | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| pi | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| workbuddy | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| workbuddy-ai | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| qoder | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| doubaowork | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| trae | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| trae-intl | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| kimi | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| qwen | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| zcode | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| deepseek-harness | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| glm | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| t3code | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| bosagent | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| omp | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+
+## TRAE launch preparation and Windows directory protection (2026-12-16)
+
+Pre-implementation matrix from APP_IDS and connection registries. See [implementation and verification](2026-12-16-trae-launch-preparation.md). Fix both editions on Windows and retain macOS preparation and consent guards. Native directory protection must not depend on a subprocess, relax the private DACL or replace directory ownership. Reapply must finish launch preparation before returning success; client delivery stays pending until native readiness.
+
+| Agent | Entry points and adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| claude-desktop | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| codex | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| gemini | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| grokbuild | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| opencode | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| openclaw | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| hermes | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| pi | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| workbuddy | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| workbuddy-ai | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| qoder | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| doubaowork | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| trae | Independent edition launch file, private bridge directory, native Windows ACL and macOS filesystem | Await consented launch preparation on Reapply; preserve account, model, recovery and native chat adapters | 80 TRAE Rust and 95 bridge Node tests passed; native ACL Windows-target compilation passed; native Windows/macOS acceptance pending |
+| trae-intl | Independent edition launch file, private bridge directory, native Windows ACL and macOS filesystem | Await consented launch preparation on Reapply; preserve account, model, recovery and native chat adapters | 80 TRAE Rust and 95 bridge Node tests passed; native ACL Windows-target compilation passed; native Windows/macOS acceptance pending |
+| kimi | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| qwen | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| zcode | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| deepseek-harness | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| glm | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| t3code | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| bosagent | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+| omp | Existing supported CLI/desktop, platform and edition adapters | Unchanged installation, protocol, security and connection state | Inventory assessed; no new native acceptance claimed |
+
+## Bundled Hermes installer (2026-12-16)
+
+Pre-implementation inventory: APP_IDS and the backend connection registry. Install and fallback execution use a pinned bundled official script. No protocol, security policy or UI changes. Native acceptance remains separate from synthetic checks. See the [verification record](2026-12-16-bundled-hermes-installer.md), including the unrelated installed-Qoder failure and incomplete full-suite acceptance.
+
+| Agent | Entry points / adapters | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| claude-desktop | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| codex | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| gemini | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| grokbuild | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| opencode | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| openclaw | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| hermes | Windows PowerShell; macOS/Linux bash; Windows-to-WSL Unix adapter | Stage embedded pinned installers into a private temporary directory; retain noninteractive flags, uv defaults, update preference, cancellation, deadlines and local readiness check | 99 Hermes-filtered Rust regressions passed on macOS; native Windows and WSL execution unverified |
+| pi | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| workbuddy | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| workbuddy-ai | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| qoder | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| doubaowork | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| trae | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| trae-intl | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| kimi | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| qwen | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| zcode | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| deepseek-harness | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| glm | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| t3code | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| bosagent | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| omp | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+
 ## Hermes and Doubao redaction card ownership (2026-12-15)
 
 The [Hermes and Doubao report](2026-12-15-hermes-doubao-redaction-cards.md)
@@ -8563,6 +8653,13 @@ Claude Desktop Cowork/New task was separately exercised through its native local
 
 ## OpenClaw timestamp redaction attribution (2026-12-14)
 
+Delayed request follow-up (2026-12-16). The matrix below applies to both
+Windows and macOS. OpenClaw TUI and CLI can use a timestamped SQLite or
+JSONL user turn up to ten seconds before the gateway finding. All other rows
+use the three-second headerless limit. Test the delay boundary for every
+native reader and replay the Windows TUI capture. Native macOS verification
+is pending.
+
 Pre-implementation inventory against APP_IDS and native history registries. Real official CLI submission through the installed gateway produced a committed redact_restore finding without a native badge link. A transient loopback observer recorded structural booleans and lengths only: native text was exact, while wire user text contained a 29-character timestamp prefix. OpenClaw buildTimestampPrefix/normalizeMessagesForLlmBoundary explicitly keeps storage bare. No request body, credential, or matched plaintext is retained in this report.
 
 | Agent | Entry/adapters/platforms | Runtime/UI | Verification |
@@ -8628,6 +8725,32 @@ The screenshot proves conflicting presentation, not image forwarding failure or 
 Validation: `pnpm typecheck`, `pnpm build:renderer`, scoped Prettier and diff whitespace checks passed on macOS arm64 over `5c0839ed` plus this change. Per user instruction, no test suites were executed. Synthetic fixtures cover the active winner, unselected resting seat and completed response title/rate for every APP_IDS identity plus OMP. Native Codex image+text reproduction and native-title binding remain unverified; no backend payload or cooldown admission change was made.
 
 ## Native transcript image display (2026-12-14)
+
+The Codex row covers file-only and mixed attachment messages on both platforms.
+Detail extracts the request from validated headings and counts only image
+entries for thumbnails. Other adapters retain literal file descriptions.
+
+Markerless Codex follow-up (Windows and macOS). The Codex desktop and CLI
+rollout reader also receives one input text block followed directly by embedded
+images. Detail should show the request and each image once. The remaining
+readers in the matrix below retain their existing text and image handling.
+Native UI verification is pending.
+
+Tideport follow-up (2026-12-16). The matrix below applies to the display of
+Codex user messages with embedded images and no file list. Codex CLI and
+desktop history use the same rollout reader for plain and paginated records on
+macOS and Windows. Hide paired native wrapper blocks in detail, retain literal
+text and show each image once. The other active rows cover shared rendering
+and consent. GLM is a compatibility ID without a history entry.
+
+On macOS 15.3.1 arm64 (Rust 1.98.1, Node 24.11.0, pnpm 10.12.3), the
+working tree based on `d57d42e0` passed all 16 history image tests and 6,361
+renderer tests. Both new inline fixtures failed before the fix. The detail
+fixture covers consent revocation and journal integrity. Windows paths were
+tested with synthetic data. Installed clients and Windows execution remain
+unverified. The full checks also reported a Qoder codec failure and three
+`profile_bundle` failures. The original Qoder helper and all three profile
+tests reproduced the failures on the base revision.
 
 Attachment path follow-up (2026-12-16). The matrix below also covers Codex
 desktop and CLI rollout detail on Windows and macOS. Match Windows drive
@@ -8950,3 +9073,40 @@ usage importer. Identical cumulative snapshots with missing versus populated
 optional per-request usage must not charge the same request twice. Other Agent
 adapters remain unchanged; native acceptance is unverified and Windows execution
 is skipped by request. Existing imported duplicate rows are not silently rebuilt.
+
+
+## Compressed and large conversation activity dates (2026-12-16)
+
+The [history time follow-up](2026-12-15-history-time.md#compressed-and-large-source-follow-up-2026-12-16)
+records the pre-implementation full-inventory assessment, existing per-Agent
+native adapter matrix, regression plan and verification limits. Readable native
+histories no longer fall back to file modification dates solely because they
+are compressed, exceed 4 MiB, or follow 64 MiB of other sources. Active-branch,
+identity and page-chain rules remain owned by each existing native reader.
+TRAE China/international preserve their inventory clocks; unavailable native
+bodies keep explicit native-index/fallback behavior. macOS and Windows share the
+implementation; native UI and Windows execution remain unverified.
+
+## Codex recycle-bin titles (2026-12-16)
+
+Pre-implementation inventory: frontend APP_IDS, backend connection APPS and the
+22 history identities. The existing shared trash matrix applies to every Agent,
+CLI/desktop variant and domestic/international edition on macOS and Windows.
+Codex desktop/CLI receipts must capture the same native title precedence as the
+history card before moving files; old untitled receipts may recover optional
+labels from their identity-checked staged rollout and native title stores.
+Claude, Claude Desktop, Gemini, Grok Build, OpenCode, OpenClaw, Hermes, Pi,
+oh-my-pi, Bosagent CN/global, WorkBuddy China/international, Qoder, Doubao Work,
+TRAE China/international, Kimi, Qwen, ZCode, DeepSeek Harness and T3 Code retain
+their existing native/visibility title paths. GLM remains gateway-only. Shared
+UI state and restore/purge permissions are unchanged. Verification plan: native
+Codex index/database precedence, plain/compressed journals, untitled legacy
+receipts, stale identity, stored-title preservation and restore/list parity.
+Synthetic regressions and native client/platform acceptance remain separate;
+macOS/Windows live client acceptance is pending. See the [verification record](2026-12-16-codex-trash-titles.md).
+
+Gemini follow-up: a synthetic large native journal also reproduced list/recycle
+title divergence. Its shared display-row path now performs the same optional
+Gemini metadata read as list discovery before saving a new receipt. Existing
+untitled staged Gemini receipt recovery remains missing. Other Agents retain
+their existing adapters; exhaustive native title parity is unverified.

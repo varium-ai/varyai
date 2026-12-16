@@ -88,6 +88,7 @@ pnpm build:renderer
 pnpm test:unit
 pnpm test:dev
 node --test scripts/tests/ci-policy.node.mjs
+node --test scripts/tests/hermes-installer.node.mjs
 pnpm test:macos-dmg
 pnpm test:trae-bridge
 pnpm test:model-default

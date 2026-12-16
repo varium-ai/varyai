@@ -10,10 +10,24 @@ const { createHistory } = require("./history.cjs");
 const { createStartingModelAdapter } = require("./starting-model.cjs");
 const { createTraeRewards } = require("./rewards.cjs");
 const SLOT = "__varyaiTraeNativeBridge";
-const REVISION = 31;
+const REVISION = 32;
 // Keep the renderer API compatible so an older resident helper cannot replace the new hook.
 const RENDERER_REVISION = 2;
 const MODEL_OPERATION_TIMEOUT = 300_000;
+function safeConnectionFailure(error) {
+  const codes = { ECONNREFUSED: "connection_refused", EACCES: "access_denied", EPERM: "access_denied", EADDRINUSE: "address_in_use" };
+  if (typeof error?.code === "string" && Object.hasOwn(codes, error.code)) return codes[error.code];
+  return ["connection_timeout", "connection_failed", "invalid_endpoint", "native_command_failed", "native_command_timeout", "native_pipe_closed", "unsupported_agent_version", "unsupported_ide_version", "chat_window_unavailable"].includes(error?.message) ? error.message : "helper_unavailable";
+}
+const lastDiagnostics = new Map();
+function reportConnection(stage, error) {
+  const reason = safeConnectionFailure(error);
+  const key = stage + ":" + reason;
+  const now = Date.now();
+  if (now - (lastDiagnostics.get(key) ?? 0) < 30000) return;
+  lastDiagnostics.set(key, now);
+  process.stderr.write("VARYAI_TRAE_DIAG stage=" + stage + " reason=" + reason + "\n");
+}
 // Older helpers remain resident; their disabled audit callbacks must not receive new events.
 const AUDIT_BINDING = `__varyaiTraeAuditV${REVISION}`;
 function safeModelError(message) {
@@ -515,7 +529,8 @@ async function run(endpoint, directory) {
                 return;
               sessions.set(sessionId, info.targetId);
               if (config) await invoke(sessionId, "enable");
-            } catch {
+            } catch (error) {
+              reportConnection("chat_bootstrap", error);
               sessions.delete(sessionId);
             }
           }),
@@ -525,7 +540,8 @@ async function run(endpoint, directory) {
             targets.delete(id);
             sessions.delete(sid);
           }
-      } catch {
+      } catch (error) {
+        reportConnection("target_discovery", error);
         expected = 0;
       } finally {
         scanning = undefined;
@@ -683,7 +699,8 @@ async function run(endpoint, directory) {
     });
     socket.on("error", () => {});
   });
-  server.on("error", () => {
+  server.on("error", (error) => {
+    reportConnection("pipe_server", error);
     disable().catch(() => {});
   });
   await new Promise((resolve, reject) => {
@@ -723,6 +740,7 @@ async function run(endpoint, directory) {
   await scan();
 }
 module.exports = {
+  safeConnectionFailure,
   safeModelError,
   isChatTarget,
   bootstrapSource,
@@ -736,5 +754,8 @@ module.exports = {
   run,
 };
 if (require.main === module) {
-  run(process.argv[2], process.argv[3]).catch(() => process.exit(1));
+  run(process.argv[2], process.argv[3]).catch((error) => {
+    reportConnection("startup", error);
+    process.exit(1);
+  });
 }

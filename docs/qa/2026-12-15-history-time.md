@@ -11,7 +11,7 @@ Inventory is checked against `src/config/appConfig.tsx` and
 `session_manager/access::Agent::ALL`. Every listed Agent uses the shared list
 clock, local-time tooltip, chronological ordering and explicit refresh. Native
 message extraction reuses the existing identity-checked active transcript parser;
-unsupported, unavailable, oversized or budget-exhausted sources retain their
+unsupported or unavailable sources retain their
 existing native activity/index or filesystem fallback rather than disappear.
 
 | Agent | Entry / native time adapter | Runtime / UI | Verification plan |
@@ -72,14 +72,15 @@ before sorting and pagination but leaves `FileEntry.modified`, source bytes,
 transcript revisions, accounting and cleanup identities unchanged. Unknown or
 unsupported time extraction never removes a source or causes a list error.
 
-The scan is deliberately bounded: at most 4 MiB of known uncompressed source
-files per session and a 64 MiB discovery budget per list request. Compressed
+The original scan was deliberately bounded: at most 4 MiB of known uncompressed
+source files per session and a 64 MiB discovery budget per list request. Compressed
 sources, large stores, missing sources and Trae native inventory rows retain
 their prior clock. This is **partial source coverage**, not all-Agent live
 acceptance; a database whose message body is unavailable still uses its native
 index clock, and an old file outside the scan budget still uses filesystem time.
-Large/compressed native history parity remains pending. No per-session Trae
-bridge RPC is added to list discovery.
+These size/archive exclusions are removed by the 2026-12-16 follow-up below;
+native UI parity remains unverified. No per-session Trae bridge RPC is added to
+list discovery.
 
 The renderer uses whole elapsed minutes/hours/days, one shared minute clock and
 focus/visibility refresh without polling history APIs. Both native rows and
@@ -145,3 +146,81 @@ installed application acceptance and full cross-platform CI remain unverified.
 Logs: `/tmp/vary-history-time-checks`, `/tmp/vary-history-time-rust.log` and
 `/tmp/vary-history-time-expanded.log`. No original attachment or native client
 self-test is verified. Windows-specific execution and remote CI are not run.
+
+## Compressed and large-source follow-up (2026-12-16)
+
+The supplied reproduction identifies copied/compressed Codex rollouts whose file
+modification date is days newer than their last message. The earlier 4 MiB
+per-session and 64 MiB per-list guards, and blanket archive exclusion, prevent
+message-time extraction even though the detail reader can decode these sources.
+
+Pre-implementation inventory: checked frontend APP_IDS, connection APPS and all
+22 history identities. The matrix above remains applicable to every Agent and
+edition. Codex desktop/CLI, Claude CLI, Claude Desktop, Gemini, Grok Build,
+OpenCode, OpenClaw, Hermes, Pi, oh-my-pi, Bosagent CN/global, WorkBuddy China and
+international, Qoder, Doubao Work, Kimi, Qwen, ZCode, DeepSeek Harness and T3 Code
+will attempt their existing identity-checked native parser regardless of archive
+suffix or aggregate discovery size. TRAE China/international retain their native
+inventory timestamps without per-session bridge calls. GLM remains gateway-only.
+All entries share the existing list sorting, pagination and local-time renderer;
+protocol adapters, source revisions and native files are unchanged. macOS and
+Windows use the same portable implementation. Native-index/body-unavailable and
+malformed-source fallbacks remain explicit; they do not establish message-time
+parity where an adapter has no readable body.
+
+Verification plan: first reproduce compressed Codex failures with synthetic
+.zst/.zstd/.gz journals, then cover large sources, aggregate discovery beyond
+64 MiB, selected active pages, malformed dates, source preservation and ordering
+before pagination. Existing parser suites cover the other native adapters;
+shared parsed-turn checks alone do not establish their end-to-end acceptance.
+Native application/UI and Windows execution remain unverified until recorded.
+The user's actual conversations are not copied into fixtures or reports.
+
+### Follow-up verification status
+
+Initial working tree over 3728ce8d, macOS 15.3.1 arm64, Rust 1.98.1,
+Node 24.11.0 and pnpm 10.12.3. The compressed Codex regression failed before
+implementation by returning file modification time. All 12 activity tests then
+passed, covering compressed Codex/Claude, Gemini, OpenClaw, Hermes, DeepSeek
+Harness, Qoder, Claude Desktop, both WorkBuddy editions, Qwen and the
+Pi/oh-my-pi/Bosagent family. Large-source and aggregate-budget fixtures cover
+more than 64 MiB; active branches, refresh, pagination ordering and revisions
+remain checked. The 71 MiB synthetic list fixture completed within the 1.53 s
+combined focused test run; this is not a benchmark for private libraries.
+
+The implementation now reads every discovered transcript to determine ordering;
+refresh cost scales with decoded history size. It uses the existing streaming
+readers where provided, but each existing parser retains its own memory and
+body-availability behavior. No constant-time refresh or all-Agent native
+message-time guarantee is claimed.
+
+On the initial tree, type checking, formatting, renderer build, 6,361 frontend
+unit tests, production dependency audit, Cargo check and strict Clippy passed.
+Full Rust runs reported 8,649 passed, 58 ignored and the pre-existing installed
+Qoder unsupported-codec failure. All auxiliary checks passed except the same
+installed Qoder codec probe. Logs: /private/tmp/varyai-history-recent-verification.
+These results precede transfer into the requested branch checkout.
+
+The changes were transferred to codex/history-and-agent-fixes at the same
+base, preserving unrelated Hermes installer work. Frontend checks and helper
+checks were rerun there: 6,361 frontend tests passed, with the same Qoder native
+helper failure. Cargo formatting, check and strict Clippy passed there. Full Rust library
+tests reported 8,653 passed, 58 ignored and the same pre-existing installed Qoder
+codec failure; all 12 activity regressions passed. The required full Cargo test reported 8,652 passed, 58 ignored and two failures:
+the installed Qoder failure and an intermittent tool-risk pagination result
+whose synthetic command summary changed between queries. The latter passed an
+exact isolated rerun; its cause remains unconfirmed. Explicit integration
+execution ran all 15 targets; profile_bundle retained the three existing Qwen
+apply/restore failures already documented above, with 30 other cases passing.
+All other integration targets passed. Full backend acceptance is not green. Logs:
+/private/tmp/varyai-history-branch-verification.
+
+Native UI comparison with Magpie, original compressed conversation replay and
+Windows execution remain unverified. The original screenshot paths were absent
+from this host. Linux/Windows/macOS CI success on 3728ce8d validates the earlier
+README conflict-resolution commit, not this follow-up.
+
+At submission preparation, concurrent Hermes installer edits in the requested
+branch checkout were preserved and excluded from this change. Changes made
+after these commands require affected checks to be rerun. Follow-up remote CI
+and installed-app acceptance were not yet complete at that point.

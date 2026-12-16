@@ -3,6 +3,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { isChatTarget, bootstrapSource, PipeClient } = require("./agent.cjs");
 const { PassThrough } = require("node:stream");
+test("helper diagnostics never include arbitrary errors or endpoint credentials", () => {
+  const { safeConnectionFailure } = require("./agent.cjs");
+  assert.equal(safeConnectionFailure(Error("connection_timeout")), "connection_timeout");
+  assert.equal(safeConnectionFailure(Error("unsupported_agent_version")), "unsupported_agent_version");
+  assert.equal(safeConnectionFailure(Error("synthetic-private-token https://private.invalid")), "helper_unavailable");
+  assert.equal(safeConnectionFailure({ code: "ECONNREFUSED", message: "private" }), "connection_refused");
+});
 test("a loading TRAE window does not block selection in an initialized window", async () => {
   const { selectStartingModelInWindows } = require("./agent.cjs");
   const applied = [];
@@ -523,7 +530,7 @@ test("bootstrap replaces an older resident bridge and keeps the current bridge o
       legacyAudits++;
       throw Error("older helper is disabled");
     },
-    __varyaiTraeAuditV31(payload) {
+    __varyaiTraeAuditV32(payload) {
       audits++;
       const { id, value } = JSON.parse(payload);
       value.body.messages[0].content[0].text = "[REDACTED]";
@@ -536,7 +543,7 @@ test("bootstrap replaces an older resident bridge and keeps the current bridge o
   assert.equal(released, 1);
   assert.equal(context.__varyaiTraeNativeBridge.revision, 2);
   assert.equal(context.__varyaiTraeNativeBridge.modelVerification, 1);
-  assert.equal(context.__varyaiTraeNativeBridge.hookRevision, 31);
+  assert.equal(context.__varyaiTraeNativeBridge.hookRevision, 32);
   assert.equal(context.__varyaiTraeNativeBridge.startingModel, 1);
   const current = context.__varyaiTraeNativeBridge;
   assert.equal(typeof current.bridge.replace, "function");

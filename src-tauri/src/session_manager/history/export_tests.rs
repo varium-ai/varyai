@@ -504,14 +504,25 @@ fn export_command_checks_consent_and_recycle_bin_in_disposable_homes() {
         assert_eq!(preview(), Ok(1));
         let copied = export().unwrap();
         assert!(copied.contains("visible fixture") && !copied.contains("synthetic-export-value"));
-        trash::move_sessions(agent, vec![r.clone()]).unwrap();
+        if agent == Agent::Codex {
+            assert_eq!(
+                trash::move_sessions(agent, vec![r.clone()]),
+                Err("sessionHistory.nativeActive")
+            );
+            assert!(trash::list(agent, |_| String::new())
+                .unwrap()
+                .entries
+                .is_empty());
+        } else {
+            trash::move_sessions(agent, vec![r.clone()]).unwrap();
+            let local = trash::list(agent, |_| String::new())
+                .unwrap()
+                .entries
+                .remove(0);
+            assert_eq!(local.cleanup_effect, trash::Effect::VaryOnly);
+            trash::restore(local.reference).unwrap();
+        }
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        let local = trash::list(agent, |_| String::new())
-            .unwrap()
-            .entries
-            .remove(0);
-        assert_eq!(local.cleanup_effect, trash::Effect::VaryOnly);
-        trash::restore(local.reference).unwrap();
         trash_tests::idle(&path);
         trash::move_sessions(agent, vec![r.clone()]).unwrap();
         assert!(!path.exists());
