@@ -11,9 +11,9 @@ fn main() {
         .join("..")
         .join("..")
         .join("common-controls.manifest");
-        println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!(
-            "cargo:rustc-link-arg-tests=/MANIFESTINPUT:{}",
+            "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
             manifest_path.display()
         );
         println!("cargo:rerun-if-changed={}", manifest_path.display());
