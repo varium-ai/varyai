@@ -202,6 +202,15 @@ pub fn set_security_runtime_for_test(config: SecurityRuntimeConfig) {
     let _ = policy_gate().install_synthetic(Arc::new(config), policy);
 }
 
+/// Ensure the process-global policy gate is initialized with the default runtime
+/// for isolated tests that do not test uninitialized fail-closed admission.
+#[cfg(any(test, feature = "test-support"))]
+pub fn ensure_security_runtime_for_test() {
+    if policy_gate().admit().is_err() {
+        set_security_runtime_for_test(SecurityRuntimeConfig::default());
+    }
+}
+
 fn unavailable() -> AppError {
     AppError::Message("dlp_unavailable".into())
 }

@@ -207,6 +207,7 @@ async fn codex_rule_groups_classify_new_turns_and_keep_opaque_continuations_boun
 #[serial_test::serial]
 async fn codex_new_conversations_forward_optional_and_unobserved_state_intact(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured = seen.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

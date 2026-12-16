@@ -873,6 +873,7 @@ fn first_content_timing_recognizes_each_wire_protocol_without_treating_headers_a
 #[serial_test::serial]
 async fn manual_effort_seats_forward_distinct_levels_without_disabling_the_other_seat(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use super::{Runtime, Session, Target};
     use crate::{
         database::Database,
@@ -972,6 +973,7 @@ async fn manual_effort_seats_forward_distinct_levels_without_disabling_the_other
 #[serial_test::serial]
 async fn folder_pauses_exclude_members_on_every_request_without_exposing_the_folder(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use super::{Runtime, Session, Target};
     use crate::{
         database::Database,
@@ -1107,6 +1109,7 @@ async fn folder_pauses_exclude_members_on_every_request_without_exposing_the_fol
 #[serial_test::serial]
 async fn deterministic_conditions_route_and_fail_over_in_rule_order_with_fitted_output_effort(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use super::{Runtime, Session, Target};
     use crate::{
         database::Database,
@@ -1359,6 +1362,7 @@ async fn first_content_timeout_withholds_the_slow_reply_and_patience_retries_onl
 #[serial_test::serial]
 async fn forwarding_trace_records_fallback_and_usage_without_changing_the_reply(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use super::{scheduling, RoutingGroup, Runtime, Session, Target};
     use crate::{
         database::Database,

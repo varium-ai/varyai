@@ -100,6 +100,7 @@ async fn concurrent_codex_requests_keep_independent_request_and_upstream_models(
 #[serial_test::serial]
 async fn codex_anthropic_omits_disabled_strict_without_downgrading_strict_tools(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let upstream = Router::new().route("/v1/messages", post(|Json(body): Json<serde_json::Value>| async move {
         if body["tools"][0].get("strict").is_some() {
             return (StatusCode::BAD_REQUEST, Json(json!({"error":{"type":"invalid_request_error","code":"unsupported_conversion","param":"tools[0].strict","message":"Synthetic gateway rejects strict field"}})));
@@ -171,6 +172,7 @@ async fn codex_anthropic_omits_disabled_strict_without_downgrading_strict_tools(
 #[serial_test::serial]
 async fn gateway_rejects_before_upstream_and_meters_independently(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
     let upstream = Router::new().route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap| {
@@ -414,6 +416,7 @@ async fn every_managed_agent_enforces_and_accounts_without_replacing_native_auth
 #[serial_test::serial]
 async fn desktop_native_route_uses_bound_policy_and_keeps_desktop_auth(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
     let upstream = Router::new().route("/v1/messages",post(move |headers: axum::http::HeaderMap, Json(body):Json<serde_json::Value>| {

@@ -427,6 +427,7 @@ async fn memory_only_responses_replay_does_not_import_durable_owners(
 #[serial_test::serial]
 async fn http_reconnect_restores_json_and_observed_sse_before_eof(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use crate::{
         database::Database,
         proxy::{server::ProxyServer, ProxyConfig},

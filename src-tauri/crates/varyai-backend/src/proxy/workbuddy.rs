@@ -637,6 +637,7 @@ mod tests {
 
     #[tokio::test]
     async fn responses_route_accepts_workbuddy_session_markers_and_reasoning_controls() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let app = Router::new().route("/v1/responses", post(|req: Request| async move {
             assert_eq!(req.headers()["authorization"], "Bearer synthetic-api-key");
@@ -717,6 +718,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_custom_route_uses_requested_provider_instead_of_current_official() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
@@ -800,6 +802,7 @@ mod tests {
 
     #[tokio::test]
     async fn multi_model_provider_forwards_the_clients_selected_model() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let app = Router::new().route(
             "/v1/chat/completions",
@@ -864,6 +867,7 @@ mod tests {
 
     #[tokio::test]
     async fn upstream_redirects_stay_inside_workbuddy_and_preserve_redacted_post() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
@@ -966,6 +970,7 @@ mod tests {
 
     #[tokio::test]
     async fn selected_api_uses_its_key_endpoint_and_model_without_native_account_headers() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let app = Router::new().route(
             "/custom/chat/completions",
@@ -1029,6 +1034,7 @@ mod tests {
 
     #[tokio::test]
     async fn forwards_native_auth_parameters_query_and_stream_without_conversion() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let messages = json!([{"role":"user","content":"Reply OK only"}]);
         let (url, calls, task) = upstream(messages.clone()).await;
         let response = forward(Some(url), request(messages))
@@ -1046,6 +1052,7 @@ mod tests {
 
     #[tokio::test]
     async fn sensitive_history_is_redacted_before_forwarding_normal_followup() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let messages = json!([
             {"role":"user","content":"-----BEGIN RSA PRIVATE KEY----- SYNTHETIC_ONLY"},
             {"role":"user","content":"Reply OK only"}

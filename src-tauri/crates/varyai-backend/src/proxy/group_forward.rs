@@ -604,6 +604,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn exact_group_bridge_observes_native_tool_calls_before_conversion() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         use super::super::tool_observation::{channel, mount::ClientToolObservation};
         use crate::services::tool_risk::{response_parser::ResponseProcessor, runtime, worker};
         let previous = (*runtime::get_tool_risk_runtime()).clone();

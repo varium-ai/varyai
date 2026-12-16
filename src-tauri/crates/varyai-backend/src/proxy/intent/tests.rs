@@ -139,6 +139,7 @@ async fn unavailable_historical_models_require_reselection_without_bypassing_aut
 #[serial_test::serial]
 async fn codex_account_pool_falls_back_within_one_member_and_pins_the_answering_account(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use crate::{
         database::Database,
         proxy::{server::ProxyServer, ProxyConfig},
@@ -1046,6 +1047,7 @@ fn refreshed_groups_share_account_telemetry_and_keep_only_exact_model_latency() 
 #[tokio::test]
 #[serial_test::serial]
 async fn all_automatic_strategies_reach_their_selected_exact_upstream() {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use crate::{
         database::Database,
         proxy::{server::ProxyServer, ProxyConfig},

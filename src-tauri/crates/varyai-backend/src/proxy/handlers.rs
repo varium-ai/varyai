@@ -4461,6 +4461,7 @@ mod tests {
             stream: bool,
             enabled: bool,
         ) -> (Value, Vec<ToolObservation>, Vec<ToolRiskEventInput>) {
+            crate::proxy::security::runtime::ensure_security_runtime_for_test();
             let (_sender, mut rx) = test_channel().await;
             let db = Arc::new(Database::memory().unwrap());
             db.save_tool_risk_settings(&crate::database::ToolRiskSettings {

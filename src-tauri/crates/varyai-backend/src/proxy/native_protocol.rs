@@ -805,6 +805,7 @@ mod tests {
     #[serial_test::serial]
     async fn native_routes_convert_gemini_requests_and_json_or_streamed_tool_responses(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let calls = Arc::new(AtomicUsize::new(0));
         let status = Arc::new(AtomicU16::new(200));
         let observed = calls.clone();

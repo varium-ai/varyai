@@ -151,6 +151,7 @@ async fn withdrawing_gateway_publication_removes_the_group_from_both_gateway_cat
 #[serial_test::serial]
 async fn stale_codex_publications_reject_before_forwarding_and_recover_with_the_current_version(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use crate::{
         database::Database,
         provider::Provider,

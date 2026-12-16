@@ -1112,6 +1112,7 @@ fn pi_history_stale_repair_cannot_overwrite_a_concurrent_user_edit() {
 #[tokio::test]
 #[serial_test::serial]
 async fn pi_history_restored_gateway_forwards_with_original_credentials_after_restart() {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let _agent = crate::pi_config::test_support::TestAgentDir::new();
     let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

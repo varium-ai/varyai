@@ -571,6 +571,7 @@ async fn pi_tool_argument_fragment_arrives_before_response_completion() {
 #[tokio::test]
 #[serial_test::serial]
 async fn pi_original_provider_scope_routes_all_protocols_and_rejects_other_models() {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let (server, upstream, _, origin) = four_protocol_gateway().await;
     for (provider, suffix, model, key, mut body) in [
         (

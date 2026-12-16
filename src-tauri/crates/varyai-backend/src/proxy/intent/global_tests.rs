@@ -635,6 +635,7 @@ async fn agent_bound_model_allowlist_supports_groups_and_direct_members(
 #[serial_test::serial]
 async fn readable_connection_catalogs_publish_names_and_forward_legacy_ids(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (tx, mut rx) = tokio::sync::mpsc::channel(2);
@@ -1220,6 +1221,7 @@ fn global_catalog_is_independent_and_preserves_only_unchanged_continuity() {
 #[serial_test::serial]
 async fn authenticated_global_models_and_generation_use_alias_policy_and_external_usage(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -3247,6 +3249,7 @@ async fn gemini_agent_connection_maps_url_alias_and_strips_local_credentials(
 #[serial_test::serial]
 async fn readable_native_catalog_ids_and_legacy_routes_remain_compatible(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let task = tokio::spawn(async move {
@@ -4554,6 +4557,7 @@ async fn gateway_key_side_requests_authorize_active_session_group(
 #[serial_test::serial]
 async fn codex_enforce_agent_refreshes_stale_menu_before_policy_check(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use crate::services::intent_routing::menu::direct_id;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -5549,6 +5553,7 @@ async fn direct_multi_protocol_does_not_fallback_on_context_length_overflow_400(
 #[tokio::test]
 async fn unreachable_converted_and_native_candidates_fail_over_in_order_without_pinning(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     use crate::services::{
         agent_connections::Receipt,
         intent_routing::menu::prepare,

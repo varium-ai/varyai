@@ -398,6 +398,7 @@ mod tests {
     }
 
     pub(super) fn enable_runtime() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         set_tool_risk_runtime_for_test(ToolRiskRuntime::build(
             true,
             7,
@@ -409,6 +410,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn claude_desktop_shell_calls_reach_history_with_safe_command_summary() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         use crate::proxy::tool_observation::{channel::*, mount};
         use crate::services::tool_risk::response_parser::ResponseProcessor;
         use bytes::Bytes;
@@ -1144,6 +1146,7 @@ mod mixed_hit_regressions {
     #[test]
     #[serial_test::serial]
     fn windows_and_v1_whitelisted_shell_calls_persist_as_low_risk_events() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let db = Database::memory().unwrap();
         db.save_tool_risk_settings(&crate::database::ToolRiskSettings {
             enabled: true,

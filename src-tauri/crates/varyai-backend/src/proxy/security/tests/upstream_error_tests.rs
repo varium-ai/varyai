@@ -900,6 +900,7 @@ async fn upstream_error_passthrough_empty_lease_semantic_error_is_fixed() -> Tes
 }
 #[test]
 fn upstream_error_passthrough_empty_lease_suppresses_payload_diagnostics() -> TestResult {
+    crate::proxy::security::runtime::ensure_security_runtime_for_test();
     let gateway = RestorationGateway::with_test_rules(&["chinese_phone_number"], 64 * 1024 * 1024);
     let mut body = json!({"model":"synthetic-model","input":"synthetic-safe-input"});
     let request = match admit_http_request(

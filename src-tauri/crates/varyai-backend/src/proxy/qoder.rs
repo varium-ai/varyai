@@ -837,6 +837,7 @@ mod tests {
     };
     #[tokio::test]
     async fn qoder_custom_models_use_saved_keys_and_keep_protocol_fields() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         let _ = rustls::crypto::ring::default_provider().install_default();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();

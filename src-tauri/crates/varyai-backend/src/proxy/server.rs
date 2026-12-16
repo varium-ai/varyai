@@ -594,6 +594,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn codex_standalone_endpoints_derive_from_pasted_full_base_url() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         // HTTP responses can reach the process-global observation sender.
         assert!(
             serial_test::is_locked_serially(None),
@@ -760,6 +761,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn codex_images_generation_aliases_forward_and_record_usage() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         // HTTP responses can reach the process-global observation sender.
         assert!(
             serial_test::is_locked_serially(None),
@@ -971,6 +973,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn codex_images_edit_aliases_forward_and_record_usage() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         // HTTP responses can reach the process-global observation sender.
         assert!(
             serial_test::is_locked_serially(None),
@@ -1198,6 +1201,7 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn alpha_search_routes_forward_to_canonical_upstream() {
+        crate::proxy::security::runtime::ensure_security_runtime_for_test();
         // HTTP responses can reach the process-global observation sender.
         assert!(
             serial_test::is_locked_serially(None),
