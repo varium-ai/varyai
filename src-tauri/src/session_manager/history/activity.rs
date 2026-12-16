@@ -25,30 +25,11 @@ pub(super) fn refresh(
     if matches!(agent, Agent::Trae | Agent::TraeIntl) {
         return timestamps;
     }
-    files.sort_unstable_by(|(_, first), (_, second)| {
-        second
-            .modified
-            .cmp(&first.modified)
-            .then_with(|| first.key.cmp(&second.key))
-    });
-    let mut remaining = 64 * 1024 * 1024;
     for (index, file) in files {
-        if remaining == 0 {
-            break;
-        }
         let (root, home) = &roots[*index];
-        let mut paths = std::iter::once(&file.path).chain(file.codex_pages.iter());
-        let size = paths.try_fold(0usize, |total, path| {
-            let metadata = home.symlink_metadata(path).ok()?;
-            if !metadata.is_file() || compression::packed(path) {
-                return None;
-            }
-            total.checked_add(usize::try_from(metadata.len()).ok()?)
-        });
-        let Some(size) = size.filter(|size| *size <= remaining.min(4 * 1024 * 1024)) else {
-            continue;
-        };
-        remaining -= size.max(1);
+        // The native reader owns archive decoding and active-branch validation.
+        // A size-based skip changes both the displayed date and page membership
+        // to filesystem time, even when the conversation is fully readable.
         if let Ok((parsed, _)) = load_snapshot(agent, root, home, file, None) {
             if parsed.body_unavailable.is_none() {
                 if let Some(updated) = latest(&parsed) {

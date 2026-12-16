@@ -140,6 +140,12 @@ bootstrap or a package-manager command) and only learns whether it succeeded whe
 that process exits. Some of those installers bootstrap a runtime over the network:
 Hermes, for example, downloads its own Git and `uv` and then clones its repository
 before it creates a Python environment, so a stalled proxy makes the row look stuck.
+VaryAI now embeds a reviewed snapshot of the official Windows and Unix Hermes
+bootstrap scripts. Installation and installer fallback execute that local snapshot
+instead of downloading it from raw.githubusercontent.com. The upstream runtime,
+repository and dependency downloads still require network access. The source
+revision and refresh instructions are in
+[the bundled installer notes](../src-tauri/resources/hermes-installer/README.md).
 
 The installing row now offers **Stop installation**. Stopping kills the installer
 and its child processes, keeps the previously installed version untouched and

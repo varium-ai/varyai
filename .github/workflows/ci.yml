@@ -156,6 +156,9 @@ jobs:
       - name: CI merge policy tests
         run: node --test scripts/tests/ci-policy.node.mjs
 
+      - name: Bundled Hermes installer integrity
+        run: node --test scripts/tests/hermes-installer.node.mjs
+
       - name: macOS DMG packaging helper tests
         run: pnpm test:macos-dmg
 

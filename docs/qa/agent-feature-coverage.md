@@ -1,5 +1,35 @@
 # Agent feature coverage
 
+## Bundled Hermes installer (2026-12-16)
+
+Pre-implementation inventory: APP_IDS and the backend connection registry. Install and fallback execution use a pinned bundled official script. No protocol, security policy or UI changes. Native acceptance remains separate from synthetic checks. See the [verification record](2026-12-16-bundled-hermes-installer.md), including the unrelated installed-Qoder failure and incomplete full-suite acceptance.
+
+| Agent | Entry points / adapters | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| claude-desktop | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| codex | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| gemini | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| grokbuild | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| opencode | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| openclaw | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| hermes | Windows PowerShell; macOS/Linux bash; Windows-to-WSL Unix adapter | Stage embedded pinned installers into a private temporary directory; retain noninteractive flags, uv defaults, update preference, cancellation, deadlines and local readiness check | 99 Hermes-filtered Rust regressions passed on macOS; native Windows and WSL execution unverified |
+| pi | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| workbuddy | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| workbuddy-ai | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| qoder | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| doubaowork | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| trae | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| trae-intl | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| kimi | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| qwen | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| zcode | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| deepseek-harness | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| glm | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| t3code | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| bosagent | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+| omp | Existing desktop/CLI and supported edition/native adapters | Existing installation, routing, security policy and UI retained | Inventory reviewed; no new native acceptance claimed |
+
 ## Hermes and Doubao redaction card ownership (2026-12-15)
 
 The [Hermes and Doubao report](2026-12-15-hermes-doubao-redaction-cards.md)
@@ -8983,3 +9013,15 @@ usage importer. Identical cumulative snapshots with missing versus populated
 optional per-request usage must not charge the same request twice. Other Agent
 adapters remain unchanged; native acceptance is unverified and Windows execution
 is skipped by request. Existing imported duplicate rows are not silently rebuilt.
+
+## Compressed and large conversation activity dates (2026-12-16)
+
+The [history time follow-up](2026-12-15-history-time.md#compressed-and-large-source-follow-up-2026-12-16)
+records the pre-implementation full-inventory assessment, existing per-Agent
+native adapter matrix, regression plan and verification limits. Readable native
+histories no longer fall back to file modification dates solely because they
+are compressed, exceed 4 MiB, or follow 64 MiB of other sources. Active-branch,
+identity and page-chain rules remain owned by each existing native reader.
+TRAE China/international preserve their inventory clocks; unavailable native
+bodies keep explicit native-index/fallback behavior. macOS and Windows share the
+implementation; native UI and Windows execution remain unverified.
