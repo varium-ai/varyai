@@ -1596,6 +1596,15 @@ fn try_get_version(tool: &str) -> ShellProbe {
 
 #[cfg(not(target_os = "windows"))]
 fn try_get_version_with_shell(tool: &str, shell: &str) -> ShellProbe {
+    try_get_version_with_shell_timeout(tool, shell, INSTALL_PROBE_TIMEOUT)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn try_get_version_with_shell_timeout(
+    tool: &str,
+    shell: &str,
+    timeout: std::time::Duration,
+) -> ShellProbe {
     use std::process::{Command, Stdio};
 
     let output = (|| {
@@ -1611,11 +1620,8 @@ fn try_get_version_with_shell(tool: &str, shell: &str) -> ShellProbe {
         let child = command
             .spawn()
             .map_err(|_| ShellProbe::NotFound(NOT_INSTALLED.to_string()))?;
-        wait_child_output(
-            child,
-            CommandDeadline::from_timeout(Some(INSTALL_PROBE_TIMEOUT)),
-        )
-        .map_err(ShellProbe::FoundButFailed)
+        wait_child_output(child, CommandDeadline::from_timeout(Some(timeout)))
+            .map_err(ShellProbe::FoundButFailed)
     })();
 
     match output {
@@ -6642,16 +6648,20 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().expect("temporary shell directory");
         let shell = temp.path().join("sh");
-        std::fs::write(&shell, "#!/bin/sh\nsleep 12\nprintf 'codex-cli 0.0.1\\n'\n")
+        std::fs::write(&shell, "#!/bin/sh\nsleep 5\nprintf 'codex-cli 0.0.1\\n'\n")
             .expect("write synthetic shell");
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))
             .expect("make shell executable");
         let started = std::time::Instant::now();
-        let result = try_get_version_with_shell("codex", shell.to_str().expect("shell path"));
+        let result = try_get_version_with_shell_timeout(
+            "codex",
+            shell.to_str().expect("shell path"),
+            std::time::Duration::from_millis(200),
+        );
         assert!(
             matches!(result, ShellProbe::FoundButFailed(detail) if detail.contains("timed out"))
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(11));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 
     /// 探测 helper 正常路径：spawn（含 pre_exec setsid）能启动、输出能捕获。

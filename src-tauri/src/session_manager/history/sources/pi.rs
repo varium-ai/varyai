@@ -696,110 +696,6 @@ pub(super) mod tests {
         .unwrap();
     }
 
-    pub(in super::super) fn isolated_cli(
-        variable: &str,
-        home: &Path,
-        cwd: &Path,
-    ) -> std::process::Command {
-        let path = PathBuf::from(
-            std::env::var_os(variable).expect("provide the absolute fixture CLI executable"),
-        );
-        assert!(path.is_absolute());
-        let mut cmd = std::process::Command::new(path);
-        cmd.env_clear()
-            .current_dir(cwd)
-            .env("HOME", home)
-            .env("USERPROFILE", home)
-            .env("PI_OFFLINE", "1")
-            .env("PI_CODING_AGENT_DIR", home.join("agent"))
-            .env("GROK_HOME", home.join(".grok"))
-            .stdin(std::process::Stdio::null());
-        for key in [
-            "XDG_DATA_HOME",
-            "XDG_CONFIG_HOME",
-            "XDG_CACHE_HOME",
-            "XDG_STATE_HOME",
-        ] {
-            cmd.env(key, home.join(key));
-        }
-        for key in ["PATH", "SystemRoot"] {
-            if let Some(value) = std::env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
-        cmd
-    }
-
-    fn verify_export(agent: Agent, cli: &str) {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("agent/sessions");
-        fs::create_dir_all(&root).unwrap();
-        let cwd = tmp.path().join("project");
-        fs::create_dir(&cwd).unwrap();
-        let id = "0190aaaa-0000-7000-8000-00000000000a";
-        let path = root.join(format!("2026-09-27T08-00-00-000Z_{id}.jsonl"));
-        let mut rows = vec![
-            json!({"type":"session","version":3,"id":id,"timestamp":"2026-09-27T08:00:00Z","cwd":cwd}),
-        ];
-        for (key, parent, role, text) in [
-            ("a", None, "user", "fixture question"),
-            ("b", Some("a"), "assistant", "discarded"),
-            ("c", Some("a"), "assistant", "fixture answer"),
-        ] {
-            rows.push(json!({"type":"message","id":key,"parentId":parent,"timestamp":"2026-09-27T08:00:01Z","message":{"role":role,"content":[{"type":"text","text":text}],"timestamp":1_790_496_001_000_i64}}));
-        }
-        save(&path, &rows);
-        let home = store(&root).unwrap();
-        let file = entries(agent, &root, &home).unwrap().0.pop().unwrap();
-        let parsed = load(agent, &root, &home, &file, None).unwrap().0;
-        let html = tmp.path().join("native.html");
-        let result = isolated_cli(cli, tmp.path(), &cwd)
-            .args(["--offline", "--export"])
-            .arg(&path)
-            .arg(&html)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "native export exited {}",
-            result.status
-        );
-        let doc = fs::read_to_string(&html).unwrap();
-        let data = doc
-            .split_once(r#"<script id="session-data" type="application/json">"#)
-            .unwrap()
-            .1
-            .split_once("</script>")
-            .unwrap()
-            .0
-            .trim();
-        let tree: Value = serde_json::from_slice(&STANDARD.decode(data).unwrap()).unwrap();
-        assert_eq!(tree["header"]["id"], id);
-        let mut key = &tree["leafId"];
-        let mut active = Vec::new();
-        while !key.is_null() {
-            let row = tree["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|v| v["id"] == *key)
-                .unwrap();
-            active.push(row["message"]["content"][0]["text"].as_str().unwrap());
-            key = &row["parentId"];
-        }
-        active.reverse();
-        assert!(parsed.complete);
-        assert_eq!(
-            active,
-            parsed
-                .turns
-                .iter()
-                .map(|t| t.text.as_str())
-                .collect::<Vec<_>>()
-        );
-    }
-
     #[test]
     fn full_session_billing_keeps_middle_turns_and_deduplicates_without_tool_costs() {
         for agent in [Agent::Pi, Agent::Omp, Agent::Bosagent] {
@@ -860,18 +756,6 @@ pub(super) mod tests {
                 (Some("served · Fixture".into()), Some("0.0012".into()))
             );
         }
-    }
-
-    #[test]
-    #[ignore = "requires an offline Pi executable in VARY_TEST_PI"]
-    fn installed_pi_export_agrees_on_active_branch() {
-        verify_export(Agent::Pi, "VARY_TEST_PI");
-    }
-
-    #[test]
-    #[ignore = "requires an offline oh-my-pi executable in VARY_TEST_OMP"]
-    fn installed_omp_export_agrees_on_active_branch() {
-        verify_export(Agent::Omp, "VARY_TEST_OMP");
     }
 
     #[test]

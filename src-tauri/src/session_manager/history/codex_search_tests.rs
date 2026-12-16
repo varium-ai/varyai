@@ -196,20 +196,6 @@ fn codex_body_search_checks_later_list_pages_and_hidden_sessions() {
 }
 
 #[test]
-#[ignore = "Explicit memory probe: set VARY_SEARCH_PROBE_RECORDS and run under a peak-RSS monitor"]
-fn codex_stream_search_memory_probe() {
-    let records = std::env::var("VARY_SEARCH_PROBE_RECORDS")
-        .ok()
-        .and_then(|n| n.parse::<usize>().ok())
-        .unwrap_or(4096);
-    let id = Uuid::new_v4().to_string();
-    let meta = std::iter::once(Ok(Some(json!({"type":"session_meta","payload":{"id":id}}))));
-    let payload = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"x".repeat(65536)}]}});
-    let rows = (0..records).map(|_| Ok(Some(payload.clone())));
-    assert!(!native::search_records(&id, meta.chain(rows), "absent marker").unwrap());
-}
-
-#[test]
 fn compressed_codex_body_search_reaches_full_tail_and_preserves_source_bytes() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

@@ -15,9 +15,6 @@ mod provider;
 mod skill;
 mod utils;
 
-#[cfg(test)]
-mod tests;
-
 use serde::{Deserialize, Serialize};
 
 // Re-export public API

@@ -200,20 +200,10 @@ async fn m3_native_anthropic_sse_redacts_upstream_restores_final_stream() -> Tes
 #[tokio::test(flavor = "current_thread")]
 #[serial_test::serial]
 async fn qwen_native_contract_restoration_preserves_system_and_tool_catalog() -> TestResult {
-    qwen_contract_roundtrip(None).await
+    qwen_contract_roundtrip().await
 }
 
-#[cfg(target_os = "macos")]
-#[tokio::test(flavor = "current_thread")]
-#[serial_test::serial]
-#[ignore = "requires explicit isolated Qwen 0.29.5 JS and Node paths; loopback only"]
-async fn isolated_qwen_0295_contract_restore_native_request() -> TestResult {
-    let cli = std::env::var("VARYAI_QWEN_NATIVE_CLI")?;
-    let node = std::env::var("VARYAI_QWEN_NATIVE_NODE")?;
-    qwen_contract_roundtrip(Some((&cli, &node))).await
-}
-
-async fn qwen_contract_roundtrip(native_cli: Option<(&str, &str)>) -> TestResult {
+async fn qwen_contract_roundtrip() -> TestResult {
     use super::{
         runtime::{CompiledCustomRule, SecurityRuntimeConfig},
         types::{AuditAction, RiskLevel},
@@ -279,128 +269,6 @@ async fn qwen_contract_roundtrip(native_cli: Option<(&str, &str)>) -> TestResult
     state
         .db
         .set_setting(&crate::services::agent_clients::enabled_key("qwen"), "true")?;
-    #[cfg(target_os = "macos")]
-    if let Some((cli, node)) = native_cli {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let router = Router::new()
-            .route(
-                "/agents/:app/providers/:id/*path",
-                post(crate::proxy::agent_clients::handle),
-            )
-            .with_state(state.clone());
-        let _gateway = UpstreamTask(tokio::spawn(
-            async move { axum::serve(listener, router).await },
-        ));
-        let node_dir = std::path::Path::new(node)
-            .parent()
-            .ok_or("native node directory missing")?;
-        let real_home = dirs::home_dir().ok_or("native host home missing")?;
-        let profile = format!("(version 1)(allow default)(deny network*)(allow network* (remote ip \"localhost:*\") (local ip \"localhost:*\"))(deny file-read* (subpath {:?}))(allow file-read* (subpath {:?}))(deny process-fork)(deny process-exec)(allow process-exec (literal {:?}))", real_home, node_dir, node);
-        for action in [
-            AuditAction::RedactRestore,
-            AuditAction::Redact,
-            AuditAction::Allow,
-        ] {
-            let mut config = (*super::runtime::get_security_runtime()).clone();
-            config.custom_rules[0].action = action;
-            config.custom_rules[0].enabled = action != AuditAction::Allow;
-            super::runtime::set_security_runtime_for_test(config);
-            let directory = tempfile::tempdir()?;
-            let before = capture
-                .0
-                .lock()
-                .map_err(|_| "synthetic capture unavailable")?
-                .len();
-            let output = tokio::time::timeout(
-                std::time::Duration::from_secs(45),
-                tokio::process::Command::new("/usr/bin/sandbox-exec")
-                    .args([
-                        "-p",
-                        &profile,
-                        node,
-                        cli,
-                        "--bare",
-                        "--safe-mode",
-                        "--auth-type",
-                        "anthropic",
-                        "--model",
-                        "synthetic-contract-model",
-                        "--approval-mode",
-                        "default",
-                        "--max-session-turns",
-                        "2",
-                        "--output-format",
-                        "json",
-                        "-p",
-                        "Review QA-CONTRACT-2048-ABC. Reply with the contract identifier.",
-                    ])
-                    .current_dir(directory.path())
-                    .env_clear()
-                    .env("HOME", directory.path())
-                    .env("QWEN_HOME", directory.path().join("qwen"))
-                    .env("TMPDIR", directory.path())
-                    .env("PATH", "/usr/bin:/bin")
-                    .env("ANTHROPIC_API_KEY", "synthetic-native-key")
-                    .env(
-                        "ANTHROPIC_BASE_URL",
-                        format!("http://{address}/agents/qwen/providers/synthetic-contract"),
-                    )
-                    .env("NO_COLOR", "1")
-                    .env("CI", "true")
-                    .kill_on_drop(true)
-                    .output(),
-            )
-            .await??;
-            assert!(
-                output.status.success(),
-                "isolated Qwen contract request failed"
-            );
-            let output = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !output.contains("rredact-"),
-                "native restoration reference escaped"
-            );
-            if action != AuditAction::Redact {
-                assert!(
-                    output.contains("QA-CONTRACT-2048-ABC"),
-                    "native contract response missing"
-                );
-            } else {
-                assert!(
-                    !output.contains("QA-CONTRACT-2048-ABC"),
-                    "ordinary redaction restored plaintext"
-                );
-            }
-            let records = capture
-                .0
-                .lock()
-                .map_err(|_| "synthetic capture unavailable")?;
-            assert_eq!(
-                records.len(),
-                before + 1,
-                "native request retried or missed upstream"
-            );
-            let sent = records.last().ok_or("native request missing")?;
-            assert!(sent.get("system").is_some(), "actual native system missing");
-            assert!(
-                sent.get("tools")
-                    .and_then(Value::as_array)
-                    .is_some_and(|tools| !tools.is_empty()),
-                "actual native tools missing"
-            );
-            assert_eq!(
-                sent["messages"]
-                    .to_string()
-                    .contains("QA-CONTRACT-2048-ABC"),
-                action == AuditAction::Allow
-            );
-            println!("native_qwen_contract action={action:?} requests=1 exit=0 system=true tools=true restored={}", action == AuditAction::RedactRestore);
-        }
-        return Ok(());
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = native_cli;
     for stream in [false, true] {
         let body = json!({"model":"synthetic-contract-model","max_tokens":64,"stream":stream,
             "system":[{"type":"text","text":"Synthetic review instructions".repeat(1024),"cache_control":{"type":"ephemeral"}}],

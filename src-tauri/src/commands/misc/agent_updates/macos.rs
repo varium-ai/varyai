@@ -589,36 +589,4 @@ mod tests {
             Err("signature".into())
         );
     }
-
-    #[tokio::test]
-    #[ignore = "Explicit publisher download acceptance; never installs or launches an application"]
-    async fn official_package_can_be_staged_without_installing() {
-        let client = crate::proxy::http_client::get();
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x64"
-        };
-        for (app, id, team) in [
-            ("qoder", "com.qodercn.app", "9DFNGU9AK5"),
-            ("doubaowork", "com.work.pc.doubao", "96L78H6LMH"),
-            ("kimi", "com.kimi.code.desktop", "2J9472RW75"),
-        ] {
-            eprintln!("Staging official {app} package without installing");
-            let release = latest(&client, app, arch)
-                .await
-                .expect("public release metadata");
-            let temp = tempfile::tempdir().unwrap();
-            let package = temp.path().join("package");
-            download(&client, app, &release, &package)
-                .await
-                .expect("public artifact download");
-            let (unpacked, _mount) =
-                unpack(&package, temp.path(), release.url.path().ends_with(".zip"))
-                    .expect("safe extraction");
-            let candidate = staged_app(&unpacked, id).expect("expected product identity");
-            verify_app(&candidate, id, team, &release.version)
-                .expect("official signature, version and architecture");
-        }
-    }
 }

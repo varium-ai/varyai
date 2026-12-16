@@ -3594,7 +3594,6 @@ async fn run_synthetic_repeat_pii(
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn synthetic_repeat_pii_native_without_history() -> TestResult {
     run_synthetic_repeat_pii(
         "synthetic_repeat_pii_native_without_history",
@@ -3607,7 +3606,6 @@ async fn synthetic_repeat_pii_native_without_history() -> TestResult {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn synthetic_repeat_pii_chat_without_history() -> TestResult {
     run_synthetic_repeat_pii(
         "synthetic_repeat_pii_chat_without_history",
@@ -3620,7 +3618,6 @@ async fn synthetic_repeat_pii_chat_without_history() -> TestResult {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn synthetic_repeat_pii_native_restored_history() -> TestResult {
     run_synthetic_repeat_pii(
         "synthetic_repeat_pii_native_restored_history",
@@ -3633,7 +3630,6 @@ async fn synthetic_repeat_pii_native_restored_history() -> TestResult {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn synthetic_repeat_pii_chat_restored_history() -> TestResult {
     run_synthetic_repeat_pii(
         "synthetic_repeat_pii_chat_restored_history",
@@ -3646,7 +3642,6 @@ async fn synthetic_repeat_pii_chat_restored_history() -> TestResult {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn synthetic_repeat_pii_native_restored_history_literal() -> TestResult {
     run_synthetic_repeat_pii(
         "synthetic_repeat_pii_native_restored_history_literal",
@@ -3659,7 +3654,6 @@ async fn synthetic_repeat_pii_native_restored_history_literal() -> TestResult {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn synthetic_repeat_pii_chat_restored_history_literal() -> TestResult {
     run_synthetic_repeat_pii(
         "synthetic_repeat_pii_chat_restored_history_literal",
@@ -3675,7 +3669,6 @@ async fn synthetic_repeat_pii_chat_restored_history_literal() -> TestResult {
 macro_rules! synthetic_repeat_literal_regression {
     ($name:ident, $protocol:literal, $case:literal) => {
         #[tokio::test]
-        #[serial_test::serial]
         async fn $name() -> TestResult {
             run_synthetic_repeat_pii(
                 stringify!($name),
@@ -3723,7 +3716,6 @@ synthetic_repeat_literal_regression!(
 macro_rules! synthetic_repeat_reasoning_replay {
     ($name:ident, $protocol:literal, $kind:ident) => {
         #[tokio::test]
-        #[serial_test::serial]
         async fn $name() -> TestResult {
             run_synthetic_repeat_pii(
                 stringify!($name),
@@ -3761,7 +3753,6 @@ synthetic_repeat_reasoning_replay!(
 macro_rules! synthetic_repeat_reasoning_literal_regression {
     ($name:ident, $case:literal) => {
         #[tokio::test]
-        #[serial_test::serial]
         async fn $name() -> TestResult {
             run_synthetic_repeat_pii(
                 stringify!($name),

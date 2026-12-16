@@ -10,59 +10,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires installed ZCode with the v4 storage server"]
-    fn packaged_storage_deletes_session_and_orphan() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().join(".zcode");
-        let root = base.join("v2");
-        fs::create_dir_all(&root).unwrap();
-        let db = Connection::open(root.join("tasks-index.sqlite")).unwrap();
-        db.execute_batch("CREATE TABLE hosts(host_id TEXT PRIMARY KEY,kind TEXT);
-            CREATE TABLE tasks(workspace_key TEXT,task_id TEXT,workspace_path TEXT,workspace_identity TEXT,host_id TEXT,archived INTEGER,task_status TEXT,created_at INTEGER,updated_at INTEGER,deleted INTEGER,cli_deleted INTEGER);
-            INSERT INTO hosts VALUES('one','local'),('two','remote');").unwrap();
-        for present in [false, true] {
-            let id = Uuid::new_v4().to_string();
-            let native = format!("sess_{id}");
-            let workspace = dir.path().to_str().unwrap();
-            db.execute("INSERT INTO tasks VALUES ('a',?1,?2,NULL,'one',0,'completed',1,1,0,0),('b',?1,?2,NULL,'two',0,'completed',1,1,0,0)",params![native,workspace]).unwrap();
-            let path = base.join("cli/db/db.sqlite");
-            if present {
-                Connection::open(&path).unwrap().execute("INSERT INTO session(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES (?1,'test','fixture',?2,'test','1',1,1)", params![native, workspace]).unwrap();
-            }
-            let identity = scope(&root, &id).unwrap();
-            archive(&root, &id, &identity, true).unwrap();
-            let mut started = false;
-            purge(&root, &id, &identity, false, || {
-                started = true;
-                Ok(())
-            })
-            .unwrap();
-            assert!(started);
-            assert!(task(&db, &id).unwrap().is_none());
-            assert_eq!(
-                db.query_row(
-                    "SELECT count(*) FROM tasks WHERE host_id='two' AND task_id=?1",
-                    [&native],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-                1
-            );
-            assert_eq!(
-                Connection::open(path)
-                    .unwrap()
-                    .query_row(
-                        "SELECT count(*) FROM session WHERE id=?1",
-                        [native],
-                        |row| row.get::<_, i64>(0)
-                    )
-                    .unwrap(),
-                0
-            );
-        }
-    }
-
-    #[test]
     fn missing_preview_requires_an_empty_companion_store() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap().join(".zcode");

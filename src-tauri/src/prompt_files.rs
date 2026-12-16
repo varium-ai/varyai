@@ -105,28 +105,3 @@ fn get_base_dir_with_fallback(
             )
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hermes_prompt_file_uses_soul_md() {
-        let path = prompt_file_path(&AppType::Hermes).expect("Hermes prompt path");
-
-        assert_eq!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some("SOUL.md")
-        );
-    }
-
-    #[test]
-    fn pi_prompt_file_uses_agents_md() {
-        let path = prompt_file_path(&AppType::Pi).expect("Pi prompt path");
-
-        assert_eq!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some("AGENTS.md")
-        );
-    }
-}

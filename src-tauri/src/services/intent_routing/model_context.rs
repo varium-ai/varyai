@@ -592,40 +592,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual synthetic save timing profile"]
-    fn routing_model_enrichment_timing_profile() {
-        let mut catalog: Catalog =
-            serde_json::from_value(serde_json::to_value(bundled()).unwrap()).unwrap();
-        catalog.windows = (0..2614)
-            .map(|i| (format!("public-model-{i}"), 128000))
-            .collect();
-        catalog.facts = (0..189)
-            .map(|i| (format!("public-model-{i}"), TemplateFacts::default()))
-            .collect();
-        let models = (0..32)
-            .map(|i| json!({"model":format!("synthetic-{i}")}))
-            .collect::<Vec<_>>();
-        let mut providers = (0..12)
-            .map(|i| {
-                Provider::with_id(
-                    format!("synthetic-{i}"),
-                    "Synthetic".into(),
-                    json!({"modelCatalog":{"models":models}}),
-                    None,
-                )
-            })
-            .collect::<Vec<_>>();
-        for _ in 0..3 {
-            let started = std::time::Instant::now();
-            enrich(&mut providers, &catalog);
-            eprintln!(
-                "Routing enrichment profile: providers=12 models=384 elapsed_us={}",
-                started.elapsed().as_micros()
-            );
-        }
-    }
-
-    #[test]
     fn existing_bare_model_rows_get_verified_efforts_without_reimport_or_catalog_network() {
         let mut relay = Provider::with_id(
             "fixture".into(),

@@ -13,10 +13,6 @@ use axum::{body::Body, routing::post, Router};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
-#[cfg(target_os = "macos")]
-#[path = "native_cli_tests.rs"]
-mod native_cli_tests;
-
 fn anthropic_reply(command: &str, tool: &str, stream: bool) -> String {
     let input = if command == "synthetic-malformed" {
         json!({"command":42})

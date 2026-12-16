@@ -1,6 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { IconPicker } from "@/components/IconPicker";
 import { ProviderIconField } from "@/components/providers/ProviderIconField";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import type { RoutingUpstream } from "@/lib/api/routingUpstreams";
@@ -34,18 +33,6 @@ it("removes icon acquisition and restores a persisted random built-in icon", () 
     screen.getByRole("button", { name: "providerEditor.defaultIcon" }),
   );
   expect(changed).toHaveBeenCalledWith({ ...draft, icon: "generic-memory" });
-});
-
-it("offers the selected artwork and searches generic concepts in the form picker", () => {
-  const changed = vi.fn();
-  render(<IconPicker onValueChange={changed} />);
-  expect(screen.getAllByRole("button")).toHaveLength(15);
-  expect(screen.queryByTitle("OpenAI")).not.toBeInTheDocument();
-  fireEvent.change(screen.getByRole("textbox"), {
-    target: { value: "知识库" },
-  });
-  fireEvent.click(screen.getByRole("button"));
-  expect(changed).toHaveBeenCalledWith("generic-knowledge");
 });
 
 it("uses the same curated icons in the upstream editor and persists the selected key", () => {

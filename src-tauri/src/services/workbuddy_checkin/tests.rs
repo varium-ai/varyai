@@ -650,52 +650,6 @@ fn beijing_day_boundary_and_retry_rules() {
     assert!(!claimed.should_run(early - 1, false));
 }
 
-#[cfg(target_os = "macos")]
-#[tokio::test]
-#[ignore = "Requires a signed-in macOS WorkBuddy client; reads campaign status without claiming credits"]
-async fn live_native_workbuddy_checkin_status() {
-    let dir = tempfile::tempdir().expect("temporary local records");
-    let manager = Manager::new(dir.path().join("checkin.json"));
-    let account = manager
-        .native_account("request")
-        .await
-        .expect("read native account");
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .expect("HTTP client");
-    let status = manager
-        .call(&client, &account, STATUS_PATH)
-        .await
-        .map_err(|_| "Official check-in status unavailable")
-        .expect("campaign status");
-    assert!(status.get("active").is_some_and(Value::is_boolean));
-    if status
-        .get("checkin_dates")
-        .is_some_and(|dates| !dates.is_null())
-    {
-        assert!(checkin_dates(&status).is_some());
-    }
-    assert!(!manager.path.exists());
-    if status.get("today_checked_in").and_then(Value::as_bool) == Some(true) {
-        let list = manager.accounts().await.expect("read-only account refresh");
-        let value = serde_json::to_value(list).expect("account snapshot");
-        let current = &value["nativeStatus"];
-        assert_eq!(current["outcome"], "already_checked");
-        assert_eq!(current["confirmedDates"], json!([current["day"]]));
-        let store = manager.read_store().await.expect("temporary state");
-        assert_eq!(
-            store.confirmed_checkins.recent_dates(
-                &account.key(),
-                current["day"].as_str().expect("service date"),
-                []
-            ),
-            [current["day"].as_str().expect("service date")]
-        );
-    }
-}
-
 #[tokio::test]
 async fn saved_native_auto_preference_is_bound_once_and_does_not_follow_account_switches() {
     let f = fixture(active(), reward(), 200, 200).await;

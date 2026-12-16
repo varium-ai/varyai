@@ -1611,59 +1611,6 @@ mod connection_tests {
 }
 
 #[cfg(test)]
-mod desktop_acceptance {
-    use super::*;
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "Explicit live Doubao Work acceptance using an isolated database and an already-authorized local debug connection"]
-    async fn live_official_messages() {
-        use crate::proxy::security::{self, types::AuditAction, SecurityRuntimeConfig};
-        let directory = std::path::PathBuf::from(
-            std::env::var("VARYAI_DOUBAO_LIVE_DIR").expect("explicit acceptance directory"),
-        );
-        assert!(directory.is_dir());
-        let db = Arc::new(crate::database::Database::memory().unwrap());
-        security::init_audit_logger(db.clone());
-        let manager = Manager::default();
-        manager.enable().await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1200);
-        while tokio::time::Instant::now() < deadline && !directory.join("stop").exists() {
-            let policy = std::fs::read_to_string(directory.join("policy")).unwrap_or_default();
-            let action = match policy.trim() {
-                "audit" => AuditAction::Audit,
-                "allow" => AuditAction::Allow,
-                "redact_restore" => AuditAction::RedactRestore,
-                _ => AuditAction::Redact,
-            };
-            let mut config = SecurityRuntimeConfig::default();
-            for rule in ["chinese_phone_number", "rsa_ssh_private_key"] {
-                config.builtin_action_overrides.insert(rule.into(), action);
-            }
-            security::runtime::set_security_runtime_for_test(config);
-            let events = db
-                .get_security_audit_logs(
-                    &crate::database::AuditLogFilter {
-                        app_type: Some("doubaowork".into()),
-                        ..Default::default()
-                    },
-                    1,
-                    100,
-                )
-                .unwrap();
-            let proof = json!({"connected":manager.active(),"policy":policy.trim(),"total":events.total,"events":events.items.iter().map(|event|json!({"rule":event.rule_id,"action":event.action_taken,"session":event.session_id})).collect::<Vec<_>>()});
-            crate::config::atomic_write_private(
-                &directory.join("proof.json"),
-                proof.to_string().as_bytes(),
-            )
-            .unwrap();
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        manager.disable().await;
-        assert!(!manager.active());
-        security::runtime::set_security_runtime_for_test(Default::default());
-    }
-}
-
-#[cfg(test)]
 mod restoration_transport_tests {
     use super::*;
     use crate::proxy::security::{

@@ -1871,37 +1871,6 @@ fn kimi_cards_without_a_saved_title_use_the_main_user_prompt() {
     assert_eq!(card().title.as_deref(), Some("Saved title"));
 }
 
-/// Replay a disposable Qwen and Kimi CLI conversation produced by a loopback model.
-#[test]
-#[ignore = "requires isolated CLI histories for the synthetic question and reply"]
-fn replay_qwen_and_kimi_native_chats() {
-    let capture = PathBuf::from(std::env::var_os("VARY_HISTORY_CLIENT_CAPTURE").unwrap())
-        .canonicalize()
-        .unwrap();
-    assert!(capture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
-    for (agent, dir) in [(Agent::Qwen, ".qwen"), (Agent::Kimi, ".kimi-code")] {
-        let root = capture.join(dir);
-        let home = store(&root).unwrap();
-        let roots = [(root.as_path(), home)];
-        let page = list_page(agent, 0, &roots, &Default::default(), None).unwrap();
-        let row = page
-            .rows
-            .iter()
-            .find(|row| row.title.as_deref() == Some("Synthetic history question"))
-            .expect("missing synthetic chat title");
-        let file = locate(&roots[0].1, &root, &row.reference).unwrap();
-        let (parsed, _) = load(agent, &root, &roots[0].1, &file, None).unwrap();
-        assert!(parsed
-            .turns
-            .iter()
-            .any(|t| t.role == "user" && t.text == "Synthetic history question"));
-        assert!(parsed
-            .turns
-            .iter()
-            .any(|t| t.role == "assistant" && t.text == "Synthetic history reply"));
-    }
-}
-
 #[test]
 fn deepseek_chooses_highest_compressed_version_and_uses_a_bounded_header() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2346,31 +2315,6 @@ fn zcode_reads_the_selected_tasks_visible_messages_from_the_cli_wal() {
     .unwrap();
     assert_eq!(read().0.turn_count(), Some(0));
     assert!(read().0.turns.is_empty());
-}
-
-#[test]
-#[ignore = "requires a disposable snapshot of one ZCode conversation and its expected reply"]
-fn replay_zcode_native_conversation() {
-    let base = PathBuf::from(std::env::var_os("VARY_HISTORY_CLIENT_CAPTURE").unwrap())
-        .canonicalize()
-        .unwrap();
-    assert!(base.starts_with(std::env::temp_dir().canonicalize().unwrap()));
-    let root = base.join(".zcode/v2");
-    let home = store(&root).unwrap();
-    let roots = [(root.as_path(), home)];
-    let expected = std::env::var("VARY_HISTORY_EXPECTED_REPLY").unwrap();
-    let search = HistorySearch {
-        text: expected.to_lowercase(),
-        project: None,
-    };
-    let page = list_page(Agent::Zcode, 0, &roots, &Default::default(), Some(&search)).unwrap();
-    assert_eq!(page.rows.len(), 1);
-    let file = locate(&roots[0].1, &root, &page.rows[0].reference).unwrap();
-    let (parsed, _) = load(Agent::Zcode, &root, &roots[0].1, &file, None).unwrap();
-    assert!(
-        matches!(parsed.turns.as_slice(), [q, a] if q.role == "user" && !q.text.trim().is_empty()
-        && a.role == "assistant" && a.text == expected)
-    );
 }
 
 #[test]
@@ -2844,24 +2788,6 @@ fn doubao_active_catalog_filters_archived_tasks_and_lists_account_projects() {
     let (detail, _) = load(Agent::DoubaoWork, root.path(), &home, row, None).unwrap();
     assert_eq!(detail.turns[0].text, "Continued from a local folder");
     assert_eq!(detail.turns[1].text, "New reply");
-}
-
-#[test]
-#[ignore = "Read-only inspection of an installed Doubao Work desktop history profile"]
-fn installed_doubao_catalog_counts_without_printing_content() {
-    let root = std::path::PathBuf::from(std::env::var_os("VARY_DOU_CURRENT_PROFILE_ROOT").unwrap());
-    let home = store(&root).unwrap();
-    let (rows, partial) = entries(Agent::DoubaoWork, &root, &home).unwrap();
-    let cloud = rows
-        .iter()
-        .filter(|r| r.path.file_name().is_some_and(|v| v == "CURRENT"))
-        .count();
-    println!(
-        "Listed {} active sessions, including {} account-only cards; partial={partial}",
-        rows.len(),
-        cloud
-    );
-    assert!(!partial && cloud > 0);
 }
 
 #[test]

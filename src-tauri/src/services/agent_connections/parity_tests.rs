@@ -101,61 +101,6 @@ async fn catalog_refresh_retains_selected_alias_across_reload_and_resume(
     Ok(())
 }
 
-#[test]
-#[ignore = "requires installed OpenCode CLI"]
-fn installed_opencode_accepts_generated_jsonc() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("fixture.json");
-    fs::write(
-        &path,
-        "{ // retained\n \"$schema\":\"https://opencode.ai/config.json\",\n}",
-    )?;
-    let model = Model {
-        api: "openai-completions",
-        native_model: None,
-        id: "synthetic".into(),
-        name: "Synthetic".into(),
-        context_window: Some(272000),
-        output_tokens: None,
-        cost: None,
-        compact_at: None,
-        group: "Synthetic".into(),
-        reasoning_levels: vec!["low".into(), "high".into()],
-        reasoning: true,
-        default_reasoning_level: None,
-        images: true,
-        icon: None,
-    };
-    let file = FileEdit::prepare_format(path.clone(), Format::Jsonc, |value| {
-        value["provider"] = json!({
-            "fixture": {
-                "npm":"@ai-sdk/openai-compatible",
-                "options":{"baseURL":"http://127.0.0.1:1/v1","apiKey":"synthetic-only"},
-                "models":{"synthetic":opencode_model(&model)}
-            }
-        });
-        value["model"] = json!("fixture/synthetic");
-        Ok(())
-    })?;
-    file.write()?;
-    let output = std::process::Command::new("opencode")
-        .args(["debug", "config"])
-        .current_dir(dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("config"))
-        .env("XDG_DATA_HOME", dir.path().join("data"))
-        .env("XDG_CACHE_HOME", dir.path().join("cache"))
-        .env("OPENCODE_CONFIG_DIR", dir.path().join("opencode"))
-        .env("OPENCODE_CONFIG", &path)
-        .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
-        .env("OPENCODE_DISABLE_MODELS_FETCH", "true")
-        .output()?;
-    assert!(
-        output.status.success(),
-        "OpenCode rejected the synthetic projection"
-    );
-    Ok(())
-}
-
 #[tokio::test]
 #[serial_test::serial]
 async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(

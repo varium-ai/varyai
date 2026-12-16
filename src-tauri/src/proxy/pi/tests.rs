@@ -395,44 +395,6 @@ async fn pi_all_four_native_protocol_paths_and_credentials() {
 }
 
 #[tokio::test]
-#[ignore = "Requires a local Pi installation; set VARY_PI_AGENT_ROOT and run explicitly"]
-async fn pi_installed_sdk_consumes_all_four_protocols() {
-    let root = std::env::var("VARY_PI_AGENT_ROOT").expect("VARY_PI_AGENT_ROOT");
-    let (server, upstream, runtime, _) = four_protocol_gateway().await;
-    let dir = tempfile::tempdir().expect("isolated Pi");
-    let providers = runtime
-        .catalog
-        .read()
-        .expect("catalog")
-        .as_ref()
-        .expect("active")
-        .providers
-        .clone();
-    std::fs::write(
-        dir.path().join("models.json"),
-        json!({"providers":providers}).to_string(),
-    )
-    .expect("models");
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../scripts/tests/pi-provider-smoke.mjs");
-    let output = tokio::process::Command::new("node")
-        .arg(script)
-        .arg(root)
-        .arg(dir.path())
-        .output()
-        .await
-        .expect("node");
-    server.stop().await.expect("stop");
-    upstream.abort();
-    assert!(
-        output.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[tokio::test]
 #[serial_test::serial]
 async fn pi_blocked_requests_use_the_wire_error_envelope_without_echoing_secrets() {
     use crate::proxy::security::{

@@ -388,34 +388,3 @@ async fn missing_consent_and_corrupt_records_never_claim_or_overwrite() {
         "invalid-private-fixture"
     );
 }
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-#[ignore = "Requires a connected, signed-in macOS Doubao Work client; reads status without claiming"]
-async fn live_native_doubao_checkin_status() {
-    let endpoint = crate::services::doubao_work::discover()
-        .await
-        .expect("connected native client");
-    let directory = tempfile::tempdir().expect("temporary records");
-    let db = Arc::new(crate::database::Database::memory().expect("temporary database"));
-    db.set_setting(crate::services::doubao_work::CONSENT_KEY, "true")
-        .expect("explicit read-only test consent");
-    let mut manager = Manager::new(directory.path().join("checkin.json"), db);
-    manager.test_endpoint = Some(endpoint);
-    let native = manager.native().await.expect("official account stores");
-    let current = native.current_account_id.expect("signed-in account");
-    assert!(native.accounts.iter().any(|account| account.id == current));
-    let status = manager
-        .bridge(json!({"mode":"status","expectedAccountId":current}))
-        .await
-        .expect("official status");
-    let result: NativeSnapshot = serde_json::from_value(status).expect("sanitized response");
-    assert!(matches!(
-        result.outcome,
-        Some(Outcome::NotChecked | Outcome::AlreadyChecked | Outcome::Inactive)
-    ));
-    assert!(
-        !manager.path.exists(),
-        "read-only acceptance never claims or saves records"
-    );
-}

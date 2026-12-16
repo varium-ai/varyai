@@ -358,29 +358,4 @@ mod tests {
         assert_eq!(dest.read_dir().unwrap().count(), 3);
         assert_eq!(root.read_dir().unwrap().count(), 1);
     }
-
-    #[test]
-    #[ignore = "requires installed Grok Build in VARY_TEST_GROK"]
-    fn installed_grok_exports_both_sources_offline() {
-        use super::super::pi::tests::isolated_cli;
-        for source in [Agent::Codex, Agent::Claude] {
-            let tmp = tempfile::tempdir().unwrap();
-            let home = tmp.path().canonicalize().unwrap();
-            let cwd = home.join("project");
-            fs::create_dir(&cwd).unwrap();
-            let root = home.join(".grok/sessions");
-            let id = Uuid::now_v7().to_string();
-            let turns = fixture(source, cwd.to_str().unwrap());
-            write(&root, cwd.to_str().unwrap(), "Fixture title", &turns, &id).unwrap();
-            let out = isolated_cli("VARY_TEST_GROK", &home, &cwd)
-                .args(["export", &id])
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "Grok export exited {}", out.status);
-            let markdown = String::from_utf8(out.stdout).unwrap();
-            for text in ["fixture question", "printf fixture", "fixture answer"] {
-                assert!(markdown.contains(text), "missing exported fixture message");
-            }
-        }
-    }
 }

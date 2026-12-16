@@ -1914,55 +1914,77 @@ async fn smart_template_records_classifier_usage_stats_difficulty_and_failures_a
         && line.contains("status=200")));
 
     // 3. Classifier timeout records 504 error stats and timeout outcome.
+    // Batch by 4 (matching classifier TRIAL_SLOTS = 4) so all-Agent timeouts
+    // overlap without saturating the classifier concurrency semaphore.
     *cls_mode.lock().unwrap_or_else(|e| e.into_inner()) = "timeout";
-    for (agent, protocol) in all_executable_agent_protocols() {
-        let resp = send_agent_prompt(agent, protocol, "easy timeout check").await?;
-        assert_eq!(resp.status(), StatusCode::OK);
-        let _ = resp.bytes().await?;
-        let timeout_trace = runtime
+    let cases = all_executable_agent_protocols();
+    for chunk in cases.chunks(4) {
+        let before_ids: std::collections::HashSet<String> = runtime
             .traces
             .snapshot()
             .into_iter()
-            .next()
-            .ok_or("missing timeout trace")?;
-        assert_eq!(
-            timeout_trace.classification_outcome.as_deref(),
-            Some("timeout")
-        );
-        assert_eq!(timeout_trace.classification_result, None);
-        let attempted = timeout_trace
-            .steps
-            .iter()
-            .find(|step| step.kind == trace::Kind::Attempt)
-            .and_then(|step| step.candidate)
-            .ok_or("missing attempted seat")?;
-        assert_eq!(
-            timeout_trace.candidates[attempted].model, "strong-model",
-            "{agent} {protocol:?}"
-        );
-        let timeout_row = wait_for_classifier_row(timeout_trace.id.clone()).await??;
-        let detail = serde_json::to_value(&timeout_row)?;
-        assert_eq!(detail["classificationOutcome"], "timeout");
-        assert!(detail.get("classificationResult").is_none());
-        assert_eq!(timeout_row.status_code, 504);
-        assert_eq!(
-            timeout_row.error_message.as_deref(),
-            Some("classification_timeout")
-        );
-        let correlation = format!("trace_id={}", timeout_trace.id);
+            .map(|trace| trace.id)
+            .collect();
+        let _ = capture.take();
+        futures::future::try_join_all(chunk.iter().map(|&(agent, protocol)| {
+            let req = send_agent_prompt(agent, protocol, "easy timeout check");
+            async move {
+                let resp = req.await?;
+                assert_eq!(resp.status(), StatusCode::OK, "{agent} {protocol:?}");
+                let _ = resp.bytes().await?;
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+        }))
+        .await?;
+        let timeout_traces: Vec<_> = runtime
+            .traces
+            .snapshot()
+            .into_iter()
+            .filter(|trace| !before_ids.contains(&trace.id))
+            .collect();
+        assert_eq!(timeout_traces.len(), chunk.len());
         let logs = capture.take();
-        for (event, expected) in [
-            ("[Intent] classification", "outcome=timeout"),
-            ("ROUTE_PLAN", "rule_model=strong-model"),
-            ("ROUTE_ATTEMPT", "model=strong-model"),
-            ("HTTP_OK", "status=200"),
-        ] {
-            assert!(
-                logs.iter().any(|line| line.contains(&correlation)
-                    && line.contains(event)
-                    && line.contains(expected)),
-                "{agent} {protocol:?} missing {event} / {expected}"
+        for timeout_trace in timeout_traces {
+            assert_eq!(
+                timeout_trace.classification_outcome.as_deref(),
+                Some("timeout")
             );
+            assert_eq!(timeout_trace.classification_result, None);
+            let attempted = timeout_trace
+                .steps
+                .iter()
+                .find(|step| step.kind == trace::Kind::Attempt)
+                .and_then(|step| step.candidate)
+                .ok_or("missing attempted seat")?;
+            assert_eq!(
+                timeout_trace.candidates[attempted].model, "strong-model",
+                "trace {}",
+                timeout_trace.id
+            );
+            let timeout_row = wait_for_classifier_row(timeout_trace.id.clone()).await??;
+            let detail = serde_json::to_value(&timeout_row)?;
+            assert_eq!(detail["classificationOutcome"], "timeout");
+            assert!(detail.get("classificationResult").is_none());
+            assert_eq!(timeout_row.status_code, 504);
+            assert_eq!(
+                timeout_row.error_message.as_deref(),
+                Some("classification_timeout")
+            );
+            let correlation = format!("trace_id={}", timeout_trace.id);
+            for (event, expected) in [
+                ("[Intent] classification", "outcome=timeout"),
+                ("ROUTE_PLAN", "rule_model=strong-model"),
+                ("ROUTE_ATTEMPT", "model=strong-model"),
+                ("HTTP_OK", "status=200"),
+            ] {
+                assert!(
+                    logs.iter().any(|line| line.contains(&correlation)
+                        && line.contains(event)
+                        && line.contains(expected)),
+                    "trace {} missing {event} / {expected}",
+                    timeout_trace.id
+                );
+            }
         }
     }
 

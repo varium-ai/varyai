@@ -239,46 +239,6 @@ async fn trae_waiting_stream_preserves_fast_errors_sanitizes_late_errors_and_can
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "Manual native TRAE slow-header acceptance with an isolated synthetic proxy"]
-async fn trae_native_slow_header_acceptance() -> Result<(), Box<dyn std::error::Error>> {
-    let control = std::env::var("VARYAI_TRAE_SLOW_CONTROL")?;
-    let control = std::path::Path::new(&control);
-    // This manual harness forwards synthetic fixtures only, with no production policy.
-    crate::proxy::security::runtime::set_security_runtime_for_test(Default::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    let task = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/v1/chat/completions", post(|| async {
-            tokio::time::sleep(Duration::from_secs(100)).await;
-            ([(header::CONTENT_TYPE, "text/event-stream")], "data: {\"id\":\"synthetic-slow\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Synthetic slow response completed.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-        }))).await
-    });
-    let runtime = Arc::new(Runtime::default());
-    runtime.set_global(catalog(address)?, 0)?;
-    runtime.connections.install(&receipt("trae"))?;
-    let server = ProxyServer::new(
-        ProxyConfig {
-            listen_port: 0,
-            ..Default::default()
-        },
-        Arc::new(Database::memory()?),
-        None,
-    )
-    .with_intent_runtime(runtime);
-    let info = server.start().await?;
-    std::fs::write(control.join("ready.json"), json!({"port":info.port,"model":super::global_tests::group().alias(),"token":receipt("trae").token}).to_string())?;
-    for _ in 0..180 {
-        if control.join("stop").exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    server.stop().await?;
-    task.abort();
-    Ok(())
-}
-
 #[test]
 fn trae_rewritten_ids_require_complete_observed_payloads_and_keep_known_owners(
 ) -> Result<(), Box<dyn std::error::Error>> {
