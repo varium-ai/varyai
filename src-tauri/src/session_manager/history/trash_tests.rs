@@ -410,6 +410,7 @@ fn recycle_bin_with_disposable_grants() {
         let old_receipt = listing(&traces).unwrap().entries[0].reference.clone();
         tauri::async_runtime::block_on(crate::commands::native_history_trash_purge(
             old_receipt.clone(),
+            None,
         ))
         .unwrap();
         assert!(!packed.exists() && !todo.exists());
@@ -928,8 +929,45 @@ fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts
                 assert_eq!(fs::read(&journal).unwrap(), original);
                 let entries = || trash::list(agent, str::to_owned).unwrap().entries;
                 let entry = entries().pop().unwrap();
-                assert_eq!(entry.cleanup_effect, trash::Effect::NativeArchive);
+                assert!(calls.borrow().is_empty(), "move and list must work offline");
+                assert_eq!(entry.cleanup_effect, trash::Effect::WorkbuddyDeferred);
                 trash::restore(entry.reference).unwrap();
+                assert!(calls.borrow().is_empty(), "local restore must work offline");
+                // Simulate a visibility-only receipt written while the desktop was offline.
+                db.execute(
+                    "UPDATE sessions SET transport='cloud' WHERE id='fixture'",
+                    [],
+                )
+                .unwrap();
+                trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+                let retained = entries().pop().unwrap();
+                assert_eq!(retained.cleanup_effect, trash::Effect::VaryOnly);
+                assert!(retained.workbuddy_token.is_none());
+                db.execute(
+                    "UPDATE sessions SET transport='local' WHERE id='fixture'",
+                    [],
+                )
+                .unwrap();
+                let legacy = entries().pop().unwrap();
+                assert_eq!(legacy.cleanup_effect, trash::Effect::WorkbuddyDeferred);
+                let token = legacy.workbuddy_token.unwrap();
+                db.execute("UPDATE sessions SET user_id='other' WHERE id='fixture'", [])
+                    .unwrap();
+                assert_eq!(
+                    trash::purge_workbuddy(legacy.reference.clone(), &token),
+                    Err(STALE)
+                );
+                assert!(calls.borrow().is_empty());
+                db.execute("UPDATE sessions SET user_id='owner' WHERE id='fixture'", [])
+                    .unwrap();
+                reject.set(true);
+                assert!(trash::purge_workbuddy(legacy.reference.clone(), &token).is_err());
+                assert_eq!(entries().len(), 1);
+                reject.set(false);
+                trash::purge_workbuddy(legacy.reference, &token).unwrap();
+                assert!(entries().is_empty());
+                db.execute("UPDATE sessions SET deleted_at=NULL WHERE id='fixture'", [])
+                    .unwrap();
                 assert_eq!(
                     db.query_row("SELECT status FROM sessions WHERE id='fixture'", [], |r| {
                         r.get::<_, String>(0)

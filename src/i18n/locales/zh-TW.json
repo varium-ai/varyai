@@ -5017,6 +5017,7 @@
       "unsupported": "此對話暫不支援原生刪除。",
       "nativeRecycle": "回收原生對話檔案。請重新整理 Agent 清單查看結果。",
       "nativeArchive": "封存原生對話，永久刪除前仍保留封存歷史。",
+      "workbuddyDeferred": "移入回收筒後，原對話仍保留在用戶端。永久刪除時會檢查對應版本的連線與登入帳號。",
       "varyOnly": "僅在 VaryAI 隱藏，Agent 中的歷史記錄保留。",
       "gatewayOnly": "僅清理 VaryAI 閘道記錄，Agent 中的歷史記錄保留。",
       "hideOne": "僅在 VaryAI 隱藏",

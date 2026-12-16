@@ -8,6 +8,19 @@ recovery, bounded affinity matching, ACK ownership, duplicate-link counting and
 four-language card reopening regressions. Synthetic adapter tests do not establish
 live client or cross-platform acceptance; Windows-only checks are excluded by request.
 
+## WorkBuddy deletion from the recycle bin (2026-12-16)
+
+Checked APP_IDS, connection APPS and the history registry for Windows and macOS. The shared trash matrix below covers the other history adapters.
+
+| Agent | Entry and adapter | Runtime and UI | Verification |
+| --- | --- | --- | --- |
+| workbuddy | China desktop and CLI history, China desktop bridge | Local move and restore, check ownership and connection on confirmed purge, retry in place | Windows fixtures passed, native pending |
+| workbuddy-ai | International desktop and CLI history, international desktop bridge | Same flow with a separate profile and process | Windows fixtures passed, native pending |
+| claude, claude-desktop, codex, gemini, grokbuild, pi, omp, opencode, openclaw, hermes, trae, trae-intl, kimi, qwen, qoder, deepseek-harness, doubaowork, t3code, zcode, bosagent | Existing history adapters | Shared confirmation and receipt handling | Shared renderer regressions passed, native unverified |
+| glm | Unmanaged | Outside history registry | Inapplicable |
+
+Windows working tree over a94879ce. The Rust history trash suite passed 31 tests with two ignored. All 12 WorkBuddy bridge tests and 123 focused renderer and inventory tests passed. Type checking, renderer build and formatting passed. Tests cover offline moves and restores, retry after connection failure, active sessions and identity changes. Older visibility receipts require an unambiguous original reference and a fresh identity check before native deletion. Live desktop deletion and macOS verification remain pending.
+
 ## Qoder CN and Qwen recycle titles (2026-12-15)
 
 The shared history matrix applies on Windows and macOS. Checked the app and connection inventories against the history registry.

@@ -5090,6 +5090,7 @@
       "unsupported": "此会话暂不支持原生删除。",
       "nativeRecycle": "回收原生会话文件。请刷新 Agent 列表查看结果。",
       "nativeArchive": "归档原生会话，彻底删除前仍会保留归档历史。",
+      "workbuddyDeferred": "移入回收站后，原会话仍保留在客户端。彻底删除时会检查对应版本的连接和登录账号。",
       "varyOnly": "仅在 VaryAI 隐藏，Agent 中的历史记录保留。",
       "gatewayOnly": "仅清理 VaryAI 网关记录，Agent 中的历史记录保留。",
       "hideOne": "仅在 VaryAI 隐藏",

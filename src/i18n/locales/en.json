@@ -5091,6 +5091,7 @@
       "unsupported": "Native deletion is not supported for this conversation.",
       "nativeRecycle": "Recycles native session files. Refresh the Agent to update its list.",
       "nativeArchive": "Archives the native session. Archived history remains until permanently deleted.",
+      "workbuddyDeferred": "The conversation stays in the app until permanent deletion. VaryAI checks the matching edition and signed-in account when you delete it.",
       "varyOnly": "Only hides this conversation in VaryAI; the Agent keeps its history.",
       "gatewayOnly": "Only clears the VaryAI gateway record; the Agent keeps its history.",
       "hideOne": "Hide in VaryAI",
