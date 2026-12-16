@@ -4894,6 +4894,7 @@ mod agent_installation_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn qwen_native_installer_directories_are_searched_without_polluting_other_clients() {
         let home = dirs::home_dir().expect("home");
         for path in [home.join(".qwen/bin/qwen"), home.join(".qwen/bin")] {
@@ -4903,6 +4904,7 @@ mod agent_installation_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn kimi_official_installer_directory_is_searched_without_polluting_other_clients() {
         let path = dirs::home_dir().expect("home").join(".kimi-code/bin");
         assert!(build_tool_search_paths("kimi").contains(&path));
@@ -4949,6 +4951,7 @@ mod agent_installation_tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn qoderclicn_search_paths_and_qwen_desktop_bundle_detection_stay_isolated() {
         let home = dirs::home_dir().expect("home");
         let qoder_bin = home.join(".qoder-cn/.bin");
@@ -8832,6 +8835,7 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
+    #[serial_test::serial]
     fn build_tool_search_paths_includes_standalone_installer_dirs() {
         // Non-npm installer locations must be scanned even when the process PATH
         // dropped them (regression guard for #6061 / #6278 / #6047).
