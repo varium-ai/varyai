@@ -9,6 +9,9 @@ pub(super) fn owned(
     agent: Agent,
     selected: &FileEntry,
 ) -> Result<Vec<(String, PathBuf)>> {
+    if agent == Agent::Codex {
+        return codex::owned(home, root, selected);
+    }
     let mut children: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
     let mut markers: HashMap<String, Vec<String>> = HashMap::new();
     let grok = agent == Agent::Grok;

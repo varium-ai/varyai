@@ -1,5 +1,35 @@
 # Agent feature coverage
 
+## Codex complete native recycle for paginated histories (2026-12-16)
+
+Pre-implementation inventory checked against APP_IDS and native connection/history registries. Codex CLI/Desktop on macOS and Windows must recycle every owned rollout page and explicit subagent, restore all staged artifacts, purge exact native thread/catalog records and keep neighboring threads and forks. Codex preparation failures must not silently create visibility-only receipts. Existing Codex visibility receipts are upgraded on native purge with a durable staging phase. See [verification record](2026-12-16-codex-paginated-trash.md).
+
+| Agent | Entry and adapters | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| claude-desktop | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| codex | Codex CLI/Desktop, legacy and paginated native JSONL, compression, native SQLite | Consistent recycle, restore and native purge; retain ownership, idle, grant and conflict guards | Shared macOS/Windows implementation; 318 history tests, cargo check, format and strict Clippy passed; unrelated full-suite failures disclosed; native macOS/Windows unverified |
+| gemini | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| grokbuild | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| opencode | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| openclaw | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| hermes | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| pi | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| workbuddy | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| workbuddy-ai | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| qoder | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| doubaowork | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| trae | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| trae-intl | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| kimi | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| qwen | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| zcode | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| deepseek-harness | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| glm | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| t3code | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| bosagent | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+| omp | Existing supported native/protocol, CLI/Desktop and edition adapters | Existing recycle semantics and security retained | Inventory assessed; no new native acceptance claimed |
+
 ## TRAE launch preparation and Windows directory protection (2026-12-16)
 
 Pre-implementation matrix from APP_IDS and connection registries. See [implementation and verification](2026-12-16-trae-launch-preparation.md). Fix both editions on Windows and retain macOS preparation and consent guards. Native directory protection must not depend on a subprocess, relax the private DACL or replace directory ownership. Reapply must finish launch preparation before returning success; client delivery stays pending until native readiness.
@@ -9043,6 +9073,7 @@ usage importer. Identical cumulative snapshots with missing versus populated
 optional per-request usage must not charge the same request twice. Other Agent
 adapters remain unchanged; native acceptance is unverified and Windows execution
 is skipped by request. Existing imported duplicate rows are not silently rebuilt.
+
 
 ## Compressed and large conversation activity dates (2026-12-16)
 
