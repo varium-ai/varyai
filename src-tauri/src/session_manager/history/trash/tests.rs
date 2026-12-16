@@ -1059,6 +1059,8 @@ fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts()
             .unwrap();
         assert_eq!(read().title, None, "staged identity is required");
         bin.write("item-0", &staged).unwrap();
+        // Windows cannot remove the restored bin while this fixture owns its handle.
+        drop(bin);
         restore(entry.reference).unwrap();
         let restored = super::super::list(Agent::Codex, 0, None)
             .unwrap()
