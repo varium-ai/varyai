@@ -1,22 +1,22 @@
 //! Global group execution and explicit Codex projections, isolated from provider switching.
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod capacity_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod catalog_continuation_http_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod catalog_continuation_tests;
 mod chat_usage;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod chat_usage_tests;
 pub mod checkpoint;
 mod codex_replay;
 mod compaction;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod concurrency_tests;
 mod continuation;
 pub(super) mod identity;
 mod legacy_codex;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod legacy_codex_tests;
 pub(super) mod length;
 pub use codex_replay::{is_instruction_message, is_page_context as is_codex_page_context};
@@ -24,30 +24,30 @@ pub use compaction::is_anthropic_compaction;
 pub use length::{empty_reasoning, visible_reasoning};
 pub mod native;
 mod native_gateway;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod native_replay_tests;
 mod official_bridge;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod parity_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod publication_tests;
 mod replay_recovery;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod replay_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod resume_tests;
 pub mod scheduling;
 mod scopes;
 mod subscription_budget;
 pub mod trace;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod trace_tests;
 mod trae;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod trae_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod workbuddy_history_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod workbuddy_official_tests;
 use super::{handler_context::RequestIngress, protocol_bridge::Protocol};
 use crate::services::intent_routing::{classifier, RoutingGroup};
@@ -6727,13 +6727,13 @@ mod cache_key_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod global_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod routed_dlp_agent_matrix;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod routed_dlp_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod template_agent_matrix_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests;

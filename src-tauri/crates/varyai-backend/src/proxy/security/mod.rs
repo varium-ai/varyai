@@ -13,7 +13,7 @@ pub mod chat_enrichment;
 mod completed_context;
 pub use varyai_dlp_payload::completion_evidence;
 pub use varyai_dlp_payload::completion_json;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use varyai_dlp_payload::completion_tools;
 pub mod doubao_restoration;
 pub mod engine;
@@ -25,7 +25,7 @@ mod output_text_matching;
 use varyai_dlp_payload::payload_budget;
 use varyai_dlp_payload::payload_buffer;
 use varyai_dlp_payload::payload_json;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod payload_json_integration_tests;
 pub use varyai_dlp_core::pii;
 use varyai_dlp_payload::payload_metadata;
@@ -74,115 +74,115 @@ pub use response::build_blocked_response;
 pub use engine::SecurityAuditEngine;
 #[allow(unused_imports)]
 pub use types::*;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/atomic_compat_tests.rs"]
 mod atomic_compat_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/atomic_update_tests.rs"]
 mod atomic_update_tests;
 #[cfg(test)]
 #[path = "tests/history_test_process.rs"]
 pub(super) mod history_test_process;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/aggregation_tests.rs"]
 mod aggregation_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c3_lifecycle_tests.rs"]
 mod c3_lifecycle_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c3_responses_integration_tests.rs"]
 mod c3_responses_integration_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c5_native_evidence_tests.rs"]
 mod c5_native_evidence_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c5_native_import_tests.rs"]
 mod c5_native_import_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c5_native_sse_tests.rs"]
 mod c5_native_sse_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/history_provenance_tests.rs"]
 mod history_provenance_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/native_anthropic_http_tests.rs"]
 mod native_anthropic_http_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/native_chat_http_tests.rs"]
 mod native_chat_http_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/native_gemini_http_tests.rs"]
 mod native_gemini_http_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/native_route_scope_tests.rs"]
 mod native_route_scope_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/request_literal_tests.rs"]
 mod request_literal_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/response_literal_tests.rs"]
 mod response_literal_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/restoration_audit_tests.rs"]
 mod restoration_audit_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_buffer_tests.rs"]
 mod reversible_buffer_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_carrier_tests.rs"]
 mod reversible_carrier_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_completion_tests.rs"]
 mod reversible_completion_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_context_tests.rs"]
 mod reversible_context_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_detection_tests.rs"]
 mod reversible_detection_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_json_tests.rs"]
 mod reversible_json_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_metadata_tests.rs"]
 mod reversible_metadata_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_payload_tests.rs"]
 mod reversible_payload_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_plan_tests.rs"]
 mod reversible_plan_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_policy_tests.rs"]
 mod reversible_policy_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_preparation_tests.rs"]
 mod reversible_preparation_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_response_tests.rs"]
 mod reversible_response_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_runtime_tests.rs"]
 mod reversible_runtime_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_store_owner_tests.rs"]
 mod reversible_store_owner_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_tests.rs"]
 mod reversible_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_text_tests.rs"]
 mod reversible_text_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_transaction_tests.rs"]
 mod reversible_transaction_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/unified_core_tests.rs"]
 mod unified_core_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/unified_test_support.rs"]
 mod unified_test_support;
 
@@ -509,26 +509,26 @@ pub fn audit_session_id(app_type: &AppType, headers: &HeaderMap, body: &Value) -
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/reversible_integration_tests.rs"]
 mod reversible_integration_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/upstream_error_tests.rs"]
 mod upstream_error_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c5_request_contract_tests.rs"]
 mod c5_request_contract_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c5_native_response_tests.rs"]
 mod c5_native_response_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/native_execution_tests.rs"]
 mod native_execution_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/native_test_support.rs"]
 mod native_test_support;

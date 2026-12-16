@@ -213,7 +213,7 @@ pub(super) fn filter_exhausted(
         weekly_reset_only,
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
 

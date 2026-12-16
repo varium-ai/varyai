@@ -11,6 +11,7 @@ members = [
     "crates/varyai-backend",
     "crates/varyai-session-history",
     "crates/varyai-ops",
+    "crates/varyai-tests",
 ]
 default-members = [
     ".",
@@ -24,6 +25,7 @@ default-members = [
     "crates/varyai-backend",
     "crates/varyai-session-history",
     "crates/varyai-ops",
+    "crates/varyai-tests",
 ]
 resolver = "2"
 
@@ -255,18 +257,6 @@ tower = "0.5"
 tauri = { version = "2.8.2", features = ["test"] }
 serial_test = "3"
 tempfile = "3"
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-tao = { version = "0.34.6", default-features = false }
-wry = { version = "0.54.3", default-features = false }
-
-[[test]]
-name = "macos_tray_webview_activation"
-harness = false
-
-[[test]]
-name = "macos_window_backing_properties"
-harness = false
 
 [patch.crates-io]
 # AppKit can send scale and resize notifications without a content view.

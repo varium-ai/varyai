@@ -1214,7 +1214,7 @@ fn trae_profiles_deliver_when_connected_without_binding_preview_to_runtime() {
     >::new()));
     let running = Arc::new(AtomicBool::new(true));
     let (server_models, run) = (models.clone(), running.clone());
-    let helper_revision: u64 = include_str!("../../resources/trae-bridge/agent.cjs")
+    let helper_revision: u64 = include_str!("../../../../resources/trae-bridge/agent.cjs")
         .lines()
         .find_map(|line| line.strip_prefix("const REVISION = "))
         .and_then(|value| value.strip_suffix(';'))

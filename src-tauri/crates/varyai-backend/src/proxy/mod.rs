@@ -126,9 +126,9 @@ pub use types::*;
 pub mod intent;
 pub mod pi;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod protocol_matrix_tests;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod request_body_limit_tests;
 
 pub mod connections;

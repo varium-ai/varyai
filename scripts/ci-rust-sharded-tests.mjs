@@ -90,13 +90,40 @@ export function parseLibtestList(output) {
   return names;
 }
 
+const HEAVY_TEST_PATTERNS = [
+  "proxy::request_body_limit_tests::",
+  "proxy::qoder_tls::",
+  "proxy::server::",
+  "proxy::workbuddy::",
+  "profile_bundle::",
+  "provider_service::",
+  "proxy_commands::",
+];
+
+function isHeavyTest(name) {
+  return HEAVY_TEST_PATTERNS.some((pattern) => name.includes(pattern));
+}
+
 export function selectShardTests(sortedNames, shardIndex, shardTotal) {
-  const selected = [];
-  for (let i = 0; i < sortedNames.length; i += 1) {
-    if ((i % shardTotal) + 1 === shardIndex) {
-      selected.push(sortedNames[i]);
+  // Distribute known slow tests across distinct shards first so no shard gets
+  // clustered with multiple 100 MiB payload or heavy integration tests.
+  const heavy = [];
+  const normal = [];
+  for (const name of sortedNames) {
+    if (isHeavyTest(name)) {
+      heavy.push(name);
+    } else {
+      normal.push(name);
     }
   }
+  const ordered = [...heavy, ...normal];
+  const selected = [];
+  for (let i = 0; i < ordered.length; i += 1) {
+    if ((i % shardTotal) + 1 === shardIndex) {
+      selected.push(ordered[i]);
+    }
+  }
+  selected.sort();
   return selected;
 }
 

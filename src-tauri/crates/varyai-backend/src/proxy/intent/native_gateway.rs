@@ -838,7 +838,7 @@ impl Drop for TestOriginGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
     use serde_json::json;

@@ -11,6 +11,10 @@ doctest = false
 
 [features]
 default = []
+# Opt-in CI profile for PR macOS runners: omits large strictly cross-platform
+# unit test suites (already run in full on Linux and Windows PR jobs, and on
+# macOS for main/manual runs) while keeping every macOS-specific test active.
+slim-macos-pr-tests = []
 test-hooks = []
 test-support = [
     "varyai-dlp-core/test-support",

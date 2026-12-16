@@ -47,7 +47,7 @@ use super::{
 };
 mod completion_verifier;
 mod native_chat;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 pub(in crate::proxy::security) use native_chat::capture_test_support;
 mod native_driver;
 mod one_way;
@@ -4558,7 +4558,7 @@ where
 #[path = "tests/json_restoration_tests.rs"]
 mod json_restoration_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/final_validation_tests.rs"]
 mod final_validation_tests;
 
@@ -4846,7 +4846,7 @@ pub(super) mod mapping_copy_test_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod private_correctness_tests {
     use super::*;
 
@@ -7196,7 +7196,7 @@ pub(super) mod completion_selection_test_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod c3_early_inspection_tests {
     use super::super::tokenization::publication_test_support;
     use super::*;

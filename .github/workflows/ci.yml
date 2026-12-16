@@ -75,6 +75,7 @@ jobs:
             backend:
               - "src-tauri/**"
               - "scripts/ci-rust-sharded-tests.mjs"
+              - "scripts/ci-restore-git-mtime.mjs"
               - "rust-toolchain.toml"
               - ".github/workflows/**"
             # Exercise WSL filesystem compatibility for storage/configuration changes.
@@ -108,7 +109,7 @@ jobs:
               - "src-tauri/crates/varyai-ops/src/services/profile*.rs"
               - "src-tauri/crates/varyai-ops/src/services/webdav*.rs"
               - "src-tauri/crates/varyai-ops/src/services/s3*.rs"
-              - "src-tauri/tests/**"
+              - "src-tauri/crates/varyai-tests/**"
               - "src-tauri/Cargo.toml"
               - "src-tauri/crates/*/Cargo.toml"
               - "src-tauri/Cargo.lock"
@@ -116,6 +117,7 @@ jobs:
               - "src-tauri/crates/*/build.rs"
               - "rust-toolchain.toml"
               - "scripts/ci-rust-sharded-tests.mjs"
+              - "scripts/ci-restore-git-mtime.mjs"
               - ".github/workflows/ci.yml"
               - ".github/workflows/wsl2-manual.yml"
 
@@ -262,6 +264,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
+      - name: Normalize Rust source mtimes for Cargo cache hits
+        run: node scripts/ci-restore-git-mtime.mjs src-tauri
+
       - name: Exclude workspace from Windows Defender
         if: runner.os == 'Windows'
         shell: pwsh
@@ -320,12 +325,12 @@ jobs:
         run: |
           rm -rf src-tauri/target/debug/incremental \
                  src-tauri/target/debug/build/varyai \
-                 src-tauri/target/debug/build/varyai-* \
+                 src-tauri/target/debug/build/varyai-backend-* \
                  src-tauri/target/debug/deps/cc_switch_lib-* \
                  src-tauri/target/debug/deps/libcc_switch_lib-* \
                  src-tauri/target/debug/deps/varyai-* \
-                 src-tauri/target/debug/deps/varyai_* \
-                 src-tauri/target/debug/deps/libvaryai_* || true
+                 src-tauri/target/debug/deps/varyai_backend-* \
+                 src-tauri/target/debug/deps/libvaryai_backend-* || true
 
   backend-build-linux:
     name: Backend Test Build (ubuntu-22.04)
@@ -335,6 +340,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Normalize Rust source mtimes for Cargo cache hits
+        run: node scripts/ci-restore-git-mtime.mjs src-tauri
 
       - name: Setup Rust
         id: rust
@@ -389,12 +397,13 @@ jobs:
         run: |
           rm -rf src-tauri/target/debug/incremental \
                  src-tauri/target/debug/build/varyai \
-                 src-tauri/target/debug/build/varyai-* \
+                 src-tauri/target/debug/build/varyai-backend-* \
                  src-tauri/target/debug/deps/cc_switch_lib-* \
                  src-tauri/target/debug/deps/libcc_switch_lib-* \
                  src-tauri/target/debug/deps/varyai-* \
-                 src-tauri/target/debug/deps/varyai_* \
-                 src-tauri/target/debug/deps/libvaryai_* \
+                 src-tauri/target/debug/deps/varyai_backend-* \
+                 src-tauri/target/debug/deps/libvaryai_backend-* \
+                 src-tauri/target/debug/deps/varyai_tests-* \
                  src-tauri/target/debug/deps/integration-* \
                  src-tauri/target/debug/deps/macos_* \
                  src-tauri/target/debug/varyai || true
@@ -407,7 +416,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -428,11 +437,11 @@ jobs:
           name: rust-test-binaries-ubuntu-22.04
           path: ${{ runner.temp }}
 
-      - name: Run tests (shard ${{ matrix.shard }}/4)
+      - name: Run tests (shard ${{ matrix.shard }}/8)
         run: >-
           node scripts/ci-rust-sharded-tests.mjs run
           --archive "${{ runner.temp }}/rust-test-binaries-ubuntu-22.04.tar.zst"
-          --shard "${{ matrix.shard }}/4"
+          --shard "${{ matrix.shard }}/8"
         env:
           RUST_MIN_STACK: "16777216"
 
@@ -444,6 +453,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Normalize Rust source mtimes for Cargo cache hits
+        run: node scripts/ci-restore-git-mtime.mjs src-tauri
 
       - name: Exclude workspace from Windows Defender
         shell: pwsh
@@ -495,12 +507,13 @@ jobs:
         run: |
           rm -rf src-tauri/target/debug/incremental \
                  src-tauri/target/debug/build/varyai \
-                 src-tauri/target/debug/build/varyai-* \
+                 src-tauri/target/debug/build/varyai-backend-* \
                  src-tauri/target/debug/deps/cc_switch_lib-* \
                  src-tauri/target/debug/deps/libcc_switch_lib-* \
                  src-tauri/target/debug/deps/varyai-* \
-                 src-tauri/target/debug/deps/varyai_* \
-                 src-tauri/target/debug/deps/libvaryai_* \
+                 src-tauri/target/debug/deps/varyai_backend-* \
+                 src-tauri/target/debug/deps/libvaryai_backend-* \
+                 src-tauri/target/debug/deps/varyai_tests-* \
                  src-tauri/target/debug/deps/integration-* \
                  src-tauri/target/debug/deps/macos_* \
                  src-tauri/target/debug/varyai.exe || true
@@ -513,7 +526,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -533,11 +546,11 @@ jobs:
           name: rust-test-binaries-windows-latest
           path: ${{ runner.temp }}
 
-      - name: Run tests (shard ${{ matrix.shard }}/4)
+      - name: Run tests (shard ${{ matrix.shard }}/8)
         run: >-
           node scripts/ci-rust-sharded-tests.mjs run
           --archive "${{ runner.temp }}/rust-test-binaries-windows-latest.tar.zst"
-          --shard "${{ matrix.shard }}/4"
+          --shard "${{ matrix.shard }}/8"
         env:
           RUST_MIN_STACK: "16777216"
 
@@ -550,6 +563,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Normalize Rust source mtimes for Cargo cache hits
+        run: node scripts/ci-restore-git-mtime.mjs src-tauri
 
       - name: Setup Rust
         id: rust
@@ -591,12 +607,25 @@ jobs:
         run: cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
+        # Clippy emits metadata only (low RAM), so use all 3 macOS vCPUs.
         run: cargo clippy --workspace --manifest-path src-tauri/Cargo.toml -- -D warnings
+        env:
+          CARGO_BUILD_JOBS: "3"
 
       - name: Run tests
-        # In-process libtest avoids spawning 8,500 separate processes on macOS
-        # (AMFI/dyld overhead) while running every workspace unit and integration test.
-        run: cargo test --workspace --lib --tests --no-fail-fast --manifest-path src-tauri/Cargo.toml
+        # On pull requests, enable `varyai-backend/slim-macos-pr-tests` to skip
+        # ~125k LOC of strictly cross-platform security/intent test suites that
+        # already run in full on Linux and Windows PR jobs, while still running
+        # 100% of macOS-specific tests, AppKit/WKWebView tests, integration tests,
+        # and all other workspace crates. Pushes to main and manual runs execute
+        # the full macOS workspace suite.
+        shell: bash
+        run: |
+          args=(--workspace --lib --tests --no-fail-fast --manifest-path src-tauri/Cargo.toml)
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            args+=(--features varyai-backend/slim-macos-pr-tests)
+          fi
+          cargo test "${args[@]}" -- --quiet
         env:
           RUST_MIN_STACK: "16777216"
 
@@ -606,12 +635,13 @@ jobs:
         run: |
           rm -rf src-tauri/target/debug/incremental \
                  src-tauri/target/debug/build/varyai \
-                 src-tauri/target/debug/build/varyai-* \
+                 src-tauri/target/debug/build/varyai-backend-* \
                  src-tauri/target/debug/deps/cc_switch_lib-* \
                  src-tauri/target/debug/deps/libcc_switch_lib-* \
                  src-tauri/target/debug/deps/varyai-* \
-                 src-tauri/target/debug/deps/varyai_* \
-                 src-tauri/target/debug/deps/libvaryai_* \
+                 src-tauri/target/debug/deps/varyai_backend-* \
+                 src-tauri/target/debug/deps/libvaryai_backend-* \
+                 src-tauri/target/debug/deps/varyai_tests-* \
                  src-tauri/target/debug/deps/integration-* \
                  src-tauri/target/debug/deps/macos_* \
                  src-tauri/target/debug/varyai || true

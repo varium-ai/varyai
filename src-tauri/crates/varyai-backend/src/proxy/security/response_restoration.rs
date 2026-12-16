@@ -4381,6 +4381,6 @@ impl InitializedTextProjectionStream {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c3_converted_sse_owner_tests.rs"]
 mod converted_sse_owner_tests;

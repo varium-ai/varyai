@@ -2,8 +2,8 @@
 pub(in crate::proxy::security) mod history;
 mod request;
 pub(in crate::proxy::security) mod response;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 pub(in crate::proxy::security) use request::observe_request;

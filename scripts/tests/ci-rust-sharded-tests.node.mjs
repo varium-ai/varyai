@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { deterministicMtimeForBlobSha } from "../ci-restore-git-mtime.mjs";
 import {
   batchTestNames,
   collectHarnessMap,
@@ -118,4 +119,49 @@ test("parseCargoArtifacts resolves harness=false targets and manifest relative d
   assert.equal(artifacts[1].packageName, "varyai-backend");
   assert.equal(artifacts[1].harness, true);
   assert.equal(artifacts[1].manifestRelDir, "src-tauri/crates/varyai-backend");
+});
+
+test("selectShardTests spreads heavy tests across distinct shards", () => {
+  const heavy = [
+    "proxy::request_body_limit_tests::case_a",
+    "proxy::request_body_limit_tests::case_b",
+    "proxy::request_body_limit_tests::case_c",
+    "proxy::request_body_limit_tests::case_d",
+  ];
+  const normal = Array.from(
+    { length: 16 },
+    (_, i) => `alpha::fast_${String(i).padStart(2, "0")}`,
+  );
+  const all = [...heavy, ...normal].sort();
+  const seen = [];
+  for (let shard = 1; shard <= 4; shard += 1) {
+    const slice = selectShardTests(all, shard, 4);
+    const heavyCount = slice.filter((name) =>
+      name.includes("request_body_limit_tests::"),
+    ).length;
+    assert.equal(
+      heavyCount,
+      1,
+      `expected exactly 1 heavy test on shard ${shard}`,
+    );
+    seen.push(...slice);
+  }
+  seen.sort();
+  assert.deepEqual(seen, all);
+});
+
+test("deterministicMtimeForBlobSha produces stable past timestamps", () => {
+  const a1 = deterministicMtimeForBlobSha(
+    "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  );
+  const a2 = deterministicMtimeForBlobSha(
+    "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  );
+  const b = deterministicMtimeForBlobSha(
+    "deadbeef00000000000000000000000000000000",
+  );
+  assert.equal(a1, a2);
+  assert.notEqual(a1, b);
+  assert.ok(a1 >= 1_600_000_000 && a1 < 1_700_000_000);
+  assert.throws(() => deterministicMtimeForBlobSha("not-hex"));
 });

@@ -2,5 +2,5 @@
 pub(in crate::proxy::security) mod history;
 pub(in crate::proxy::security) mod request;
 pub(in crate::proxy::security) mod response;
-#[cfg(test)]
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests;
