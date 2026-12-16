@@ -8629,6 +8629,16 @@ Validation: `pnpm typecheck`, `pnpm build:renderer`, scoped Prettier and diff wh
 
 ## Native transcript image display (2026-12-14)
 
+The Codex row covers file-only and mixed attachment messages on both platforms.
+Detail extracts the request from validated headings and counts only image
+entries for thumbnails. Other adapters retain literal file descriptions.
+
+Markerless Codex follow-up (Windows and macOS). The Codex desktop and CLI
+rollout reader also receives one input text block followed directly by embedded
+images. Detail should show the request and each image once. The remaining
+readers in the matrix below retain their existing text and image handling.
+Native UI verification is pending.
+
 Attachment path follow-up (2026-12-16). The matrix below also covers Codex
 desktop and CLI rollout detail on Windows and macOS. Match Windows drive
 separators and macOS temporary directory aliases (`/var/folders` and `/tmp`

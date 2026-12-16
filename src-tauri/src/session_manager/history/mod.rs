@@ -57,6 +57,8 @@ struct Turn {
     images: Vec<String>,
     #[serde(skip)]
     image_links: Vec<(String, usize)>,
+    #[serde(skip)]
+    direct_codex_content: bool,
     at: String,
 }
 impl Turn {
@@ -67,6 +69,7 @@ impl Turn {
             at: at.into(),
             images: vec![],
             image_links: vec![],
+            direct_codex_content: false,
             tool: None,
         }
     }

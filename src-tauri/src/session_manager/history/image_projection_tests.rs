@@ -42,6 +42,10 @@ fn rollout_with_markers(
             content.push(json!({"type":"input_text","text":"</image>"}));
         }
     }
+    rollout_content(content)
+}
+
+fn rollout_content(content: Vec<serde_json::Value>) -> Vec<u8> {
     format!(
         "{}\n{}\n",
         json!({"type":"session_meta","payload":{"id":"fixture","cwd":"/fixture"}}),
@@ -53,6 +57,65 @@ fn rollout_with_markers(
 fn project(bytes: &[u8], roots: &[PathBuf]) -> Vec<Message> {
     let parsed = native::decode(super::super::Agent::Codex, "fixture", bytes, true).unwrap();
     messages(parsed.turns.into_iter(), roots)
+}
+
+#[test]
+fn codex_file_and_mixed_attachments_display_the_request() {
+    let files = "## Demo recording.mp4: C:/Downloads/Demo recording.mp4\n\n## notes.pdf: /Users/fixture/notes.pdf";
+    let text = envelope(&["/tmp/a.png"], "Question")
+        .replace("## a.png: /tmp/a.png\nImage attachment: true", files);
+    let result = project(
+        &rollout_content(vec![json!({"type":"input_text","text":text})]),
+        &[],
+    );
+    assert_eq!(result[0].text, "Question");
+    assert_eq!(result[0].images, 0);
+    assert_eq!(
+        messages(std::iter::once(Turn::text("user", &text, "")), &[])[0].text,
+        text
+    );
+    for marked in [false, true] {
+        let mixed =
+            envelope(&["/tmp/a.png"], "Mixed").replace("## a.png", &format!("{files}\n\n## a.png"));
+        let mut content = vec![json!({"type":"input_text","text":mixed})];
+        if marked {
+            content.push(json!({"type":"input_text","text":marker(1,"/tmp/a.png")}));
+        }
+        content.push(json!({"type":"input_image","image_url":embedded("one")}));
+        if marked {
+            content.push(json!({"type":"input_text","text":"</image>"}));
+        }
+        let result = project(&rollout_content(content), &[]);
+        assert_eq!(result[0].text, "Mixed");
+        assert_eq!(result[0].images, 1);
+        assert_eq!(result[0].image_urls, [embedded("one")]);
+    }
+}
+
+#[test]
+fn codex_direct_image_blocks_display_only_the_request_and_embedded_images() {
+    for body in ["Question", "", "  Keep spacing  ", "Keep newline\n"] {
+        let mut content =
+            vec![json!({"type":"input_text","text":envelope(&["C:/Temp/a.png"], body)})];
+        content.push(json!({"type":"input_image","image_url":embedded("one")}));
+        let result = project(&rollout_content(content), &[]);
+        assert_eq!(result[0].text, body);
+        assert_eq!(result[0].images, 1);
+        assert_eq!(result[0].image_urls, [embedded("one")]);
+    }
+    let text = envelope(&["/tmp/a.png", "/tmp/b.png"], "Two");
+    let mut content = vec![json!({"type":"input_text","text":text})];
+    for label in ["one", "two"] {
+        assert_eq!(
+            project(&rollout_content(content.clone()), &[])[0].text,
+            text
+        );
+        content.push(json!({"type":"input_image","image_url":embedded(label)}));
+    }
+    let result = project(&rollout_content(content), &[]);
+    assert_eq!(result[0].text, "Two");
+    assert_eq!(result[0].images, 2);
+    assert_eq!(result[0].image_urls, [embedded("one"), embedded("two")]);
 }
 
 #[test]
