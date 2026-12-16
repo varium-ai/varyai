@@ -43,6 +43,11 @@ name = "cc_switch_lib"
 crate-type = ["rlib"]
 doctest = false
 
+[[bin]]
+name = "varyai"
+path = "src/main.rs"
+test = false
+
 [features]
 default = []
 test-hooks = ["varyai-backend/test-hooks"]

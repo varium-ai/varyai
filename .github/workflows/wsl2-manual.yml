@@ -42,9 +42,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-wsl2-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-
 
       - name: Create frontend dist placeholder
         shell: bash

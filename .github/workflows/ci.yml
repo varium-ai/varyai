@@ -112,6 +112,7 @@ jobs:
               - "src-tauri/crates/*/Cargo.toml"
               - "src-tauri/Cargo.lock"
               - "src-tauri/build.rs"
+              - "src-tauri/crates/*/build.rs"
               - "rust-toolchain.toml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/wsl2-manual.yml"
@@ -234,6 +235,18 @@ jobs:
             || sudo apt-get install -y --no-install-recommends libsoup2.4-dev
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
 
+      - name: Configure macOS linker and memory budget
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # Avoid Apple ld_prime deduplication overhead and cap concurrent
+          # rustc/LLVM memory pressure on 3-vCPU / 7 GB macOS runners.
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-no_deduplicate" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-no_deduplicate" >> "$GITHUB_ENV"
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DEV_CODEGEN_UNITS=4" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_TEST_CODEGEN_UNITS=4" >> "$GITHUB_ENV"
+
       - name: Cache Cargo registry and build
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -244,6 +257,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-
 
       - name: Create frontend dist placeholder
         shell: bash
@@ -256,7 +270,10 @@ jobs:
         run: cargo clippy --workspace --manifest-path src-tauri/Cargo.toml -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --no-fail-fast --manifest-path src-tauri/Cargo.toml
+        # `src/main.rs` has no unit tests (`test = false`) and all crates set
+        # `doctest = false`, so `--lib --tests` exercises every workspace unit
+        # and integration test target directly.
+        run: cargo test --workspace --lib --tests --no-fail-fast --manifest-path src-tauri/Cargo.toml
         env:
           RUST_MIN_STACK: "16777216"
 
@@ -265,8 +282,11 @@ jobs:
         shell: bash
         run: |
           # Keep compiled third-party dependencies cached while dropping volatile
-          # incremental sessions and workspace test binaries that grow cache size.
+          # incremental sessions and workspace test binaries (both legacy deps/
+          # and per-package build/<pkg>/ layouts) that bloat cache upload time.
           rm -rf src-tauri/target/debug/incremental \
+                 src-tauri/target/debug/build/varyai \
+                 src-tauri/target/debug/build/varyai-* \
                  src-tauri/target/debug/deps/cc_switch_lib-* \
                  src-tauri/target/debug/deps/libcc_switch_lib-* \
                  src-tauri/target/debug/deps/varyai-* \
@@ -307,9 +327,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-${{ github.sha }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-wsl2-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'src-tauri/crates/*/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v2-${{ steps.rust.outputs.cachekey }}-nodebug-
 
       - name: Create frontend dist placeholder
         shell: bash
@@ -397,6 +418,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Unable to stop the WSL2 keepalive"
           }
+
+      - name: Prune stale target artifacts before cache save
+        if: success()
+        shell: bash
+        run: |
+          rm -rf src-tauri/target/debug/incremental \
+                 src-tauri/target/debug/build/varyai \
+                 src-tauri/target/debug/build/varyai-* \
+                 src-tauri/target/debug/deps/varyai_* \
+                 src-tauri/target/debug/deps/libvaryai_* || true
 
   required:
     name: CI Required

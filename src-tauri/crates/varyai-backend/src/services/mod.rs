@@ -1,5 +1,5 @@
 pub mod checkin_history;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
 pub mod codex_app_server;
 pub mod codex_oauth_models;
 pub mod codex_provider;
