@@ -76,8 +76,10 @@ prevented actual gateway masking.
 
 Retain the existing 60-second candidate scan and five-second ambiguity margin,
 including all runner-up candidates. For an absent explicit session identity,
-only a best native user timestamp within three seconds of the finding can be
-attributed. A stale identical prompt is insufficient evidence and remains
+the default limit is three seconds. For OpenClaw, a timestamped user turn
+can precede its gateway finding by up to ten seconds. Journal modification
+times and future timestamps retain the three-second bound.
+A stale identical prompt is insufficient evidence and remains
 pending for bounded background retries. Explicit session IDs retain the existing
 strict identity constraint and time window. Millisecond, second, fractional and
 RFC3339 timestamp parsing is unchanged.

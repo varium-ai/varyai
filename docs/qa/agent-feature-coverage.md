@@ -8563,6 +8563,13 @@ Claude Desktop Cowork/New task was separately exercised through its native local
 
 ## OpenClaw timestamp redaction attribution (2026-12-14)
 
+Delayed request follow-up (2026-12-16). The matrix below applies to both
+Windows and macOS. OpenClaw TUI and CLI can use a timestamped SQLite or
+JSONL user turn up to ten seconds before the gateway finding. All other rows
+use the three-second headerless limit. Test the delay boundary for every
+native reader and replay the Windows TUI capture. Native macOS verification
+is pending.
+
 Pre-implementation inventory against APP_IDS and native history registries. Real official CLI submission through the installed gateway produced a committed redact_restore finding without a native badge link. A transient loopback observer recorded structural booleans and lengths only: native text was exact, while wire user text contained a 29-character timestamp prefix. OpenClaw buildTimestampPrefix/normalizeMessagesForLlmBoundary explicitly keeps storage bare. No request body, credential, or matched plaintext is retained in this report.
 
 | Agent | Entry/adapters/platforms | Runtime/UI | Verification |
