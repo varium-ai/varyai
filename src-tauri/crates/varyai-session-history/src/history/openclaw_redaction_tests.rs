@@ -92,6 +92,7 @@ fn shared_settle_retries_committed_old_links_and_preserves_close_session_ambigui
     };
     assert_eq!(count(), 0);
     write("older", now - 23_000);
+    write("current", now - 4_500);
     assert!(settle(&db, vec![finding.clone()]).is_empty());
     assert_eq!(count(), 1);
     assert_eq!(settle(&db, vec![finding]).len(), 1);
@@ -135,6 +136,10 @@ fn openclaw_repeated_prompt_waits_for_current_journal_instead_of_settling_on_old
         candidates
     };
     assert!(scan_now(&finding).attributable_id(0, &finding).is_none());
+    journal("older", now - 7_000);
+    journal("current", now - 4_500);
+    assert!(scan_now(&finding).ambiguous[0]);
+    journal("older", now - 23_000);
     journal("current", now - 62);
     let candidates = scan_now(&finding);
     assert_eq!(candidates.ids[0].as_deref(), Some("current"));
@@ -183,6 +188,25 @@ fn headerless_timing_guard_rejects_stale_same_text_for_every_agent() {
             candidates.attributable_id(0, &finding).is_none(),
             "{agent:?}"
         );
+        for delay in [3_000, 3_001, 4_500, 10_000, 10_001, -3_001] {
+            let mut matches = Candidates::new(1);
+            match_turns(
+                &file,
+                &[Turn::text("user", prompt, &(now - delay).to_string())],
+                std::slice::from_ref(&finding),
+                &mut matches,
+            );
+            let limit = if agent == Agent::Openclaw {
+                10_000
+            } else {
+                3_000
+            };
+            assert_eq!(
+                matches.attributable_id(0, &finding).is_some(),
+                (-3_000..=limit).contains(&delay),
+                "{agent:?} delay={delay}"
+            );
+        }
         let finding = Finding {
             audit_id: 1,
             agent,

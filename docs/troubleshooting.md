@@ -5,6 +5,8 @@ Use synthetic examples when reporting a problem. Logs, provider configuration, c
 
 ## History trash reports a changed session or directory
 
+Codex CLI and Desktop can use paginated storage even for a short greeting. The format does not imply that a conversation has reached a size threshold. Recycle captures all verified pages of the logical thread, including superseded pages, compressed copies and explicitly owned subagents. Restore returns the captured artifacts; permanent deletion removes their native thread records. Forks remain independent. Older visibility-only Codex receipts are upgraded when permanent deletion is requested, after checking the original identity and inactivity. A failed preparation now reports an error instead of silently hiding the conversation. Close active Codex sessions and retry after the inactivity window if the log reports `sessionHistory.nativeActive`.
+
 Check the application log for `[HistoryTrash]` and the action, Agent, stage and error code. A failure at `restore_files` can indicate a replacement transcript at the original location, including a different compression format. A failure at `codex_threads` indicates that the state database could not be reconciled with the staged transcript. For ZCode, `result=index_only` means the native server reported a missing session and the companion database confirmed the absence of its transcript. Share only the diagnostic fields when reporting a failure.
 
 ## The GitHub Star invitation does not appear or cannot add a star
@@ -140,6 +142,12 @@ bootstrap or a package-manager command) and only learns whether it succeeded whe
 that process exits. Some of those installers bootstrap a runtime over the network:
 Hermes, for example, downloads its own Git and `uv` and then clones its repository
 before it creates a Python environment, so a stalled proxy makes the row look stuck.
+VaryAI now embeds a reviewed snapshot of the official Windows and Unix Hermes
+bootstrap scripts. Installation and installer fallback execute that local snapshot
+instead of downloading it from raw.githubusercontent.com. The upstream runtime,
+repository and dependency downloads still require network access. The source
+revision and refresh instructions are in
+[the bundled installer notes](../src-tauri/resources/hermes-installer/README.md).
 
 The installing row now offers **Stop installation**. Stopping kills the installer
 and its child processes, keeps the previously installed version untouched and
@@ -1400,6 +1408,39 @@ Use **Reapply** for the affected edition. If TRAE regenerated its launch setting
 If setup stays pending, look for the edition and stage in the `[TraeBridge]` log entry. The stages distinguish installation discovery, Windows directory permissions, launch file reading and parsing, an existing custom port, and backup or launch file writes. Share only the edition and stage when reporting a failure.
 
 ### TRAE CN stays pending after opening the client
+
+For either TRAE edition, **Reapply** now completes launch preparation before
+returning success. A preparation failure returns an error and retains the previous
+connection intent. Client/model delivery still requires the corresponding chat
+window to be available and a full TRAE restart after first launch preparation.
+
+Windows bridge directory protection uses the native file security API rather than
+starting PowerShell. It preserves owner/group, denies junction targets and sets
+an inheritable, protected DACL granting only the current process user full access.
+An access-denied error remains a failure; the application does not silently
+elevate or grant other users access.
+
+Connection logs under the device directory `~/.varyai/logs` use `[TraeBridge]`
+with `app=trae` or `app=trae-intl`, `stage`, `outcome` and optional `os_code`,
+`reason` or `elapsed_ms`. `waiting` means the native client/window is not ready;
+`failed` means a concrete operation failed. Repeated backend state and helper
+errors are limited to once per 30 seconds, with state changes retained.
+
+| Stage | Meaning |
+| --- | --- |
+| `create`, `open`, `metadata`, `directory_type` | Bridge directory creation/open/type validation |
+| `token`, `token_size`, `token_user`, `initialize_acl`, `add_user_ace`, `set_dacl` | Windows user identity and private DACL application; OS code 5 is access denied |
+| `read_argv`, `parse_argv`, `argv_shape`, `port_conflict`, `write_backup`, `write_argv` | Launch setting and recovery preparation |
+| `reapply_prepare` | Explicit Reapply preparation completed or failed, with elapsed milliseconds |
+| `debug_port_file`, `debug_port_format`, `debug_endpoint_format` | Missing/unreadable or malformed local endpoint record |
+| `client_process`, `helper_runtime`, `helper_spawn`, `helper_exit` | Corresponding native executable/runtime/helper lifecycle |
+| `pipe_connect`, `pipe_write`, `pipe_read`, `socket_connect` | Local bridge transport operation |
+| `chat_window`, `helper_startup`, `helper_health` | Native window or bridge readiness |
+| `startup`, `target_discovery`, `chat_bootstrap`, `pipe_server` | Sanitized helper failure, such as connection timeout or unsupported internal client interface |
+
+Only fixed diagnostic fields are accepted from helper stderr. Unknown text, paths,
+credentials, native payloads and chat contents are discarded. Native model rejection
+logs contain allowlisted categories and numeric codes rather than raw error values.
 
 A reachable local helper does not establish that message inspection is enabled. TRAE CN 3.4.13 renamed its private request converter, so an older bridge can connect while failing to enable inspection. The current bridge retains support for the original method and can identify a renamed converter from the native request envelope, checking the expected protocol keys in its source before attaching. Unknown or ambiguous layouts remain unsupported; they are not reported as protected.
 

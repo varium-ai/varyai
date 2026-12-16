@@ -177,7 +177,9 @@ pub(super) fn plan(
         {
             return Err(STALE);
         }
-        let family = if matches!(agent, Agent::DeepseekHarness | Agent::Grok | Agent::Codex) {
+        let family = if agent == Agent::Codex {
+            codex::owned(home, root, f)?
+        } else if matches!(agent, Agent::DeepseekHarness | Agent::Grok) {
             family::owned(home, root, agent, f)?
         } else {
             vec![(id.clone(), f.path.clone())]
@@ -190,7 +192,7 @@ pub(super) fn plan(
                     Path::new("storages/session_projcache/sessions").join(format!("{member}.json")),
                 );
             }
-            if !matches!(agent, Agent::DeepseekHarness | Agent::Grok) {
+            if !matches!(agent, Agent::DeepseekHarness | Agent::Grok | Agent::Codex) {
                 for suffix in ["", ".gz", ".zst", ".zstd"] {
                     let mut name = compression::logical(path).as_os_str().to_owned();
                     name.push(suffix);
@@ -202,6 +204,8 @@ pub(super) fn plan(
             }
         }
         ids = family.into_iter().map(|(id, _)| id).collect();
+        ids.sort();
+        ids.dedup();
         if matches!(
             agent,
             Agent::Claude

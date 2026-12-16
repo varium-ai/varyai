@@ -54,6 +54,7 @@ jobs:
           filters: |
             frontend:
               - "src/**"
+              - "src-tauri/resources/hermes-installer/**"
               - "src-tauri/resources/trae-bridge/**"
               - "src-tauri/resources/model-default/**"
               - "scripts/**"
@@ -177,6 +178,9 @@ jobs:
 
       - name: Rust sharded test runner tests
         run: node --test scripts/tests/ci-rust-sharded-tests.node.mjs
+
+      - name: Bundled Hermes installer integrity
+        run: node --test scripts/tests/hermes-installer.node.mjs
 
       - name: macOS DMG packaging helper tests
         run: pnpm test:macos-dmg

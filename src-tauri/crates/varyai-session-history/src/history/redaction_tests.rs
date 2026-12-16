@@ -398,6 +398,89 @@ fn committed_gateway_redactions_reach_the_owned_native_session() {
     }
 }
 
+/// Replay a Gemini API-key request and journal created in an isolated CLI home.
+/// The capture contains a synthetic prompt, request time (milliseconds) and native session ID.
+#[test]
+#[ignore = "requires an isolated Gemini CLI loopback capture"]
+fn replay_native_gemini_redaction_capture() {
+    replay_native_capture(
+        Agent::Gemini,
+        "VARY_TEST_GEMINI_REDACTION_CAPTURE",
+        ".gemini",
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated DeepSeek Harness headless loopback capture"]
+fn replay_native_harness_redaction_capture() {
+    replay_native_capture(
+        Agent::DeepseekHarness,
+        "VARY_TEST_HARNESS_REDACTION_CAPTURE",
+        ".dsh",
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated Qwen CLI loopback capture"]
+fn replay_native_qwen_redaction_capture() {
+    replay_native_capture(Agent::Qwen, "VARY_TEST_QWEN_REDACTION_CAPTURE", ".qwen");
+}
+
+#[test]
+#[ignore = "requires an isolated OpenClaw TUI loopback capture"]
+fn replay_native_openclaw_redaction_capture() {
+    replay_native_capture(
+        Agent::Openclaw,
+        "VARY_TEST_OPENCLAW_REDACTION_CAPTURE",
+        "state",
+    );
+}
+
+fn replay_native_capture(agent: Agent, variable: &str, home: &str) {
+    let dir = std::path::PathBuf::from(std::env::var_os(variable).unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(dir.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let meta: Value =
+        serde_json::from_slice(&fs::read(dir.join("redaction-capture.json")).unwrap()).unwrap();
+    let mut body: Value =
+        serde_json::from_slice(&fs::read(dir.join("sample.json")).unwrap()).unwrap();
+    let turn = security::extractor::CurrentTurn::for_agent(&body, agent.gateway_id());
+    let finding = Finding {
+        at: meta["at"].as_i64().unwrap(),
+        audit_id: 1,
+        agent,
+        explicit_id: None,
+        turn: request_turn_for_agent(&body, &turn, agent.gateway_id()).unwrap(),
+    };
+    let result = security::SecurityAuditEngine::inspect_and_redact_with_runtime(
+        &mut body,
+        &SecurityRuntimeConfig::default(),
+    );
+    assert!(
+        !result.is_blocked()
+            && result
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "chinese_phone_number"
+                    && f.action == security::AuditAction::Redact
+                    && !turn.is_historical(&f.location))
+    );
+    let root = dir.join(home);
+    let mut candidates = Candidates::new(1);
+    scan(
+        agent,
+        &root,
+        &store(&root).unwrap(),
+        std::slice::from_ref(&finding),
+        &mut candidates,
+    )
+    .unwrap();
+    assert!(
+        !candidates.ambiguous[0]
+            && candidates.attributable_id(0, &finding) == meta["sessionId"].as_str()
+    );
+}
 #[test]
 fn an_assistant_write_or_shared_index_does_not_date_an_old_user_prompt() {
     let now = chrono::Utc::now().timestamp_millis();

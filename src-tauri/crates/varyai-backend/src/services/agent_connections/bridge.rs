@@ -309,7 +309,18 @@ impl TraeBridge<'_> {
             .remember_model(self.edition.app(), selected.as_deref());
         Ok(())
     }
-    pub fn bridge_retry(&self) -> Result<(), String> {
+    #[cfg(test)]
+    pub(crate) fn bridge_retry(&self) -> Result<(), String> {
+        self.retry_after_preparation(|| Ok(()))
+    }
+    pub fn retry_after_preparation(
+        &self,
+        prepare: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Prepare outside the outbox lock and retain the previous intent on failure.
+        if self.bridge_enabled() {
+            prepare()?;
+        }
         let _guard = self.lock_outbox()?;
         let mut outbox = self.bridge_load()?.ok_or(CONFLICT)?;
         outbox.revision = Some(uuid::Uuid::new_v4().simple().to_string());
@@ -595,6 +606,43 @@ impl TraeBridge<'_> {
 mod tests {
     use super::*;
     use crate::{proxy::connections::Connections, services::trae_bridge::shared::Edition};
+
+    #[test]
+    fn retry_waits_for_preparation_and_preserves_intent_on_failure_for_both_editions() {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = Manager {
+            root: directory.path().into(),
+        };
+        for edition in Edition::ALL {
+            let bridge = owner.bridge_for(edition);
+            bridge.bridge_select(true).unwrap();
+            let before = std::fs::read(bridge.bridge_path()).unwrap();
+            assert!(bridge
+                .retry_after_preparation(|| Err(FAILED.into()))
+                .is_err());
+            assert_eq!(std::fs::read(bridge.bridge_path()).unwrap(), before);
+            bridge.retry_after_preparation(|| Ok(())).unwrap();
+            assert_ne!(std::fs::read(bridge.bridge_path()).unwrap(), before);
+            bridge.bridge_select(false).unwrap();
+            bridge
+                .retry_after_preparation(|| panic!("disabled connection must not prepare"))
+                .unwrap();
+            bridge.bridge_select(true).unwrap();
+            let argv = directory.path().join(edition.app()).join("argv.json");
+            std::fs::create_dir_all(argv.parent().unwrap()).unwrap();
+            bridge
+                .retry_after_preparation(|| {
+                    std::fs::write(&argv, br#"{"remote-debugging-port":"0"}"#)
+                        .map_err(|_| FAILED.to_owned())
+                })
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&argv).unwrap())
+                    .unwrap()["remote-debugging-port"],
+                "0"
+            );
+        }
+    }
 
     #[test]
     fn acknowledged_trae_admission_survives_offline_catalog_changes_and_restart(

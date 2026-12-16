@@ -74,6 +74,42 @@ struct IndexName<'a> {
     thread_name: String,
 }
 
+pub(super) fn codex_title(home: &Dir, root: &Path, id: &str) -> Option<String> {
+    let index = tail(home, Path::new("session_index.jsonl"), 256 * 1024).unwrap_or_default();
+    let indexed = index
+        .split(|b| *b == b'\n')
+        .filter_map(|line| {
+            let entry = serde_json::from_slice::<IndexName>(line).ok()?;
+            (entry.id == id)
+                .then(|| label(&entry.thread_name, id))
+                .flatten()
+        })
+        .next_back();
+    let db = super::metadata_db::Database::open(
+        &root.join(varyai_backend::codex_state_db::CODEX_STATE_DB_FILENAME),
+    )
+    .ok();
+    let (explicit, generated): (Option<String>, Option<String>) = db
+        .as_ref()
+        .and_then(|db| {
+            db.conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+            db.conn
+                .prepare("SELECT substr(name,1,120), substr(title,1,120) FROM threads WHERE id=?1")
+                .or_else(|_| {
+                    db.conn
+                        .prepare("SELECT NULL, substr(title,1,120) FROM threads WHERE id=?1")
+                })
+                .ok()?
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .ok()
+        })
+        .unwrap_or_default();
+    explicit
+        .and_then(|value| label(&value, id))
+        .or(indexed)
+        .or_else(|| generated.and_then(|value| label(&value, id)))
+}
+
 pub(super) fn codex<'a>(home: &Dir, root: &Path, rows: impl IntoIterator<Item = &'a mut Row>) {
     let index = tail(home, Path::new("session_index.jsonl"), 256 * 1024).unwrap_or_default();
     let mut names = std::collections::HashMap::new();

@@ -16,6 +16,8 @@ use varyai_backend::proxy::security::identity::ContentFingerprint;
 const TURN_WINDOW_MS: i64 = 60_000;
 const AMBIGUOUS_MARGIN_MS: i64 = 5_000;
 const HEADERLESS_REQUEST_SKEW_MS: i64 = 3_000;
+// OpenClaw can persist a user turn several seconds before sending the request.
+const OPENCLAW_REQUEST_DELAY_MS: i64 = 10_000;
 const MAX_CANDIDATES: usize = 24;
 
 pub use varyai_backend::session_manager::history_shared::{
@@ -94,7 +96,12 @@ struct Candidates {
 }
 impl Candidates {
     fn attributable_id(&self, index: usize, finding: &Finding) -> Option<&str> {
-        if is_headerless_like(finding) && self.best_delta[index] > HEADERLESS_REQUEST_SKEW_MS {
+        let limit = if finding.agent == Agent::Openclaw {
+            OPENCLAW_REQUEST_DELAY_MS
+        } else {
+            HEADERLESS_REQUEST_SKEW_MS
+        };
+        if is_headerless_like(finding) && self.best_delta[index] > limit {
             return None;
         }
         self.ids[index].as_deref()
@@ -254,6 +261,14 @@ fn match_turns_with_scopes(
             ) else {
                 continue;
             };
+            // A journal modification time alone cannot establish a delayed submission.
+            if finding.agent == Agent::Openclaw
+                && finding.explicit_id.is_none()
+                && turn.at.is_empty()
+                && delta > HEADERLESS_REQUEST_SKEW_MS
+            {
+                continue;
+            }
             if *key.get_or_insert_with(|| message_key(&turn.text)) != Some(finding.turn) {
                 continue;
             }

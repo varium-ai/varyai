@@ -1,5 +1,8 @@
 //! TRAE's vendor component API owns account authentication and model storage.
 //! Only explicit message text reaches VaryAI; the helper never exports login credentials.
+pub(crate) mod connection_log;
+#[cfg(any(windows, test))]
+mod directory_security;
 mod freshness;
 pub mod selection;
 pub mod shared;
@@ -12,7 +15,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 pub const ENABLED_KEY: &str = "trae_audit_enabled";
 pub const CONSENT_KEY: &str = "trae_local_connection_consent";
-const HELPER_REVISION: u64 = 31;
+const HELPER_REVISION: u64 = 32;
 static AUDIT_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 static CHINA_HELPER_START: Mutex<()> = Mutex::new(());
 static INTERNATIONAL_HELPER_START: Mutex<()> = Mutex::new(());
@@ -36,6 +39,20 @@ fn unavailable() -> AppError {
 fn directory() -> Result<PathBuf, AppError> {
     Ok(crate::config::get_device_config_dir().join("trae-bridge"))
 }
+fn socket_failure(path: &std::path::Path, stage: &'static str, error: &std::io::Error) -> AppError {
+    if let Some(edition) = path
+        .parent()
+        .and_then(connection_log::edition_for_directory)
+    {
+        connection_log::record(
+            edition,
+            stage,
+            connection_log::Outcome::Failed,
+            error.raw_os_error(),
+        );
+    }
+    unavailable()
+}
 #[cfg(unix)]
 fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppError> {
     use std::os::unix::{fs::PermissionsExt, net::UnixStream};
@@ -43,7 +60,8 @@ fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppE
     if metadata.permissions().mode() & 0o077 != 0 {
         return Err(unavailable());
     }
-    let mut stream = UnixStream::connect(path).map_err(|_| unavailable())?;
+    let mut stream = UnixStream::connect(path)
+        .map_err(|error| socket_failure(path, "socket_connect", &error))?;
     stream
         .set_read_timeout(Some(command_timeout(command)))
         .map_err(|_| unavailable())?;
@@ -64,11 +82,8 @@ fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppE
 fn socket_response(command: &Value, value: Value) -> Result<Value, AppError> {
     if value.get("error").is_some() {
         if matches!(command["op"].as_str(), Some("apply" | "replace" | "remove")) {
-            log::warn!(
-                "trae bridge op={} rejected: {:?}",
-                command["op"].as_str().unwrap_or_default(),
-                value["error"]
-            );
+            let (stage, code) = connection_log::native_rejection(&value["error"]);
+            log::warn!("[TraeBridge] native operation rejected stage={stage} code={code:?}");
             if value["error"] == "sign_in_required" {
                 return Err(AppError::localized(
                     "agents.trae_sign_in_required",
@@ -153,14 +168,20 @@ fn request_socket(path: &std::path::Path, command: &Value) -> Result<Value, AppE
                     Err(error) if error.raw_os_error() == Some(231) => {
                         tokio::time::sleep(Duration::from_millis(20)).await
                     }
-                    Err(_) => return Err(unavailable()),
+                    Err(error) => return Err(socket_failure(path, "pipe_connect", &error)),
                 }
             };
-            client.write_all(&bytes).await.map_err(|_| unavailable())?;
+            client
+                .write_all(&bytes)
+                .await
+                .map_err(|error| socket_failure(path, "pipe_write", &error))?;
             let mut response = Vec::new();
             let mut buffer = [0; 4096];
             loop {
-                let count = client.read(&mut buffer).await.map_err(|_| unavailable())?;
+                let count = client
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|error| socket_failure(path, "pipe_read", &error))?;
                 if count == 0 {
                     return Err(unavailable());
                 }
@@ -235,6 +256,16 @@ fn request_in(directory: &std::path::Path, command: &Value, all: bool) -> Result
                 }
             }
             Err(error) => failure = error,
+        }
+    }
+    if result.is_none() {
+        if let Some(edition) = connection_log::edition_for_directory(directory) {
+            connection_log::record(
+                edition,
+                "helper_request",
+                connection_log::Outcome::Waiting,
+                None,
+            );
         }
     }
     result.ok_or(failure)
@@ -320,34 +351,17 @@ pub fn authorized(value: &str) -> bool {
 }
 #[cfg(target_os = "windows")]
 fn protect_directory(path: &std::path::Path) -> Result<(), AppError> {
-    use std::os::windows::{fs::MetadataExt, process::CommandExt};
-    std::fs::create_dir_all(path).map_err(|_| unavailable())?;
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| unavailable())?;
-    if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
-        return Err(unavailable());
-    }
-    // The path is passed as data. Only this user may read bridge credentials or replace helpers.
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$acl = Get-Acl -LiteralPath $env:VARYAI_TRAE_PRIVATE_DIR
-$acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;' + $sid + ')', [System.Security.AccessControl.AccessControlSections]::Access)
-Set-Acl -LiteralPath $env:VARYAI_TRAE_PRIVATE_DIR -AclObject $acl
-"#;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env_remove("PSModulePath")
-        .env("VARYAI_TRAE_PRIVATE_DIR", path)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(0x08000000)
-        .status()
-        .map_err(|_| unavailable())?;
-    if !status.success() {
-        return Err(unavailable());
-    }
-    Ok(())
+    directory_security::protect(path).map_err(|(stage, code)| {
+        let directory = if path.file_name().is_some_and(|name| name == "runtime") {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        if let Some(edition) = connection_log::edition_for_directory(directory) {
+            connection_log::record(edition, stage, connection_log::Outcome::Failed, code);
+        }
+        unavailable()
+    })
 }
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn install_runtime(directory: &std::path::Path) -> Result<PathBuf, AppError> {
@@ -425,6 +439,9 @@ fn prepare_connection(directory: &std::path::Path, argv: &std::path::Path) -> Re
         _ => "unknown",
     };
     let failed = |stage: &'static str| {
+        if let Some(edition) = shared::Edition::parse(app) {
+            connection_log::record(edition, stage, connection_log::Outcome::Failed, None);
+        }
         log::warn!("[TraeBridge] launch preparation failed app={app} stage={stage}");
         unavailable()
     };
@@ -441,6 +458,14 @@ fn prepare_connection(directory: &std::path::Path, argv: &std::path::Path) -> Re
     // This also permits reconnecting after local recovery metadata was removed.
     if random_port {
         let _ = freshness::record(directory, argv);
+        if let Some(edition) = shared::Edition::parse(app) {
+            connection_log::record(
+                edition,
+                "launch_config",
+                connection_log::Outcome::Ready,
+                None,
+            );
+        }
         return Ok(());
     }
     // Never replace a user's own debugger configuration.
@@ -460,6 +485,14 @@ fn prepare_connection(directory: &std::path::Path, argv: &std::path::Path) -> Re
     crate::config::atomic_write_private(argv, applied.as_bytes())
         .map_err(|_| failed("write_argv"))?;
     let _ = freshness::record(directory, argv);
+    if let Some(edition) = shared::Edition::parse(app) {
+        connection_log::record(
+            edition,
+            "launch_config",
+            connection_log::Outcome::Ready,
+            None,
+        );
+    }
     Ok(())
 }
 fn restore_connection(directory: &std::path::Path, argv: &std::path::Path) -> Result<(), AppError> {
@@ -506,14 +539,20 @@ fn ensure_ready_for(edition: shared::Edition) -> Result<(), AppError> {
     };
     let _guard = starter.lock().map_err(|_| unavailable())?;
     let client = shared::Client(edition);
+    let note = |stage, outcome, code| connection_log::record(edition, stage, outcome, code);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    use connection_log::Outcome::Failed;
+    use connection_log::Outcome::{Ready, Waiting};
     if let Ok(health) = client.request(&json!({"op":"health"})) {
         if health["revision"] == HELPER_REVISION
             && health["modelVerification"] == 1
             && health["startingModel"] == 1
         {
             return if health["ready"] == true && health["modelReplacement"] == true {
+                note("helper_health", Ready, None);
                 Ok(())
             } else {
+                note("chat_window", Waiting, None);
                 Err(unavailable())
             };
         }
@@ -527,13 +566,27 @@ fn ensure_ready_for(edition: shared::Edition) -> Result<(), AppError> {
         #[cfg(windows)]
         use std::os::windows::process::CommandExt;
         // Ordinary desktop launches write this edition's random loopback endpoint.
-        let source = std::fs::read_to_string(client.port_path()?).map_err(|_| unavailable())?;
+        let source = std::fs::read_to_string(client.port_path()?).map_err(|error| {
+            note(
+                "debug_port_file",
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    Waiting
+                } else {
+                    Failed
+                },
+                error.raw_os_error(),
+            );
+            unavailable()
+        })?;
         let mut lines = source.lines();
         let port = lines
             .next()
             .and_then(|line| line.parse::<u16>().ok())
             .filter(|port| *port > 0)
-            .ok_or_else(unavailable)?;
+            .ok_or_else(|| {
+                note("debug_port_format", Failed, None);
+                unavailable()
+            })?;
         let browser = lines
             .next()
             .filter(|line| {
@@ -542,10 +595,15 @@ fn ensure_ready_for(edition: shared::Edition) -> Result<(), AppError> {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-')
             })
-            .ok_or_else(unavailable)?;
-        let executable = client.connection_executable()?;
+            .ok_or_else(|| {
+                note("debug_endpoint_format", Failed, None);
+                unavailable()
+            })?;
+        let executable = client
+            .connection_executable()
+            .inspect_err(|_| note("client_process", Waiting, None))?;
         let dir = client.directory()?;
-        let script = install_runtime(&dir)?;
+        let script = install_runtime(&dir).inspect_err(|_| note("helper_runtime", Failed, None))?;
         let mut command = std::process::Command::new(executable);
         command
             .env_remove("NODE_OPTIONS")
@@ -555,14 +613,54 @@ fn ensure_ready_for(edition: shared::Edition) -> Result<(), AppError> {
             .arg(dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::piped());
         #[cfg(unix)]
         command.process_group(0);
         #[cfg(windows)]
         command.creation_flags(0x08000000 | 0x00000200);
-        let mut child = command.spawn().map_err(|_| unavailable())?;
+        let mut child = command.spawn().map_err(|error| {
+            note("helper_spawn", Failed, error.raw_os_error());
+            unavailable()
+        })?;
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                // Discard unrecognized stderr and bound each line before allocation.
+                use std::io::Read;
+                let mut line = Vec::with_capacity(256);
+                let mut overflow = false;
+                for byte in std::io::BufReader::new(stderr).bytes() {
+                    let Ok(byte) = byte else { break };
+                    if byte == b'\n' {
+                        if !overflow {
+                            if let Ok(text) = std::str::from_utf8(&line) {
+                                if let Some((stage, reason)) =
+                                    connection_log::helper_diagnostic(text)
+                                {
+                                    log::warn!("[TraeBridge] app={} stage={stage} outcome=failed reason={reason}", edition.app());
+                                }
+                            }
+                        }
+                        line.clear();
+                        overflow = false;
+                    } else if line.len() < 256 && !overflow {
+                        line.push(byte);
+                    } else {
+                        overflow = true;
+                    }
+                }
+            });
+        }
         std::thread::spawn(move || {
-            let _ = child.wait();
+            if let Ok(status) = child.wait() {
+                if !status.success() {
+                    connection_log::record(
+                        edition,
+                        "helper_exit",
+                        connection_log::Outcome::Failed,
+                        status.code(),
+                    );
+                }
+            }
         });
         for _ in 0..30 {
             std::thread::sleep(Duration::from_millis(200));
@@ -577,9 +675,11 @@ fn ensure_ready_for(edition: shared::Edition) -> Result<(), AppError> {
                         && v["modelReplacement"] == true
                 })
             {
+                note("helper_health", Ready, None);
                 return Ok(());
             }
         }
+        note("helper_startup", Waiting, None);
     }
     Err(unavailable())
 }

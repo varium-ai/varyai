@@ -656,9 +656,42 @@ async fn reapply_agent_connection_inner(
         if enabled {
             state.proxy_service.ensure_trae_routing().await?;
         }
-        tokio::task::spawn_blocking(move || manager.bridge_for(edition).bridge_retry())
-            .await
-            .map_err(|_| FAILED)??;
+        let _guard = state.proxy_service.lock_switch_for_app(edition.app()).await;
+        let consent = state
+            .db
+            .get_bool_flag(edition.consent_key())
+            .unwrap_or(false);
+        let started = std::time::Instant::now();
+        log::info!(
+            "[TraeBridge] app={} stage=reapply outcome=started",
+            edition.app()
+        );
+        let prepared = tokio::task::spawn_blocking(move || {
+            manager.bridge_for(edition).retry_after_preparation(|| {
+                if !consent {
+                    log::warn!(
+                        "[TraeBridge] app={} stage=consent outcome=failed",
+                        edition.app()
+                    );
+                    return Err(FAILED.into());
+                }
+                manager.bridge_for(edition).prepare()
+            })
+        })
+        .await;
+        if !matches!(&prepared, Ok(Ok(()))) {
+            log::warn!(
+                "[TraeBridge] app={} stage=reapply_prepare outcome=failed elapsed_ms={}",
+                edition.app(),
+                started.elapsed().as_millis()
+            );
+        }
+        prepared.map_err(|_| FAILED)??;
+        log::info!(
+            "[TraeBridge] app={} stage=reapply_prepare outcome=ready elapsed_ms={}",
+            edition.app(),
+            started.elapsed().as_millis()
+        );
         state.proxy_service.schedule_trae_delivery(edition, enabled);
         return Ok(());
     }
