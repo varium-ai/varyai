@@ -484,7 +484,8 @@ pub fn transform_claude_request_for_api_format(
             shadow_store,
             Some(&provider.id),
             session_id,
-        ),
+        )
+        .map_err(ProxyError::from),
         _ => Ok(body),
     }
 }
@@ -1052,11 +1053,11 @@ impl ProviderAdapter for ClaudeAdapter {
         // Responses API always returns "output" while Chat Completions returns "choices".
         // This is safe because the two formats are structurally disjoint.
         if body.get("candidates").is_some() || body.get("promptFeedback").is_some() {
-            super::transform_gemini::gemini_to_anthropic(body)
+            super::transform_gemini::gemini_to_anthropic(body).map_err(ProxyError::from)
         } else if body.get("output").is_some() {
-            super::transform_responses::responses_to_anthropic(body)
+            super::transform_responses::responses_to_anthropic(body).map_err(ProxyError::from)
         } else {
-            super::transform::openai_to_anthropic(body)
+            super::transform::openai_to_anthropic(body).map_err(ProxyError::from)
         }
     }
 }

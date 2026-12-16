@@ -10,7 +10,12 @@ export function useSyncLanguage(language?: string | null) {
   const { i18n } = useTranslation();
 
   useEffect(() => {
+    const hasDynamicBackend = Boolean(
+      (i18n as { services?: { backendConnector?: { backend?: unknown } } })
+        .services?.backendConnector?.backend,
+    );
     const hasBundle =
+      hasDynamicBackend ||
       typeof i18n.hasResourceBundle !== "function" ||
       i18n.hasResourceBundle(language ?? "", "translation");
     if (

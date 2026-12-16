@@ -10,7 +10,7 @@ pub mod mount;
 pub(crate) mod native;
 pub mod parsers;
 pub mod stream;
-pub mod types;
+pub use varyai_tool_risk_core::observation_types as types;
 
 #[cfg(test)]
 mod gemini_schema_tests;

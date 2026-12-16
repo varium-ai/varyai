@@ -286,7 +286,13 @@ fn runtime_log_record_allows(target: &str, level: log::Level, max_level: log::Le
 }
 
 fn display_log_target(target: &str) -> std::borrow::Cow<'_, str> {
-    for (legacy, current) in [("cc_switch_lib", "vary_ai_lib"), ("cc_switch", "vary_ai")] {
+    for (legacy, current) in [
+        ("cc_switch_lib", "vary_ai_lib"),
+        ("cc_switch", "vary_ai"),
+        ("varyai_dlp_core", "vary_ai_lib::proxy::security"),
+        ("varyai_protocol_transforms", "vary_ai_lib::proxy"),
+        ("varyai_tool_risk_core", "vary_ai_lib::services::tool_risk"),
+    ] {
         if target == legacy {
             return std::borrow::Cow::Borrowed(current);
         }
@@ -904,185 +910,8 @@ pub fn run() {
                 log::info!("✓ First-run welcome notice pending");
             }
 
-            // 1.6. 自动同步累加模式应用的原生 providers 到数据库
-            //
-            // additive 模式的 import 函数按 id 幂等——
-            // 新 id 执行导入，已有 id 则更新 settings 和 display name，所以每次
-            // 启动都跑是安全的：既保证新装用户开箱可见 live 中的供应商，也让外部
-            // 修改的 live 文件能在重启后同步到数据库（与之前依赖前端"导入当前配置"
-            // 按钮手动触发不同）。
-            //
-            // 底层 read_*_config 在文件不存在时返回默认空配置，因此新装且无
-            // live 文件的用户走 Ok(0) 路径，不会产生错误日志噪音。
-            if app_state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
-            match crate::services::provider::import_opencode_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenCode provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenCode provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenCode providers: {e}"),
-            }
-            }
-            if app_state.db.owns_native_client(&AppType::OpenClaw).unwrap_or(false) {
-            match crate::services::provider::import_openclaw_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenClaw provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenClaw provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenClaw providers: {e}"),
-            }
-            }
-            if app_state.db.owns_native_client(&AppType::Hermes).unwrap_or(false) {
-            match crate::services::provider::import_hermes_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Hermes provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No Hermes provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import Hermes providers: {e}"),
-            }
-            }
-            if app_state.db.owns_native_client(&AppType::Pi).unwrap_or(false) {
-            match crate::services::provider::import_pi_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Pi provider(s) from native config");
-                }
-                Ok(_) => log::debug!("○ No Pi provider changes from native config"),
-                Err(e) => log::warn!("✗ Failed to import Pi providers: {e}"),
-            }
-            }
-
-            // 2. OMO 配置导入（当数据库中无 OMO provider 时，从本地文件导入）
-            {
-                let has_omo = app_state
-                    .db
-                    .get_all_providers("opencode")
-                    .map(|providers| providers.values().any(|p| p.category.as_deref() == Some("omo")))
-                    .unwrap_or(false);
-                if !has_omo && app_state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::STANDARD) {
-                        Ok(provider) => {
-                            log::info!("✓ Imported OMO config from local as provider '{}'", provider.name);
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO config from local: {e}");
-                        }
-                    }
-                }
-            }
-
-            // 2.3 OMO Slim config import (when no omo-slim provider in DB, import from local)
-            {
-                let has_omo_slim = app_state
-                    .db
-                    .get_all_providers("opencode")
-                    .map(|providers| {
-                        providers
-                            .values()
-                            .any(|p| p.category.as_deref() == Some("omo-slim"))
-                    })
-                    .unwrap_or(false);
-                if !has_omo_slim && app_state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::SLIM) {
-                        Ok(provider) => {
-                            log::info!(
-                                "✓ Imported OMO Slim config from local as provider '{}'",
-                                provider.name
-                            );
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO Slim config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO Slim config from local: {e}");
-                        }
-                    }
-                }
-            }
-
-            // 3. 导入 MCP 服务器配置（表空时触发）
-            if !app_state.db.is_native_storage().unwrap_or(true) && app_state.db.is_mcp_table_empty().unwrap_or(false) {
-                log::info!("MCP table empty, importing from live configurations...");
-
-                match crate::services::mcp::McpService::import_from_claude(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Claude");
-                    }
-                    Ok(_) => log::debug!("○ No Claude MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Claude MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_codex(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Codex");
-                    }
-                    Ok(_) => log::debug!("○ No Codex MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Codex MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_gemini(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Gemini");
-                    }
-                    Ok(_) => log::debug!("○ No Gemini MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Gemini MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_grokbuild(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Grok Build");
-                    }
-                    Ok(_) => log::debug!("○ No Grok Build MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Grok Build MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_opencode(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from OpenCode");
-                    }
-                    Ok(_) => log::debug!("○ No OpenCode MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import OpenCode MCP: {e}"),
-                }
-
-                match crate::services::mcp::McpService::import_from_hermes(&app_state) {
-                    Ok(count) if count > 0 => {
-                        log::info!("✓ Imported {count} MCP server(s) from Hermes");
-                    }
-                    Ok(_) => log::debug!("○ No Hermes MCP servers found to import"),
-                    Err(e) => log::warn!("✗ Failed to import Hermes MCP: {e}"),
-                }
-            }
-
-            // 4. 导入提示词文件（表空时触发）
-            if !app_state.db.is_native_storage().unwrap_or(true) && app_state.db.is_prompts_table_empty().unwrap_or(false) {
-                log::info!("Prompts table empty, importing from live configurations...");
-
-                for app in [
-                    crate::app_config::AppType::Claude,
-                    crate::app_config::AppType::Codex,
-                    crate::app_config::AppType::Gemini,
-                    crate::app_config::AppType::GrokBuild,
-                    crate::app_config::AppType::OpenCode,
-                    crate::app_config::AppType::OpenClaw,
-                    crate::app_config::AppType::Hermes,
-                    crate::app_config::AppType::Pi,
-                ] {
-                    match crate::services::prompt::PromptService::import_from_file_on_first_launch(
-                        &app_state,
-                        app.clone(),
-                    ) {
-                        Ok(count) if count > 0 => {
-                            log::info!("✓ Imported {count} prompt(s) for {}", app.as_str());
-                        }
-                        Ok(_) => log::debug!("○ No prompt file found for {}", app.as_str()),
-                        Err(e) => log::warn!("✗ Failed to import prompt for {}: {e}", app.as_str()),
-                    }
-                }
-            }
-
-            // 启动阶段不再无条件保存,避免意外覆盖用户配置。
+            // Defer external-client live sync, OMO import, and legacy empty-table
+            // MCP/Prompt imports past window display so cold startup is not blocked by disk I/O.
 
             // 注册 deep-link URL 处理器（使用正确的 DeepLinkExt API）
             log::info!("=== Registering deep-link URL handler ===");
@@ -1349,6 +1178,145 @@ pub fn run() {
                     }
                 }
 
+                // Sync additive-mode native providers after crash recovery and before
+                // proxy/Pi restoration so live files are consistent and setup() stays
+                // non-blocking for window display.
+                let synced_apps = {
+                    let sync_handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let state = sync_handle.state::<AppState>();
+                        let mut synced_apps: Vec<&'static str> = Vec::new();
+
+                        if state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
+                            match crate::services::provider::import_opencode_providers_from_live(
+                                &state,
+                            ) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("opencode");
+                                    log::info!(
+                                        "✓ Synced {count} OpenCode provider(s) from live config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No OpenCode provider changes from live config")
+                                }
+                                Err(e) => {
+                                    log::warn!("✗ Failed to import OpenCode providers: {e}")
+                                }
+                            }
+                        }
+                        if state.db.owns_native_client(&AppType::OpenClaw).unwrap_or(false) {
+                            match crate::services::provider::import_openclaw_providers_from_live(
+                                &state,
+                            ) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("openclaw");
+                                    log::info!(
+                                        "✓ Synced {count} OpenClaw provider(s) from live config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No OpenClaw provider changes from live config")
+                                }
+                                Err(e) => {
+                                    log::warn!("✗ Failed to import OpenClaw providers: {e}")
+                                }
+                            }
+                        }
+                        if state.db.owns_native_client(&AppType::Hermes).unwrap_or(false) {
+                            match crate::services::provider::import_hermes_providers_from_live(
+                                &state,
+                            ) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("hermes");
+                                    log::info!(
+                                        "✓ Synced {count} Hermes provider(s) from live config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No Hermes provider changes from live config")
+                                }
+                                Err(e) => log::warn!("✗ Failed to import Hermes providers: {e}"),
+                            }
+                        }
+                        if state.db.owns_native_client(&AppType::Pi).unwrap_or(false) {
+                            match crate::services::provider::import_pi_providers_from_live(&state) {
+                                Ok(count) if count > 0 => {
+                                    synced_apps.push("pi");
+                                    log::info!(
+                                        "✓ Synced {count} Pi provider(s) from native config"
+                                    );
+                                }
+                                Ok(_) => {
+                                    log::debug!("○ No Pi provider changes from native config")
+                                }
+                                Err(e) => log::warn!("✗ Failed to import Pi providers: {e}"),
+                            }
+                        }
+
+                        if state.db.owns_native_client(&AppType::OpenCode).unwrap_or(false) {
+                            let opencode_providers =
+                                state.db.get_all_providers("opencode").unwrap_or_default();
+                            let has_omo = opencode_providers
+                                .values()
+                                .any(|p| p.category.as_deref() == Some("omo"));
+                            if !has_omo {
+                                match crate::services::OmoService::import_from_local(
+                                    &state,
+                                    &crate::services::omo::STANDARD,
+                                ) {
+                                    Ok(provider) => {
+                                        if !synced_apps.contains(&"opencode") {
+                                            synced_apps.push("opencode");
+                                        }
+                                        log::info!(
+                                            "✓ Imported OMO config from local as provider '{}'",
+                                            provider.name
+                                        );
+                                    }
+                                    Err(AppError::OmoConfigNotFound) => {
+                                        log::debug!("○ No OMO config to import");
+                                    }
+                                    Err(e) => {
+                                        log::warn!("✗ Failed to import OMO config from local: {e}");
+                                    }
+                                }
+                            }
+                            let has_omo_slim = opencode_providers
+                                .values()
+                                .any(|p| p.category.as_deref() == Some("omo-slim"));
+                            if !has_omo_slim {
+                                match crate::services::OmoService::import_from_local(
+                                    &state,
+                                    &crate::services::omo::SLIM,
+                                ) {
+                                    Ok(provider) => {
+                                        if !synced_apps.contains(&"opencode") {
+                                            synced_apps.push("opencode");
+                                        }
+                                        log::info!(
+                                            "✓ Imported OMO Slim config from local as provider '{}'",
+                                            provider.name
+                                        );
+                                    }
+                                    Err(AppError::OmoConfigNotFound) => {
+                                        log::debug!("○ No OMO Slim config to import");
+                                    }
+                                    Err(e) => {
+                                        log::warn!(
+                                            "✗ Failed to import OMO Slim config from local: {e}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        synced_apps
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
+
                 // Rename legacy Kimi groups after recovery and before routes are rebuilt.
                 {
                     let _guard = state.proxy_service.lock_switch_for_app("kimi").await;
@@ -1393,6 +1361,106 @@ pub fn run() {
                     .await;
                 drop(_startup_restore_guard);
                 let _ = app_handle.emit("agent-connections-updated", ());
+                if !synced_apps.is_empty() {
+                    tray::refresh_tray_menu(&app_handle);
+                    for app_type in synced_apps {
+                        let _ = app_handle.emit(
+                            "provider-switched",
+                            serde_json::json!({
+                                "appType": app_type,
+                                "providerId": "",
+                            }),
+                        );
+                    }
+                }
+
+                // Defer legacy first-launch MCP and prompt imports off the critical path.
+                {
+                    let import_handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let state = import_handle.state::<AppState>();
+                        if !state.db.is_native_storage().unwrap_or(true)
+                            && state.db.is_mcp_table_empty().unwrap_or(false)
+                        {
+                            log::info!("MCP table empty, importing from live configurations...");
+                            for (label, result) in [
+                                (
+                                    "Claude",
+                                    crate::services::mcp::McpService::import_from_claude(&state),
+                                ),
+                                (
+                                    "Codex",
+                                    crate::services::mcp::McpService::import_from_codex(&state),
+                                ),
+                                (
+                                    "Gemini",
+                                    crate::services::mcp::McpService::import_from_gemini(&state),
+                                ),
+                                (
+                                    "Grok Build",
+                                    crate::services::mcp::McpService::import_from_grokbuild(&state),
+                                ),
+                                (
+                                    "OpenCode",
+                                    crate::services::mcp::McpService::import_from_opencode(&state),
+                                ),
+                                (
+                                    "Hermes",
+                                    crate::services::mcp::McpService::import_from_hermes(&state),
+                                ),
+                            ] {
+                                match result {
+                                    Ok(count) if count > 0 => {
+                                        log::info!("✓ Imported {count} MCP server(s) from {label}");
+                                    }
+                                    Ok(_) => {
+                                        log::debug!("○ No {label} MCP servers found to import")
+                                    }
+                                    Err(e) => log::warn!("✗ Failed to import {label} MCP: {e}"),
+                                }
+                            }
+                        }
+
+                        if !state.db.is_native_storage().unwrap_or(true)
+                            && state.db.is_prompts_table_empty().unwrap_or(false)
+                        {
+                            log::info!(
+                                "Prompts table empty, importing from live configurations..."
+                            );
+                            for app in [
+                                crate::app_config::AppType::Claude,
+                                crate::app_config::AppType::Codex,
+                                crate::app_config::AppType::Gemini,
+                                crate::app_config::AppType::GrokBuild,
+                                crate::app_config::AppType::OpenCode,
+                                crate::app_config::AppType::OpenClaw,
+                                crate::app_config::AppType::Hermes,
+                                crate::app_config::AppType::Pi,
+                            ] {
+                                match crate::services::prompt::PromptService::import_from_file_on_first_launch(
+                                    &state,
+                                    app.clone(),
+                                ) {
+                                    Ok(count) if count > 0 => {
+                                        log::info!(
+                                            "✓ Imported {count} prompt(s) for {}",
+                                            app.as_str()
+                                        );
+                                    }
+                                    Ok(_) => {
+                                        log::debug!("○ No prompt file found for {}", app.as_str())
+                                    }
+                                    Err(e) => {
+                                        log::warn!(
+                                            "✗ Failed to import prompt for {}: {e}",
+                                            app.as_str()
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
 
                 // Keep each edition's catalog and cleanup progressing while the other is busy.
                 for edition in crate::services::trae_bridge::shared::Edition::ALL {
@@ -2965,6 +3033,18 @@ mod tests {
             ),
             ("cc_switch", "vary_ai"),
             ("cc_switch::startup", "vary_ai::startup"),
+            (
+                "varyai_dlp_core::builtin_rules",
+                "vary_ai_lib::proxy::security::builtin_rules",
+            ),
+            (
+                "varyai_protocol_transforms::transform",
+                "vary_ai_lib::proxy::transform",
+            ),
+            (
+                "varyai_tool_risk_core::engine",
+                "vary_ai_lib::services::tool_risk::engine",
+            ),
             ("vary_ai_lib::app_store", "vary_ai_lib::app_store"),
             ("webview:reportFrontendError", "webview:reportFrontendError"),
             ("cc_switch_library", "cc_switch_library"),

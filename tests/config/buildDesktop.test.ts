@@ -11,7 +11,11 @@ function executeBuild(
   platform: string,
   argv: string[] = [],
   env: Record<string, string> = {},
-  observed: { calls?: string[]; signatureAuthority?: string } = {},
+  observed: {
+    calls?: string[];
+    signatureAuthority?: string;
+    arch?: string;
+  } = {},
 ) {
   const spawnSync = vi.fn((command: string, args: string[]) => {
     observed.calls?.push(command);
@@ -31,6 +35,7 @@ function executeBuild(
     console: logger,
     process: {
       platform,
+      arch: observed.arch ?? process.arch,
       argv: ["node", "scripts/build-desktop.mjs", ...argv],
       env,
       cwd: () => process.cwd(),
@@ -246,7 +251,7 @@ describe("desktop build config arguments", () => {
     expect(calls).not.toContain("hdiutil");
   });
 
-  it("notarizes through the configured profile script after a signed build", () => {
+  it("notarizes through the configured profile script after a signed build without redundantly signing the intermediate DMG", () => {
     const { calls } = executeBuild("darwin", ["--notarize"], {
       APPLE_SIGNING_IDENTITY:
         "Developer ID Application: Example Maintainer (TESTTEAM01)",
@@ -256,10 +261,81 @@ describe("desktop build config arguments", () => {
     });
     const pnpmIndex = calls.findIndex(([command]) => command === "pnpm");
     expect(calls[pnpmIndex][2].env).not.toHaveProperty("APPLE_PASSWORD");
+    expect(
+      calls.some(
+        ([command, args]) => command === "codesign" && args.includes("--sign"),
+      ),
+    ).toBe(false);
+    expect(calls.some(([command]) => command === "hdiutil")).toBe(false);
     const notaryIndex = calls.findIndex(
       ([command, args]) =>
         command === "bash" && args[0] === "scripts/notarize-macos.sh",
     );
     expect(notaryIndex).toBeGreaterThan(pnpmIndex);
+  });
+
+  it.each([
+    ["arm64", "aarch64-apple-darwin", "aarch64"],
+    ["x64", "x86_64-apple-darwin", "x64"],
+  ])(
+    "supports single-architecture macOS %s builds via --arch",
+    (arch, expectedTarget, expectedDmgArch) => {
+      const identity =
+        "Developer ID Application: Example Maintainer (TESTTEAM01)";
+      const { calls } = executeBuild("darwin", ["--arch", arch], {
+        APPLE_SIGNING_IDENTITY: identity,
+      });
+      const rustupCall = calls.find(([command]) => command === "rustup")!;
+      expect(rustupCall[1]).toEqual(["target", "add", expectedTarget]);
+      const [, tauriArgs] = calls.find(([command]) => command === "pnpm")!;
+      expect(tauriArgs[tauriArgs.indexOf("--target") + 1]).toBe(expectedTarget);
+      expect(tauriArgs[tauriArgs.indexOf("--bundles") + 1]).toBe("app,dmg");
+      const dmgSign = calls.find(
+        ([command, args]) => command === "codesign" && args.includes("--sign"),
+      )!;
+      expect(dmgSign[1].at(-1)).toContain(
+        `/${expectedTarget}/release/bundle/dmg/`,
+      );
+      expect(dmgSign[1].at(-1)).toMatch(
+        new RegExp(`_${expectedDmgArch}\\.dmg$`),
+      );
+    },
+  );
+
+  it("resolves --arch native on macOS to the host architecture and supports --app-only", () => {
+    const { calls } = executeBuild(
+      "darwin",
+      ["--arch", "native", "--app-only"],
+      {},
+      { arch: "arm64" },
+    );
+    const rustupCall = calls.find(([command]) => command === "rustup")!;
+    expect(rustupCall[1]).toEqual(["target", "add", "aarch64-apple-darwin"]);
+    const [, tauriArgs] = calls.find(([command]) => command === "pnpm")!;
+    expect(tauriArgs[tauriArgs.indexOf("--target") + 1]).toBe(
+      "aarch64-apple-darwin",
+    );
+    expect(tauriArgs[tauriArgs.indexOf("--bundles") + 1]).toBe("app");
+  });
+
+  it("rejects invalid macOS arch, non-macOS --app-only, and --notarize with non-universal or --app-only", () => {
+    expect(() => executeBuild("darwin", ["--arch", "riscv64"])).toThrow(
+      "Unsupported macOS architecture",
+    );
+    expect(() => executeBuild("win32", ["--app-only"])).toThrow(
+      "--app-only is supported only on macOS",
+    );
+    const notaryEnv = {
+      APPLE_SIGNING_IDENTITY:
+        "Developer ID Application: Example Maintainer (TESTTEAM01)",
+      APPLE_TEAM_ID: "TESTTEAM01",
+      NOTARY_KEYCHAIN_PROFILE: "example-release",
+    };
+    expect(() =>
+      executeBuild("darwin", ["--notarize", "--app-only"], notaryEnv),
+    ).toThrow("--app-only cannot be combined with --notarize");
+    expect(() =>
+      executeBuild("darwin", ["--notarize", "--arch", "arm64"], notaryEnv),
+    ).toThrow("--notarize currently requires the universal macOS architecture");
   });
 });

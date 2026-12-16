@@ -878,6 +878,7 @@ async fn handle_claude_transform(
                 hosted_web_search_name.as_deref(),
                 hosted_web_search_max_uses,
             )
+            .map_err(ProxyError::from)
         }
         (None, Some(response)) if api_format == "gemini_native" => {
             transform_gemini::gemini_to_anthropic_with_shadow_and_hints(
@@ -887,8 +888,11 @@ async fn handle_claude_transform(
                 Some(&ctx.session_id),
                 tool_schema_hints.as_ref(),
             )
+            .map_err(ProxyError::from)
         }
-        (None, Some(response)) => transform::openai_to_anthropic(response),
+        (None, Some(response)) => {
+            transform::openai_to_anthropic(response).map_err(ProxyError::from)
+        }
         (None, None) => Err(ProxyError::Internal(
             "Missing upstream response after Claude format conversion".to_string(),
         )),

@@ -23,7 +23,7 @@ pub mod handler_context;
 mod handlers;
 pub mod http_client;
 pub mod hyper_client;
-pub(crate) mod json_canonical;
+pub use varyai_protocol_transforms::json_canonical;
 pub mod log_codes;
 pub mod media_sanitizer;
 pub mod model_mapper;
@@ -46,7 +46,7 @@ pub(crate) mod server;
 pub mod session;
 #[cfg(test)]
 mod session_identity_tests;
-pub(crate) mod sse;
+pub use varyai_protocol_transforms::sse;
 pub(crate) mod switch_lock;
 pub(crate) mod system_proxy;
 pub mod thinking_budget_rectifier;
@@ -54,7 +54,7 @@ pub mod thinking_optimizer;
 pub mod thinking_rectifier;
 #[cfg(test)]
 mod tls_compat_tests;
-pub(crate) mod tool_media;
+pub use varyai_protocol_transforms::tool_media;
 pub mod tool_observation;
 pub(crate) mod trae;
 pub(crate) mod types;
@@ -73,6 +73,48 @@ pub use error::ProxyError;
 pub use provider_router::ProviderRouter;
 #[allow(unused_imports)]
 pub use session::{extract_session_id, SessionIdResult, SessionIdSource};
+
+#[cfg(test)]
+mod proxy_panic_guard_tests {
+    #[test]
+    fn baseline_proxy_production_sources_do_not_unwrap_or_expect() {
+        let sources = [
+            (
+                "json_canonical.rs",
+                include_str!("../../crates/varyai-protocol-transforms/src/json_canonical.rs"),
+            ),
+            ("provider_router.rs", include_str!("provider_router.rs")),
+            ("providers/claude.rs", include_str!("providers/claude.rs")),
+            ("providers/codex.rs", include_str!("providers/codex.rs")),
+            (
+                "providers/transform_codex_anthropic.rs",
+                include_str!("providers/transform_codex_anthropic.rs"),
+            ),
+            ("usage/logger.rs", include_str!("usage/logger.rs")),
+        ];
+        let boundary = "\n#[cfg(test)]\nmod tests {";
+        let forbidden = regex::Regex::new(r"\.\s*(?:unwrap|expect)\s*\(").unwrap();
+        let mut violations = Vec::new();
+        for (path, source) in sources {
+            assert_eq!(source.matches(boundary).count(), 1, "{path}: test boundary");
+            let (production, _) = source.split_once(boundary).unwrap();
+            for call in forbidden.find_iter(production) {
+                let line = production[..call.start()]
+                    .bytes()
+                    .filter(|b| *b == b'\n')
+                    .count()
+                    + 1;
+                violations.push(format!("{path}:{line}"));
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "production panic calls ({}): {}",
+            violations.len(),
+            violations.join(", ")
+        );
+    }
+}
 #[allow(unused_imports)]
 pub use types::{ProxyConfig, ProxyServerInfo, ProxyStatus};
 

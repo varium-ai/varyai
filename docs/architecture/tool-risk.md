@@ -59,7 +59,7 @@ Current Doubao Work versions execute tools in a separate native JSRuntime, which
 
 This fallback emits `client_report` / `reported`, with a distinct validated shell-report schema, because the evidence is an execution report rather than a pre-execution callback. It can warn after execution; it does not block commands or claim prior approval. A working legacy hook takes precedence to avoid a second report notification. The transport bounds sessions, streams, chunk/line/command sizes and retention, handles buffered-data ordering and closed streams, and removes its own subscriptions on shutdown. It never changes permissions, native debugging origins, Fetch interception, request bodies or responses. Both operating systems use the same collector where a native audit connection exists; the Windows audit launcher remains unsupported.
 
-The implementation is under [protocol observation](../../src-tauri/src/proxy/tool_observation) and [tool-risk services](../../src-tauri/src/services/tool_risk). Read their regression tests before extending an adapter or transfer rule.
+The implementation is under [protocol observation](../../src-tauri/src/proxy/tool_observation), [tool-risk services](../../src-tauri/src/services/tool_risk), and [tool-risk core](../../src-tauri/crates/varyai-tool-risk-core/src). Read their regression tests before extending an adapter or transfer rule.
 
 The current worker uses static rules. No local-model reviewer is connected to the runtime. Persisted rule fields reserved by older configurations remain readable for compatibility.
 

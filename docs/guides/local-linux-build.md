@@ -4,11 +4,12 @@ Start Docker, then run from the repository root:
 
 ```bash
 pnpm build:linux
-pnpm build:linux --arch arm64
-pnpm build:linux --arch x64
+pnpm build:linux -- --arch arm64
+pnpm build:linux -- --arch x64
+pnpm build:linux -- --arch all
 ```
 
-The default builds ARM64 and x64 sequentially, starting with the host architecture. AppImage, deb, rpm and SHA256SUMS output is written under the corresponding `src-tauri/target/<target>/release/bundle/` directory. The helper mounts source read-only and uses architecture-specific Docker caches; it does not launch the application or upload releases.
+The default (`--arch native`) builds only the host architecture; pass `--arch all` to build ARM64 and x64 sequentially, starting with the host architecture. AppImage, deb, rpm and SHA256SUMS output is written under the corresponding `src-tauri/target/<target>/release/bundle/` directory. The helper mounts source read-only and uses architecture-specific Docker caches; it does not launch the application or upload releases.
 
 The Ubuntu 22.04 build image and container script are under `scripts/linux/`. First use downloads system dependencies and Rust/Node tools. Cross-architecture emulation is slower and can need substantial memory or swap; the helper checks Docker's available memory and prevents concurrent builds sharing an architecture cache.
 

@@ -1,13 +1,24 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App";
-import { TrayPanel } from "./components/tray/TrayPanel";
 import { connectWorkspaceQueries, isTrayPanel } from "./lib/trayPanel";
-import { DatabaseUpgrade } from "./components/DatabaseUpgrade";
-import { StorageSetup } from "./components/StorageSetup";
 import "./index.css";
+
+const App = lazy(() => import("./App"));
+const TrayPanel = lazy(() =>
+  import("./components/tray/TrayPanel").then((m) => ({ default: m.TrayPanel })),
+);
+const DatabaseUpgrade = lazy(() =>
+  import("./components/DatabaseUpgrade").then((m) => ({
+    default: m.DatabaseUpgrade,
+  })),
+);
+const StorageSetup = lazy(() =>
+  import("./components/StorageSetup").then((m) => ({
+    default: m.StorageSetup,
+  })),
+);
 // 导入国际化配置
-import i18n from "./i18n";
+import i18n, { i18nReady } from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
 import { queryClient } from "@/lib/query";
@@ -92,6 +103,7 @@ try {
 }
 
 async function bootstrap() {
+  await i18nReady;
   // 启动早期主动查询后端初始化错误，避免事件竞态
   try {
     const initError = (await invoke(
@@ -107,11 +119,13 @@ async function bootstrap() {
         <React.StrictMode>
           <FrontendErrorBoundary>
             <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
-              {initError.kind === "storage_setup" ? (
-                <StorageSetup errorKey={initError.error} />
-              ) : (
-                <DatabaseUpgrade payload={initError} />
-              )}
+              <Suspense fallback={null}>
+                {initError.kind === "storage_setup" ? (
+                  <StorageSetup errorKey={initError.error} />
+                ) : (
+                  <DatabaseUpgrade payload={initError} />
+                )}
+              </Suspense>
               <Toaster />
               <LegacyTitleTooltips />
             </ThemeProvider>
@@ -141,7 +155,9 @@ async function bootstrap() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
             <UpdateProvider>
-              {panel ? <TrayPanel /> : <MainWorkspace />}
+              <Suspense fallback={null}>
+                {panel ? <TrayPanel /> : <MainWorkspace />}
+              </Suspense>
               <AppUpdateDialog />
               {!panel && <SecuritySystemNotifier />}
               {!panel && <ToolRiskNotifier />}

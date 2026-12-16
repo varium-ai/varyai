@@ -4,16 +4,19 @@ import { readFileSync } from "node:fs";
 const argv = process.argv.slice(2).filter((arg) => arg !== "--");
 
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log(`Usage: pnpm build:desktop [-- --updater] [--arch arm64|x64]
+  console.log(`Usage: pnpm build:desktop [-- --updater] [--arch <value>] [--app-only] [--notarize]
 
 Builds the desktop installer for the current operating system:
-  macOS   universal Apple Silicon + Intel (.app and .dmg)
+  macOS   universal (default), native, arm64, or x64 (.app and .dmg)
   Windows native x64 or ARM64 (.msi)
   Linux   native architecture (.AppImage, .deb and .rpm)
 
 Options:
   --updater       also create Tauri updater artifacts (release CI only)
-  --arch <value>  Windows architecture; defaults to WINDOWS_RELEASE_ARCH or x64
+  --arch <value>  target architecture:
+                    macOS: universal (default), native, arm64, or x64 (or MACOS_RELEASE_ARCH)
+                    Windows: x64 (default) or arm64 (or WINDOWS_RELEASE_ARCH)
+  --app-only      macOS only: build .app without creating a .dmg
   --notarize      notarize on macOS using an explicitly configured Keychain profile
 
 macOS signs only when APPLE_SIGNING_IDENTITY is explicitly set.
@@ -46,11 +49,18 @@ function run(command, args, env = process.env) {
 const pnpm = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const createUpdaterArtifacts = argv.includes("--updater");
 const notarize = argv.includes("--notarize");
+const appOnly = argv.includes("--app-only");
 const tauriArgs = ["tauri", "build"];
 const signingIdentity = process.env.APPLE_SIGNING_IDENTITY || undefined;
 
 if (notarize && process.platform !== "darwin") {
   throw new Error("--notarize is supported only on macOS");
+}
+if (appOnly && process.platform !== "darwin") {
+  throw new Error("--app-only is supported only on macOS");
+}
+if (appOnly && notarize) {
+  throw new Error("--app-only cannot be combined with --notarize");
 }
 if (notarize) {
   for (const key of [
@@ -83,22 +93,56 @@ if (
   );
 }
 
+function resolveMacosTarget(requestedArch) {
+  const normalized = requestedArch === "native" ? process.arch : requestedArch;
+  switch (normalized) {
+    case "universal":
+      return {
+        rustTargets: ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+        tauriTarget: "universal-apple-darwin",
+        dmgArch: "universal",
+      };
+    case "arm64":
+    case "aarch64":
+      return {
+        rustTargets: ["aarch64-apple-darwin"],
+        tauriTarget: "aarch64-apple-darwin",
+        dmgArch: "aarch64",
+      };
+    case "x64":
+    case "x86_64":
+      return {
+        rustTargets: ["x86_64-apple-darwin"],
+        tauriTarget: "x86_64-apple-darwin",
+        dmgArch: "x64",
+      };
+    default:
+      throw new Error(`Unsupported macOS architecture: ${requestedArch}`);
+  }
+}
+
+let macosTarget;
+
 switch (process.platform) {
-  case "darwin":
-    run("rustup", [
-      "target",
-      "add",
-      "aarch64-apple-darwin",
-      "x86_64-apple-darwin",
-    ]);
+  case "darwin": {
+    const requestedArch =
+      optionValue("--arch") ?? process.env.MACOS_RELEASE_ARCH ?? "universal";
+    macosTarget = resolveMacosTarget(requestedArch);
+    if (notarize && macosTarget.tauriTarget !== "universal-apple-darwin") {
+      throw new Error(
+        "--notarize currently requires the universal macOS architecture",
+      );
+    }
+    run("rustup", ["target", "add", ...macosTarget.rustTargets]);
     tauriArgs.push(
       "--target",
-      "universal-apple-darwin",
+      macosTarget.tauriTarget,
       "--bundles",
-      "app,dmg",
+      appOnly ? "app" : "app,dmg",
     );
     if (!signingIdentity) tauriArgs.push("--no-sign");
     break;
+  }
 
   case "win32": {
     const arch =
@@ -149,9 +193,9 @@ run(pnpm, tauriArgs, buildEnv);
 
 if (process.platform === "darwin" && signingIdentity) {
   const version = JSON.parse(readFileSync("package.json", "utf8")).version;
-  const bundle = "src-tauri/target/universal-apple-darwin/release/bundle";
+  const bundle = `src-tauri/target/${macosTarget.tauriTarget}/release/bundle`;
   const app = `${bundle}/macos/Vary AI.app`;
-  const dmg = `${bundle}/dmg/Vary AI_${version}_universal.dmg`;
+  const dmg = `${bundle}/dmg/Vary AI_${version}_${macosTarget.dmgArch}.dmg`;
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", app]);
   const signature = spawnSync("codesign", ["-dv", "--verbose=4", app], {
     encoding: "utf8",
@@ -164,10 +208,14 @@ if (process.platform === "darwin" && signingIdentity) {
       "App was not signed with the selected Developer ID identity",
     );
   }
-  run("codesign", ["--force", "--sign", signingIdentity, "--timestamp", dmg]);
-  run("codesign", ["--verify", "--verbose=2", dmg]);
-  run("hdiutil", ["verify", dmg]);
-  console.log(`Signed build ready: ${dmg}`);
+  if (!appOnly && !notarize) {
+    run("codesign", ["--force", "--sign", signingIdentity, "--timestamp", dmg]);
+    run("codesign", ["--verify", "--verbose=2", dmg]);
+    run("hdiutil", ["verify", dmg]);
+    console.log(`Signed build ready: ${dmg}`);
+  } else if (appOnly) {
+    console.log(`Signed app ready: ${app}`);
+  }
 } else if (process.platform === "darwin" && !signingIdentity) {
   console.warn(
     "Development packages built with --no-sign; no Developer ID identity was selected.",

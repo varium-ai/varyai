@@ -25,6 +25,13 @@ export default defineConfig(() => {
     server: {
       port: 3001,
       strictPort: true,
+      warmup: {
+        clientFiles: [
+          "./main.tsx",
+          "./App.tsx",
+          "./components/agents/AgentConnectionsPage.tsx",
+        ],
+      },
     },
     resolve: {
       alias: {

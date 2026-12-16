@@ -1,3 +1,18 @@
+[workspace]
+members = [
+    ".",
+    "crates/varyai-tool-risk-core",
+    "crates/varyai-protocol-transforms",
+    "crates/varyai-dlp-core",
+]
+default-members = [
+    ".",
+    "crates/varyai-tool-risk-core",
+    "crates/varyai-protocol-transforms",
+    "crates/varyai-dlp-core",
+]
+resolver = "2"
+
 [package]
 name = "varyai"
 version = "0.5.0"
@@ -11,7 +26,7 @@ rust-version = "1.85.0"
 
 [lib]
 name = "cc_switch_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 doctest = false
 
 [features]
@@ -22,6 +37,9 @@ test-hooks = []
 tauri-build = { version = "2.4.0", features = [] }
 
 [dependencies]
+varyai-tool-risk-core = { path = "crates/varyai-tool-risk-core" }
+varyai-protocol-transforms = { path = "crates/varyai-protocol-transforms" }
+varyai-dlp-core = { path = "crates/varyai-dlp-core" }
 leveldb-core = "0.1.2"
 v8_valueserializer = "0.1.2"
 snap = "1"
@@ -40,13 +58,13 @@ tauri-plugin-dialog = "2"
 tauri-plugin-store = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-window-state = "2"
-dirs = "5.0"
+dirs = "6.0"
 toml = "0.8"
 toml_edit = "0.22"
 reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
 arboard = "3.6"
 flate2 = "1"
-brotli = "7"
+brotli = "8"
 zstd = "0.13"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "process", "io-util", "net"] }
 futures = "0.3"
@@ -72,7 +90,7 @@ aho-corasick = "1.1"
 rquickjs = { version = "0.8", features = ["array-buffer", "classes"] }
 thiserror = "2.0"
 anyhow = "1.0"
-zip = "2.2"
+zip = { version = "2.2", default-features = false, features = ["deflate-flate2", "flate2"] }
 roxmltree = "0.20"
 serde_yaml = "0.9"
 tempfile = "3"
@@ -139,36 +157,137 @@ security-framework = "3.7"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSColor", "NSImage"] }
-objc2-foundation = { version = "0.3", features = ["NSData", "NSThread", "NSBundle"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "libc",
+    "objc2-quartz-core",
+    "NSApplication",
+    "NSColor",
+    "NSEvent",
+    "NSGraphics",
+    "NSImage",
+    "NSPanel",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSPropertyList",
+    "NSString",
+    "NSThread",
+    "NSURL",
+] }
 
-# Optimize release binary size to help reduce AppImage footprint
+# Optimize release binary size while allowing parallel LLVM codegen with ThinLTO.
 [profile.release]
-codegen-units = 1
+codegen-units = 16
 lto = "thin"
 opt-level = "s"
-# 使用 unwind 以便 panic hook 能捕获 backtrace（abort 会直接终止无法捕获）
+# Keep unwind so the panic hook can capture a backtrace (abort terminates immediately).
 panic = "unwind"
 strip = "symbols"
 
+# Keep build-scripts and proc-macros at opt-level = 0 (Cargo default) during
+# release builds; optimizing syn/darling/derive_more/tauri-utils at -O3 added
+# ~50s to the critical path before varyai could start.
+[profile.release.build-override]
+opt-level = 0
+
+# Optional fast local packaging profile without ThinLTO for smoke/QA bundles.
+[profile.release-fast]
+inherits = "release"
+lto = false
+opt-level = 2
+
 [profile.dev]
-# MSVC's linker enforces a debug-record limit on PDB files. With the default
-# full debug info (debug=2) and this dependency tree, the final link of
-# cc_switch_lib.dll fails with LNK1318 "LIMIT (12)". Line-tables-only keeps
-# backtraces and line numbers while staying under the PDB record limit.
-debug = "line-tables-only"
+# Match CI (CARGO_PROFILE_DEV_DEBUG=0) and [profile.test] so dev rebuilds link
+# quickly, avoid overflowing macOS 16 MiB compact unwind tables, and keep
+# target/debug compact. Set CARGO_PROFILE_DEV_DEBUG=line-tables-only when
+# source-level line numbers are needed in a debugger.
+debug = 0
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 0
+
+[profile.dev.build-override]
+debug = 0
+opt-level = 0
+
+# Optimize only CPU-hot runtime crates (matching [profile.test] identically so
+# dev and test share every compiled third-party artifact without paying -O2
+# compile costs across 600+ proc-macros, Tauri, and C build scripts).
+[profile.dev.package.aho-corasick]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.hmac]
+opt-level = 2
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1
+[profile.dev.package.memchr]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.regex-automata]
+opt-level = 2
+[profile.dev.package.rusqlite]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
 
 [profile.test]
 # Match CI (CARGO_PROFILE_TEST_DEBUG=0) so the large unit-test binary links
 # quickly without overflowing macOS compact unwind tables.
 debug = 0
 
-# Optimize third-party dependencies (regex, serde_json, rusqlite, TLS) during
-# test runs while keeping the workspace crate unoptimized for fast rebuilds.
 [profile.test.package."*"]
+debug = 0
+opt-level = 0
+
+[profile.test.build-override]
+debug = 0
+opt-level = 0
+
+[profile.test.package.aho-corasick]
+opt-level = 2
+[profile.test.package.flate2]
+opt-level = 2
+[profile.test.package.hmac]
+opt-level = 2
+[profile.test.package.libsqlite3-sys]
+opt-level = 1
+[profile.test.package.memchr]
+opt-level = 2
+[profile.test.package.miniz_oxide]
+opt-level = 2
+[profile.test.package.regex-automata]
+opt-level = 2
+[profile.test.package.rusqlite]
+opt-level = 2
+[profile.test.package.serde_json]
+opt-level = 2
+[profile.test.package.sha2]
 opt-level = 2
 
 [dev-dependencies]
+varyai-dlp-core = { path = "crates/varyai-dlp-core", features = ["test-support"] }
+varyai-tool-risk-core = { path = "crates/varyai-tool-risk-core", features = ["test-support"] }
 tauri = { version = "2.8.2", features = ["test"] }
 serial_test = "3"
 tempfile = "3"

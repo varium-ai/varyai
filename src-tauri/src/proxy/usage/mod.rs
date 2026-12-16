@@ -4,7 +4,7 @@
 
 pub mod calculator;
 pub mod logger;
-pub mod parser;
+pub use varyai_protocol_transforms::usage_parser as parser;
 
 // 仅导出内部使用的类型,避免未使用警告
 #[allow(unused_imports)]

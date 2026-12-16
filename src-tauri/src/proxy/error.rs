@@ -207,6 +207,19 @@ impl IntoResponse for ProxyError {
     }
 }
 
+impl From<varyai_protocol_transforms::ProtocolError> for ProxyError {
+    fn from(error: varyai_protocol_transforms::ProtocolError) -> Self {
+        match error {
+            varyai_protocol_transforms::ProtocolError::InvalidRequest(message) => {
+                Self::InvalidRequest(message)
+            }
+            varyai_protocol_transforms::ProtocolError::TransformError(message) => {
+                Self::TransformError(message)
+            }
+        }
+    }
+}
+
 /// 错误分类
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCategory {

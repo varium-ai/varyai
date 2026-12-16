@@ -6,9 +6,9 @@
 #![allow(dead_code)]
 
 mod aggregation;
-mod atomic_update;
+pub(crate) use varyai_dlp_core::atomic_update;
 pub mod audit_logger;
-pub mod builtin_rules;
+pub use varyai_dlp_core::builtin_rules;
 pub(crate) mod chat_enrichment;
 mod completed_context;
 pub(crate) mod completion_evidence;
@@ -16,17 +16,17 @@ pub(crate) mod completion_json;
 mod completion_tools;
 pub(crate) mod doubao_restoration;
 pub mod engine;
-pub mod extractor;
+pub use varyai_dlp_core::extractor;
 pub(crate) mod history_provenance;
 pub(crate) mod http_restoration;
-pub(crate) mod identity;
+pub(crate) use varyai_dlp_core::identity;
 mod output_text_matching;
 mod payload_budget;
 mod payload_buffer;
 mod payload_json;
 mod payload_metadata;
 mod payload_text;
-pub mod pii;
+pub use varyai_dlp_core::pii;
 mod protocol_adapters;
 mod request_carriers;
 mod request_detection;
@@ -39,23 +39,24 @@ mod restoration_audit;
 mod restoration_contract;
 mod restoration_core;
 mod restoration_policy;
-pub(crate) mod restore_diagnostics;
+pub(crate) use varyai_dlp_core::restore_diagnostics;
 pub mod runtime;
-mod token_format;
-mod token_format_diagnostics;
+pub(crate) use varyai_dlp_core::token_error;
+pub(crate) use varyai_dlp_core::token_format;
+pub(crate) use varyai_dlp_core::token_format_diagnostics;
 mod token_store_owners;
 mod tokenization;
 pub(crate) mod upstream_error;
 mod upstream_guard;
-#[allow(unused_imports)]
-pub(crate) use upstream_guard::UpstreamPayloadOwner;
-pub mod types;
 #[allow(unused_imports)]
 pub(crate) use completed_context::ActualAttemptBinding;
 #[cfg(test)]
 pub(crate) use history_provenance::history_allocation_test_support;
 #[allow(unused_imports)]
 pub(crate) use tokenization::{DlpRequestLease, DlpTokenStore};
+#[allow(unused_imports)]
+pub(crate) use upstream_guard::UpstreamPayloadOwner;
+pub use varyai_dlp_core::types;
 
 #[allow(unused_imports)]
 pub use runtime::{get_security_runtime, reload_security_runtime, SecurityRuntimeConfig};

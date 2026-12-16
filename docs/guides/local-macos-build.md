@@ -13,7 +13,14 @@ pnpm build:desktop
 
 On macOS, the script prepares the Apple Silicon and Intel Rust targets and builds a universal `.app` and `.dmg`. Rustup may need to download the targets. Without an explicit `APPLE_SIGNING_IDENTITY`, it passes `--no-sign` to Tauri, does not enumerate Keychain identities, and does not select an organization or company certificate. These are development packages without Developer ID signing or notarization from this workflow.
 
-Build output is under `src-tauri/target/universal-apple-darwin/release/bundle/`. If you need only compilation, without installer bundles, use the `--no-bundle` command in the README instead.
+For faster local iteration, pass `--arch native` (or `--arch arm64` / `--arch x64`) to build only a single architecture, and `--app-only` to skip DMG creation:
+
+```bash
+pnpm build:desktop -- --arch native --app-only
+./package-macos.sh --arch native --app-only
+```
+
+Build output is under `src-tauri/target/universal-apple-darwin/release/bundle/` (or `src-tauri/target/<rust-target>/release/bundle/` for single-architecture builds). If you need only compilation, without installer bundles, use the `--no-bundle` command in the README instead.
 
 The DMG opens in a 660 x 420 Finder window, with Vary AI on the left,
 Applications on the right, and an arrow and English installation instruction.

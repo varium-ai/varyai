@@ -23,6 +23,10 @@ Console and file logs display application module targets as `vary_ai_lib` or `va
 
 The optional `setup.sh` changes the host environment: it can install system packages, activate global tools and select a Rust toolchain. Review it before running it. Manual setup is sufficient for contribution checks; this guide does not claim that every installer path has been validated.
 
+### Optional local Rust build acceleration
+
+For faster clean builds and multi-worktree development (`.worktrees/`), install `sccache` and set `RUSTC_WRAPPER=sccache` in your shell or `~/.cargo/config.toml` so C/C++ crates (`aws-lc-sys`, `zstd-sys`, `libsqlite3-sys`, `ring`, `rquickjs-sys`) and Rust dependencies are shared across branches and worktrees. On Linux and Windows, configuring `lld`/`mold` or `lld-link` in `~/.cargo/config.toml` further speeds up linking. To reclaim stale multi-hash artifacts in `src-tauri/target/debug` without deleting active dependency caches, run `cargo clean --manifest-path src-tauri/Cargo.toml -p varyai` or `cargo sweep --time 7`. If you need source-level DWARF line numbers in a local debugger, override `[profile.dev]` temporarily with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`.
+
 A temporary test home also redirects native client paths. A nonempty `CC_SWITCH_TEST_HOME` takes priority over an inherited `DSH_HOME` for Harness configuration so tests launched inside Harness stay isolated. An empty test home represents a machine without configured clients, not just a fresh VaryAI installation. To verify an existing-client installation, prepare private client configuration copies or synthetic existing-client fixtures inside that home. Do not copy rotating OAuth sessions into parallel test clients; use a test API-key provider or a separate authorization. Changing the VaryAI application data root must leave native client paths unchanged. Do not create empty production client files as a substitute for setup, and do not grant OS trust or connection authorization as part of routine checks.
 
 ## Renderer design tokens
@@ -107,9 +111,9 @@ Before submitting, also run the CI formatting, Clippy and integration-test check
 
 ```bash
 pnpm format:check
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --workspace --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo test --workspace --manifest-path src-tauri/Cargo.toml
 ```
 
 ### Commit and CI acceptance
@@ -137,7 +141,7 @@ Clippy check alongside macOS and Windows checks when changing platform guards.
 The profile-bundle bridge fixture reads the bundled helper revision instead of
 hardcoding it, so helper upgrades continue to exercise a connected current client.
 
-For Rust compatibility changes, run the backend checks with the exact CI toolchain as well as the previously supported local toolchain; passing on one version does not establish compatibility with another. DLP accounting uses the private `src-tauri/src/proxy/security/atomic_update.rs` compare-and-exchange helper to avoid both the deprecated `fetch_update` API and a replacement newer than the declared minimum Rust version. Its tests cover retry observations, refusal without mutation, budget bounds and saturated owners. API compatibility alone is not evidence that the entire dependency graph has been tested on the minimum version.
+For Rust compatibility changes, run the backend checks with the exact CI toolchain as well as the previously supported local toolchain; passing on one version does not establish compatibility with another. DLP accounting uses the private `src-tauri/crates/varyai-dlp-core/src/atomic_update.rs` compare-and-exchange helper to avoid both the deprecated `fetch_update` API and a replacement newer than the declared minimum Rust version. Its tests cover retry observations, refusal without mutation, budget bounds and saturated owners. API compatibility alone is not evidence that the entire dependency graph has been tested on the minimum version.
 
 Codex default-model restart checks must use the same platform guard as the app-server freshness module (`macos`, `windows`, or `test`). Normal Linux builds have no model-application timestamp and must not request a desktop restart. Keep the normal Linux Clippy build in CI: unit-test builds enable the freshness module and cannot detect an unguarded reference.
 
