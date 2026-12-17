@@ -21,6 +21,8 @@ import {
   type HistoryRef,
   type HistoryAccess,
   type HistoryAgent,
+  type HistoryCostStatus,
+  type HistoryModelCost,
   type HistoryRow,
 } from "@/lib/api/sessions";
 import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
@@ -36,9 +38,11 @@ import { HistoryListSkeleton } from "./HistoryListSkeleton";
 import { HistoryTime, useHistoryClock } from "./HistoryTime";
 
 import { useHistoryRows } from "./useHistoryRows";
+import { formatCostBadgeText, formatCostTitle } from "./HistoryCostBreakdown";
 import {
   agentName,
   basename,
+  historyCardModel,
   historyError,
   historyKey,
   historyModel,
@@ -68,21 +72,28 @@ function rowMatchKeys(
 function HistoryCardMetadata({
   agent,
   model,
+  modelTitle,
   modelGateway,
   costUsd,
+  costStatus,
+  modelCosts,
   costCredits,
   redactions,
   term,
 }: {
   agent: HistoryAgent;
   model?: string | null;
+  modelTitle?: string | null;
   modelGateway?: string | null;
   costUsd?: string | null;
+  costStatus?: HistoryCostStatus | null;
+  modelCosts?: HistoryModelCost[] | null;
   costCredits?: string | null;
   redactions?: number;
   term?: string;
 }) {
   const { t, i18n } = useTranslation();
+  const locale = i18n.language || "en";
   const label = [
     agentName(t, agent),
     model || t("sessionHistory.modelUnknown"),
@@ -90,29 +101,34 @@ function HistoryCardMetadata({
   ]
     .filter(Boolean)
     .join(" · ");
-  const amount =
-    costUsd && /^\d+(?:\.\d+)?$/.test(costUsd) ? Number(costUsd) : NaN;
-  const priced = Number.isFinite(amount);
-  const format = (n: number) =>
-    n.toLocaleString(i18n.language || "en", {
-      style: "currency",
-      currency: "USD",
-      currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 6,
-    });
-  const credits =
-    costCredits && /^\d+(?:\.\d+)?$/.test(costCredits)
-      ? t("sessionHistory.costCredits", { amount: costCredits })
-      : undefined;
-  const cost = priced
-    ? amount > 0 && amount < 0.000001
-      ? `<${format(0.000001)}`
-      : format(amount)
-    : credits;
+  const fullLabel = modelTitle
+    ? [
+        agentName(t, agent),
+        modelTitle,
+        modelGateway &&
+          t("sessionHistory.modelGateway", { gateway: modelGateway }),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : label;
+  const { text: cost, priced } = formatCostBadgeText(
+    t,
+    locale,
+    costUsd,
+    costStatus,
+    costCredits,
+  );
+  const costTitle = formatCostTitle(
+    t,
+    locale,
+    costUsd,
+    costStatus,
+    modelCosts,
+    priced,
+  );
   return (
     <span className="history-card-meta">
-      <span className="history-card-model" title={label}>
+      <span className="history-card-model" title={fullLabel}>
         <HistoryHighlight text={label} term={term} />
       </span>
       {(!!redactions || cost != null) && (
@@ -121,11 +137,8 @@ function HistoryCardMetadata({
             <span
               className="history-card-cost"
               data-priced="true"
-              title={
-                priced
-                  ? t("sessionHistory.costRecorded", { amount: costUsd })
-                  : t("sessionHistory.creditsRecorded")
-              }
+              data-cost-status={priced ? (costStatus ?? undefined) : undefined}
+              title={costTitle}
             >
               {cost}
             </span>
@@ -942,7 +955,7 @@ function HistoryBrowserContent({
                     ? "sessionHistory.observed"
                     : "sessionHistory.local",
               );
-              const model = historyModel(r, route);
+              const model = historyCardModel(t, r, route);
               return (
                 <div
                   key={historyKey(r.reference)}
@@ -1000,11 +1013,18 @@ function HistoryBrowserContent({
                     <HistoryCardMetadata
                       term={term}
                       agent={r.reference.agent}
-                      model={model.label}
+                      model={model.text}
+                      modelTitle={model.title}
                       modelGateway={
                         !model.provider ? r.modelGateway : undefined
                       }
                       costUsd={r.costUsd ?? route?.costUsd}
+                      costStatus={
+                        r.costUsd != null ? r.costStatus : route?.costStatus
+                      }
+                      modelCosts={
+                        r.modelCosts?.length ? r.modelCosts : route?.modelCosts
+                      }
                       costCredits={r.costCredits}
                       redactions={
                         r.metrics?.redactions || route?.metrics?.redactions
@@ -1052,8 +1072,11 @@ function HistoryBrowserContent({
                   <HistoryCardMetadata
                     agent={o.agent}
                     term={term}
-                    model={historyModel(undefined, o).label}
+                    model={historyCardModel(t, undefined, o).text}
+                    modelTitle={historyCardModel(t, undefined, o).title}
                     costUsd={o.costUsd}
+                    costStatus={o.costStatus}
+                    modelCosts={o.modelCosts}
                     redactions={o.metrics?.redactions}
                   />
                 </button>

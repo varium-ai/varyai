@@ -127,6 +127,11 @@ fn recorded_gateway_costs(
             });
         if value > 0.0 || free {
             row.cost_usd = Some(cost);
+            row.cost_status = Some(if free {
+                crate::session_manager::history_shared::CostStatus::Free
+            } else {
+                crate::session_manager::history_shared::CostStatus::Complete
+            });
         }
     }
 }

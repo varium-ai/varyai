@@ -867,3 +867,213 @@ it("matches T3 Code native rows against bound gateway observations across matchK
     within(screen.getByRole("article")).getByText(/sessionHistory\.observed/),
   ).toBeVisible();
 });
+
+it("renders distinct labels, data attributes, and tooltips for all five cost statuses across native and gateway cards", async () => {
+  vi.spyOn(nativeHistoryApi, "list").mockResolvedValue({
+    rows: [
+      {
+        reference: { agent: "codex", key: "partial-key" },
+        title: "Mixed model partial cost",
+        project: "/fixture",
+        updated: 500,
+        archived: false,
+        nativeId: "partial-id",
+        model: "DeepSeek-V4.1-Flash",
+        models: ["DeepSeek-V4.1-Flash", "GPT-6.2 Sol"],
+        costUsd: "26.56396",
+        costStatus: "partial",
+        modelCosts: [
+          {
+            model: "GPT-6.2 Sol",
+            costUsd: "26.56396",
+            costStatus: "complete",
+          },
+          {
+            model: "DeepSeek-V4.1-Flash",
+          },
+        ],
+      },
+      {
+        reference: { agent: "codex", key: "complete-key" },
+        title: "Complete recorded cost",
+        project: "/fixture",
+        updated: 400,
+        archived: false,
+        nativeId: "complete-id",
+        model: "gpt-6.2-sol",
+        costUsd: "0.15",
+        costStatus: "complete",
+      },
+      {
+        reference: { agent: "codex", key: "estimated-key" },
+        title: "Estimated catalog cost",
+        project: "/fixture",
+        updated: 300,
+        archived: false,
+        nativeId: "estimated-id",
+        model: "gpt-6.2-sol",
+        costUsd: "0.176",
+        costStatus: "estimated",
+      },
+      {
+        reference: { agent: "codex", key: "free-key" },
+        title: "Confirmed free session",
+        project: "/fixture",
+        updated: 200,
+        archived: false,
+        nativeId: "free-id",
+        model: "fixture-free-model",
+        costUsd: "0",
+        costStatus: "free",
+      },
+      {
+        reference: { agent: "codex", key: "unknown-key" },
+        title: "Unknown unpriced session",
+        project: "/fixture",
+        updated: 100,
+        archived: false,
+        nativeId: "unknown-id",
+        model: "unpriced-model",
+        costUsd: null,
+        costStatus: null,
+      },
+    ],
+    next: null,
+    partial: false,
+  });
+  vi.spyOn(nativeHistoryApi, "read").mockResolvedValue({
+    messages: [{ role: "user", text: "Fixture", images: 0 }],
+    next: null,
+    complete: true,
+    revision: "r1",
+    project: "/fixture",
+    terminals: [],
+    desktopAvailable: false,
+    targets: [],
+    commandPreview: null,
+  });
+  vi.spyOn(nativeHistoryApi, "observations").mockResolvedValue([
+    {
+      agent: "codex",
+      key: "gw-partial-only",
+      model: "DeepSeek-V4.1-Flash",
+      costUsd: "1.25",
+      costStatus: "partial",
+      updated: 600_000,
+    },
+  ]);
+  vi.spyOn(historyTrashApi, "list").mockResolvedValue({
+    entries: [],
+    hiddenMatchKeys: [],
+  });
+
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <NativeHistoryBrowser
+        stores={[
+          {
+            agent: "codex",
+            scope: "codex-home",
+            home: "/codex",
+            granted: true,
+            hasSavedGrant: true,
+          },
+        ]}
+      />
+    </QueryClientProvider>,
+  );
+
+  const partialCard = await screen.findByRole("button", {
+    name: /Mixed model partial cost/,
+  });
+  const partialModel = partialCard.querySelector(".history-card-model");
+  expect(partialModel).toHaveTextContent("sessionHistory.multiModelSummary");
+  expect(partialModel).toHaveAttribute(
+    "title",
+    expect.stringContaining("DeepSeek-V4.1-Flash / GPT-6.2 Sol"),
+  );
+  const partialCost = partialCard.querySelector(".history-card-cost");
+  expect(partialCost).toHaveAttribute("data-cost-status", "partial");
+  expect(partialCost).toHaveTextContent("sessionHistory.costPartialLabel");
+  expect(partialCost).toHaveAttribute(
+    "title",
+    expect.stringContaining("GPT-6.2 Sol: $26.56396"),
+  );
+  expect(partialCost).toHaveAttribute(
+    "title",
+    expect.stringContaining("DeepSeek-V4.1-Flash: sessionHistory.costUnpriced"),
+  );
+
+  const completeCard = screen.getByRole("button", {
+    name: /Complete recorded cost/,
+  });
+  const completeCost = completeCard.querySelector(".history-card-cost");
+  expect(completeCost).toHaveAttribute("data-cost-status", "complete");
+  expect(completeCost).toHaveTextContent("$0.15");
+  expect(completeCost).toHaveAttribute("title", "sessionHistory.costComplete");
+
+  const estimatedCard = screen.getByRole("button", {
+    name: /Estimated catalog cost/,
+  });
+  const estimatedCost = estimatedCard.querySelector(".history-card-cost");
+  expect(estimatedCost).toHaveAttribute("data-cost-status", "estimated");
+  expect(estimatedCost).toHaveTextContent("sessionHistory.costEstimatedLabel");
+  expect(estimatedCost).toHaveAttribute(
+    "title",
+    "sessionHistory.costEstimated",
+  );
+
+  const freeCard = screen.getByRole("button", {
+    name: /Confirmed free session/,
+  });
+  const freeCost = freeCard.querySelector(".history-card-cost");
+  expect(freeCost).toHaveAttribute("data-cost-status", "free");
+  expect(freeCost).toHaveTextContent("sessionHistory.costFreeLabel");
+  expect(freeCost).toHaveAttribute("title", "sessionHistory.costFree");
+
+  const unknownCard = screen.getByRole("button", {
+    name: /Unknown unpriced session/,
+  });
+  expect(unknownCard.querySelector(".history-card-cost")).toBeNull();
+
+  const gwCard = screen.getByRole("button", {
+    name: /sessionHistory\.metadataOnly/,
+  });
+  const gwCost = gwCard.querySelector(".history-card-cost");
+  expect(gwCost).toHaveAttribute("data-cost-status", "partial");
+  expect(gwCost).toHaveTextContent("sessionHistory.costPartialLabel");
+});
+
+it("defines localized cost status labels and tooltips in all four runtime locales", async () => {
+  const locales = await Promise.all([
+    import("@/i18n/locales/en.json"),
+    import("@/i18n/locales/zh.json"),
+    import("@/i18n/locales/ja.json"),
+    import("@/i18n/locales/zh-TW.json"),
+  ]);
+  for (const mod of locales) {
+    const sh = mod.default.sessionHistory as Record<string, unknown>;
+    for (const key of [
+      "costPartialLabel",
+      "costEstimatedLabel",
+      "costFreeLabel",
+      "costComplete",
+      "costPartial",
+      "costEstimated",
+      "costFree",
+      "multiModelSummary",
+      "costUnpriced",
+      "costBreakdownLabel",
+      "costBreakdownModel",
+      "costBreakdownResult",
+      "costBreakdownStatus",
+      "costStatusComplete",
+      "costStatusPartial",
+      "costStatusEstimated",
+      "costStatusFree",
+    ]) {
+      expect(typeof sh[key]).toBe("string");
+      expect((sh[key] as string).trim().length).toBeGreaterThan(0);
+    }
+  }
+});

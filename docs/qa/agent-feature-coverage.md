@@ -1,5 +1,51 @@
 # Agent feature coverage
 
+## WorkBuddy completed conversation deletion (2026-12-17)
+
+Pre-implementation inventory checked against frontend APP_IDS, backend connection APPS and native history identities. No native conversation is deleted during diagnosis.
+
+| Agent | Entry and adapters | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| claude-desktop | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| codex | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| gemini | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| grokbuild | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| opencode | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| openclaw | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| hermes | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| pi | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| omp | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| workbuddy | Edition-bound desktop lifecycle bridge; local CLI/Desktop history; shared macOS/Windows JavaScript | Accept valid idle completed conversations for probe/archive/restore/delete; preserve account, profile, identity, activity and deletion acknowledgment checks | 16 bridge tests and 12 Rust WorkBuddy tests passed on macOS; China 5.12.3 read-only probe confirmed completed/idle with matched identity; real purge and other edition/platform acceptance pending |
+| workbuddy-ai | Edition-bound desktop lifecycle bridge; local CLI/Desktop history; shared macOS/Windows JavaScript | Accept valid idle completed conversations for probe/archive/restore/delete; preserve account, profile, identity, activity and deletion acknowledgment checks | 16 bridge tests and 12 Rust WorkBuddy tests passed on macOS; China 5.12.3 read-only probe confirmed completed/idle with matched identity; real purge and other edition/platform acceptance pending |
+| qoder | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| doubaowork | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| trae | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| trae-intl | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| kimi | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| qwen | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| zcode | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| deepseek-harness | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| glm | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| t3code | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| bosagent | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+
+
+## Conversation history list performance and fingerprint caching (2026-12-17)
+
+Pre-implementation inventory checked against `APP_IDS`, backend connection registries, and all 22 `varyai_session_history::access::Agent::ALL` identities across macOS and Windows. See [verification record](2026-12-15-history-time.md#codex-and-cross-agent-history-list-performance-follow-up-2026-12-17).
+
+| Agent | Entry and adapters | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| codex | CLI/Desktop legacy & paginated JSONL, `.zst`/`.gz` archives, `state_5.sqlite` leaf selector | Fast unhashed streaming activity scanner, parallel worker filter & activity scan, skip projection DB during list/usage/search, APFS `clonefile` + cross-platform projection cache, opaque fingerprint cache, schema-validated support for `magpie_reasoning`, `web_search_call`, `response_item.agent_message`, and `inter_agent_communication_metadata`, native `totalTokens` display fallback with unknown breakdown rows, explicit 5-state `costStatus`, concise multi-model card summary, and per-model `modelCosts` breakdown popover across native & gateway cards | Synthetic equivalence, paginated list, WAL projection cache, index cache, modern-record completeness, total-only token fallback, mixed-model `costStatus` + `modelCosts` across `Agent::ALL`, & 4-locale UI regressions passed on macOS (`varyai-session-history`: 335 passed, `HistoryTokenUsage` + `NativeHistoryBrowser` + `ExpandedHistory` + `HistoryModelAttribution`: 704 passed); Windows & native UI pending |
+| claude | CLI JSONL / compressed archives | Unhashed `stream_activity` (no SHA-256, base64 image decode, or tool-note allocation), parallel scan, opaque fingerprint cache, explicit 5-state `costStatus`, and per-model `modelCosts` breakdown | Existing synthetic Claude activity & all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
+| pi, omp, bosagent | Native active-branch JSONL / compressed archives (CN & global) | Parallel activity scan, opaque single-file fingerprint cache, explicit 5-state `costStatus`, and per-model `modelCosts` breakdown | Existing compressed Pi-family & all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
+| gemini, kimi, qwen, qoder, openclaw, deepseek-harness | Single-file native JSON/JSONL & compressed archives | Parallel activity scan, opaque single-file fingerprint cache (non-index paths), explicit 5-state `costStatus`, and per-model `modelCosts` breakdown | Existing synthetic file-adapter & all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
+| claude-desktop, workbuddy, workbuddy-ai, hermes | Native transcript files (cached when single-file) and native indexes (live-scanned) | Shared macOS/Windows list clock, cache safety for index-backed entries across domestic/international editions, explicit 5-state `costStatus`, and per-model `modelCosts` breakdown | Existing synthetic & Hermes/all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
+| grokbuild, opencode, doubaowork, zcode, t3code | Multi-file / SQLite / LevelDB native sources | Live-scanned in parallel without stale companion-file caching; existing native clock fallback preserved; explicit 5-state `costStatus` and per-model `modelCosts` breakdown | Existing history suite & all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
+| trae, trae-intl | Native inventory (China & international editions) | Unchanged native inventory timestamps without per-session bridge calls; explicit 5-state `costStatus` and per-model `modelCosts` breakdown | Existing TRAE & all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
+| glm | Outside native `Agent::ALL` history registry | Gateway rows use shared list clock and `costStatus` on intent-routing trace rows | Inapplicable for native scanner |
+
 ## Codex complete native recycle for paginated histories (2026-12-16)
 
 Pre-implementation inventory checked against APP_IDS and native connection/history registries. Codex CLI/Desktop on macOS and Windows must recycle every owned rollout page and explicit subagent, restore all staged artifacts, purge exact native thread/catalog records and keep neighboring threads and forks. Codex preparation failures must not silently create visibility-only receipts. Existing Codex visibility receipts are upgraded on native purge with a durable staging phase. See [verification record](2026-12-16-codex-paginated-trash.md).
@@ -9110,3 +9156,33 @@ title divergence. Its shared display-row path now performs the same optional
 Gemini metadata read as list discovery before saving a new receipt. Existing
 untitled staged Gemini receipt recovery remains missing. Other Agents retain
 their existing adapters; exhaustive native title parity is unverified.
+
+
+## BosAgent orphan runtime recovery (2026-12-17)
+
+Inventory checked against frontend APP_IDS and backend APPS before implementation. Scope: recover a detached generated runtime provider and reconnect after the native model settings remove VaryAI, leaving an authenticated credential tombstone. Credential revisions must increase; invalid tags, foreign identities and malformed envelopes remain conflicts. Protocol, history and security behavior are unchanged.
+
+| Agent | Entry points and native/protocol adapters | Runtime and UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `claude-desktop` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `codex` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `gemini` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `grokbuild` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `opencode` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `openclaw` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `hermes` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `pi` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `workbuddy` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `workbuddy-ai` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `qoder` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `doubaowork` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `trae` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `trae-intl` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `kimi` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `qwen` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `zcode` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `deepseek-harness` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `glm` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `t3code` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
+| `bosagent` | Legacy / China / International desktop; macOS and Windows shared native-file adapter; existing Chat Completions route | Explicit connection may replace only a validated orphan VaryAI loopback provider when no managed registry, desktop catalog or live credential exists; authenticated native deletion markers advance their revision on reconnect. Active/suspended receipts retain existing recovery. Other routes and malformed input remain conflicts; unrelated settings preserved. | Seven synthetic adapter regressions cover all three edition directories, full native-delete/reapply, authenticated tombstone revisions and foreign/ambiguous record rejection; all seven passed on macOS. Installed China 0.3.11 source/config shape inspected; detached runtime entry backed up and removed locally. Native connection/reply, Windows and other-edition acceptance pending. |

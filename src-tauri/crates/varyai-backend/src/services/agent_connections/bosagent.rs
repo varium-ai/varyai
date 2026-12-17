@@ -273,6 +273,123 @@ fn credential_record(key: &[u8; 32], token: &str, revision: u64) -> Result<Value
     }))
 }
 
+fn is_orphan_runtime(provider: &Value) -> bool {
+    let Some(fields) = provider.as_object() else {
+        return false;
+    };
+    if fields.len() != 5
+        || provider["api"] != API
+        || provider["apiKey"] != ENVIRONMENT
+        || provider["discovery"] != json!({"type": "openai-models-list", "injectV1": false})
+    {
+        return false;
+    }
+    let Some(base) = provider["baseUrl"]
+        .as_str()
+        .and_then(|s| url::Url::parse(s).ok())
+    else {
+        return false;
+    };
+    if base.scheme() != "http"
+        || base.host_str() != Some("127.0.0.1")
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+        || base.path() != "/connections/bosagent/v1"
+    {
+        return false;
+    }
+    provider["models"].as_array().is_some_and(|models| {
+        !models.is_empty()
+            && models.len() <= 500
+            && models.iter().all(|model| {
+                let Some(fields) = model.as_object() else {
+                    return false;
+                };
+                fields.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "id" | "name" | "omitMaxOutputTokens" | "reasoning" | "thinking"
+                    )
+                }) && model["id"].as_str().is_some_and(|id| {
+                    !id.is_empty()
+                        && id.len() <= 200
+                        && id.bytes().enumerate().all(|(i, c)| {
+                            c.is_ascii_alphanumeric() || (i > 0 && b"._:/-".contains(&c))
+                        })
+                }) && model["name"].as_str().is_some_and(|name| {
+                    !name.trim().is_empty()
+                        && name.chars().count() <= 200
+                        && !name.chars().any(char::is_control)
+                }) && model["omitMaxOutputTokens"] == true
+                    && model.get("reasoning").is_none_or(Value::is_boolean)
+                    && model.get("thinking").is_none_or(|thinking| {
+                        thinking.as_object().is_some_and(|fields| fields.len() == 3)
+                            && thinking["mode"] == "effort"
+                            && thinking["requiresEffort"].is_boolean()
+                            && thinking["efforts"].as_array().is_some_and(|levels| {
+                                !levels.is_empty()
+                                    && levels.iter().all(|level| {
+                                        level.as_str().is_some_and(|level| {
+                                            matches!(
+                                                level,
+                                                "minimal"
+                                                    | "low"
+                                                    | "medium"
+                                                    | "high"
+                                                    | "xhigh"
+                                                    | "max"
+                                            )
+                                        })
+                                    })
+                            })
+                    })
+            })
+    })
+}
+
+fn deleted_credential_revision(record: &Value, vault: &Path) -> Result<Option<u64>, String> {
+    if record["state"] != "tombstone" {
+        return Ok(None);
+    }
+    let revision = record["revision"]
+        .as_u64()
+        .filter(|revision| *revision < 9_007_199_254_740_991)
+        .ok_or(CONFLICT)?;
+    if record.as_object().is_none_or(|fields| fields.len() != 9)
+        || record["version"] != 1
+        || record["kind"] != "credential"
+        || record["ref"] != CREDENTIAL
+        || record["metadata"] != json!({})
+        || record["ciphertext"] != ""
+    {
+        return Err(CONFLICT.into());
+    }
+    let decode = |field: &str, length: usize| -> Result<Vec<u8>, String> {
+        let encoded = record[field].as_str().ok_or(CONFLICT)?;
+        let bytes = STANDARD.decode(encoded).map_err(|_| CONFLICT)?;
+        if bytes.len() != length || STANDARD.encode(&bytes) != encoded {
+            return Err(CONFLICT.into());
+        }
+        Ok(bytes)
+    };
+    let nonce = decode("nonce", 12)?;
+    let mut tag = decode("tag", 16)?;
+    let key = read_key(&vault.join(".machine-key"))?.ok_or(CONFLICT)?;
+    let key = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, &key).map_err(|_| FAILED)?,
+    );
+    let aad = json!([1, "credential", CREDENTIAL, revision, "tombstone", {}]).to_string();
+    key.open_in_place(
+        aead::Nonce::try_assume_unique_for_key(&nonce).map_err(|_| CONFLICT)?,
+        aead::Aad::from(aad.as_bytes()),
+        &mut tag,
+    )
+    .map_err(|_| CONFLICT)?;
+    Ok(Some(revision))
+}
+
 pub(super) fn project(
     root: &Path,
     catalog: &[Model],
@@ -379,13 +496,34 @@ pub(super) fn project(
         },
     )?;
     registry.fields = vec![provider_path];
+    let credential_path = vault.join(format!(
+        "{:x}.json",
+        Sha256::digest(format!("credential\0{CREDENTIAL}").as_bytes())
+    ));
     let runtime_path = vec!["providers".into(), PROVIDER.into()];
     let mut runtime = FileEdit::prepare_format(
         root.join("runtime/config/models.yml"),
         Format::BosAgentRuntime,
         |doc| {
-            if at(doc, &runtime_path).is_some() && previous.is_none() {
-                return Err(CONFLICT.into());
+            if let Some(provider) = at(doc, &runtime_path).filter(|_| previous.is_none()) {
+                // Recover only a detached generated cache, never a live connection.
+                let desktop = desktop_document(read(&desktop_path(root))?.as_deref())?;
+                let registry_before =
+                    Format::BosAgentRegistry.parse(registry.original.as_deref())?;
+                let credential_inactive = match read(&credential_path)? {
+                    None => true,
+                    Some(text) => {
+                        deleted_credential_revision(&super::parse(Some(&text))?, &vault)?.is_some()
+                    }
+                };
+                if registry_before["connections"].get(PROVIDER).is_some()
+                    || desktop["authCatalogs"].get(PROVIDER).is_some()
+                    || desktop["selectedProvider"] == PROVIDER
+                    || !credential_inactive
+                    || !is_orphan_runtime(provider)
+                {
+                    return Err(CONFLICT.into());
+                }
             }
             let models: Vec<_> = models
             .iter()
@@ -417,16 +555,22 @@ pub(super) fn project(
         doc["selectedProvider"] = json!(PROVIDER);
         Ok(())
     })?;
-    let credential_path = vault.join(format!(
-        "{:x}.json",
-        Sha256::digest(format!("credential\0{CREDENTIAL}").as_bytes())
-    ));
     let prior = previous.and_then(|r| r.files.iter().find(|file| file.path == credential_path));
     let mut credential = FileEdit::prepare(credential_path, |doc| {
         if !doc.as_object().is_some_and(|fields| fields.is_empty()) {
             if prior.is_some_and(|file| file.installed == *doc) {
                 // Preserve the encrypted record on catalog-only refreshes.
                 read_key(&vault.join(".machine-key"))?.ok_or(INVALID_CONFIG)?;
+                return Ok(());
+            }
+            if let Some(revision) = deleted_credential_revision(doc, &vault)? {
+                // Native removal retains an authenticated deletion marker. Reconnect
+                // advances its revision and journals it for reversible restoration.
+                *doc = credential_record(
+                    &read_key(&vault.join(".machine-key"))?.ok_or(CONFLICT)?,
+                    &receipt.token,
+                    revision + 1,
+                )?;
                 return Ok(());
             }
             return Err(CONFLICT.into());
@@ -565,6 +709,132 @@ mod tests {
 
     const BASE: &str = "http://127.0.0.1:1/connections/bosagent";
     const TOKEN: &str = "synthetic-bosagent-token";
+
+    fn deleted_credential(key: &[u8; 32], revision: u64) -> Result<Value, String> {
+        let nonce = [7; 12];
+        let key = aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| FAILED)?,
+        );
+        let aad = json!([1, "credential", CREDENTIAL, revision, "tombstone", {}]).to_string();
+        let tag = key
+            .seal_in_place_separate_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(aad.as_bytes()),
+                &mut [],
+            )
+            .map_err(|_| FAILED)?;
+        Ok(
+            json!({"version":1, "kind":"credential", "ref":CREDENTIAL, "revision":revision,
+            "state":"tombstone", "metadata":{}, "nonce":STANDARD.encode(nonce),
+            "ciphertext":"", "tag":STANDARD.encode(tag.as_ref())}),
+        )
+    }
+
+    #[test]
+    fn bosagent_rejects_unverified_deleted_credentials_without_writing() -> Result<(), String> {
+        for case in ["tag", "identity", "revision", "ciphertext", "extra"] {
+            let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+            let root = dir.path().join("BosAgent-cn");
+            let catalog = [fixture_model("auto/first")];
+            let mut initial = receipt();
+            project(&root, &catalog, BASE, &mut initial, None)?;
+            let path = &initial.files[0].path;
+            let key = read_key(&path.with_file_name(".machine-key"))?.ok_or(FAILED)?;
+            let mut tombstone = deleted_credential(&key, 2)?;
+            match case {
+                "tag" => tombstone["tag"] = json!(STANDARD.encode([0; 16])),
+                "identity" => tombstone["ref"] = json!("custom.synthetic-other"),
+                "revision" => tombstone["revision"] = json!(9_007_199_254_740_991_u64),
+                "ciphertext" => tombstone["ciphertext"] = json!("eA=="),
+                "extra" => tombstone["extra"] = json!(true),
+                _ => return Err(FAILED.into()),
+            }
+            fs::write(path, tombstone.to_string()).map_err(|_| FAILED)?;
+            assert_eq!(
+                project(&root, &catalog, BASE, &mut receipt(), None),
+                Err(CONFLICT.into()),
+                "{case}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(&read(path)?.ok_or(FAILED)?).map_err(|_| FAILED)?,
+                tombstone
+            );
+            assert!(!initial.files[1].path.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bosagent_reapply_after_native_connection_deletion_restores_authenticated_credentials(
+    ) -> Result<(), String> {
+        struct ResetRoot;
+        impl Drop for ResetRoot {
+            fn drop(&mut self) {
+                TEST_ROOT.with(|root| root.replace(None));
+            }
+        }
+        let _reset = ResetRoot;
+        for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+            for runtime_retained in [false, true] {
+                let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+                let root = dir.path().join(edition);
+                TEST_ROOT.with(|slot| slot.replace(Some(root.clone())));
+                let manager = Manager {
+                    root: dir.path().join("receipts"),
+                };
+                let menu = super::super::tests::fixture_menu();
+                let selected = menu.default_model.as_deref().ok_or(EMPTY)?;
+                manager.install(manager.build(
+                    "bosagent",
+                    &menu,
+                    "http://127.0.0.1:1",
+                    selected,
+                )?)?;
+                let old = manager.load("bosagent")?.ok_or(FAILED)?;
+                let credential = &old.files[0].path;
+                let key = read_key(&credential.with_file_name(".machine-key"))?.ok_or(FAILED)?;
+                let tombstone = deleted_credential(&key, 2)?;
+                fs::write(credential, tombstone.to_string()).map_err(|_| FAILED)?;
+                fs::write(&old.files[1].path, encode_registry(&json!({}))?).map_err(|_| FAILED)?;
+                if !runtime_retained {
+                    fs::write(&old.files[2].path, json!({"providers":{}}).to_string())
+                        .map_err(|_| FAILED)?;
+                }
+                fs::write(
+                    &old.files[3].path,
+                    encode_desktop(&json!({"theme":"light","selectedProvider":null}))?,
+                )
+                .map_err(|_| FAILED)?;
+                assert!(manager.status("bosagent")?.recovery_pending);
+                assert!(manager
+                    .refresh_for_reapply("bosagent", &menu, "http://127.0.0.1:1", selected)?
+                    .is_none());
+                manager.release_for_reapply("bosagent")?;
+                manager.install(manager.build(
+                    "bosagent",
+                    &menu,
+                    "http://127.0.0.1:1",
+                    selected,
+                )?)?;
+                assert!(manager.status("bosagent")?.configured);
+                let record: Value =
+                    serde_json::from_str(&read(credential)?.ok_or(FAILED)?).map_err(|_| FAILED)?;
+                assert_eq!(record["state"], "live");
+                assert_eq!(record["revision"], 3);
+                manager.disconnect("bosagent")?;
+                assert_eq!(
+                    serde_json::from_str::<Value>(&read(credential)?.ok_or(FAILED)?)
+                        .map_err(|_| FAILED)?,
+                    tombstone
+                );
+                assert_eq!(
+                    desktop_document(read(&desktop_path(&root))?.as_deref())?["theme"],
+                    "light"
+                );
+            }
+        }
+        Ok(())
+    }
 
     fn fixture_model(id: &str) -> Model {
         Model {
@@ -706,6 +976,99 @@ mod tests {
         assert!(state["authCatalogs"].get(PROVIDER).is_none());
         assert!(paths[..3].iter().all(|path| !path.exists()));
         assert!(paths[0].with_file_name(".machine-key").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn bosagent_reconnects_orphan_runtime_without_claiming_other_configuration(
+    ) -> Result<(), String> {
+        for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+            let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+            let root = dir.path().join(edition);
+            let catalog = [fixture_model("auto/first")];
+            let mut initial = receipt();
+            project(&root, &catalog, BASE, &mut initial, None)?;
+            let runtime = &initial.files[2];
+            let mut orphan = runtime.installed.clone();
+            orphan["providers"][PROVIDER]["models"][0]["reasoning"] = json!(true);
+            orphan["providers"][PROVIDER]["models"][0]["thinking"] = json!({
+                "mode": "effort", "efforts": ["low", "high"], "requiresEffort": false
+            });
+            orphan["providers"]["synthetic-other"] =
+                json!({"baseUrl": "https://example.invalid/v1"});
+            fs::create_dir_all(runtime.path.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
+            fs::write(&runtime.path, orphan.to_string()).map_err(|_| FAILED)?;
+            let mut next = receipt();
+            project(&root, &catalog, BASE, &mut next, None)?;
+            let manager = Manager {
+                root: dir.path().join("connections"),
+            };
+            manager.install(next)?;
+            assert!(manager.load("bosagent")?.is_some());
+            assert_eq!(
+                Format::BosAgentRuntime.parse(read(&runtime.path)?.as_deref())?["providers"]
+                    ["synthetic-other"],
+                orphan["providers"]["synthetic-other"]
+            );
+            manager.disconnect("bosagent")?;
+            assert_eq!(
+                Format::BosAgentRuntime.parse(read(&runtime.path)?.as_deref())?,
+                orphan
+            );
+            assert!(!initial.files[0].path.exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bosagent_orphan_recovery_rejects_foreign_or_ambiguous_identity() -> Result<(), String> {
+        for case in [
+            "external",
+            "other-agent",
+            "credential-name",
+            "headers",
+            "model-headers",
+            "malformed-model",
+            "registry",
+            "desktop",
+            "credential",
+        ] {
+            let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+            let root = dir.path().join("BosAgent-cn");
+            let catalog = [fixture_model("auto/first")];
+            let mut initial = receipt();
+            project(&root, &catalog, BASE, &mut initial, None)?;
+            let mut orphan = initial.files[2].installed.clone();
+            let provider = &mut orphan["providers"][PROVIDER];
+            match case {
+                "external" => {
+                    provider["baseUrl"] = json!("https://example.invalid/connections/bosagent/v1")
+                }
+                "other-agent" => {
+                    provider["baseUrl"] = json!("http://127.0.0.1:1/connections/pi/v1")
+                }
+                "credential-name" => provider["apiKey"] = json!("SYNTHETIC_OTHER_KEY"),
+                "headers" => provider["headers"] = json!({"X-Fixture": "synthetic"}),
+                "model-headers" => {
+                    provider["models"][0]["headers"] = json!({"X-Fixture": "synthetic"})
+                }
+                "malformed-model" => provider["models"] = json!("invalid"),
+                "registry" => initial.files[1].write()?,
+                "desktop" => initial.files[3].write()?,
+                "credential" => initial.files[0].write()?,
+                _ => return Err(FAILED.into()),
+            }
+            let path = &initial.files[2].path;
+            fs::create_dir_all(path.parent().ok_or(FAILED)?).map_err(|_| FAILED)?;
+            let original = orphan.to_string();
+            fs::write(path, &original).map_err(|_| FAILED)?;
+            assert_eq!(
+                project(&root, &catalog, BASE, &mut receipt(), None),
+                Err(CONFLICT.into()),
+                "{case}"
+            );
+            assert_eq!(read(path)?.as_deref(), Some(original.as_str()));
+        }
         Ok(())
     }
 

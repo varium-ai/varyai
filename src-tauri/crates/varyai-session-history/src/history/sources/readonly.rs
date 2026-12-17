@@ -529,6 +529,14 @@ pub(in crate::history) fn gemini_card(
     Some((parsed.title, model))
 }
 
+pub(in crate::history) fn is_single_file(agent: Agent, path: &Path) -> bool {
+    !indexes::is_index(agent, path)
+        && agent != Agent::DoubaoWork
+        && !(agent == Agent::ClaudeDesktop && desktop_index::is_index(path))
+        && !matches!(agent, Agent::Trae | Agent::TraeIntl)
+        && matches_path(agent, path)
+}
+
 pub(super) fn load(
     agent: Agent,
     root: &Path,

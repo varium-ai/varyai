@@ -5,6 +5,12 @@ use super::*;
 use rusqlite::{Connection, OpenFlags};
 use std::{fs, io::ErrorKind, time::SystemTime};
 
+pub(super) type FileStamps = (
+    (u64, SystemTime),
+    Option<(u64, SystemTime)>,
+    Option<(u64, SystemTime)>,
+);
+
 pub(super) struct Database {
     pub conn: Connection,
     _snapshot: Option<tempfile::TempDir>,
@@ -18,18 +24,67 @@ fn stamp(path: &Path) -> Result<Option<(u64, SystemTime)>> {
     }
 }
 
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+pub(super) fn file_stamps(path: &Path) -> Result<FileStamps> {
+    let wal = sidecar(path, "-wal");
+    let journal = sidecar(path, "-journal");
+    Ok((stamp(path)?.ok_or(STALE)?, stamp(&wal)?, stamp(&journal)?))
+}
+
+#[cfg(target_os = "macos")]
+fn try_clonefile(src: &Path, dst: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+    extern "C" {
+        fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32)
+            -> libc::c_int;
+    }
+    let (Ok(src_c), Ok(dst_c)) = (
+        CString::new(src.as_os_str().as_bytes()),
+        CString::new(dst.as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    // SAFETY: both pointers are valid NUL-terminated C strings for the duration of the syscall.
+    if unsafe { clonefile(src_c.as_ptr(), dst_c.as_ptr(), CLONE_NOFOLLOW) } != 0 {
+        return false;
+    }
+    // Reject if a symlink was swapped in right before cloning.
+    if fs::symlink_metadata(dst).is_ok_and(|m| m.is_file()) {
+        true
+    } else {
+        let _ = fs::remove_file(dst);
+        false
+    }
+}
+
+fn copy_snapshot_file(
+    home: &Dir,
+    src_path: &Path,
+    target: &Dir,
+    dst_path: &Path,
+    dst_name: &str,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if try_clonefile(src_path, dst_path) {
+        return Ok(());
+    }
+    let _ = dst_path;
+    home.copy(src_path.file_name().ok_or(FAILED)?, target, dst_name)
+        .map_err(|_| FAILED)?;
+    Ok(())
+}
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
-        let sidecar = |suffix: &str| {
-            let mut name = path.as_os_str().to_owned();
-            name.push(suffix);
-            PathBuf::from(name)
-        };
-        let wal = sidecar("-wal");
-        let journal = sidecar("-journal");
-        let stamps =
-            || -> Result<_> { Ok((stamp(path)?.ok_or(STALE)?, stamp(&wal)?, stamp(&journal)?)) };
-        let before = stamps()?;
+        let wal = sidecar(path, "-wal");
+        let before = file_stamps(path)?;
         if before.2.is_some_and(|(len, _)| len > 0) {
             return Err(UNSUPPORTED);
         }
@@ -45,14 +100,10 @@ impl Database {
             let tmp = builder.tempdir().map_err(|_| FAILED)?;
             let home = store(path.parent().ok_or(FAILED)?)?;
             let target = store(tmp.path())?;
-            home.copy(path.file_name().ok_or(FAILED)?, &target, "metadata.sqlite")
-                .map_err(|_| FAILED)?;
-            home.copy(
-                wal.file_name().ok_or(FAILED)?,
-                &target,
-                "metadata.sqlite-wal",
-            )
-            .map_err(|_| FAILED)?;
+            let dst_db = tmp.path().join("metadata.sqlite");
+            let dst_wal = tmp.path().join("metadata.sqlite-wal");
+            copy_snapshot_file(&home, path, &target, &dst_db, "metadata.sqlite")?;
+            copy_snapshot_file(&home, &wal, &target, &dst_wal, "metadata.sqlite-wal")?;
             let copy = tmp
                 .path()
                 .canonicalize()
@@ -68,7 +119,7 @@ impl Database {
                     .map_err(|_| UNSUPPORTED)?;
             (conn, None)
         };
-        if stamps()? != before {
+        if file_stamps(path)? != before {
             return Err(STALE);
         }
         Ok(Self {

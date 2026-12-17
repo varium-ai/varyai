@@ -500,3 +500,279 @@ fn activity_pi_family_reads_compressed_selected_native_messages() {
         assert_eq!(page.rows[0].updated, 1_797_307_260, "{agent:?}");
     }
 }
+
+#[test]
+fn activity_codex_fast_scanner_matches_full_snapshot_across_edge_cases() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let folder = root.join("sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    let home = store(root).unwrap();
+
+    let assert_equivalent = |label: &str, id: &str, lines: &[String]| {
+        let rel = PathBuf::from(format!("sessions/rollout-2026-{id}.jsonl"));
+        let full = root.join(&rel);
+        std::fs::write(&full, lines.join("\n") + "\n").unwrap();
+        let entry = FileEntry {
+            codex_pages: Vec::new(),
+            id: id.to_owned(),
+            path: rel.clone(),
+            key: digest(format!("Codex\0{}\0{}", root.display(), rel.display()).as_bytes()),
+            modified: 0,
+            model: None,
+            archived: false,
+            summary: None,
+        };
+        let expected = load_snapshot(Agent::Codex, root, &home, &entry, None)
+            .ok()
+            .and_then(|(parsed, _)| {
+                parsed
+                    .body_unavailable
+                    .is_none()
+                    .then(|| activity::latest(&parsed))
+                    .flatten()
+            });
+        let actual = activity::codex_file_activity_timestamp(home.open(&rel).unwrap(), &rel, id)
+            .ok()
+            .flatten();
+        assert_eq!(actual, expected, "case {label}");
+    };
+
+    // 1. Compacted after user turn is ignored; compacted before user turn is scanned; tool outputs & reasoning ignored.
+    let id = Uuid::new_v4().to_string();
+    assert_equivalent(
+        "compacted-after-user-and-tools",
+        &id,
+        &[
+            json!({"type":"session_meta","payload":{"id":id,"cwd":"/fixture"}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hello"}]}}).to_string(),
+            json!({"timestamp":"2026-12-15T09:00:00Z","type":"compacted","payload":{"replacement_history":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Replayed"}]}]}}).to_string(),
+            json!({"timestamp":"2026-12-15T10:00:00Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"huge"}}).to_string(),
+            json!({"timestamp":"2026-12-15T10:05:00Z","type":"event_msg","payload":{"type":"item_completed","thread_id":id,"turn_id":"t1","item":{"type":"CommandExecution","id":"i1"}}}).to_string(),
+            json!({"timestamp":"2026-12-15T10:10:00Z","type":"turn_context","payload":{"model":"gpt-5"}}).to_string(),
+        ],
+    );
+
+    // 2. Compacted before first user turn contributes timestamp.
+    let id = Uuid::new_v4().to_string();
+    assert_equivalent(
+        "compacted-before-user",
+        &id,
+        &[
+            json!({"type":"session_meta","payload":{"id":id,"cwd":"/fixture"}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:03:00Z","type":"compacted","payload":{"replacement_history":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Recovered"}]}]}}).to_string(),
+        ],
+    );
+
+    // 3. thread_rolled_back resets seen_user and timestamps; subsequent compacted is read again.
+    let id = Uuid::new_v4().to_string();
+    assert_equivalent(
+        "rollback-resets-compacted-and-timestamp",
+        &id,
+        &[
+            json!({"type":"session_meta","payload":{"id":id,"cwd":"/fixture"}}).to_string(),
+            json!({"timestamp":"2026-12-15T08:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Rolled back"}]}}).to_string(),
+            json!({"timestamp":"2026-12-15T08:01:00Z","type":"event_msg","payload":{"type":"thread_rolled_back"}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:05:00Z","type":"compacted","payload":{"replacement_history":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Post-rollback"}]}]}}).to_string(),
+        ],
+    );
+
+    // 4. Mirrored vs unmirrored agent_message and item_completed AgentMessage events.
+    let id = Uuid::new_v4().to_string();
+    assert_equivalent(
+        "mirrored-and-unmirrored-events",
+        &id,
+        &[
+            json!({"type":"session_meta","payload":{"id":id,"cwd":"/fixture"}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Question"}]}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:01:00Z","type":"response_item","payload":{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"Mirrored reply"}]}}).to_string(),
+            json!({"timestamp":"2026-12-15T09:00:00Z","type":"event_msg","payload":{"type":"agent_message","message":"Mirrored reply"}}).to_string(),
+            json!({"timestamp":"2026-12-15T09:05:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"m1","content":[{"type":"Text","text":"Mirrored reply"}]}}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:06:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"m2","content":[{"type":"Text","text":"Unmirrored reply"}]}}}).to_string(),
+        ],
+    );
+
+    // 5. User image turn (even with invalid base64), runtime-only user turn, unusual key ordering & unicode escapes.
+    let id = Uuid::new_v4().to_string();
+    assert_equivalent(
+        "image-runtime-key-order-unicode-escape",
+        &id,
+        &[
+            json!({"type":"session_meta","payload":{"id":id,"cwd":"/fixture"}}).to_string(),
+            json!({"timestamp":"2026-12-15T09:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>only runtime</environment_context>"}]}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:07:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,not-valid-base64"}]}}).to_string(),
+            format!(r#"{{"payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"Out of order keys"}}]}},"\u0074ype":"response_item","timestamp":"2026-12-15T04:08:00Z"}}"#),
+        ],
+    );
+
+    // 6. Duplicate session_meta or subagent rejects identically.
+    let id = Uuid::new_v4().to_string();
+    assert_equivalent(
+        "duplicate-session-meta",
+        &id,
+        &[
+            json!({"type":"session_meta","payload":{"id":id}}).to_string(),
+            json!({"timestamp":"2026-12-15T04:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hi"}]}}).to_string(),
+            json!({"type":"session_meta","payload":{"id":id}}).to_string(),
+        ],
+    );
+}
+
+#[test]
+fn activity_paginated_codex_list_skips_projection_db_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let folder = root.join("sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    let id = Uuid::new_v4().to_string();
+    let path = folder.join(format!("rollout-2026-{id}.jsonl"));
+    let meta = json!({"ordinal":0,"type":"session_meta","payload":{"id":id,"history_mode":"paginated","cwd":"/fixture"}});
+    let msg = json!({"ordinal":1,"timestamp":"2026-12-15T04:12:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Paginated prompt"}]}});
+    std::fs::write(&path, format!("{meta}\n{msg}\n")).unwrap();
+
+    // Seed state_5.sqlite marking this thread paginated, plus a thread_history_1.sqlite
+    // with a non-empty -journal file so Database::open would fail if list_page touched it.
+    let state = rusqlite::Connection::open(
+        root.join(varyai_backend::codex_state_db::CODEX_STATE_DB_FILENAME),
+    )
+    .unwrap();
+    state
+        .execute_batch(
+            "CREATE TABLE threads(id TEXT, history_mode TEXT, model_provider TEXT, title TEXT, model TEXT)",
+        )
+        .unwrap();
+    state
+        .execute(
+            "INSERT INTO threads VALUES(?1, 'paginated', 'openai', 'Paginated title', 'gpt-5')",
+            [&id],
+        )
+        .unwrap();
+    std::fs::write(root.join("thread_history_1.sqlite"), b"not-a-sqlite-db").unwrap();
+    std::fs::write(root.join("thread_history_1.sqlite-journal"), b"locked").unwrap();
+
+    let page = list_page(
+        Agent::Codex,
+        0,
+        &[(root, store(root).unwrap())],
+        &trash::Index::new(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].native_id, id);
+    assert_eq!(page.rows[0].updated, 1_797_307_920);
+}
+
+#[test]
+fn activity_index_cache_persists_opaque_entries_and_respects_racy_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache_path = temp.path().join("session-history-index-cache.json");
+    let now = std::time::SystemTime::now();
+    assert!(index_cache::is_racy(now, now));
+    assert!(!index_cache::is_racy(
+        now - std::time::Duration::from_secs(10),
+        now
+    ));
+
+    let fp = index_cache::ActivityFingerprint {
+        files: vec![index_cache::FileStamp {
+            len: 4096,
+            mtime_secs: 1_797_307_200,
+            mtime_nanos: 123,
+        }],
+        leaf_hash: None,
+    };
+    let opaque_key = digest(b"synthetic-session-key");
+    let mut store = index_cache::CacheStore::default();
+    store.put_activity(opaque_key.clone(), fp.clone(), Some(1_797_307_260));
+    store.put_subagent(
+        opaque_key.clone(),
+        fp.files[0].clone(),
+        index_cache::SubagentStatus::NotSubagent,
+    );
+    store.save_to(&cache_path);
+
+    let raw = std::fs::read_to_string(&cache_path).unwrap();
+    assert!(!raw.contains("synthetic-session-key"));
+    assert!(raw.contains(&opaque_key));
+
+    let reloaded = index_cache::CacheStore::load_from(&cache_path);
+    assert_eq!(
+        reloaded.get_activity(&opaque_key, &fp),
+        Some(Some(1_797_307_260))
+    );
+    assert_eq!(
+        reloaded.get_subagent(&opaque_key, &fp.files[0]),
+        Some(index_cache::SubagentStatus::NotSubagent)
+    );
+
+    let mut changed_fp = fp.clone();
+    changed_fp.files[0].len = 8192;
+    assert_eq!(reloaded.get_activity(&opaque_key, &changed_fp), None);
+}
+
+#[test]
+fn activity_projection_verification_cache_reads_wal_and_invalidates_on_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let state_path = root.join(varyai_backend::codex_state_db::CODEX_STATE_DB_FILENAME);
+    let state = rusqlite::Connection::open(&state_path).unwrap();
+    state
+        .execute_batch("CREATE TABLE threads(id TEXT, history_mode TEXT, model_provider TEXT)")
+        .unwrap();
+    let id = Uuid::new_v4().to_string();
+    state
+        .execute(
+            "INSERT INTO threads VALUES(?1, 'paginated', 'openai')",
+            [&id],
+        )
+        .unwrap();
+    drop(state);
+
+    let proj_path = root.join("thread_history_1.sqlite");
+    let proj = rusqlite::Connection::open(&proj_path).unwrap();
+    proj.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+         CREATE TABLE thread_history_projection_state(thread_id TEXT, next_rollout_ordinal INTEGER, next_rollout_byte_offset INTEGER);",
+    )
+    .unwrap();
+    proj.execute(
+        "INSERT INTO thread_history_projection_state VALUES(?1, 2, 128)",
+        [&id],
+    )
+    .unwrap();
+    drop(proj);
+
+    // Backdate files beyond the 2-second racy window so the projection cache activates.
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for suffix in ["", "-wal"] {
+        let p = PathBuf::from(format!("{}{}", proj_path.display(), suffix));
+        if p.exists() {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+    }
+
+    let mut parsed = native::Parsed::empty(true, None);
+    parsed.paginated = true;
+    parsed.records = 2;
+    assert!(publish::Verification::new(&root).verified(&id, &parsed, 128, 128));
+    // Second call hits the cached projection map.
+    assert!(publish::Verification::new(&root).verified(&id, &parsed, 128, 128));
+    assert!(!publish::Verification::new(&root).verified(&id, &parsed, 999, 999));
+
+    // Updating the WAL invalidates the cached projection immediately.
+    let proj = rusqlite::Connection::open(&proj_path).unwrap();
+    proj.execute(
+        "UPDATE thread_history_projection_state SET next_rollout_ordinal = 5, next_rollout_byte_offset = 512 WHERE thread_id = ?1",
+        [&id],
+    )
+    .unwrap();
+    drop(proj);
+    parsed.records = 5;
+    assert!(publish::Verification::new(&root).verified(&id, &parsed, 512, 512));
+}

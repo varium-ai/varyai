@@ -3,7 +3,11 @@ use serde_json::Value;
 
 use varyai_backend::codex_rollout::page_ids;
 
-pub(super) fn group(home: &Dir, root: &Path, entries: &mut Vec<FileEntry>) -> bool {
+pub(super) fn group(
+    home: &Dir,
+    verifier: &publish::Verification,
+    entries: &mut Vec<FileEntry>,
+) -> bool {
     let mut groups = HashMap::<String, Vec<FileEntry>>::new();
     for entry in std::mem::take(entries) {
         let id = page_ids(&entry.path)
@@ -11,7 +15,6 @@ pub(super) fn group(home: &Dir, root: &Path, entries: &mut Vec<FileEntry>) -> bo
             .to_owned();
         groups.entry(id).or_default().push(entry);
     }
-    let verifier = publish::Verification::new(root);
     let mut partial = false;
     for (id, mut files) in groups {
         if files.iter().all(|file| page_ids(&file.path).is_none()) {
@@ -26,7 +29,7 @@ pub(super) fn group(home: &Dir, root: &Path, entries: &mut Vec<FileEntry>) -> bo
                 let classified = files
                     .iter()
                     .map(|file| {
-                        let first = open(home, &file.path)?
+                        let first = open_unhashed(home, &file.path)?
                             .next()
                             .ok_or(STALE)??
                             .ok_or(UNSUPPORTED)?;
@@ -108,6 +111,10 @@ fn open(home: &Dir, path: &Path) -> Result<journal::Journal> {
     journal::Journal::open(home.open(path).map_err(|_| STALE)?, path)
 }
 
+fn open_unhashed(home: &Dir, path: &Path) -> Result<journal::Journal> {
+    journal::Journal::open_unhashed(home.open(path).map_err(|_| STALE)?, path)
+}
+
 fn chain<'a>(
     home: &Dir,
     file: &'a FileEntry,
@@ -140,7 +147,10 @@ fn chain<'a>(
                 return Err(UNSUPPORTED);
             }
             let path = *by_path.get(&current).ok_or(STALE)?;
-            let first = open(home, path)?.next().ok_or(STALE)??.ok_or(UNSUPPORTED)?;
+            let first = open_unhashed(home, path)?
+                .next()
+                .ok_or(STALE)??
+                .ok_or(UNSUPPORTED)?;
             let base = header(&first, &file.id)?;
             chain.push((current, path, boundary));
             match base {
@@ -160,7 +170,10 @@ fn chain<'a>(
     let mut roots = Vec::new();
     let mut children = HashMap::<String, (String, &'a Path, Position)>::new();
     for (page, path) in &by_path {
-        let first = open(home, path)?.next().ok_or(STALE)??.ok_or(UNSUPPORTED)?;
+        let first = open_unhashed(home, path)?
+            .next()
+            .ok_or(STALE)??
+            .ok_or(UNSUPPORTED)?;
         match header(&first, &file.id)? {
             None => roots.push((page.clone(), *path)),
             Some(pos) => {
@@ -229,9 +242,12 @@ pub(super) fn rollout_leaf_id(raw: &str, thread_id: &str) -> Result<Option<Strin
     }
 }
 
-pub(super) fn card_paths(root: &Path, home: &Dir, file: &FileEntry) -> (PathBuf, PathBuf, bool) {
-    let verifier = publish::Verification::new(root);
-    if let Ok(chain) = chain(home, file, &verifier) {
+pub(super) fn card_paths(
+    verifier: &publish::Verification,
+    home: &Dir,
+    file: &FileEntry,
+) -> (PathBuf, PathBuf, bool) {
+    if let Ok(chain) = chain(home, file, verifier) {
         if let (Some((_, first, _)), Some((_, leaf, _))) = (chain.first(), chain.last()) {
             return (first.to_path_buf(), leaf.to_path_buf(), chain.len() > 1);
         }
@@ -249,7 +265,7 @@ pub(super) fn load(
     export: Option<bool>,
     verifier: &publish::Verification,
 ) -> Result<(native::Parsed, String)> {
-    load_mode(home, file, export, verifier, None, None)
+    load_mode(home, file, export, verifier, None, None, true)
         .map(|(parsed, revision, _)| (parsed, revision))
 }
 
@@ -259,26 +275,106 @@ pub(super) fn search(
     verifier: &publish::Verification,
     needle: &str,
 ) -> Result<bool> {
-    load_mode(home, file, None, verifier, Some(needle), None).map(|(_, _, found)| found)
+    load_mode(home, file, None, verifier, Some(needle), None, false).map(|(_, _, found)| found)
 }
 
+#[cfg(test)]
 pub(super) fn usage(
     home: &Dir,
     root: &Path,
     file: &FileEntry,
     budget: &mut usize,
 ) -> Option<Vec<(String, varyai_backend::proxy::usage::TokenUsage)>> {
+    usage_with_verifier(home, &publish::Verification::new(root), file, budget).map(|u| u.events)
+}
+
+pub(super) fn usage_with_verifier(
+    home: &Dir,
+    verifier: &publish::Verification,
+    file: &FileEntry,
+    budget: &mut usize,
+) -> Option<varyai_ops::services::session_usage_codex::CodexHistoryUsage> {
     let mut bytes = Vec::new();
     load_mode(
         home,
         file,
         None,
-        &publish::Verification::new(root),
+        verifier,
         None,
         Some((&mut bytes, budget)),
+        false,
     )
     .ok()?;
-    varyai_ops::services::session_usage_codex::history_usage_events(&file.path, &file.id, &bytes)
+    varyai_ops::services::session_usage_codex::history_usage_with_total(
+        &file.path, &file.id, &bytes,
+    )
+}
+
+pub(super) fn activity_timestamp(
+    home: &Dir,
+    file: &FileEntry,
+    verifier: &publish::Verification,
+) -> Result<Option<u64>> {
+    let chain = chain(home, file, verifier)?;
+    let mut scanner = activity::CodexActivityScanner::new(&file.id);
+    let mut previous: Option<Position> = None;
+    for (_, path, boundary) in chain {
+        let mut probe = open_unhashed(home, path)?;
+        let first = probe.next().ok_or(STALE)??.ok_or(UNSUPPORTED)?;
+        let base_ordinal = if first["ordinal"].as_u64() == Some(0) {
+            0
+        } else {
+            previous.as_ref().map_or(0, |pos| pos.end_ordinal_exclusive)
+        };
+        if boundary
+            .as_ref()
+            .is_some_and(|limit| limit.end_ordinal_exclusive <= base_ordinal)
+        {
+            return Err(STALE);
+        }
+        let mut reader = open_unhashed(home, path)?;
+        let mut count = 0_usize;
+        loop {
+            let expected_global = base_ordinal.checked_add(count).ok_or(UNSUPPORTED)?;
+            if boundary
+                .as_ref()
+                .is_some_and(|limit| expected_global >= limit.end_ordinal_exclusive)
+            {
+                break;
+            }
+            let Some(raw) = reader.next_raw_line()? else {
+                break;
+            };
+            let local = count;
+            count += 1;
+            if local == 0 {
+                let line = raw.ok_or(UNSUPPORTED)?;
+                let first_val: Value = serde_json::from_slice(line).map_err(|_| UNSUPPORTED)?;
+                if header(&first_val, &file.id)? != previous {
+                    return Err(STALE);
+                }
+                if previous.is_none() {
+                    scanner.process_value(&first_val)?;
+                }
+                continue;
+            }
+            if let Some(line) = raw {
+                scanner.process_raw_line(line)?;
+            }
+        }
+        let next_ordinal = base_ordinal.checked_add(count).ok_or(UNSUPPORTED)?;
+        if count == 0
+            || boundary.as_ref().is_some_and(|limit| {
+                limit.end_byte_offset != reader.offset()
+                    || limit.end_ordinal_exclusive != next_ordinal
+            })
+        {
+            return Err(STALE);
+        }
+        reader.finish()?;
+        previous = boundary;
+    }
+    scanner.finish()
 }
 
 fn load_mode(
@@ -288,10 +384,11 @@ fn load_mode(
     verifier: &publish::Verification,
     search: Option<&str>,
     mut usage: Option<(&mut Vec<u8>, &mut usize)>,
+    verify: bool,
 ) -> Result<(native::Parsed, String, bool)> {
     let chain = chain(home, file, verifier)?;
     let leaf_id = chain.last().map(|(id, _, _)| id.clone()).ok_or(STALE)?;
-    let mut digest = Sha256::new();
+    let mut digest = verify.then(Sha256::new);
     let mut complete = true;
     let mut emitted_ordinal = 0_u64;
     let mut previous: Option<Position> = None;
@@ -306,7 +403,7 @@ fn load_mode(
                 let Some((page, path, boundary)) = pages.next() else {
                     return Ok(None);
                 };
-                let mut probe = open(home, path)?;
+                let mut probe = open_unhashed(home, path)?;
                 let first = probe.next().ok_or(STALE)??.ok_or(UNSUPPORTED)?;
                 let base_ordinal = if first["ordinal"].as_u64() == Some(0) {
                     0
@@ -319,8 +416,15 @@ fn load_mode(
                 {
                     return Err(STALE);
                 }
-                digest.update(page.as_bytes());
-                active = Some((open(home, path)?, base_ordinal, boundary, 0_usize));
+                if let Some(digest) = digest.as_mut() {
+                    digest.update(page.as_bytes());
+                }
+                let reader = if verify {
+                    open(home, path)?
+                } else {
+                    open_unhashed(home, path)?
+                };
+                active = Some((reader, base_ordinal, boundary, 0_usize));
             }
             let (reader, base_ordinal, boundary, count) = active.as_mut().ok_or(STALE)?;
             let expected_global = base_ordinal.checked_add(*count).ok_or(UNSUPPORTED)?;
@@ -388,7 +492,9 @@ fn load_mode(
                 return Err(STALE);
             }
             let (hash, size, whole, current_size) = reader.finish()?;
-            digest.update(hash.as_bytes());
+            if let Some(digest) = digest.as_mut() {
+                digest.update(hash.as_bytes());
+            }
             if boundary.is_none() {
                 complete &= whole;
                 last_size = size;
@@ -410,17 +516,22 @@ fn load_mode(
             false,
         )
     };
-    parsed.complete &= if parsed.paginated {
-        complete
-            && verifier.page_verified(
-                &file.id,
-                &leaf_id,
-                last_next_ordinal,
-                last_size,
-                last_current,
-            )
-    } else {
-        complete && verifier.verified(&file.id, &parsed, last_size, last_current)
-    };
-    Ok((parsed, format!("{:x}", digest.finalize()), found))
+    if verify {
+        parsed.complete &= if parsed.paginated {
+            complete
+                && verifier.page_verified(
+                    &file.id,
+                    &leaf_id,
+                    last_next_ordinal,
+                    last_size,
+                    last_current,
+                )
+        } else {
+            complete && verifier.verified(&file.id, &parsed, last_size, last_current)
+        };
+    }
+    let revision = digest
+        .map(|d| format!("{:x}", d.finalize()))
+        .unwrap_or_default();
+    Ok((parsed, revision, found))
 }

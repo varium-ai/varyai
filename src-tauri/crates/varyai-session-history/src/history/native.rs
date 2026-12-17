@@ -7,6 +7,7 @@ pub(super) struct Parsed {
     pub body_unavailable: Option<&'static str>,
     export_tools: Option<bool>,
     search_only: bool,
+    activity_only: bool,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub provider: Option<String>,
@@ -24,6 +25,7 @@ impl Parsed {
         Self {
             body_unavailable: None,
             search_only: false,
+            activity_only: false,
             cwd: None,
             title: None,
             provider: None,
@@ -70,6 +72,12 @@ impl Parsed {
                     "input_text" | "output_text" | "text" => parts.push(field(b, "text")),
                     "thinking" | "redacted_thinking" => (),
                     "image" | "input_image" => {
+                        if self.activity_only {
+                            if role == "user" {
+                                images.push(String::new());
+                            }
+                            continue;
+                        }
                         let url = if let Some(url) = b["image_url"].as_str() {
                             url.to_owned()
                         } else {
@@ -126,7 +134,7 @@ impl Parsed {
         }
         let start = self.turns.len();
         self.flush_message(role, &mut parts, &mut images, at);
-        if role == "user" {
+        if role == "user" && !self.activity_only {
             if let Some(turn) = self.turns.get_mut(start) {
                 turn.image_links = super::images::native_links(content);
             }
@@ -168,7 +176,7 @@ impl Parsed {
         at: &str,
         part: Option<shell::Part>,
     ) {
-        if self.search_only {
+        if self.search_only || self.activity_only {
             return;
         }
         if let Some(tools) = self.export_tools {
@@ -215,13 +223,33 @@ impl Parsed {
                     turn.inline_body_end = super::images::inline_body_end(turn, &p["content"]);
                 }
             }
-            "reasoning" if self.export_tools == Some(true) => {
+            "reasoning" | "magpie_reasoning" if self.export_tools == Some(true) => {
                 export::thinking_step(&mut self.turns)
             }
-            "reasoning" => (),
-            // Runtime tool catalogs and reasoning settings do not belong to the conversation.
+            "reasoning" | "magpie_reasoning" => (),
+            // Runtime tool catalogs, reasoning settings, and inter-agent coordination
+            // messages do not belong to the user-facing conversation.
             "additional_tools" if p["tools"].is_array() => (),
             "configuration_update" if p["reasoning"].is_object() => (),
+            "agent_message"
+                if p["author"].is_string()
+                    && p["recipient"].is_string()
+                    && p["content"].is_array() => {}
+            "web_search_call"
+                if p["id"].is_string() || p["status"].is_string() || p["action"].is_object() =>
+            {
+                let fallback = json!({"status": field(p, "status")});
+                self.note(
+                    "call",
+                    field(p, "id"),
+                    "web_search",
+                    p.get("action")
+                        .filter(|action| !action.is_null())
+                        .unwrap_or(&fallback),
+                    at,
+                    None,
+                );
+            }
             "tool_search_call" if p.get("arguments").is_some_and(|args| !args.is_null()) => self
                 .note(
                     "call",
@@ -363,6 +391,18 @@ pub(super) fn stream(
     Ok((parsed, revision, size, current_size))
 }
 
+pub(super) fn stream_activity(
+    file: cap_std::fs::File,
+    path: &Path,
+    agent: Agent,
+    id: &str,
+) -> Result<Parsed> {
+    let mut journal = super::journal::Journal::open_unhashed(file, path)?;
+    let (parsed, _) = decode_records_mode(agent, id, journal.by_ref(), true, None, None, true)?;
+    journal.finish()?;
+    Ok(parsed)
+}
+
 pub(super) fn decode_records(
     agent: Agent,
     id: &str,
@@ -370,7 +410,8 @@ pub(super) fn decode_records(
     whole: bool,
     export_tools: Option<bool>,
 ) -> Result<Parsed> {
-    decode_records_mode(agent, id, records, whole, export_tools, None).map(|(parsed, _)| parsed)
+    decode_records_mode(agent, id, records, whole, export_tools, None, false)
+        .map(|(parsed, _)| parsed)
 }
 
 pub(super) fn search_records(
@@ -378,7 +419,8 @@ pub(super) fn search_records(
     records: impl Iterator<Item = Result<Option<Value>>>,
     needle: &str,
 ) -> Result<bool> {
-    decode_records_mode(Agent::Codex, id, records, true, None, Some(needle)).map(|(_, found)| found)
+    decode_records_mode(Agent::Codex, id, records, true, None, Some(needle), false)
+        .map(|(_, found)| found)
 }
 
 fn decode_records_mode(
@@ -388,11 +430,13 @@ fn decode_records_mode(
     whole: bool,
     export_tools: Option<bool>,
     search: Option<&str>,
+    activity_only: bool,
 ) -> Result<(Parsed, bool)> {
     let mut found = false;
     let mut search_seen_user = false;
     let mut out = Parsed::empty(whole, export_tools);
     out.search_only = search.is_some();
+    out.activity_only = activity_only;
     let mut nodes = HashMap::new();
     let mut claude_order = Vec::new();
     let mut leaf = String::new();
@@ -466,6 +510,7 @@ fn decode_records_mode(
                         }
                     }
                     "turn_context" | "world_state" | "token_usage_record" => (),
+                    "inter_agent_communication_metadata" if p.is_object() => (),
                     _ => out.complete = false,
                 }
                 if let Some(needle) = search {

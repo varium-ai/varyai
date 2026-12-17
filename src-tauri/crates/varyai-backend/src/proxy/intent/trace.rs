@@ -139,6 +139,8 @@ pub struct Route {
     pub estimated_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_status: Option<crate::session_manager::history_shared::CostStatus>,
 }
 
 pub struct Store {
@@ -448,6 +450,7 @@ impl Store {
                 cache_read_tokens: None,
                 estimated_tokens: None,
                 cost_usd: None,
+                cost_status: None,
             });
             rows.truncate(CAPACITY);
         }
