@@ -58,3 +58,14 @@ installed codec in this supplementary run does not convert the earlier full-suit
 failure into acceptance. Final Cargo formatting, check, Clippy and the three focused
 worker regressions passed. The worker classification repair is verified synthetically;
 the complete repository still has the disclosed acceptance failures.
+
+## Modern Codex record types follow-up (2026-12-17)
+
+Read-only structural inspection of local Codex stores identified four additional native record types emitted by newer Codex builds that previously triggered `_ => complete = false` in `native.rs`, leaving valid subagents unfiltered (`partial = true` in `list_page`) and marking readable main sessions incomplete:
+
+- `response_item` with `payload.type == "magpie_reasoning"` (handled alongside `"reasoning"`, emitting `[content omitted]` in full exports and ignored otherwise).
+- `response_item` with `payload.type == "web_search_call"` (validated for string `id`/`status` or object `action`, recorded as a `web_search` tool call note).
+- `response_item` with `payload.type == "agent_message"` (validated for string `author`/`recipient` and array `content`; ignored as internal inter-agent coordination without exposing `encrypted_content`).
+- Top-level `"inter_agent_communication_metadata"` (validated for object payload; ignored as coordination metadata and fast-skipped in `activity.rs`).
+
+Malformed variants of each record type continue to mark transcripts incomplete. Added regression `codex_modern_reasoning_web_search_and_inter_agent_records_stay_complete` in `codex_list_tests.rs`. Shared macOS/Windows Rust implementation; verified on macOS arm64 (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test -p varyai-session-history --lib`: 333 passed, 0 failed, 6 ignored). Windows and remote CI remain pending.

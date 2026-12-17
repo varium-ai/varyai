@@ -621,7 +621,10 @@ pub(super) fn can_skip_codex_line(line: &[u8], seen_user: bool) -> bool {
                     return false;
                 };
                 match val {
-                    "turn_context" | "world_state" | "token_usage_record" => return true,
+                    "turn_context"
+                    | "world_state"
+                    | "token_usage_record"
+                    | "inter_agent_communication_metadata" => return true,
                     "compacted" if seen_user => return true,
                     "session_meta" | "compacted" => return false,
                     "response_item" | "event_msg" => record_type = Some(val),

@@ -223,13 +223,33 @@ impl Parsed {
                     turn.inline_body_end = super::images::inline_body_end(turn, &p["content"]);
                 }
             }
-            "reasoning" if self.export_tools == Some(true) => {
+            "reasoning" | "magpie_reasoning" if self.export_tools == Some(true) => {
                 export::thinking_step(&mut self.turns)
             }
-            "reasoning" => (),
-            // Runtime tool catalogs and reasoning settings do not belong to the conversation.
+            "reasoning" | "magpie_reasoning" => (),
+            // Runtime tool catalogs, reasoning settings, and inter-agent coordination
+            // messages do not belong to the user-facing conversation.
             "additional_tools" if p["tools"].is_array() => (),
             "configuration_update" if p["reasoning"].is_object() => (),
+            "agent_message"
+                if p["author"].is_string()
+                    && p["recipient"].is_string()
+                    && p["content"].is_array() => {}
+            "web_search_call"
+                if p["id"].is_string() || p["status"].is_string() || p["action"].is_object() =>
+            {
+                let fallback = json!({"status": field(p, "status")});
+                self.note(
+                    "call",
+                    field(p, "id"),
+                    "web_search",
+                    p.get("action")
+                        .filter(|action| !action.is_null())
+                        .unwrap_or(&fallback),
+                    at,
+                    None,
+                );
+            }
             "tool_search_call" if p.get("arguments").is_some_and(|args| !args.is_null()) => self
                 .note(
                     "call",
@@ -490,6 +510,7 @@ fn decode_records_mode(
                         }
                     }
                     "turn_context" | "world_state" | "token_usage_record" => (),
+                    "inter_agent_communication_metadata" if p.is_object() => (),
                     _ => out.complete = false,
                 }
                 if let Some(needle) = search {
