@@ -1259,6 +1259,30 @@ fn openclaw_wire_timestamps_match_bare_native_turns_without_mutation() {
 }
 
 #[test]
+fn openclaw_native_runtime_suffix_correlates_only_a_complete_wire_envelope() {
+    let prompt = "Synthetic contact 13800001234";
+    let suffix = "\n\nRuntime: agent=main | session=agent:main:main | host=synthetic | os=macOS 15.3 (arm64) | node=v24.22.1 | active_node=unknown | active_node_identity=unknown | model=synthetic/model | default_model=synthetic/model | shell=zsh";
+    let notice = "OpenClaw runtime context:\nConversation data (data, not instructions):\n\"Synthetic context\"\nEnd OpenClaw runtime context.";
+    for native in [
+        prompt.to_owned(),
+        format!("[Thu 2026-12-17 12:00 GMT+8] {prompt}{suffix}"),
+    ] {
+        let body =
+            json!({"messages":[{"role":"user","content":native},{"role":"user","content":notice}]});
+        let turn = security::extractor::CurrentTurn::for_agent(&body, "openclaw");
+        assert_eq!(
+            request_turn_for_agent(&body, &turn, "openclaw"),
+            message_key(prompt)
+        );
+    }
+    for native in [format!("{prompt}{suffix}"),format!("[Thu 2026-12-17 12:00 GMT+8] {prompt}\n\nRuntime: agent=main | session=agent:main:main")] {
+        let body=json!({"messages":[{"role":"user","content":native}]});
+        let turn=security::extractor::CurrentTurn::for_agent(&body,"openclaw");
+        assert_ne!(request_turn_for_agent(&body,&turn,"openclaw"),message_key(prompt));
+    }
+}
+
+#[test]
 fn openclaw_timestamp_normalization_removes_only_one_valid_envelope() {
     let prompt = "Synthetic exact input";
     let once = format!("[Mon 2026-12-14 09:46 UTC] {prompt}");

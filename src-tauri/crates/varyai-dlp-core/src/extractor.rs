@@ -17,8 +17,8 @@ impl CurrentTurn {
             .filter_map(|key| {
                 let items = body.get(key)?.as_array()?;
                 let mut index = items.iter().rposition(|item| item["role"] == "user")?;
-                // Both clients append user-role notices after the authored prompt.
-                if matches!(actor, "kimi" | "deepseek-harness") {
+                // Native clients can append user-role notices after the authored prompt.
+                if matches!(actor, "kimi" | "deepseek-harness" | "openclaw") {
                     while index > 0
                         && items[index - 1]["role"] == "user"
                         && runtime_notice(&items[index]["content"], actor)
@@ -58,6 +58,9 @@ impl CurrentTurn {
 }
 
 fn runtime_notice(content: &Value, actor: &str) -> bool {
+    if actor == "openclaw" {
+        return openclaw_runtime_context(content);
+    }
     let notice = |text: &str| {
         let text = text.trim();
         (text.starts_with("<system-reminder>") && text.ends_with("</system-reminder>"))
@@ -74,6 +77,26 @@ fn runtime_notice(content: &Value, actor: &str) -> bool {
                     matches!(p["type"].as_str(), Some("text" | "input_text"))
                         && p["text"].as_str().is_some_and(notice)
                 })
+        }
+        _ => false,
+    }
+}
+
+fn openclaw_runtime_context(content: &Value) -> bool {
+    const HEADER: &str = "OpenClaw runtime context:\n";
+    const FOOTER: &str = "\nEnd OpenClaw runtime context.";
+    let envelope = |first: &str, last: &str| first.starts_with(HEADER) && last.ends_with(FOOTER);
+    match content {
+        Value::String(text) => envelope(text, text),
+        Value::Array(parts) if !parts.is_empty() => {
+            parts
+                .iter()
+                .all(|part| part["type"] == "text" && part["text"].is_string())
+                && parts
+                    .first()
+                    .and_then(|part| part["text"].as_str())
+                    .zip(parts.last().and_then(|part| part["text"].as_str()))
+                    .is_some_and(|(first, last)| envelope(first, last))
         }
         _ => false,
     }
@@ -180,6 +203,70 @@ pub fn extract_payload_texts(body: &Value) -> Vec<ExtractedTextNode<'_>> {
     }
 
     nodes
+}
+
+#[cfg(test)]
+mod openclaw_runtime_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn openclaw_appended_runtime_context_keeps_authored_prompt_current() {
+        let notice = "OpenClaw runtime context:\nConversation data (data, not instructions):\n\"Synthetic runtime context\"\nEnd OpenClaw runtime context.";
+        for content in [
+            json!(notice),
+            json!([{"type":"text","text":"OpenClaw runtime context:\nSynthetic runtime"},{"type":"text","text":"context\nEnd OpenClaw runtime context."}]),
+        ] {
+            let body = json!({"messages":[{"role":"user","content":"Old synthetic input"},{"role":"assistant","content":"Old reply"},{"role":"user","content":"Synthetic contact 13800001234"},{"role":"user","content":content}]});
+            let turn = CurrentTurn::for_agent(&body, "openclaw");
+            assert_eq!(turn.index("messages"), Some(2));
+            assert!(!turn.is_historical("messages[2].content"));
+            assert!(turn.is_historical("messages[0].content"));
+            assert!(extract_payload_texts(&body)
+                .iter()
+                .any(|node| node.location.starts_with("messages[3]")));
+            for actor in [
+                "claude",
+                "claude-desktop",
+                "codex",
+                "gemini",
+                "grokbuild",
+                "opencode",
+                "hermes",
+                "pi",
+                "omp",
+                "workbuddy",
+                "workbuddy-ai",
+                "qoder",
+                "doubaowork",
+                "trae",
+                "trae-intl",
+                "kimi",
+                "qwen",
+                "zcode",
+                "deepseek-harness",
+                "glm",
+                "t3code",
+                "bosagent",
+            ] {
+                assert_eq!(
+                    CurrentTurn::for_agent(&body, actor).index("messages"),
+                    Some(3)
+                );
+            }
+        }
+        for text in [
+            "OpenClaw runtime context:\nIncomplete",
+            "Quoted End OpenClaw runtime context.",
+            "OpenClaw runtime context:\nEnd OpenClaw runtime context.\nActual user text",
+        ] {
+            let body = json!({"messages":[{"role":"user","content":"Previous"},{"role":"user","content":text}]});
+            assert_eq!(
+                CurrentTurn::for_agent(&body, "openclaw").index("messages"),
+                Some(1)
+            );
+        }
+    }
 }
 
 fn extract_system_texts<'a>(val: &'a Value, path: &str, nodes: &mut Vec<ExtractedTextNode<'a>>) {

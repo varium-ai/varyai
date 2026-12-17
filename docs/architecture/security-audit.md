@@ -107,6 +107,8 @@ External group requests, specialized account transports, native official targets
 
 Request notifications report current-turn findings only. Historical supported text remains subject to inspection, redaction and blocking even when repeated historical findings are omitted from audit notifications. This also applies to refused requests and decoded carriers. Failures while building optional audit summaries do not interrupt forwarding.
 
+OpenClaw 2026.12.4 can append a separate user-role runtime-context message after the authored input. Its complete native header/footer keeps the preceding authored input within the current-turn audit boundary; the context itself remains inspectable. Native history correlation removes the wire timestamp and a complete, ordered runtime suffix only for fingerprint comparison, so the request can match the original JSONL or SQLite user message. This does not rewrite the request, native transcript or response. Incomplete envelopes and suffixes remain ordinary text. Notifications and card counts require committed audits; older findings omitted before this repair are not reconstructed from conversation content.
+
 The local HTTP matrix exercises 18 shared connection identities across four native protocols, JSON/SSE and sensitive-first-turn/safe-follow-up cases. Codex's existing shared Responses conversion tests remain separate. These use synthetic upstreams and do not establish acceptance by installed Agent clients or remote providers.
 
 ## Prepared-request target boundary

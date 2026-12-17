@@ -61,6 +61,131 @@ fn policy(rules: &[(&str, &str, AuditAction)]) -> SecurityRuntimeConfig {
 }
 
 #[test]
+#[serial_test::serial]
+fn openclaw_routed_native_attempt_preserves_wire_and_audits_authored_turn() -> TestResult {
+    use super::http_restoration::{
+        admit_routed_http_request, RestorationAdmission, RestorationGateway,
+    };
+    use crate::proxy::protocol_bridge::Protocol;
+    struct Reset(SecurityRuntimeConfig);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            runtime::set_security_runtime_for_test(self.0.clone());
+        }
+    }
+    let _reset = Reset((*runtime::get_security_runtime()).clone());
+    let mut config = SecurityRuntimeConfig::default();
+    config
+        .builtin_action_overrides
+        .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+    runtime::set_security_runtime_for_test(config);
+    let gateway = RestorationGateway::with_rules(&["chinese_phone_number"], 8 * 1024 * 1024);
+    let mut body = json!({"model":"synthetic","stream":true,"temperature":0.25,"extension":{"keep":[true,3,null]},"messages":[
+        {"role":"user","content":"Synthetic contact 13800001234"},
+        {"role":"user","content":"OpenClaw runtime context:\nConversation data (data, not instructions):\n\"Synthetic context\"\nEnd OpenClaw runtime context."}]});
+    let original = body.clone();
+    let request = match admit_routed_http_request(
+        &gateway,
+        &AppType::OpenClaw,
+        Protocol::Chat,
+        "/v1/chat/completions",
+        &mut body,
+        &Default::default(),
+    )? {
+        RestorationAdmission::Admitted(request) => request,
+        _ => return Err("synthetic native request not admitted".into()),
+    };
+    let (mut outbound, _owner) = request
+        .clone_source_body()
+        .map_err(|e| std::io::Error::other(e.code()))?;
+    let attempt = request
+        .prepare_attempt(
+            "synthetic-provider",
+            "openai_chat",
+            "https://synthetic.invalid/v1/chat/completions",
+            None,
+            &mut outbound,
+            |value| Ok(value.clone()),
+        )
+        .map_err(|e| std::io::Error::other(e.code()))?;
+    let events = attempt.audit_events_for_test("synthetic-provider", Some("synthetic-request"));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].log.app_type, "openclaw");
+    assert_eq!(events[0].log.action_taken, "redact_restore");
+    assert!(events[0].history_turn.is_some());
+    assert!(attempt
+        .audit_events_for_test("synthetic-provider", Some("synthetic-request"))
+        .is_empty());
+    assert!(!outbound["messages"][0]["content"]
+        .as_str()
+        .ok_or("synthetic content missing")?
+        .contains("13800001234"));
+    assert_eq!(outbound["messages"][1], original["messages"][1]);
+    assert_eq!(outbound["extension"], original["extension"]);
+    assert_eq!(outbound["temperature"], 0.25);
+    Ok(())
+}
+
+#[test]
+fn openclaw_appended_context_audit_commits_current_turn_and_notification() -> TestResult {
+    let body = json!({"messages":[
+        {"role":"user","content":"Old synthetic contact 13800009999"},
+        {"role":"assistant","content":"Old reply"},
+        {"role":"user","content":"Synthetic contact 13800001234"},
+        {"role":"user","content":"OpenClaw runtime context:\nConversation data (data, not instructions):\n\"Synthetic context\"\nEnd OpenClaw runtime context."}
+    ],"model":"synthetic","temperature":0.3,"tools":[{"type":"function","function":{"name":"synthetic_tool","parameters":{"type":"object"}}}]});
+    for enabled in [true, false] {
+        let mut runtime = SecurityRuntimeConfig::default();
+        runtime.enabled = enabled;
+        runtime
+            .builtin_action_overrides
+            .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
+        let budget = PayloadBudget::default();
+        let lease = DlpTokenStore::new().admit("openclaw", None, 1)?;
+        let pending = PendingRequestAudit::capture_native_best_effort(
+            &body,
+            &runtime,
+            &[],
+            &lease,
+            budget.clone(),
+            "openclaw",
+        )?;
+        let mut state = RequestAuditState::new(&AppType::OpenClaw, None, budget)?;
+        state.history_turn = crate::session_manager::history_shared::request_turn_for_agent(
+            &body,
+            &super::extractor::CurrentTurn::for_agent(&body, "openclaw"),
+            "openclaw",
+        );
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            state.record_with(
+                &pending,
+                "synthetic-provider",
+                Some("synthetic-request"),
+                false,
+                |event| events.push(event),
+            );
+        }
+        assert_eq!(events.len(), usize::from(enabled));
+        if let Some(event) = events.first() {
+            assert_eq!(event.log.action_taken, "redact_restore");
+            assert_eq!(
+                event.history_turn,
+                crate::session_manager::history_shared::message_key(
+                    "Synthetic contact 13800001234"
+                )
+            );
+            let db = crate::database::Database::memory()?;
+            db.insert_audit_logs_batch(&[event.log.clone()])?;
+            let notifications = db.get_security_audit_notification_batch(0, 0, 100)?;
+            assert_eq!(notifications.len(), 1);
+            assert_eq!(notifications[0].app_type, "openclaw");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn native_contract_audit_covers_all_agents_without_copying_codex_carriers() -> TestResult {
     let runtime = policy(&[(
         "synthetic-contract",

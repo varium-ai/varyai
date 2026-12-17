@@ -9341,3 +9341,7 @@ Pre-implementation inventory: frontend APP_IDS and backend connection APPS inclu
 | `bosagent` | Legacy/CN/global native runtime model catalogs; macOS and Windows shared adapter | Planned: tolerate validated native reasoning metadata across status/refresh/disconnect while retaining ownership checks | Test-first regression pending for each profile; native live acceptance pending |
 
 The backend-only legacy omp alias retains the Pi/OMP history adapter. Native acceptance is unverified. Separate adapters are assessed explicitly, not accepted through Claude protocol compatibility.
+
+## OpenClaw 2026.12.4 appended runtime context (2026-12-17)
+
+The [complete per-Agent matrix and verification report](2026-12-17-openclaw-runtime-context.md) covers all managed identities plus external OMP and legacy GLM before implementation. The OpenClaw adapter recognizes the complete native appended user-role runtime-context envelope for current-turn audit selection, while retaining inspection of that text. Strict native timestamp/runtime suffix normalization supports fingerprint correlation with JSONL and current SQLite transcripts. Model parameters, headers, context and response semantics remain unchanged. Synthetic audit/notification and SQLite card-count regressions passed; repaired installed-client UI and Windows native acceptance remain pending.
