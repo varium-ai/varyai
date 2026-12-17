@@ -11,6 +11,10 @@ use std::sync::OnceLock;
 pub struct ConfigHost {
     pub app_config_dir: fn() -> PathBuf,
     pub backup_retain_count: fn() -> usize,
+    pub claude_mcp_path: fn() -> PathBuf,
+    pub codex_override_dir: fn() -> Option<PathBuf>,
+    pub unify_codex_session_history: fn() -> bool,
+    pub preserve_codex_official_auth_on_switch: fn() -> bool,
     pub gemini_override_dir: fn() -> Option<PathBuf>,
     pub hermes_override_dir: fn() -> Option<PathBuf>,
     pub openclaw_override_dir: fn() -> Option<PathBuf>,
@@ -55,6 +59,29 @@ pub fn app_config_dir() -> PathBuf {
 
 pub fn backup_retain_count() -> usize {
     CONFIG_HOST.get().map_or(10, |h| (h.backup_retain_count)())
+}
+
+pub fn claude_mcp_path() -> PathBuf {
+    CONFIG_HOST.get().map_or_else(
+        || crate::fs_io::get_home_dir().join(".claude.json"),
+        |h| (h.claude_mcp_path)(),
+    )
+}
+
+pub fn codex_override_dir() -> Option<PathBuf> {
+    CONFIG_HOST.get().and_then(|h| (h.codex_override_dir)())
+}
+
+pub fn unify_codex_session_history() -> bool {
+    CONFIG_HOST
+        .get()
+        .is_some_and(|h| (h.unify_codex_session_history)())
+}
+
+pub fn preserve_codex_official_auth_on_switch() -> bool {
+    CONFIG_HOST
+        .get()
+        .is_some_and(|h| (h.preserve_codex_official_auth_on_switch)())
 }
 
 pub fn gemini_override_dir() -> Option<PathBuf> {

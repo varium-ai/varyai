@@ -784,6 +784,10 @@ pub fn ensure_config_host() {
     varyai_agent_configs::host::register_config_host(varyai_agent_configs::host::ConfigHost {
         app_config_dir: crate::config::get_app_config_dir,
         backup_retain_count: effective_backup_retain_count,
+        claude_mcp_path: crate::config::get_claude_mcp_path,
+        codex_override_dir: get_codex_override_dir,
+        unify_codex_session_history,
+        preserve_codex_official_auth_on_switch,
         gemini_override_dir: get_gemini_override_dir,
         hermes_override_dir: get_hermes_override_dir,
         openclaw_override_dir: get_openclaw_override_dir,

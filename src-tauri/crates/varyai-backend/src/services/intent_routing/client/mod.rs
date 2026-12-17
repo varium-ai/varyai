@@ -592,7 +592,7 @@ pub fn catalog(
     images: &std::collections::HashMap<String, bool>,
 ) -> Result<Value, String> {
     let template: Value = serde_json::from_str(include_str!(
-        "../../../resources/codex_native_responses_template.json"
+        "../../../../../varyai-agent-configs/src/resources/codex_native_responses_template.json"
     ))
     .map_err(|_| FAILED)?;
     let models = groups

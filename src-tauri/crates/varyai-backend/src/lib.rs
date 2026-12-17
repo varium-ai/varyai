@@ -8,7 +8,8 @@
 
 pub use varyai_agent_configs;
 pub use varyai_agent_configs::{
-    error, gemini_config, hermes_config, openclaw_config, pi_config, qoder_config, workbuddy_config,
+    claude_mcp, codex_config, codex_rollout, codex_state_db, error, gemini_config, gemini_mcp,
+    hermes_config, model_capabilities, openclaw_config, pi_config, qoder_config, workbuddy_config,
 };
 pub use varyai_agent_spec;
 
@@ -17,21 +18,15 @@ pub mod app_config;
 pub mod app_store;
 pub mod auto_launch;
 pub mod claude_desktop_config;
-pub mod claude_mcp;
 pub mod claude_plugin;
 pub mod codex_client;
-pub mod codex_config;
-pub mod codex_rollout;
-pub mod codex_state_db;
 pub mod config;
 pub mod database;
-pub mod gemini_mcp;
 pub mod grok_config;
 pub mod init_status;
 pub mod log_redaction;
 pub mod mcp;
 pub mod misc_commands;
-pub mod model_capabilities;
 pub mod oauth_state;
 pub mod opencode_config;
 pub mod panic_hook;

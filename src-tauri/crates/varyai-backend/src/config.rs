@@ -1,8 +1,7 @@
 pub use varyai_agent_configs::fs_io::*;
 
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::error::AppError;
 
@@ -21,72 +20,9 @@ pub fn get_default_claude_mcp_path() -> PathBuf {
     get_home_dir().join(".claude.json")
 }
 
-fn normalize_path_lexically(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            Component::Normal(part) => normalized.push(part),
-            Component::RootDir | Component::Prefix(_) => normalized.push(component.as_os_str()),
-        }
-    }
-
-    normalized
-}
-
-fn comparable_path_key(path: &Path) -> String {
-    let mut key = normalize_path_lexically(path).to_string_lossy().to_string();
-
-    #[cfg(windows)]
-    {
-        key = key.replace('\\', "/");
-    }
-
-    while key.len() > 1 && key.ends_with('/') {
-        key.pop();
-    }
-
-    #[cfg(windows)]
-    {
-        key.make_ascii_lowercase();
-    }
-
-    key
-}
-
-fn path_eq_lexical(left: &Path, right: &Path) -> bool {
-    comparable_path_key(left) == comparable_path_key(right)
-}
-
-/// Returns true when `path` is lexically contained within `base`.
-///
-/// Both paths are normalized lexically (without hitting the filesystem), so
-/// this works for non-existent paths. It is **not** a symlink defense: a
-/// symlink inside `base` can still lead a resolved path outside it. Callers
-/// that go on to open the file must canonicalize the existing path and
-/// re-verify containment (see `resolve_cc_switch_catalog_path`).
-/// On Windows the comparison is case-insensitive.
-pub fn path_is_within(base: &Path, path: &Path) -> bool {
-    let base_key = comparable_path_key(base);
-    let path_key = comparable_path_key(path);
-
-    if path_key == base_key {
-        return true;
-    }
-
-    let prefix = format!("{base_key}/");
-    path_key.starts_with(&prefix)
-}
-
 #[cfg(windows)]
 fn derive_wsl_default_mcp_path(dir: &Path) -> Option<PathBuf> {
-    use std::path::Prefix;
+    use std::path::{Component, Prefix};
 
     let normalized = normalize_path_lexically(dir);
     let mut components = normalized.components();
@@ -225,18 +161,6 @@ pub fn validate_independent_data_dir(path: &Path) -> Result<(), AppError> {
 /// 获取应用配置文件路径
 pub fn get_app_config_path() -> PathBuf {
     get_app_config_dir().join("config.json")
-}
-
-/// 清理供应商名称，确保文件名安全
-#[allow(dead_code)]
-pub fn sanitize_provider_name(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
-            _ => c,
-        })
-        .collect::<String>()
-        .to_lowercase()
 }
 
 /// 获取供应商配置文件路径
@@ -513,23 +437,6 @@ mod tests {
             serde_json::to_string(&sorted_b).unwrap(),
         );
     }
-}
-
-/// 复制文件
-pub fn copy_file(from: &Path, to: &Path) -> Result<(), AppError> {
-    fs::copy(from, to).map_err(|e| AppError::IoContext {
-        context: format!("复制文件失败 ({} -> {})", from.display(), to.display()),
-        source: e,
-    })?;
-    Ok(())
-}
-
-/// 删除文件
-pub fn delete_file(path: &Path) -> Result<(), AppError> {
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| AppError::io(path, e))?;
-    }
-    Ok(())
 }
 
 /// 检查 Claude Code 配置状态

@@ -13,7 +13,7 @@ use std::{
 
 use toml_edit::DocumentMut;
 
-use crate::config::get_home_dir;
+use crate::fs_io::get_home_dir;
 
 /// Filename of Codex's per-thread state database. Codex bumps the version
 /// number across releases; update this single source of truth when a new state

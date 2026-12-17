@@ -6642,6 +6642,7 @@ dependencies = [
 name = "varyai-agent-configs"
 version = "0.5.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dirs 6.0.0",
  "http",
@@ -6649,6 +6650,7 @@ dependencies = [
  "json-five",
  "json5",
  "log",
+ "once_cell",
  "rusqlite",
  "serde",
  "serde_json",
@@ -6658,7 +6660,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
  "winreg 0.52.0",
 ]

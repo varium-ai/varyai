@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::config::{
+use crate::fs_io::{
     atomic_write, delete_file, get_home_dir, path_is_within, read_json_file,
     sanitize_provider_name, write_json_file, write_text_file,
 };
@@ -425,7 +425,7 @@ pub enum CodexCatalogToolProfile {
 impl CodexCatalogToolProfile {
     /// Pick the catalog tool profile from a provider's `apiFormat` meta value.
     ///
-    /// Prefer [`crate::proxy::providers::codex::resolve_codex_catalog_tool_profile`],
+    /// Prefer `resolve_codex_catalog_tool_profile`,
     /// which also honors settings-level `apiFormat` and the TOML `wire_api` (matching
     /// the proxy router). This string-only mapping is the fallback for non-Anthropic
     /// cases.
@@ -456,7 +456,7 @@ const CODEX_RESERVED_MODEL_PROVIDER_IDS: &[&str] = &[
 
 /// 获取 Codex 配置目录路径
 pub fn get_codex_config_dir() -> PathBuf {
-    if let Some(custom) = crate::settings::get_codex_override_dir() {
+    if let Some(custom) = crate::host::codex_override_dir() {
         return custom;
     }
 
@@ -469,10 +469,10 @@ pub fn get_codex_auth_path() -> PathBuf {
 }
 
 pub fn get_codex_managed_oauth_live_auth_marker_path() -> PathBuf {
-    crate::config::get_device_config_dir().join(CODEX_MANAGED_OAUTH_LIVE_AUTH_MARKER_FILENAME)
+    crate::fs_io::get_device_config_dir().join(CODEX_MANAGED_OAUTH_LIVE_AUTH_MARKER_FILENAME)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn codex_managed_oauth_live_auth_marker_exists() -> bool {
     get_codex_managed_oauth_live_auth_marker_path().exists()
 }
@@ -603,7 +603,7 @@ pub fn extract_codex_id_token_subject(id_token: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn test_codex_id_token(subject: &str) -> String {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
     let payload = URL_SAFE_NO_PAD.encode(json!({ "sub": subject }).to_string());
@@ -666,7 +666,7 @@ pub fn record_codex_managed_oauth_live_auth(
         chatgpt_account_id: Some(chatgpt_account_id),
         user_identity: Some(user_identity),
     };
-    crate::config::write_json_file(&get_codex_managed_oauth_live_auth_marker_path(), &marker)
+    crate::fs_io::write_json_file(&get_codex_managed_oauth_live_auth_marker_path(), &marker)
 }
 
 fn migrate_legacy_codex_managed_oauth_live_auth_marker(
@@ -1619,12 +1619,12 @@ fn codex_catalog_model_entry(
     entry_obj.insert("context_window".to_string(), json!(context_window));
     entry_obj.insert("max_context_window".to_string(), json!(context_window));
     entry_obj.insert("priority".to_string(), json!(1000 + priority));
-    let tiers = crate::services::intent_routing::speed::for_model(
+    let tiers = crate::speed::for_model(
         spec.service_tiers.as_deref(),
         &spec.model,
     );
     let mut speeds = json!({});
-    crate::services::intent_routing::speed::advertise(&mut speeds, &tiers);
+    crate::speed::advertise(&mut speeds, &tiers);
     if let Some(speeds) = speeds.as_object() {
         entry_obj.extend(speeds.clone());
     }
@@ -1727,7 +1727,7 @@ struct CodexCatalogModelSpec {
     /// template default is kept if it is still in the list, otherwise the last
     /// (highest) declared level wins.
     default_reasoning_level: Option<String>,
-    service_tiers: Option<Vec<crate::services::intent_routing::speed::Tier>>,
+    service_tiers: Option<Vec<crate::speed::Tier>>,
 }
 
 fn codex_catalog_model_specs(settings: &Value) -> Vec<CodexCatalogModelSpec> {
@@ -1817,7 +1817,7 @@ fn codex_catalog_model_specs(settings: &Value) -> Vec<CodexCatalogModelSpec> {
             .map(str::to_string);
 
         specs.push(CodexCatalogModelSpec {
-            service_tiers: crate::services::intent_routing::speed::parse(model_config),
+            service_tiers: crate::speed::parse(model_config),
             model: model.to_string(),
             display_name,
             context_window,
@@ -2220,7 +2220,7 @@ fn codex_vendor_catalog_model_entry(
 
     if let Some(tiers) = &spec.service_tiers {
         let mut speeds = json!({});
-        crate::services::intent_routing::speed::advertise(&mut speeds, tiers);
+        crate::speed::advertise(&mut speeds, tiers);
         if let Some(speeds) = speeds.as_object() {
             entry_obj.extend(speeds.clone());
         }
@@ -3787,7 +3787,7 @@ pub fn apply_codex_unified_session_bucket_to_settings(
     category: Option<&str>,
     settings: &mut Value,
 ) -> Result<(), AppError> {
-    if category != Some("official") || !crate::settings::unify_codex_session_history() {
+    if category != Some("official") || !crate::host::unify_codex_session_history() {
         return Ok(());
     }
     let config_text = settings
@@ -3918,7 +3918,7 @@ fn plan_codex_live_write(
             None => None,
         };
         let config_text = named.as_deref().or(config_text);
-        let unified_official_config = if crate::settings::unify_codex_session_history() {
+        let unified_official_config = if crate::host::unify_codex_session_history() {
             Some(inject_codex_unified_session_bucket(
                 config_text.unwrap_or(""),
             )?)
@@ -4037,7 +4037,7 @@ pub fn preflight_codex_live_write(
         category,
         auth,
         config_text,
-        crate::settings::preserve_codex_official_auth_on_switch(),
+        crate::host::preserve_codex_official_auth_on_switch(),
     )
     .map(|_| ())
 }
@@ -4051,7 +4051,7 @@ pub fn write_codex_live_for_provider(
         category,
         auth,
         config_text,
-        crate::settings::preserve_codex_official_auth_on_switch(),
+        crate::host::preserve_codex_official_auth_on_switch(),
     )?;
     if plan.write_full_auth {
         return write_codex_live_atomic(auth, plan.config_text.as_deref());
@@ -4456,7 +4456,6 @@ mod tests {
             let dir = tempfile::tempdir().expect("create isolated Codex live test home");
             let original_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
             std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-            crate::settings::reload_settings().expect("reload settings for isolated test home");
 
             Self {
                 _dir: dir,
@@ -4471,7 +4470,6 @@ mod tests {
                 Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
                 None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
             }
-            let _ = crate::settings::reload_settings();
         }
     }
 
@@ -4519,13 +4517,13 @@ mod tests {
             "refresh-r1",
             "2026-08-06T00:00:01Z",
         );
-        crate::config::write_json_file(&get_codex_auth_path(), &auth).expect("seed live auth R1");
-        crate::config::write_text_file(
+        crate::fs_io::write_json_file(&get_codex_auth_path(), &auth).expect("seed live auth R1");
+        crate::fs_io::write_text_file(
             &get_codex_config_path(),
             "# cas-guard-sentinel\nmodel = \"gpt-5.5\"\nmodel_catalog_json = \"cc-switch-model-catalog.json\"\n",
         )
         .expect("seed live config");
-        crate::config::write_json_file(
+        crate::fs_io::write_json_file(
             &get_codex_model_catalog_path(),
             &json!({ "models": [{ "slug": "cas-guard-sentinel" }] }),
         )
@@ -4897,7 +4895,7 @@ base_url = "https://single.example.com/v1"
         });
         record_codex_managed_oauth_live_auth(&full_bundle, "local-account-a")
             .expect("record managed auth marker");
-        crate::config::write_json_file(&get_codex_auth_path(), &full_bundle)
+        crate::fs_io::write_json_file(&get_codex_auth_path(), &full_bundle)
             .expect("write managed live auth");
         assert!(
             codex_live_auth_matches_managed_request("local-account-a", "access").unwrap(),
@@ -4925,7 +4923,7 @@ base_url = "https://single.example.com/v1"
             !codex_live_auth_is_managed_chatgpt_login(&other_user, "local-account-a"),
             "a native login for another user in the same workspace must not match"
         );
-        crate::config::write_json_file(&get_codex_auth_path(), &other_user)
+        crate::fs_io::write_json_file(&get_codex_auth_path(), &other_user)
             .expect("write other user's native login");
         assert!(
             read_codex_live_auth_refresh_for_account("local-account-a").is_none(),
@@ -4938,7 +4936,7 @@ base_url = "https://single.example.com/v1"
             "removing local account A must not delete native account B"
         );
 
-        crate::config::write_json_file(
+        crate::fs_io::write_json_file(
             &get_codex_managed_oauth_live_auth_marker_path(),
             &json!({
                 "version": 2,
@@ -4989,9 +4987,9 @@ base_url = "https://single.example.com/v1"
             "refresh-r0",
             "2026-01-01T00:00:00Z",
         );
-        crate::config::write_json_file(&get_codex_auth_path(), &auth_r0)
+        crate::fs_io::write_json_file(&get_codex_auth_path(), &auth_r0)
             .expect("write legacy live auth");
-        crate::config::write_json_file(
+        crate::fs_io::write_json_file(
             &get_codex_managed_oauth_live_auth_marker_path(),
             &json!({
                 "version": 2,
@@ -5018,13 +5016,13 @@ base_url = "https://single.example.com/v1"
             "refresh-r1",
             "2026-01-02T00:00:00Z",
         );
-        crate::config::write_json_file(&get_codex_auth_path(), &auth_r1)
+        crate::fs_io::write_json_file(&get_codex_auth_path(), &auth_r1)
             .expect("write rotated live auth");
         snapshot
             .restore_preserving_newer_same_account_auth()
             .expect("rollback after marker migration");
 
-        let restored: Value = crate::config::read_json_file(&get_codex_auth_path())
+        let restored: Value = crate::fs_io::read_json_file(&get_codex_auth_path())
             .expect("read preserved rotated auth");
         assert_eq!(restored, auth_r1);
         assert!(codex_live_auth_is_managed_chatgpt_login(
@@ -5045,9 +5043,9 @@ base_url = "https://single.example.com/v1"
             "refresh",
             "2026-01-01T00:00:00Z",
         );
-        crate::config::write_json_file(&get_codex_auth_path(), &auth)
+        crate::fs_io::write_json_file(&get_codex_auth_path(), &auth)
             .expect("write legacy live auth");
-        crate::config::write_json_file(
+        crate::fs_io::write_json_file(
             &get_codex_managed_oauth_live_auth_marker_path(),
             &json!({
                 "version": 2,
