@@ -108,9 +108,18 @@ export type HistoryMetrics = {
   redactions?: number;
 };
 export type HistoryCostStatus = "complete" | "partial" | "estimated" | "free";
+export type HistoryModelCost = {
+  model: string;
+  costUsd?: string | null;
+  costStatus?: HistoryCostStatus | null;
+};
 export type HistoryRoute = {
   provider?: string | null;
   model: string;
+  models?: string[];
+  costUsd?: string | null;
+  costStatus?: HistoryCostStatus | null;
+  modelCosts?: HistoryModelCost[];
   metrics?: HistoryMetrics;
 };
 export type HistoryRow = {
@@ -122,6 +131,7 @@ export type HistoryRow = {
   model?: string | null;
   costUsd?: string | null;
   costStatus?: HistoryCostStatus | null;
+  modelCosts?: HistoryModelCost[];
   costCredits?: string | null;
   matchKey?: string | null;
   extraMatchKeys?: string[];
@@ -160,8 +170,10 @@ export const nativeHistoryApi = {
       (HistoryRoute & {
         agent: HistoryAgent;
         key: string;
+        models?: string[];
         costUsd?: string | null;
         costStatus?: HistoryCostStatus | null;
+        modelCosts?: HistoryModelCost[];
         updated: number;
       })[]
     >("recent_history_observations"),

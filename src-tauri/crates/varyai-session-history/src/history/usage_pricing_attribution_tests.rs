@@ -21,6 +21,7 @@ fn row(agent: Agent) -> Row {
         response_id: None,
         cost_usd: None,
         cost_status: None,
+        model_costs: Vec::new(),
         metrics: Default::default(),
         cost_credits: None,
         native_usage: NativeUsage::new(),

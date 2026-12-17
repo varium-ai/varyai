@@ -126,6 +126,8 @@ pub struct Row {
     pub cost_usd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_status: Option<usage::CostStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub model_costs: Vec<usage::ModelCost>,
     #[serde(skip_serializing_if = "usage::HistoryMetrics::is_empty")]
     metrics: usage::HistoryMetrics,
     cost_credits: Option<String>,
@@ -790,6 +792,7 @@ fn build_card_with_verifier(
         model_gateway,
         cost_status: usage::recorded_cost_status(cost_usd.as_deref()),
         cost_usd,
+        model_costs: Vec::new(),
         metrics: Default::default(),
         cost_credits,
         native_usage,

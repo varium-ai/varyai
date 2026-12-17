@@ -14,11 +14,20 @@ export function agentName(t: TFunction, agent: HistoryAgent) {
   return t(`apps.${app}`, { defaultValue: getAppLabel(app) });
 }
 
+export function historyModelList(
+  row?: Pick<HistoryRow, "model" | "provider" | "models">,
+  route?: HistoryRoute | null,
+) {
+  const rowModels = row?.models?.filter(Boolean) ?? [];
+  const routeModels = route?.models?.filter(Boolean) ?? [];
+  return [...new Set(rowModels.length > 0 ? rowModels : routeModels)];
+}
+
 export function historyModel(
   row?: Pick<HistoryRow, "model" | "provider" | "models">,
   route?: HistoryRoute | null,
 ) {
-  const models = [...new Set(row?.models?.filter(Boolean))];
+  const models = historyModelList(row, route);
   if (models.length > 1) {
     return { label: models.join(" / "), provider: "" };
   }
@@ -37,6 +46,33 @@ export function historyModel(
       ? name + delimiter + provider
       : name;
   return { label, provider };
+}
+
+export function historyCardModel(
+  t: TFunction,
+  row?: Pick<HistoryRow, "model" | "provider" | "models">,
+  route?: HistoryRoute | null,
+) {
+  const resolved = historyModel(row, route);
+  const models = historyModelList(row, route);
+  if (models.length > 1) {
+    return {
+      text: t("sessionHistory.multiModelSummary", {
+        model: models[0],
+        count: models.length,
+        otherCount: models.length - 1,
+      }),
+      title: resolved.label,
+      provider: "",
+      modelCount: models.length,
+    };
+  }
+  return {
+    text: resolved.label,
+    title: resolved.label,
+    provider: resolved.provider,
+    modelCount: resolved.label ? 1 : 0,
+  };
 }
 
 export function compareAgentNames(

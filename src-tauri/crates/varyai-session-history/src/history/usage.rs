@@ -20,7 +20,127 @@ mod pricing_attribution_tests;
 
 pub use varyai_backend::session_manager::history_shared::{
     audit_prefix, model_name, provider_gateway, provider_name, CostStatus, HistoryMetrics,
+    ModelCost,
 };
+
+fn finish_cost(
+    sum: Option<Decimal>,
+    missing: bool,
+    used_estimate: bool,
+) -> (Option<String>, Option<CostStatus>) {
+    let priced_total = sum.filter(|v| !missing || *v > Decimal::ZERO);
+    let cost_status = priced_total.map(|v| {
+        if missing {
+            CostStatus::Partial
+        } else if v.is_zero() {
+            CostStatus::Free
+        } else if used_estimate {
+            CostStatus::Estimated
+        } else {
+            CostStatus::Complete
+        }
+    });
+    (priced_total.map(|v| v.normalize().to_string()), cost_status)
+}
+
+#[derive(Default)]
+struct PerModelAcc {
+    sum: Option<Decimal>,
+    missing: bool,
+    used_estimate: bool,
+}
+
+impl PerModelAcc {
+    fn record(&mut self, priced: Option<Decimal>, from_estimate: bool) -> rusqlite::Result<()> {
+        if let Some(v) = priced {
+            self.used_estimate |= from_estimate;
+            self.sum = Some(
+                self.sum
+                    .unwrap_or_default()
+                    .checked_add(v)
+                    .ok_or(rusqlite::Error::InvalidQuery)?,
+            );
+        } else {
+            self.missing = true;
+        }
+        Ok(())
+    }
+
+    fn finish(self, model: String) -> ModelCost {
+        let (cost_usd, cost_status) = finish_cost(self.sum, self.missing, self.used_estimate);
+        ModelCost {
+            model,
+            cost_usd,
+            cost_status,
+        }
+    }
+}
+
+fn sort_model_costs(costs: &mut [ModelCost]) {
+    costs.sort_by(|a, b| {
+        let amount = |entry: &ModelCost| {
+            entry
+                .cost_usd
+                .as_deref()
+                .and_then(|value| value.parse::<Decimal>().ok())
+        };
+        amount(b)
+            .is_some()
+            .cmp(&amount(a).is_some())
+            .then_with(|| amount(b).cmp(&amount(a)))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+}
+
+fn model_already_listed(listed: &[String], candidate: &str) -> bool {
+    listed.iter().any(|recorded| {
+        recorded == candidate
+            || recorded
+                .strip_prefix(candidate)
+                .is_some_and(|suffix| suffix.starts_with(" · "))
+    })
+}
+
+fn resolve_model_costs(
+    costs: Vec<ModelCost>,
+    labels: &HashMap<String, (String, Option<String>)>,
+) -> Vec<ModelCost> {
+    let mut merged: std::collections::BTreeMap<String, PerModelAcc> =
+        std::collections::BTreeMap::new();
+    for entry in costs {
+        let model = labels
+            .get(&entry.model)
+            .map(|(name, _)| name.clone())
+            .unwrap_or(entry.model);
+        let acc = merged.entry(model).or_default();
+        let parsed = entry
+            .cost_usd
+            .as_deref()
+            .and_then(|v| v.parse::<Decimal>().ok());
+        match (parsed, entry.cost_status) {
+            (Some(v), Some(CostStatus::Partial)) => {
+                acc.missing = true;
+                acc.sum = acc.sum.unwrap_or_default().checked_add(v);
+            }
+            (Some(v), Some(CostStatus::Estimated)) => {
+                acc.used_estimate = true;
+                acc.sum = acc.sum.unwrap_or_default().checked_add(v);
+            }
+            (Some(v), Some(CostStatus::Complete | CostStatus::Free) | None) => {
+                acc.sum = acc.sum.unwrap_or_default().checked_add(v);
+            }
+            (None, _) => {
+                acc.missing = true;
+            }
+        }
+    }
+    let mut out: Vec<_> = merged
+        .into_iter()
+        .map(|(model, acc)| acc.finish(model))
+        .collect();
+    sort_model_costs(&mut out);
+    out
+}
 
 pub(super) fn recorded_cost_status(cost: Option<&str>) -> Option<CostStatus> {
     let n = cost?.parse::<Decimal>().ok()?;
@@ -115,51 +235,102 @@ fn history_pricing(
     })
 }
 
+#[cfg(test)]
 pub(super) fn estimate(
     conn: &Connection,
     usage: &NativeUsage,
     direct_models: &HashMap<String, String>,
 ) -> Option<String> {
+    estimate_with_breakdown(conn, usage, direct_models).map(|(total, _)| total)
+}
+
+fn estimate_with_breakdown(
+    conn: &Connection,
+    usage: &NativeUsage,
+    direct_models: &HashMap<String, String>,
+) -> Option<(String, Vec<ModelCost>)> {
     use varyai_backend::proxy::usage::CostCalculator;
     if usage.is_empty() {
         return None;
     }
-    usage
-        .iter()
-        .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
-            let mapped = history_key(model).and_then(|key| direct_models.get(&key));
-            let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
-            if !pricing.context_tiers.is_empty() {
-                return None;
+    let mut sum = Decimal::ZERO;
+    let mut per_model: std::collections::BTreeMap<String, Decimal> =
+        std::collections::BTreeMap::new();
+    for (model, tokens) in usage {
+        let mapped = history_key(model).and_then(|key| direct_models.get(&key));
+        let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
+        if !pricing.context_tiers.is_empty() {
+            return None;
+        }
+        let cost = CostCalculator::calculate(tokens, &pricing, Decimal::ONE).total_cost;
+        sum = sum.checked_add(cost)?;
+        if let Some(label) = recorded_model(model) {
+            let entry = per_model.entry(label).or_insert(Decimal::ZERO);
+            *entry = entry.checked_add(cost)?;
+        }
+    }
+    let mut breakdown: Vec<_> = per_model
+        .into_iter()
+        .map(|(model, amount)| {
+            let cost_str = amount.normalize().to_string();
+            let cost_status = estimated_cost_status(Some(cost_str.as_str()));
+            ModelCost {
+                model,
+                cost_usd: Some(cost_str),
+                cost_status,
             }
-            sum.checked_add(CostCalculator::calculate(tokens, &pricing, Decimal::ONE).total_cost)
         })
-        .map(|sum| sum.normalize().to_string())
+        .collect();
+    sort_model_costs(&mut breakdown);
+    Some((sum.normalize().to_string(), breakdown))
 }
 
+#[cfg(test)]
 fn estimate_events(
     conn: &Connection,
     events: &[(String, varyai_backend::proxy::usage::TokenUsage)],
     direct_models: &HashMap<String, String>,
 ) -> Option<String> {
+    estimate_events_with_breakdown(conn, events, direct_models).map(|(total, _)| total)
+}
+
+fn estimate_events_with_breakdown(
+    conn: &Connection,
+    events: &[(String, varyai_backend::proxy::usage::TokenUsage)],
+    direct_models: &HashMap<String, String>,
+) -> Option<(String, Vec<ModelCost>)> {
     if events.is_empty() {
         return None;
     }
-    events
-        .iter()
-        .try_fold(Decimal::ZERO, |sum, (model, tokens)| {
-            let mapped = history_key(model).and_then(|key| direct_models.get(&key));
-            let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
-            sum.checked_add(
-                varyai_backend::proxy::usage::CostCalculator::calculate(
-                    tokens,
-                    &pricing,
-                    Decimal::ONE,
-                )
-                .total_cost,
-            )
+    let mut sum = Decimal::ZERO;
+    let mut per_model: std::collections::BTreeMap<String, Decimal> =
+        std::collections::BTreeMap::new();
+    for (model, tokens) in events {
+        let mapped = history_key(model).and_then(|key| direct_models.get(&key));
+        let pricing = history_pricing(conn, mapped.map_or(model.as_str(), String::as_str))?;
+        let cost =
+            varyai_backend::proxy::usage::CostCalculator::calculate(tokens, &pricing, Decimal::ONE)
+                .total_cost;
+        sum = sum.checked_add(cost)?;
+        if let Some(label) = recorded_model(model) {
+            let entry = per_model.entry(label).or_insert(Decimal::ZERO);
+            *entry = entry.checked_add(cost)?;
+        }
+    }
+    let mut breakdown: Vec<_> = per_model
+        .into_iter()
+        .map(|(model, amount)| {
+            let cost_str = amount.normalize().to_string();
+            let cost_status = estimated_cost_status(Some(cost_str.as_str()));
+            ModelCost {
+                model,
+                cost_usd: Some(cost_str),
+                cost_status,
+            }
         })
-        .map(|cost| cost.normalize().to_string())
+        .collect();
+    sort_model_costs(&mut breakdown);
+    Some((sum.normalize().to_string(), breakdown))
 }
 
 fn native_cache_savings(
@@ -315,6 +486,7 @@ struct SessionUsage {
     models: Vec<String>,
     cost: Option<String>,
     cost_status: Option<CostStatus>,
+    model_costs: Vec<ModelCost>,
     recorded_cost: bool,
     metrics: HistoryMetrics,
 }
@@ -472,12 +644,16 @@ fn lookup_for_sessions(
     let mut saved = Some(Decimal::ZERO);
     let mut rates = HashMap::new();
     let mut models = std::collections::BTreeSet::new();
+    let mut per_model: std::collections::BTreeMap<String, PerModelAcc> =
+        std::collections::BTreeMap::new();
     while let Some(record) = records.next()? {
         let name: String = record.get(0)?;
-        if let Some(mut name) = recorded_model(&name) {
+        let record_model_label = recorded_model(&name).map(|mut name| {
             if history_alias(&name).is_none() {
                 if let Some(supplier) = record
-                    .get::<_, Option<String>>(10)?
+                    .get::<_, Option<String>>(10)
+                    .ok()
+                    .flatten()
                     .as_deref()
                     .and_then(provider_name)
                 {
@@ -487,7 +663,10 @@ fn lookup_for_sessions(
                     }
                 }
             }
-            models.insert(name);
+            name
+        });
+        if let Some(label) = &record_model_label {
+            models.insert(label.clone());
         }
         if model.is_none() && model_alias.is_none() {
             let name: String = record.get(0)?;
@@ -600,6 +779,12 @@ fn lookup_for_sessions(
             }
             _ => None,
         };
+        if let Some(label) = record_model_label {
+            per_model
+                .entry(label)
+                .or_default()
+                .record(priced, from_estimate)?;
+        }
         if let Some(v) = priced {
             used_estimate |= from_estimate;
             sum = Some(
@@ -611,18 +796,12 @@ fn lookup_for_sessions(
             missing = true;
         }
     }
-    let priced_total = sum.filter(|v| !missing || *v > Decimal::ZERO);
-    let cost_status = priced_total.map(|v| {
-        if missing {
-            CostStatus::Partial
-        } else if v.is_zero() {
-            CostStatus::Free
-        } else if used_estimate {
-            CostStatus::Estimated
-        } else {
-            CostStatus::Complete
-        }
-    });
+    let (cost, cost_status) = finish_cost(sum, missing, used_estimate);
+    let mut model_costs: Vec<_> = per_model
+        .into_iter()
+        .map(|(model, acc)| acc.finish(model))
+        .collect();
+    sort_model_costs(&mut model_costs);
     Ok(SessionUsage {
         provider,
         model,
@@ -640,8 +819,9 @@ fn lookup_for_sessions(
                 .map(|v| v.normalize().to_string()),
             redactions: 0,
         },
-        cost: priced_total.map(|v| v.normalize().to_string()),
+        cost,
         cost_status,
+        model_costs,
         recorded_cost: recorded_cost && !missing,
     })
 }
@@ -1030,6 +1210,9 @@ pub fn native(
                         row.cost_usd = Some(cost);
                         row.cost_status = usage.cost_status;
                     }
+                    if !usage.model_costs.is_empty() {
+                        row.model_costs = usage.model_costs;
+                    }
                 }
                 if row.cost_usd.is_some() && row.cost_status.is_none() {
                     row.cost_status = recorded_cost_status(row.cost_usd.as_deref());
@@ -1037,13 +1220,14 @@ pub fn native(
             }
             if row.cost_usd.is_none() {
                 let estimated = if let Some(events) = &row.native_usage_events {
-                    estimate_events(&conn, events, &price_models)
+                    estimate_events_with_breakdown(&conn, events, &price_models)
                 } else {
-                    estimate(&conn, &row.native_usage, &price_models)
+                    estimate_with_breakdown(&conn, &row.native_usage, &price_models)
                 };
-                if let Some(cost) = estimated {
+                if let Some((cost, breakdown)) = estimated {
                     row.cost_status = estimated_cost_status(Some(cost.as_str()));
                     row.cost_usd = Some(cost);
+                    row.model_costs = breakdown;
                 }
             }
             if row.metrics.input_tokens.is_none() && row.metrics.output_tokens.is_none() {
@@ -1064,12 +1248,7 @@ pub fn native(
             .keys()
             .filter_map(|model| recorded_model(model))
         {
-            if !row.models.iter().any(|recorded| {
-                recorded == &model
-                    || recorded
-                        .strip_prefix(&model)
-                        .is_some_and(|suffix| suffix.starts_with(" · "))
-            }) {
+            if !model_already_listed(&row.models, &model) {
                 row.models.push(model);
             }
         }
@@ -1077,11 +1256,29 @@ pub fn native(
             row.models
                 .extend(row.model_alias.clone().or(row.model.clone()));
         }
+        if !row.model_costs.is_empty() {
+            let existing: Vec<String> = row.model_costs.iter().map(|c| c.model.clone()).collect();
+            for model in &row.models {
+                if !model_already_listed(&existing, model) {
+                    row.model_costs.push(ModelCost {
+                        model: model.clone(),
+                        cost_usd: None,
+                        cost_status: None,
+                    });
+                }
+            }
+        }
     }
     let labels = resolved_labels(
         db,
         rows.iter()
-            .flat_map(|row| row.model_alias.iter().chain(row.models.iter()).cloned())
+            .flat_map(|row| {
+                row.model_alias
+                    .iter()
+                    .chain(row.models.iter())
+                    .chain(row.model_costs.iter().map(|c| &c.model))
+                    .cloned()
+            })
             .collect(),
         client,
     );
@@ -1093,6 +1290,9 @@ pub fn native(
         }
         row.models.sort();
         row.models.dedup();
+        if !row.model_costs.is_empty() {
+            row.model_costs = resolve_model_costs(std::mem::take(&mut row.model_costs), &labels);
+        }
         if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
             row.model.get_or_insert_with(|| name.clone());
             row.provider = row.provider.take().or_else(|| provider.clone());
@@ -1176,21 +1376,43 @@ pub fn gateway(
                     r.model = usage.model.unwrap_or_default();
                     r.model_alias = r.model_alias.take().or(usage.model_alias);
                 }
+                r.models = usage.models;
                 r.cost_usd = usage.cost;
                 r.cost_status = usage.cost_status;
+                r.model_costs = usage.model_costs;
                 r.metrics = usage.metrics;
             }
         }
     }
     let labels = resolved_labels(
         db,
-        rows.iter().filter_map(|r| r.model_alias.clone()).collect(),
+        rows.iter()
+            .flat_map(|r| {
+                r.model_alias
+                    .iter()
+                    .chain(r.models.iter())
+                    .chain(r.model_costs.iter().map(|c| &c.model))
+                    .cloned()
+            })
+            .collect(),
         client,
     );
-    for row in rows.iter_mut().filter(|r| r.model.is_empty()) {
-        if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
-            row.model.clone_from(name);
-            row.provider = row.provider.take().or_else(|| provider.clone());
+    for row in rows.iter_mut() {
+        for model in &mut row.models {
+            if let Some((name, _)) = labels.get(model) {
+                *model = name.clone();
+            }
+        }
+        row.models.sort();
+        row.models.dedup();
+        if !row.model_costs.is_empty() {
+            row.model_costs = resolve_model_costs(std::mem::take(&mut row.model_costs), &labels);
+        }
+        if row.model.is_empty() {
+            if let Some((name, provider)) = row.model_alias.as_ref().and_then(|id| labels.get(id)) {
+                row.model.clone_from(name);
+                row.provider = row.provider.take().or_else(|| provider.clone());
+            }
         }
     }
     if let Ok(audit) = db.extension_connection().lock() {
@@ -1255,6 +1477,7 @@ mod tests {
             response_id: None,
             cost_usd: None,
             cost_status: None,
+            model_costs: Vec::new(),
             metrics: Default::default(),
             cost_credits: None,
             native_usage: HashMap::from([(alias.clone(), tokens.clone())]),
@@ -1625,6 +1848,7 @@ mod tests {
                 response_id: None,
                 cost_usd: None,
                 cost_status: None,
+                model_costs: Vec::new(),
                 metrics: Default::default(),
                 cost_credits: None,
                 native_usage: Default::default(),
@@ -1859,6 +2083,7 @@ mod tests {
             response_id: None,
             cost_usd: None,
             cost_status: None,
+            model_costs: Vec::new(),
             metrics: Default::default(),
             cost_credits: None,
             native_usage: Default::default(),
@@ -1969,12 +2194,39 @@ mod tests {
             ];
             native(&db, &store, agent, &mut rows, None);
 
-            // Partial (Problem 09 exact sum: 23.3654376 + 3.1985224 = 26.56396)
+            // Partial (Problem 09 exact sum: 23.3654376 + 3.1985224 = 26.56396,
+            // Problem 11 per-model cost attribution sorted by billed cost descending)
             assert_eq!(rows[0].cost_usd.as_deref(), Some("26.56396"), "{agent:?}");
             assert_eq!(rows[0].cost_status, Some(CostStatus::Partial), "{agent:?}");
             assert_eq!(
-                serde_json::to_value(&rows[0]).unwrap()["costStatus"],
-                "partial",
+                rows[0].models,
+                vec!["fixture-unpriced-flash", "gpt-6.2-sol"],
+                "{agent:?}"
+            );
+            assert_eq!(
+                rows[0].model_costs,
+                vec![
+                    ModelCost {
+                        model: "gpt-6.2-sol".into(),
+                        cost_usd: Some("26.56396".into()),
+                        cost_status: Some(CostStatus::Complete),
+                    },
+                    ModelCost {
+                        model: "fixture-unpriced-flash".into(),
+                        cost_usd: None,
+                        cost_status: None,
+                    },
+                ],
+                "{agent:?}"
+            );
+            let partial_json = serde_json::to_value(&rows[0]).unwrap();
+            assert_eq!(partial_json["costStatus"], "partial", "{agent:?}");
+            assert_eq!(
+                partial_json["modelCosts"],
+                serde_json::json!([
+                    {"model": "gpt-6.2-sol", "costUsd": "26.56396", "costStatus": "complete"},
+                    {"model": "fixture-unpriced-flash"}
+                ]),
                 "{agent:?}"
             );
 
@@ -2000,6 +2252,15 @@ mod tests {
             assert_eq!(
                 rows[3].cost_status,
                 Some(CostStatus::Estimated),
+                "{agent:?}"
+            );
+            assert_eq!(
+                rows[3].model_costs,
+                vec![ModelCost {
+                    model: "fixture-catalog-priced".into(),
+                    cost_usd: Some("2".into()),
+                    cost_status: Some(CostStatus::Estimated),
+                }],
                 "{agent:?}"
             );
 
@@ -2062,6 +2323,27 @@ mod tests {
             assert_eq!(
                 obs_partial.cost_status,
                 Some(CostStatus::Partial),
+                "{agent:?}"
+            );
+            assert_eq!(
+                obs_partial.models,
+                vec!["gpt-6.2-sol", "unpriced-mystery-model"],
+                "{agent:?}"
+            );
+            assert_eq!(
+                obs_partial.model_costs,
+                vec![
+                    ModelCost {
+                        model: "gpt-6.2-sol".into(),
+                        cost_usd: Some("1".into()),
+                        cost_status: Some(CostStatus::Complete),
+                    },
+                    ModelCost {
+                        model: "unpriced-mystery-model".into(),
+                        cost_usd: None,
+                        cost_status: None,
+                    },
+                ],
                 "{agent:?}"
             );
             assert_eq!(obs_free.cost_usd.as_deref(), Some("0"), "{agent:?}");

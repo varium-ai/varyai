@@ -1,4 +1,5 @@
 import { historyModel } from "./historyDisplay";
+import { HistoryCostBreakdown } from "./HistoryCostBreakdown";
 import { HistoryTokenUsage, recordedTokenMetrics } from "./HistoryTokenUsage";
 import { Terminal, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -18,6 +19,11 @@ export function HistorySource({
   const rate = row?.metrics?.cacheHitRate ?? route?.metrics?.cacheHitRate;
   const saved = row?.metrics?.cacheSavedUsd ?? route?.metrics?.cacheSavedUsd;
   const redactions = row?.metrics?.redactions || route?.metrics?.redactions;
+  const costUsd = row?.costUsd ?? route?.costUsd;
+  const costStatus = row?.costUsd != null ? row.costStatus : route?.costStatus;
+  const modelCosts = row?.modelCosts?.length
+    ? row.modelCosts
+    : route?.modelCosts;
   const { label, provider } = historyModel(row, route);
   const fields = [
     t(route ? "sessionHistory.observed" : "sessionHistory.local"),
@@ -52,9 +58,17 @@ export function HistorySource({
       {route ? <Zap size={14} /> : <Terminal size={14} />}
       <div className="history-source-details">
         <span>{fields.filter(Boolean).join(" · ")}</span>
-        <HistoryTokenUsage
-          metrics={recordedTokenMetrics(row?.metrics, route?.metrics)}
-        />
+        <div className="history-source-metrics">
+          <HistoryTokenUsage
+            metrics={recordedTokenMetrics(row?.metrics, route?.metrics)}
+          />
+          <HistoryCostBreakdown
+            costUsd={costUsd}
+            costStatus={costStatus}
+            modelCosts={modelCosts}
+            costCredits={row?.costCredits}
+          />
+        </div>
       </div>
     </div>
   );

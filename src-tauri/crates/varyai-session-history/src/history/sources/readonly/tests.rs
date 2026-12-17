@@ -894,6 +894,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 response_id: None,
                 cost_usd: None,
                 cost_status: None,
+                model_costs: Vec::new(),
                 cost_credits: None,
                 metrics: Default::default(),
                 native_usage: Default::default(),

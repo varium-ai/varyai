@@ -879,8 +879,19 @@ it("renders distinct labels, data attributes, and tooltips for all five cost sta
         archived: false,
         nativeId: "partial-id",
         model: "DeepSeek-V4.1-Flash",
+        models: ["DeepSeek-V4.1-Flash", "GPT-6.2 Sol"],
         costUsd: "26.56396",
         costStatus: "partial",
+        modelCosts: [
+          {
+            model: "GPT-6.2 Sol",
+            costUsd: "26.56396",
+            costStatus: "complete",
+          },
+          {
+            model: "DeepSeek-V4.1-Flash",
+          },
+        ],
       },
       {
         reference: { agent: "codex", key: "complete-key" },
@@ -975,10 +986,23 @@ it("renders distinct labels, data attributes, and tooltips for all five cost sta
   const partialCard = await screen.findByRole("button", {
     name: /Mixed model partial cost/,
   });
+  const partialModel = partialCard.querySelector(".history-card-model");
+  expect(partialModel).toHaveTextContent("sessionHistory.multiModelSummary");
+  expect(partialModel).toHaveAttribute(
+    "title",
+    expect.stringContaining("DeepSeek-V4.1-Flash / GPT-6.2 Sol"),
+  );
   const partialCost = partialCard.querySelector(".history-card-cost");
   expect(partialCost).toHaveAttribute("data-cost-status", "partial");
   expect(partialCost).toHaveTextContent("sessionHistory.costPartialLabel");
-  expect(partialCost).toHaveAttribute("title", "sessionHistory.costPartial");
+  expect(partialCost).toHaveAttribute(
+    "title",
+    expect.stringContaining("GPT-6.2 Sol: $26.56396"),
+  );
+  expect(partialCost).toHaveAttribute(
+    "title",
+    expect.stringContaining("DeepSeek-V4.1-Flash: sessionHistory.costUnpriced"),
+  );
 
   const completeCard = screen.getByRole("button", {
     name: /Complete recorded cost/,
@@ -1028,7 +1052,7 @@ it("defines localized cost status labels and tooltips in all four runtime locale
     import("@/i18n/locales/zh-TW.json"),
   ]);
   for (const mod of locales) {
-    const sh = mod.default.sessionHistory as Record<string, string>;
+    const sh = mod.default.sessionHistory as Record<string, unknown>;
     for (const key of [
       "costPartialLabel",
       "costEstimatedLabel",
@@ -1037,9 +1061,19 @@ it("defines localized cost status labels and tooltips in all four runtime locale
       "costPartial",
       "costEstimated",
       "costFree",
+      "multiModelSummary",
+      "costUnpriced",
+      "costBreakdownLabel",
+      "costBreakdownModel",
+      "costBreakdownResult",
+      "costBreakdownStatus",
+      "costStatusComplete",
+      "costStatusPartial",
+      "costStatusEstimated",
+      "costStatusFree",
     ]) {
       expect(typeof sh[key]).toBe("string");
-      expect(sh[key].trim().length).toBeGreaterThan(0);
+      expect((sh[key] as string).trim().length).toBeGreaterThan(0);
     }
   }
 });

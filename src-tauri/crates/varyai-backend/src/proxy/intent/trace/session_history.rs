@@ -10,6 +10,8 @@ pub struct HistoryObservation {
     pub key: String,
     pub agent: Agent,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip)]
@@ -22,6 +24,8 @@ pub struct HistoryObservation {
     pub cost_usd: Option<String>,
     #[serde(rename = "costStatus", skip_serializing_if = "Option::is_none")]
     pub cost_status: Option<crate::session_manager::history_shared::CostStatus>,
+    #[serde(default, rename = "modelCosts", skip_serializing_if = "Vec::is_empty")]
+    pub model_costs: Vec<crate::session_manager::history_shared::ModelCost>,
     #[serde(skip)]
     pub live: bool,
     pub(super) updated: i64,
@@ -188,11 +192,13 @@ impl Store {
                 key,
                 updated: chrono::Utc::now().timestamp_millis(),
                 model: String::new(),
+                models: Vec::new(),
                 provider: None,
                 model_alias: None,
                 live: true,
                 cost_usd: None,
                 cost_status: None,
+                model_costs: Vec::new(),
                 metrics: Default::default(),
             });
             rows.truncate(CAPACITY);
@@ -349,11 +355,13 @@ impl Store {
                     live: true,
                     cost_usd: None,
                     cost_status: None,
+                    model_costs: Vec::new(),
                     metrics: Default::default(),
                     key: URL_SAFE_NO_PAD.encode(digest),
                     agent,
                     provider: connected.map(|c| c.provider_name.clone()),
                     model_alias: None,
+                    models: Vec::new(),
                     model: if model.len() <= 4096 {
                         model.to_owned()
                     } else {
