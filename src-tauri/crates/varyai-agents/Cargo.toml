@@ -1,0 +1,16 @@
+[package]
+name = "varyai-agents"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+toml = "0.8"
+varyai-agent-spec = { path = "../varyai-agent-spec" }
+varyai-backend = { path = "../varyai-backend" }

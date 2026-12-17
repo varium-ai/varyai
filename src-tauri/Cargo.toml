@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/varyai-agent-spec",
+    "crates/varyai-agents",
     "crates/varyai-tool-risk-core",
     "crates/varyai-protocol-transforms",
     "crates/varyai-dlp-core",
@@ -17,6 +18,7 @@ members = [
 default-members = [
     ".",
     "crates/varyai-agent-spec",
+    "crates/varyai-agents",
     "crates/varyai-tool-risk-core",
     "crates/varyai-protocol-transforms",
     "crates/varyai-dlp-core",
@@ -61,6 +63,7 @@ tauri-build = { version = "2.4.0", features = [] }
 
 [dependencies]
 varyai-agent-spec = { path = "crates/varyai-agent-spec" }
+varyai-agents = { path = "crates/varyai-agents" }
 varyai-backend = { path = "crates/varyai-backend" }
 varyai-session-history = { path = "crates/varyai-session-history" }
 varyai-ops = { path = "crates/varyai-ops" }

@@ -13,7 +13,7 @@ enum PickerIds {
     Stable,
 }
 
-pub(super) fn named_catalog(
+pub fn named_catalog(
     catalog: &[Model],
     selected: &str,
     model_map: &mut BTreeMap<String, String>,
@@ -631,7 +631,7 @@ fn edit(
         Ok(())
     })
 }
-pub(super) fn client_config(catalog: &[Model], base: &str, token: &str, selected: &str) -> Value {
+pub fn client_config(catalog: &[Model], base: &str, token: &str, selected: &str) -> Value {
     let mut rows = catalog
         .iter()
         .map(|m| {

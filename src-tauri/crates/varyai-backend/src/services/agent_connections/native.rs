@@ -58,6 +58,12 @@ fn observe(app: &'static str) -> NativeModel {
 }
 
 fn selection(app: &str) -> Result<Option<String>, String> {
+    if let Some(adapter) = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.default_model())
+    {
+        return adapter.observe_native_model();
+    }
     if app == "claude-desktop" {
         return desktop_selection(
             &crate::claude_desktop_config::get_config_library_path().map_err(|_| FAILED)?,
@@ -114,7 +120,7 @@ pub fn starting_model(app: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn model_string(value: Option<&Value>) -> Result<Option<String>, String> {
+pub fn model_string(value: Option<&Value>) -> Result<Option<String>, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(None);
     };

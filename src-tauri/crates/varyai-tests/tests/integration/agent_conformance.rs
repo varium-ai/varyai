@@ -1,0 +1,266 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::json;
+use serial_test::serial;
+use varyai_agent_spec::{IntegrationKind, ModelControlMode};
+use varyai_backend::agent_plugin::{global_registry, AgentRegistry};
+use varyai_backend::proxy::intent::{Menu, MenuModel, Session, Target};
+use varyai_backend::services::agent_connections::{native, Manager};
+use varyai_backend::services::intent_routing::RoutingGroup as Group;
+
+struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl EnvGuard {
+    fn set(vars: &[(&'static str, &std::path::Path)]) -> Self {
+        let saved = vars
+            .iter()
+            .map(|(key, _)| (*key, std::env::var_os(key)))
+            .collect();
+        for (key, path) in vars {
+            std::env::set_var(key, path);
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let _ = varyai_backend::settings::reload_settings();
+    }
+}
+
+fn synthetic_menu() -> Menu {
+    let group: Group = serde_json::from_value(json!({
+        "id": "fixture",
+        "name": "Fixture",
+        "revision": 0,
+        "enabled": true,
+        "members": [],
+        "defaultMemberId": "a",
+        "fallbackMemberIds": [],
+        "intentRecognitionEnabled": false,
+        "classifierTarget": null,
+        "classificationBudgetMs": 2000,
+        "rules": []
+    }))
+    .expect("synthetic group");
+    let alias = group.alias();
+    let target = Target {
+        provider_id: "fixture".into(),
+        model: "exact".into(),
+        upstream: None,
+        effort: Default::default(),
+        url: "http://127.0.0.1:1/responses".parse().expect("fixture url"),
+        headers: Default::default(),
+        official: false,
+        credentials: None,
+        scheduling: Arc::default(),
+        fixed_effort: None,
+    };
+    Menu {
+        token: String::new(),
+        models: HashMap::from([(
+            alias.clone(),
+            MenuModel {
+                alias: alias.clone(),
+                label: "Fixture".into(),
+                description: "VaryAI routing group",
+                order: 0,
+            },
+        )]),
+        default_model: Some(alias.clone()),
+        omitted_entries: 0,
+        context_settings: Default::default(),
+        groups: HashMap::from([(
+            alias,
+            Arc::new(Session {
+                group,
+                targets: vec![target],
+                classifier: None,
+                client: reqwest::Client::new(),
+                created: Instant::now(),
+                bindings: Arc::default(),
+            }),
+        )]),
+    }
+}
+
+#[test]
+fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
+    let registry = varyai_agents::build_registry();
+    assert!(!registry.is_empty(), "pilot registry must not be empty");
+
+    for plugin in registry.all() {
+        let spec = plugin.spec();
+        assert_eq!(spec.id, plugin.id());
+
+        match spec.capabilities.integration {
+            IntegrationKind::None => {
+                assert!(
+                    plugin.integration().is_none(),
+                    "{} declares IntegrationKind::None but returned Some(integration)",
+                    spec.id
+                );
+            }
+            expected_kind => {
+                let adapter = plugin.integration().unwrap_or_else(|| {
+                    panic!(
+                        "{} declares {:?} but returned None for integration()",
+                        spec.id, expected_kind
+                    )
+                });
+                assert_eq!(
+                    adapter.kind(),
+                    expected_kind,
+                    "integration kind mismatch for {}",
+                    spec.id
+                );
+            }
+        }
+
+        match spec.capabilities.default_model {
+            ModelControlMode::Unsupported => {
+                assert!(
+                    plugin.default_model().is_none(),
+                    "{} declares Unsupported default_model but returned Some",
+                    spec.id
+                );
+            }
+            expected_mode => {
+                let adapter = plugin.default_model().unwrap_or_else(|| {
+                    panic!(
+                        "{} declares {:?} but returned None for default_model()",
+                        spec.id, expected_mode
+                    )
+                });
+                assert_eq!(
+                    adapter.mode(),
+                    expected_mode,
+                    "default_model mode mismatch for {}",
+                    spec.id
+                );
+            }
+        }
+
+        if spec.capabilities.desktop_restart {
+            let desktop = spec
+                .desktop
+                .expect("desktop_restart plugin must declare DesktopIdentitySpec");
+            assert!(
+                !desktop.macos_bundle_ids.is_empty(),
+                "{} missing macOS bundle IDs",
+                spec.id
+            );
+            assert!(
+                !desktop.windows_layouts.is_empty(),
+                "{} missing Windows layouts",
+                spec.id
+            );
+        }
+
+        assert_eq!(
+            plugin.security_audit().session_label_prefix,
+            spec.gateway.session_label_prefix,
+            "security audit prefix mismatch for {}",
+            spec.id
+        );
+    }
+}
+
+#[test]
+fn registry_rejects_duplicate_plugin_registrations() {
+    struct StubPlugin(varyai_agent_spec::AgentId);
+
+    impl varyai_backend::agent_plugin::AgentPlugin for StubPlugin {
+        fn id(&self) -> varyai_agent_spec::AgentId {
+            self.0
+        }
+    }
+
+    let mut registry = AgentRegistry::new();
+    assert!(registry.is_empty());
+    registry
+        .register(Arc::new(StubPlugin(varyai_agent_spec::AgentId::Kimi)))
+        .expect("first registration succeeds");
+    assert_eq!(registry.len(), 1);
+    assert!(registry.get_by_str("kimi").is_some());
+    assert!(
+        registry
+            .register(Arc::new(StubPlugin(varyai_agent_spec::AgentId::Kimi)))
+            .is_err(),
+        "duplicate AgentId registration must fail"
+    );
+}
+
+#[test]
+#[serial]
+fn pilot_kimi_strangler_fig_round_trip_preserves_user_config() {
+    let _lock = super::support::test_mutex()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    super::support::ensure_test_home();
+
+    let installed = varyai_agents::ensure_installed();
+    assert!(global_registry().is_some());
+    assert!(installed.get_by_str("kimi").is_some());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kimi_home = dir.path().join("kimi-home");
+    std::fs::create_dir_all(&kimi_home).expect("create kimi home");
+    let _env = EnvGuard::set(&[("KIMI_CODE_HOME", &kimi_home)]);
+    varyai_backend::settings::reload_settings().expect("reload settings");
+
+    let config_path = kimi_home.join("config.toml");
+    let original = "# keep user comment\ntheme = \"light\"\ndefault_model = \"native-kimi\"\n";
+    std::fs::write(&config_path, original).expect("write baseline kimi config");
+
+    // Read-only native model observation dispatches through KimiPlugin.
+    assert_eq!(
+        native::starting_model("kimi").expect("observe native kimi model"),
+        Some("native-kimi".to_owned())
+    );
+
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+    let menu = synthetic_menu();
+    let alias = menu.default_model.clone().expect("default model");
+    let origin = "http://127.0.0.1:9";
+
+    let receipt = manager
+        .build("kimi", &menu, origin, &alias)
+        .expect("build kimi receipt via plugin");
+    let token = receipt.token.clone();
+    manager.install(receipt).expect("install kimi receipt");
+
+    let status = manager.status("kimi").expect("kimi status");
+    assert!(status.enabled);
+    assert!(status.configured);
+    assert_eq!(status.model.as_deref(), Some(alias.as_str()));
+
+    let live_after_install =
+        std::fs::read_to_string(&config_path).expect("read installed kimi config");
+    assert!(live_after_install.contains("theme = \"light\""));
+    assert!(live_after_install.contains(&token));
+
+    // Idempotent refresh preserves selection via KimiPlugin::selection_paths.
+    let refreshed = manager
+        .refresh("kimi", &menu, origin)
+        .expect("refresh kimi")
+        .expect("refreshed receipt");
+    assert_eq!(refreshed.model, alias);
+
+    // Disconnect restores user's baseline config with zero leaked local tokens.
+    manager.disconnect("kimi").expect("disconnect kimi");
+    let restored = std::fs::read_to_string(&config_path).expect("read restored kimi config");
+    assert_eq!(restored, original);
+    assert!(!restored.contains(&token));
+}

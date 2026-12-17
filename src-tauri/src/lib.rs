@@ -859,6 +859,8 @@ pub fn run() {
     }
     // Record crashes in the VaryAI device root.
     panic_hook::setup_panic_hook();
+    // Register vertical Agent plugins for Strangler Fig dispatch.
+    varyai_agents::ensure_installed();
 
     let mut builder = tauri::Builder::default();
 

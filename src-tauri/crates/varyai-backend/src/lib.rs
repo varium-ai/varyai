@@ -8,6 +8,7 @@
 
 pub use varyai_agent_spec;
 
+pub mod agent_plugin;
 pub mod app_config;
 pub mod app_store;
 pub mod auto_launch;

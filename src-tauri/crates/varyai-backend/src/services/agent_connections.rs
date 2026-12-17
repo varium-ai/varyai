@@ -5,7 +5,7 @@ mod claude_policy;
 mod deepseek_recovery_tests;
 pub mod desktop;
 pub mod desktop_config;
-mod document;
+pub mod document;
 mod harness_credentials;
 mod hermes;
 
@@ -23,12 +23,12 @@ pub mod native;
 #[cfg(test)]
 mod parity_tests;
 mod picker;
-mod projections;
+pub mod projections;
 pub use projections::wire_id;
 pub mod bosagent;
 #[cfg(test)]
 mod readable_tests;
-mod reasoning;
+pub mod reasoning;
 mod selection;
 #[cfg(test)]
 mod source_label_tests;
@@ -435,7 +435,7 @@ fn is_transient_read_error(error: &std::io::Error) -> bool {
     }
 }
 
-fn read(path: &Path) -> Result<Option<String>, String> {
+pub fn read(path: &Path) -> Result<Option<String>, String> {
     for attempt in 0..READ_RETRY_ATTEMPTS {
         let should_retry = match fs::symlink_metadata(path) {
             Ok(meta)
@@ -619,7 +619,7 @@ impl FileEdit {
     ) -> Result<Self, String> {
         Self::prepare_inner(path, Format::Json, allow_array, update)
     }
-    fn prepare_format(
+    pub fn prepare_format(
         path: PathBuf,
         format: Format,
         update: impl FnOnce(&mut Value) -> Result<(), String>,
@@ -1772,6 +1772,22 @@ fn build_with_token(
         suspended: false,
         applied_at_ms: Some(chrono::Utc::now().timestamp_millis()),
     };
+    if let Some(adapter) = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.integration())
+    {
+        let mut ctx = crate::agent_plugin::ProjectionContext {
+            catalog: &catalog,
+            menu,
+            base_url: &base,
+            token: &token,
+            selected,
+            receipt: &mut receipt,
+            previous,
+        };
+        adapter.project(&mut ctx)?;
+        return Ok(receipt);
+    }
     match app {
         "bosagent" => {
             bosagent::project(&bosagent::root()?, &catalog, &base, &mut receipt, previous)?

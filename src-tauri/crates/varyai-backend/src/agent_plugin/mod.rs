@@ -1,0 +1,150 @@
+//! Agent plugin contracts and Strangler Fig registry.
+//!
+//! Core engines in `varyai-backend` depend only on these capability traits and
+//! static specs from `varyai-agent-spec`, never on concrete Agent plugin
+//! implementations (which live in `varyai-agents`).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+use varyai_agent_spec::{AgentId, AgentSpec, IntegrationKind, ModelControlMode};
+
+use crate::proxy::intent::Menu;
+use crate::services::agent_connections::{Model, Receipt};
+
+/// Mutable context supplied to [`ClientIntegrationAdapter::project`].
+pub struct ProjectionContext<'a> {
+    pub catalog: &'a [Model],
+    pub menu: &'a Menu,
+    pub base_url: &'a str,
+    pub token: &'a str,
+    pub selected: &'a str,
+    pub receipt: &'a mut Receipt,
+    pub previous: Option<&'a Receipt>,
+}
+
+/// Capability 1: Client-side configuration projection or managed integration.
+pub trait ClientIntegrationAdapter: Send + Sync {
+    fn kind(&self) -> IntegrationKind;
+
+    /// Populate `ctx.receipt` with field-owned configuration edits for this Agent.
+    fn project(&self, ctx: &mut ProjectionContext<'_>) -> Result<(), String>;
+}
+
+/// Capability 2: New-session default model observation and native selection paths.
+pub trait DefaultModelAdapter: Send + Sync {
+    fn mode(&self) -> ModelControlMode;
+
+    /// Native configuration field paths representing user-selected default models.
+    fn selection_paths(&self) -> &'static [&'static [&'static str]];
+
+    /// Strictly read-only observation of the client's current starting model.
+    fn observe_native_model(&self) -> Result<Option<String>, String>;
+}
+
+/// Capability 5 (scaffold): Static, lock-free security audit metadata.
+///
+/// Hot-path consumers read immutable values from this spec without acquiring
+/// locks or allocating during request forwarding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecurityAuditSpec {
+    pub session_label_prefix: Option<&'static str>,
+    pub headerless_skew_ms: i64,
+    pub private_headers_to_strip: &'static [&'static str],
+}
+
+impl SecurityAuditSpec {
+    pub const DEFAULT_HEADERLESS_SKEW_MS: i64 = 3_000;
+
+    pub fn default_for(id: AgentId) -> Self {
+        Self {
+            session_label_prefix: id.spec().gateway.session_label_prefix,
+            headerless_skew_ms: Self::DEFAULT_HEADERLESS_SKEW_MS,
+            private_headers_to_strip: &[],
+        }
+    }
+}
+
+/// Vertical per-Agent plugin combining static metadata with optional capability facets.
+pub trait AgentPlugin: Send + Sync {
+    fn id(&self) -> AgentId;
+
+    fn spec(&self) -> &'static AgentSpec {
+        self.id().spec()
+    }
+
+    fn integration(&self) -> Option<&dyn ClientIntegrationAdapter> {
+        None
+    }
+
+    fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
+        None
+    }
+
+    fn security_audit(&self) -> SecurityAuditSpec {
+        SecurityAuditSpec::default_for(self.id())
+    }
+}
+
+/// Process-local registry of vertically sliced [`AgentPlugin`] implementations.
+#[derive(Default)]
+pub struct AgentRegistry {
+    plugins: BTreeMap<AgentId, Arc<dyn AgentPlugin>>,
+}
+
+impl AgentRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a plugin, rejecting duplicate Agent IDs or mismatched specs.
+    pub fn register(&mut self, plugin: Arc<dyn AgentPlugin>) -> Result<(), String> {
+        let id = plugin.id();
+        if plugin.spec().id != id {
+            return Err(format!(
+                "agent plugin spec mismatch: plugin id '{}' != spec id '{}'",
+                id,
+                plugin.spec().id
+            ));
+        }
+        if self.plugins.contains_key(&id) {
+            return Err(format!("duplicate agent plugin registration for '{id}'"));
+        }
+        self.plugins.insert(id, plugin);
+        Ok(())
+    }
+
+    pub fn get(&self, id: AgentId) -> Option<&dyn AgentPlugin> {
+        self.plugins.get(&id).map(Arc::as_ref)
+    }
+
+    pub fn get_by_str(&self, raw: &str) -> Option<&dyn AgentPlugin> {
+        AgentId::parse(raw).and_then(|id| self.get(id))
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &dyn AgentPlugin> {
+        self.plugins.values().map(Arc::as_ref)
+    }
+
+    pub fn len(&self) -> usize {
+        self.plugins.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+}
+
+static GLOBAL_REGISTRY: OnceLock<AgentRegistry> = OnceLock::new();
+
+/// Install the process-wide [`AgentRegistry`] once at startup (or in tests).
+///
+/// Subsequent calls are no-ops and return the already-installed registry.
+pub fn install_global_registry(registry: AgentRegistry) -> &'static AgentRegistry {
+    GLOBAL_REGISTRY.get_or_init(|| registry)
+}
+
+/// Read the process-wide [`AgentRegistry`] if installed (lock-free).
+pub fn global_registry() -> Option<&'static AgentRegistry> {
+    GLOBAL_REGISTRY.get()
+}

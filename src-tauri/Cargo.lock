@@ -6623,6 +6623,7 @@ dependencies = [
  "tower",
  "uuid",
  "varyai-agent-spec",
+ "varyai-agents",
  "varyai-backend",
  "varyai-dlp-core",
  "varyai-dlp-payload",
@@ -6642,6 +6643,16 @@ version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "varyai-agents"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "toml 0.8.23",
+ "varyai-agent-spec",
+ "varyai-backend",
 ]
 
 [[package]]
@@ -6917,6 +6928,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "reqwest 0.12.28",
  "serde_json",
  "serial_test",
  "tao",
@@ -6927,6 +6939,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "varyai",
  "varyai-agent-spec",
+ "varyai-agents",
  "varyai-backend",
  "wry",
 ]

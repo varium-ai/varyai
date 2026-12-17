@@ -43,7 +43,7 @@ pub(super) fn qoder(row: &mut Value, model: &Model) {
     }
 }
 
-pub(super) fn kimi(row: &mut Value, model: &Model) {
+pub fn kimi(row: &mut Value, model: &Model) {
     let levels = model
         .reasoning_levels
         .iter()

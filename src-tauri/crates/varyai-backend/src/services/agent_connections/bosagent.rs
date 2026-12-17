@@ -77,7 +77,7 @@ pub(super) fn uses_root(receipt: &Receipt, root: &Path) -> bool {
     })
 }
 
-pub(super) fn desktop_path(root: &Path) -> PathBuf {
+pub fn desktop_path(root: &Path) -> PathBuf {
     root.join("host/desktop.json")
 }
 
@@ -438,7 +438,7 @@ fn deleted_credential_revision(record: &Value, vault: &Path) -> Result<Option<u6
     Ok(Some(revision))
 }
 
-pub(super) fn project(
+pub fn project(
     root: &Path,
     catalog: &[Model],
     base: &str,
@@ -678,7 +678,7 @@ pub(super) fn encode_desktop(value: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(&state).map_err(|_| FAILED.into())
 }
 
-pub(super) fn starting_model(value: &Value) -> Option<&Value> {
+pub fn starting_model(value: &Value) -> Option<&Value> {
     let provider = value["selectedProvider"].as_str()?;
     value
         .get("authCatalogs")?

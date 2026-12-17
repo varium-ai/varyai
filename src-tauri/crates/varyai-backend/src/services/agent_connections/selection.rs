@@ -3,6 +3,12 @@ use super::{at, put, Receipt, FAILED};
 use serde_json::Value;
 
 pub(super) fn paths(app: &str) -> &'static [&'static [&'static str]] {
+    if let Some(adapter) = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.default_model())
+    {
+        return adapter.selection_paths();
+    }
     match app {
         "claude" => &[&["env", "ANTHROPIC_MODEL"], &["model"]],
         "pi" => &[&["defaultProvider"], &["defaultModel"]],
