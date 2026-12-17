@@ -6622,6 +6622,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "tower",
  "uuid",
+ "varyai-agent-spec",
  "varyai-backend",
  "varyai-dlp-core",
  "varyai-dlp-payload",

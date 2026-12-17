@@ -326,6 +326,7 @@ define_invoke_groups! {
         commands::is_lightweight_mode,
     }
     mod dispatch_agent_connections {
+        commands::get_agent_manifests,
         commands::list_agent_connections,
         commands::get_agent_connection,
         commands::diagnose_codex_proxy,

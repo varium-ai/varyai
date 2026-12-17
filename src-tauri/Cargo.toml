@@ -60,6 +60,7 @@ test-hooks = ["varyai-backend/test-hooks"]
 tauri-build = { version = "2.4.0", features = [] }
 
 [dependencies]
+varyai-agent-spec = { path = "crates/varyai-agent-spec" }
 varyai-backend = { path = "crates/varyai-backend" }
 varyai-session-history = { path = "crates/varyai-session-history" }
 varyai-ops = { path = "crates/varyai-ops" }

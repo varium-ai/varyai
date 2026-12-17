@@ -182,6 +182,14 @@ pub(crate) async fn diagnose_codex_proxy(
 }
 
 #[tauri::command]
+pub(crate) fn get_agent_manifests() -> Vec<varyai_agent_spec::AgentManifest> {
+    varyai_agent_spec::all_specs()
+        .iter()
+        .map(varyai_agent_spec::AgentManifest::from)
+        .collect()
+}
+
+#[tauri::command]
 pub(crate) async fn get_agent_native_models(
 ) -> Result<Vec<agent_connections::native::NativeModel>, String> {
     tokio::task::spawn_blocking(agent_connections::native::list)
