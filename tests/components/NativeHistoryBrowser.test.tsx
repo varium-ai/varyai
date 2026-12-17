@@ -166,6 +166,9 @@ it.each(["codex", "claude", "openclaw", "hermes", "trae-intl"] as const)(
       await screen.findByRole("button", { name: /New session/ }),
     );
     expect(newCard.getByText(/\$0\.00/)).toBeVisible();
+    expect(newCard.getByText(/\$0\.00/).getAttribute("title")).toContain(
+      "sessionHistory.accountingScopeHelp",
+    );
     expect(await screen.findByText("New CLI reply")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Open session" })).toBeVisible();
     expect(read).toHaveBeenLastCalledWith(row.reference, 0);
@@ -1010,7 +1013,10 @@ it("renders distinct labels, data attributes, and tooltips for all five cost sta
   const completeCost = completeCard.querySelector(".history-card-cost");
   expect(completeCost).toHaveAttribute("data-cost-status", "complete");
   expect(completeCost).toHaveTextContent("$0.15");
-  expect(completeCost).toHaveAttribute("title", "sessionHistory.costComplete");
+  expect(completeCost).toHaveAttribute(
+    "title",
+    expect.stringContaining("sessionHistory.costComplete"),
+  );
 
   const estimatedCard = screen.getByRole("button", {
     name: /Estimated catalog cost/,
@@ -1020,7 +1026,7 @@ it("renders distinct labels, data attributes, and tooltips for all five cost sta
   expect(estimatedCost).toHaveTextContent("sessionHistory.costEstimatedLabel");
   expect(estimatedCost).toHaveAttribute(
     "title",
-    "sessionHistory.costEstimated",
+    expect.stringContaining("sessionHistory.costEstimated"),
   );
 
   const freeCard = screen.getByRole("button", {
@@ -1029,7 +1035,10 @@ it("renders distinct labels, data attributes, and tooltips for all five cost sta
   const freeCost = freeCard.querySelector(".history-card-cost");
   expect(freeCost).toHaveAttribute("data-cost-status", "free");
   expect(freeCost).toHaveTextContent("sessionHistory.costFreeLabel");
-  expect(freeCost).toHaveAttribute("title", "sessionHistory.costFree");
+  expect(freeCost).toHaveAttribute(
+    "title",
+    expect.stringContaining("sessionHistory.costFree"),
+  );
 
   const unknownCard = screen.getByRole("button", {
     name: /Unknown unpriced session/,

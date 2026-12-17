@@ -69,6 +69,12 @@ export function HistorySource({
             costCredits={row?.costCredits}
           />
         </div>
+        {row && (
+          <div className="text-xs leading-5 text-muted-foreground">
+            <p>{t("sessionHistory.transcriptScopeHelp")}</p>
+            <p>{t("sessionHistory.accountingScopeHelp")}</p>
+          </div>
+        )}
       </div>
     </div>
   );

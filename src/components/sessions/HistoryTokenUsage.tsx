@@ -130,6 +130,9 @@ export function HistoryTokenUsage({ metrics }: { metrics?: HistoryMetrics }) {
               className="space-y-2 py-3 leading-5 tabular-nums"
             >
               <strong>{t(totalKey, { amount: format(total) })}</strong>
+              <p className="max-w-sm text-muted-foreground">
+                {t("sessionHistory.accountingScopeHelp")}
+              </p>
               <ul className="grid gap-x-4 sm:grid-cols-2">
                 {unknownBreakdown ? (
                   UNKNOWN_BREAKDOWN_KEYS.map((key) => (
@@ -199,6 +202,9 @@ export function HistoryTokenUsage({ metrics }: { metrics?: HistoryMetrics }) {
                 </ul>
               ) : null}
               <p className="border-t border-border pt-2 text-muted-foreground">
+                {t("sessionHistory.scopeMainHelp")}
+              </p>
+              <p className="text-muted-foreground">
                 {t("sessionHistory.inputTokenFormula")}
               </p>
             </TooltipContent>

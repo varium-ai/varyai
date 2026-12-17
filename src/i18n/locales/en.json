@@ -5068,6 +5068,9 @@
     "templateMemberSelected": "Selected"
   },
   "sessionHistory": {
+    "transcriptScopeHelp": "Transcript: messages from the selected conversation. Separate subagent runs and internal requests may not appear here.",
+    "accountingScopeHelp": "Tokens and cost cover recorded requests attributed to this session, including any identified subagent or auxiliary usage. They are not a token count of the visible messages. Missing records may leave totals incomplete.",
+    "scopeMainHelp": "Main conversation groups requests without an identified subagent or auxiliary marker; it is not a visible-message token count. Unclassified usage has insufficient category evidence.",
     "scopeMain": "Main conversation",
     "scopeSubagent": "Subagents",
     "scopeAuxiliary": "Auxiliary requests",

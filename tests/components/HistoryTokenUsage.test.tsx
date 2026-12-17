@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { APP_IDS } from "@/config/appConfig";
 import { recordedTokenMetrics } from "@/components/sessions/HistoryTokenUsage";
 import { HistorySource } from "@/components/sessions/HistorySource";
-import type { HistoryMetrics } from "@/lib/api/sessions";
+import type { HistoryMetrics, HistoryRow } from "@/lib/api/sessions";
 import en from "@/i18n/locales/en.json";
 import zh from "@/i18n/locales/zh.json";
 import ja from "@/i18n/locales/ja.json";
@@ -42,6 +42,47 @@ async function mount(metrics?: HistoryMetrics, language = "en") {
 }
 
 describe("history token presentation", () => {
+  it.each(Object.keys(resources))(
+    "explains recorded request scope in the token tooltip in %s",
+    async (language) => {
+      const { i18n } = await mount(example, language);
+      fireEvent.focus(
+        screen.getByRole("button", {
+          name: i18n.t("sessionHistory.tokenUsage"),
+        }),
+      );
+      const tip = await screen.findByRole("tooltip");
+      expect(tip).toHaveTextContent(
+        i18n.t("sessionHistory.accountingScopeHelp"),
+      );
+      expect(tip).toHaveTextContent(i18n.t("sessionHistory.scopeMainHelp"));
+    },
+  );
+
+  it.each([...APP_IDS.filter((agent) => agent !== "glm"), "omp"])(
+    "discloses transcript versus accounting scope for %s even with cost-only history",
+    async (agent) => {
+      const { i18n } = await mount();
+      render(
+        <I18nextProvider i18n={i18n}>
+          <HistorySource
+            row={
+              {
+                reference: { agent, key: "fixture" },
+                costUsd: "0.130576",
+              } as HistoryRow
+            }
+          />
+        </I18nextProvider>,
+      );
+      expect(
+        screen.getByText(i18n.t("sessionHistory.transcriptScopeHelp")),
+      ).toBeVisible();
+      expect(
+        screen.getByText(i18n.t("sessionHistory.accountingScopeHelp")),
+      ).toBeVisible();
+    },
+  );
   it("shows source-independent scope totals and partial costs without guessing unknown usage", async () => {
     await mount({
       ...example,

@@ -4994,6 +4994,9 @@
     "templateMemberSelected": "已選"
   },
   "sessionHistory": {
+    "transcriptScopeHelp": "正文範圍：所選會話中的訊息。子代理的獨立執行過程和內部請求可能未在此顯示。",
+    "accountingScopeHelp": "Token 和費用統計已記錄並歸屬此會話的請求，包含已識別的子代理或輔助用量，並非目前可見訊息的 Token 數；記錄缺失時合計可能不完整。",
+    "scopeMainHelp": "「主對話」表示未識別出子代理或輔助標記的請求，並非可見訊息的 Token 數；「未分類」表示缺少可靠的類別依據。",
     "scopeMain": "主對話",
     "scopeSubagent": "子代理",
     "scopeAuxiliary": "輔助請求",

@@ -134,3 +134,7 @@ Usage accounting validates an explicitly supplied parent session independently o
 ### Parent and subagent usage totals
 
 Parent session totals include main conversation, subagent and auxiliary usage exactly once across proxy and native sources. Keep request scope and child identity as local evidence separate from billing source. A verified native child journal can refine a plain proxy request classification; neither import order may change totals. Report rows without reliable category evidence as unclassified. The token tooltip shows category token/cost totals without displaying child IDs or inventing missing prices. See [subagent accounting verification](../qa/2026-12-17-subagent-usage.md).
+
+### Transcript and accounting scope
+
+Session detail must state that the selected transcript is not the accounting boundary. Recorded request totals may include subagent runs and internal auxiliary activity absent from visible messages; missing records can leave totals incomplete. Show category evidence when available, retain unclassified usage explicitly, and explain that main conversation means requests without an identified child/auxiliary marker. Do not describe recorded totals as visible-message tokens or guaranteed complete native usage. List cost metadata and the token tooltip use the same scope explanation. See [verification](../qa/2026-12-17-history-accounting-scope.md).

@@ -5067,6 +5067,9 @@
     "templateMemberSelected": "已选"
   },
   "sessionHistory": {
+    "transcriptScopeHelp": "正文范围：所选会话中的消息。子代理的独立执行过程和内部请求可能未在此展示。",
+    "accountingScopeHelp": "Token 和费用统计已记录并归属此会话的请求，包含已识别的子代理或辅助用量，并非当前可见消息的 Token 数；记录缺失时合计可能不完整。",
+    "scopeMainHelp": "“主对话”表示没有识别出子代理或辅助标记的请求，并非可见消息的 Token 数；“未分类”表示缺少可靠的类别依据。",
     "scopeMain": "主对话",
     "scopeSubagent": "子代理",
     "scopeAuxiliary": "辅助请求",
