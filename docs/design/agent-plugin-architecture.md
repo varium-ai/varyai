@@ -278,9 +278,9 @@ Separates the **shared durable recycle-bin state machine** from **Agent-specific
 | Trash Effect | Representative Agents | Behavior |
 | :--- | :--- | :--- |
 | `NativeRecycle` | `claude`, `codex`, `grokbuild`, `pi`, `omp`, `gemini`, `qwen`, `deepseek-harness`, `qoder` | Stage files/pages into trash, restore with collision checks, purge native files & DB rows (e.g., Codex multi-page rollouts + subagents + `state.db`) |
-| `NativeArchive` | `zcode`, `claude-desktop`, `kimi` | Archive/unarchive or delete via packaged native storage server |
+| `NativeArchive` | `claude-desktop`, `kimi` | Archive/unarchive native records and stage owned files for permanent cleanup |
 | `DeferredBridge` | `workbuddy`, `workbuddy-ai` | Offline local trash move/restore; confirmed permanent purge verifies identity and deletes via desktop bridge with in-place retry |
-| `VaryOnly` | `openclaw`, `trae`, `trae-intl`, `doubaowork`, `t3code`, `bosagent`, DB-backed `opencode`/`hermes` | Device-local visibility suppression + gateway cutoff only; never mutates native data |
+| `VaryOnly` | `zcode`, `openclaw`, `trae`, `trae-intl`, `doubaowork`, `t3code`, `bosagent`, DB-backed `opencode`/`hermes` | Device-local visibility suppression + gateway cutoff only; never mutates native data. ZCode legacy receipts also finish locally and retain suppression after clear. |
 
 - **Shared Engine Owns:** Trash index persistence, crash-recoverable `Phase` state machine (`Ready` -> `StagingPurge` -> `Purging` -> `Purged`/`Restored`), gateway cutoff suppression, legacy visibility-only receipt validation/upgrade, open-session continuation warnings.
 - **Plugin Owns:**

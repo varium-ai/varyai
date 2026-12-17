@@ -1,5 +1,74 @@
 # Agent feature coverage
 
+## ZCode local record cleanup (2026-12-17)
+
+Pre-implementation inventory checked against frontend APP_IDS, backend connection
+APPS and native history Agent::ALL. The user explicitly requested ZCode-only local
+cleanup. Shared Rust paths apply on macOS and Windows, including desktop and
+companion CLI history. Native platform acceptance is pending.
+
+| Agent | Entry points / adapters | Runtime / UI state | Verification |
+| --- | --- | --- | --- |
+| zcode | History recycle, restore and single/bulk clear; current and legacy receipts | Local visibility only; no task archive, native process or session deletion; four-locale clear-record labels | Synthetic native-byte preservation, grant, invalid reference, missing index/manifest and legacy-phase regressions passed on macOS; native macOS/Windows pending |
+| claude | CLI journals | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| claude-desktop | Desktop Code/Cowork adapters | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| codex | CLI/Desktop legacy and paginated journals | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| gemini | CLI adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| grokbuild | CLI adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| opencode | CLI/Desktop file and database adapters | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| openclaw | File and database adapters | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| hermes | CLI/Desktop adapters | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| pi | CLI adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| omp | Native-only oh-my-pi adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| workbuddy | China Desktop/CLI adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| workbuddy-ai | International Desktop/CLI adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| qoder | Desktop/CLI adapters | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| doubaowork | Desktop adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| trae | China Desktop adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| trae-intl | International Desktop adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| kimi | CLI/Desktop adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| qwen | CLI adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| deepseek-harness | Native adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| glm | Gateway-only history | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| t3code | Desktop adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+| bosagent | Native adapter | Existing cleanup and UI preserved | Shared regressions planned; no new native acceptance |
+
+Verification: working tree over 92c82adc on macOS arm64, Rust 1.98.1 and pnpm
+10.12.3, including concurrent unrelated Hermes/Qoder changes. The new regression
+failed before implementation with NativeArchive instead of VaryOnly, then passed.
+The final history crate suite passed 349 tests with 6 pre-existing opt-in skips.
+Frontend unit tests passed 233 files / 5,161 tests; after expanding the local
+cleanup tests, the final UI and inventory subset passed 17 tests. Typecheck,
+renderer build, frontend formatting, production dependency audit, cargo check,
+cargo test --lib, cargo test (including 124 integration tests), and strict Clippy
+passed. Cargo check for the final history edits and final strict Clippy also passed.
+Helper checks passed: development runner, CI policy, Pi sessions, WorkBuddy
+history, Qoder history and Doubao history. Logs are under /tmp/varyai-zcode-*.log.
+Full workspace rustfmt reports concurrent formatting changes in agent_connections.rs
+and history/sources/readonly.rs; the three changed trash Rust files pass rustfmt.
+No unrelated files were reformatted. git diff --check passed. Other helper suites,
+native UI acceptance, Windows/Linux and remote CI were not run; no all-platform
+acceptance is claimed. No app was launched, installed or replaced, and no real
+conversation was mutated. The other inventory rows retain existing synthetic
+coverage from the shared suites; their native acceptance remains unchanged.
+
+Submission verification used the isolated staged tree recorded in
+/tmp/varyai-zcode-submit-tree, exported to /tmp/varyai-zcode-submit. Workspace
+rustfmt, cargo check and workspace strict Clippy passed without unrelated
+uncommitted Hermes/Qoder changes. Frontend typecheck, renderer build, all 5,159
+tests, formatting and production audit passed. The full documented helper
+inventory ran: the installed Qoder codec case failed with qoder_codec_unavailable
+(2 passed, 1 failed). Its staged source and test are byte-identical to the base
+revision; pending Qoder changes remain excluded. This local helper gap is
+disclosed before commit and is not passed. All other helpers passed. Native
+platform acceptance and remote CI remain separate from local checks.
+
+The isolated cargo test --lib run failed only the installed Qoder codec case
+(6,173 backend tests passed, 1 failed); it reports the same unsupported codec
+as the helper. cargo test --workspace is recorded independently and must not be
+treated as passing if it encounters that case. These failures are outside the
+ZCode/local-copy changes; no assertion or native compatibility check was disabled.
+
 ## WorkBuddy completed conversation deletion (2026-12-17)
 
 Pre-implementation inventory checked against frontend APP_IDS, backend connection APPS and native history identities. No native conversation is deleted during diagnosis.

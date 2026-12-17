@@ -202,3 +202,17 @@ Old file-only WorkBuddy trash entries must show disabled permanent deletion with
 ## Qwen preview direct project journals (2026-12-11)
 
 Use a disposable granted Qwen home containing both `projects/<project>/chats/<old>.jsonl` parts-based history and `projects/<project>/<new>.jsonl` content-based history. Refresh the native Qwen filter and verify both rows. For the new layout, check the prompt-derived title, project, native model, prompt count and assistant usage. Verify metadata headers before the first user message do not hide the row; explicit active-leaf markers select the displayed branch; internal attachment and thinking text is excluded. A foreign sessionId must not be read as the selected file. Check with Windows-style native project metadata separately on Windows. This change does not add continuation eligibility or native deletion support. Native UI acceptance remains pending.
+
+## ZCode local cleanup acceptance (2026-12-17)
+
+On macOS and Windows, use disposable task-index and companion transcript stores.
+Grant history access, recycle one conversation, restore it, recycle it again and
+choose **Clear VaryAI record**. Verify the selected row remains hidden in VaryAI,
+the bin is empty, a neighbor remains visible, and both native stores are unchanged.
+No ZCode process or desktop window should be required. Repeat with a legacy archive
+receipt and interrupted purge, missing/corrupt manifest, and missing native index.
+Restore changes VaryAI visibility only; an older native archive flag remains set.
+Disabled access and invalid references must fail without changing native data.
+Verify single and mixed bulk confirmations in all four runtime languages; ZCode
+must count as local cleanup, never as a native permanent-deletion target.
+Synthetic coverage does not establish native platform acceptance.

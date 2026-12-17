@@ -132,7 +132,12 @@ fn cleanup_effects_distinguish_native_files_from_shared_stores() {
         assert!(eligible(agent, &file));
         if matches!(
             agent,
-            Agent::Openclaw | Agent::Trae | Agent::TraeIntl | Agent::Opencode | Agent::Hermes
+            Agent::Openclaw
+                | Agent::Trae
+                | Agent::TraeIntl
+                | Agent::Opencode
+                | Agent::Hermes
+                | Agent::Zcode
         ) {
             assert_eq!(actual, Effect::VaryOnly);
         }
@@ -713,39 +718,179 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
 }
 
 #[test]
-fn zcode_archive_is_scoped_to_the_same_idle_local_task() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let db = Connection::open(root.join("tasks-index.sqlite")).unwrap();
-    db.execute_batch("CREATE TABLE hosts(host_id TEXT PRIMARY KEY,kind TEXT);
-        CREATE TABLE tasks(workspace_key TEXT,task_id TEXT,workspace_path TEXT,workspace_identity TEXT,host_id TEXT,archived INTEGER,task_status TEXT,created_at INTEGER,updated_at INTEGER,deleted INTEGER,cli_deleted INTEGER,PRIMARY KEY(workspace_key,task_id));
-        INSERT INTO hosts VALUES('one','local'),('two','remote');
-        INSERT INTO tasks VALUES('a','sess_demo','/fixture',NULL,'one',0,'completed',1,1,0,0),('b','sess_demo','/other',NULL,'two',0,'completed',1,1,0,0);").unwrap();
-    let identity = zcode::scope(&root, "demo").unwrap();
-    let flags = || {
-        db.query_row("SELECT SUM(archived) FROM tasks", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .unwrap()
+fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
+    const FIXTURE: &str = "VARY_ZCODE_LOCAL_CLEANUP_FIXTURE";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!(
+                    "{}::zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts",
+                    module_path!().split_once("::").unwrap().1
+                ),
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
     };
-    zcode::archive(&root, "demo", &identity, true).unwrap();
-    assert_eq!(flags(), 1);
-    assert!(zcode::scope(&root, "demo").is_err());
-    zcode::archive(&root, "demo", &identity, false).unwrap();
-    assert_eq!(flags(), 0);
-    db.execute("UPDATE tasks SET created_at=2 WHERE host_id='one'", [])
-        .unwrap();
-    assert!(zcode::archive(&root, "demo", &identity, true).is_err());
-    db.execute(
-        "UPDATE tasks SET updated_at=?1 WHERE host_id='one'",
-        [chrono::Utc::now().timestamp_millis()],
+    let fixture = PathBuf::from(path);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let agent = Agent::Zcode;
+    let root = agent.home().unwrap();
+    assert!(root.starts_with(&fixture));
+    fs::create_dir_all(&root).unwrap();
+    let native = root.join("tasks-index.sqlite");
+    let db = Connection::open(&native).unwrap();
+    db.execute_batch(
+        "CREATE TABLE hosts(host_id,kind); INSERT INTO hosts VALUES(1,'local');
+        CREATE TABLE tasks(task_id,title,workspace_path,host_id,deleted,cli_deleted,archived);
+        INSERT INTO tasks VALUES('sess_demo','Synthetic title','/fixture',1,0,0,1),
+        ('sess_neighbor','Synthetic neighbor','/fixture',1,0,0,0);",
     )
     .unwrap();
+    drop(db);
+    let body = root.parent().unwrap().join("cli/db/db.sqlite");
+    fs::create_dir_all(body.parent().unwrap()).unwrap();
+    let db = Connection::open(&body).unwrap();
+    db.execute_batch(r#"CREATE TABLE session(id TEXT PRIMARY KEY,time_deleted INTEGER,revert TEXT);
+        CREATE TABLE message(id,session_id,time_created,data);
+        CREATE TABLE part(id,message_id,session_id,time_created,data);
+        INSERT INTO session VALUES('sess_demo',NULL,NULL),('sess_neighbor',NULL,NULL);
+        INSERT INTO message VALUES('q','sess_demo',1,'{"role":"user"}'),('n','sess_neighbor',1,'{"role":"user"}');
+        INSERT INTO part VALUES('q','q','sess_demo',1,'{"type":"text","text":"Synthetic prompt"}'),
+        ('n','n','sess_neighbor',1,'{"type":"text","text":"Synthetic neighbor"}');"#).unwrap();
+    drop(db);
+    let before = (fs::read(&native).unwrap(), fs::read(&body).unwrap());
+    let states = serde_json::to_value(crate::access::list().unwrap()).unwrap();
+    let scope = states
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["agent"] == "zcode")
+        .unwrap()["scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    crate::access::update(agent, Some(&scope)).unwrap();
+    let rows = super::super::list(agent, 0, None).unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    let reference = rows
+        .iter()
+        .find(|r| r.native_id == "demo")
+        .unwrap()
+        .reference
+        .clone();
     assert_eq!(
-        zcode::scope(&root, "demo"),
-        Err("sessionHistory.nativeActive")
+        rows.iter()
+            .find(|r| r.native_id == "demo")
+            .unwrap()
+            .cleanup_effect,
+        Effect::VaryOnly
     );
-    assert_eq!(flags(), 0);
+    let read = || list(agent, str::to_owned).unwrap().entries.pop().unwrap();
+    move_sessions(agent, vec![reference.clone()]).unwrap();
+    assert_eq!(super::super::list(agent, 0, None).unwrap().rows.len(), 1);
+    assert_eq!(read().cleanup_effect, Effect::VaryOnly);
+    restore(read().reference).unwrap();
+    assert_eq!(super::super::list(agent, 0, None).unwrap().rows.len(), 2);
+    move_sessions(agent, vec![reference.clone()]).unwrap();
+    let grant = Grant::acquire(agent).unwrap();
+    assert!(load(&grant).unwrap()["demo"]
+        .as_ref()
+        .unwrap()
+        .manifest
+        .is_none());
+    let entry = read();
+    let invalid = Reference {
+        agent,
+        key: digest(b"unknown receipt"),
+    };
+    assert!(purge(invalid).is_err());
+    purge(entry.reference).unwrap();
+    assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+    assert_eq!(super::super::list(agent, 0, None).unwrap().rows.len(), 1);
+    assert!(load(&grant).unwrap()["demo"].is_none());
+    // Old releases archived tasks and could fail after starting native deletion.
+    // Every old phase must now finish locally, even with missing native schema/data.
+    for phase in [
+        Phase::Ready,
+        Phase::StagingPurge,
+        Phase::Purging,
+        Phase::Purged,
+        Phase::Restored,
+    ] {
+        for clear in [false, true] {
+            let key = digest(Uuid::new_v4().as_bytes());
+            let home = store(&root).unwrap();
+            let bin = files::bin(&home, &key, true).unwrap();
+            let plan = files::Manifest {
+                task_scope: "obsolete identity".into(),
+                archive: None,
+                workbuddy: None,
+                qoder: None,
+                title: Some("Synthetic legacy title".into()),
+                project: None,
+                paths: Vec::new(),
+                catalogs: Vec::new(),
+            };
+            let hash = files::save(&bin, &plan).unwrap();
+            let mut index = load(&grant).unwrap();
+            index.insert(
+                "demo".into(),
+                Some(Deleted {
+                    key: key.clone(),
+                    native_key: Some(reference.key.clone()),
+                    deleted_at: 1,
+                    root_index: 0,
+                    gateway_cutoff: Some(1),
+                    manifest: Some(hash),
+                    phase,
+                }),
+            );
+            save_index(&grant, &index).unwrap();
+            assert_eq!(read().cleanup_effect, Effect::VaryOnly);
+            // A damaged manifest must still allow local-only cleanup.
+            if phase == Phase::Purging {
+                bin.remove_file("manifest.json").unwrap();
+                fs::rename(&native, root.join("unavailable.sqlite")).unwrap();
+                assert_eq!(read().cleanup_effect, Effect::VaryOnly);
+            }
+            let receipt = Reference {
+                agent,
+                key: key.clone(),
+            };
+            if clear {
+                purge(receipt).unwrap();
+            } else {
+                restore(receipt).unwrap();
+            }
+            assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+            assert_eq!(hides_native(&load(&grant).unwrap(), "demo"), clear);
+            assert!(files::bin(&home, &key, false).is_err());
+            if phase == Phase::Purging {
+                fs::rename(root.join("unavailable.sqlite"), &native).unwrap();
+            }
+        }
+    }
+    let mut index = load(&grant).unwrap();
+    index.remove("demo");
+    save_index(&grant, &index).unwrap();
+    move_sessions(agent, vec![reference.clone()]).unwrap();
+    let receipt = read().reference;
+    crate::access::update(agent, None).unwrap();
+    assert_eq!(purge(receipt), Err("sessionHistory.denied"));
+    assert_eq!(
+        move_sessions(agent, vec![reference]),
+        Err("sessionHistory.denied")
+    );
+    assert_eq!((fs::read(native).unwrap(), fs::read(body).unwrap()), before);
 }
 
 #[test]

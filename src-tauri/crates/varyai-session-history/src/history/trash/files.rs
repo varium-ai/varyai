@@ -151,6 +151,9 @@ pub(super) fn plan(
     f: &FileEntry,
     row: Row,
 ) -> Result<Manifest> {
+    if agent == Agent::Zcode {
+        return Err(UNSUPPORTED);
+    }
     let mut paths = Vec::new();
     let mut ids = Vec::new();
     let mut archive = None;
@@ -168,7 +171,7 @@ pub(super) fn plan(
         archive = card.map(archive::Archive::Claude);
     } else if agent == Agent::Kimi {
         (paths, archive) = archive::Archive::kimi(home, f)?;
-    } else if agent != Agent::Zcode {
+    } else {
         let logical = compression::logical(&f.path);
         let parent = logical.parent().ok_or(STALE)?;
         let id = &f.id;
@@ -308,11 +311,7 @@ pub(super) fn plan(
         archive,
         workbuddy,
         qoder,
-        task_scope: if agent == Agent::Zcode {
-            zcode::scope(root, &f.id)?
-        } else {
-            String::new()
-        },
+        task_scope: String::new(),
         catalogs: catalog::capture(agent, root, &ids)?,
         title: row.title,
         project: row.project,

@@ -8,20 +8,28 @@ import zh from "@/i18n/locales/zh.json";
 import ja from "@/i18n/locales/ja.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
 
-it.each([
-  ["en", en],
-  ["zh", zh],
-  ["ja", ja],
-  ["zh-TW", zhTW],
-] as const)(
-  "uses clear-record confirmation for retained native history in %s",
-  async (lng, locale) => {
+it.each(
+  (
+    [
+      ["en", en],
+      ["zh", zh],
+      ["ja", ja],
+      ["zh-TW", zhTW],
+    ] as const
+  ).flatMap(([lng, locale]) =>
+    (["openclaw", "zcode"] as const).map(
+      (agent) => [lng, locale, agent] as const,
+    ),
+  ),
+)(
+  "uses clear-record confirmation for retained native history in %s (%s, %s)",
+  async (lng, locale, agent) => {
     const i18n = createInstance();
     await i18n.init({ lng, resources: { [lng]: { translation: locale } } });
     const onPurge = vi.fn();
     const entry = {
       kind: "native" as const,
-      reference: { agent: "openclaw" as const, key: "synthetic" },
+      reference: { agent, key: "synthetic" },
       title: "Synthetic retained conversation",
       project: null,
       deletedAt: 1,
