@@ -6636,6 +6636,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "varyai-agent-spec"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "varyai-backend"
 version = "0.5.0"
 dependencies = [
@@ -6701,6 +6709,7 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+ "varyai-agent-spec",
  "varyai-dlp-core",
  "varyai-dlp-payload",
  "varyai-protocol-bridge",
@@ -6916,6 +6925,7 @@ dependencies = [
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "varyai",
+ "varyai-agent-spec",
  "varyai-backend",
  "wry",
 ]

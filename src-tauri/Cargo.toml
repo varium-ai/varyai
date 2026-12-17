@@ -1,6 +1,7 @@
 [workspace]
 members = [
     ".",
+    "crates/varyai-agent-spec",
     "crates/varyai-tool-risk-core",
     "crates/varyai-protocol-transforms",
     "crates/varyai-dlp-core",
@@ -15,6 +16,7 @@ members = [
 ]
 default-members = [
     ".",
+    "crates/varyai-agent-spec",
     "crates/varyai-tool-risk-core",
     "crates/varyai-protocol-transforms",
     "crates/varyai-dlp-core",

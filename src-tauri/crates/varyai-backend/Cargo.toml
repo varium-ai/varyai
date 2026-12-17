@@ -24,6 +24,7 @@ test-support = [
 ]
 
 [dependencies]
+varyai-agent-spec = { path = "../varyai-agent-spec" }
 varyai-tool-risk-core = { path = "../varyai-tool-risk-core" }
 varyai-protocol-transforms = { path = "../varyai-protocol-transforms" }
 varyai-dlp-core = { path = "../varyai-dlp-core" }

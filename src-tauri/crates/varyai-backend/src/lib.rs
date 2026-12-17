@@ -6,6 +6,8 @@
 
 #![allow(dead_code, clippy::result_unit_err)]
 
+pub use varyai_agent_spec;
+
 pub mod app_config;
 pub mod app_store;
 pub mod auto_launch;

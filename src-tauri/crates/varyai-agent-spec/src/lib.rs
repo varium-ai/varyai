@@ -1,0 +1,22 @@
+//! Canonical Agent identity, capabilities, cross-platform descriptors,
+//! flat-JSON flag maps, and sanitized plugin error types.
+//!
+//! This crate intentionally carries zero heavy runtime dependencies so core
+//! crates (`varyai-dlp-core`, `varyai-tool-risk-core`, `varyai-proxy-core`,
+//! `varyai-backend`, `varyai-session-history`) and the renderer manifest IPC
+//! can share one authoritative Agent catalog.
+
+mod catalog;
+mod error;
+mod flags;
+mod id;
+mod manifest;
+
+pub use catalog::{all_specs, spec_by_id, SPECS};
+pub use error::{PluginError, PluginErrorKind, UnknownAgentIdError};
+pub use flags::{AgentFlags, AgentMap};
+pub use id::{AgentId, AgentLifecycle};
+pub use manifest::{
+    AgentCapabilities, AgentManifest, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
+    GatewayProfileSpec, IntegrationKind, ModelControlMode, TrashEffectKind,
+};

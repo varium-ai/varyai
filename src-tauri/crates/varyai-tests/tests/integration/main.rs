@@ -2,6 +2,7 @@
 // copies of cc_switch_lib on every `cargo test` invocation.
 mod support;
 
+mod agent_spec_parity;
 mod app_config_load;
 mod app_type_parse;
 mod hermes_roundtrip;
