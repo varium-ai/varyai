@@ -563,11 +563,12 @@ export function useAgentUpdates(
     }
     updateTask(app, task.attempt, { resuming: false });
   }
-  const canInstallCli = (app: AppId) => !!cliTools[app] && app !== "codex";
+  const canInstallCli = (app: AppId) =>
+    !!cliTools[app] && app !== "codex" && app !== "hermes";
   const desktopInstaller = (app: AppId): DesktopAgentInstallerInfo | null =>
-    desktopInstallers.data?.[app] ?? null;
+    app === "hermes" ? null : (desktopInstallers.data?.[app] ?? null);
   const canInstallDesktop = (app: AppId) =>
-    !canInstallCli(app) && !!desktopInstaller(app);
+    app !== "hermes" && !canInstallCli(app) && !!desktopInstaller(app);
   // Native probes return all apps. Concurrent rows may have newer observations
   // in the cache, so publish only the entry this operation is verifying.
   function mergeObservation<T>(
@@ -713,38 +714,6 @@ export function useAgentUpdates(
           failed = true;
           failureReason = failure.failureReason;
         }
-      }
-      if (app === "hermes") {
-        if (cancelled || timedOut || failed || missingNode) {
-          setInstallResult({
-            app,
-            outcome: cancelled
-              ? "cancelled"
-              : timedOut
-                ? "timedOut"
-                : missingNode
-                  ? "missingNode"
-                  : "failed",
-            failureReason,
-          });
-          return;
-        }
-        // The installer has finished. Only the local executable can confirm readiness.
-        const local = await settingsApi
-          .getToolVersions(["hermes"], undefined, true)
-          .catch(() => []);
-        const version = local.find((entry) => entry.name === "hermes");
-        const verified = !!version?.version && !version.installed_but_broken;
-        if (verified) {
-          mergeObservation(["agent-installations"], app, true);
-          client.setQueryData(cliKey(app), version);
-          void client.invalidateQueries({ queryKey: cliKey(app) });
-        }
-        setInstallResult({
-          app,
-          outcome: verified ? "installed" : "unverified",
-        });
-        return;
       }
       // An exit code alone is not evidence that the selected CLI is usable.
       const [presence, versions] = await Promise.allSettled([

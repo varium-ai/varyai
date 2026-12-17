@@ -185,7 +185,7 @@ const websites: Record<AppId, string | null> = {
   gemini: "https://geminicli.com/",
   grokbuild: "https://grok.com/",
   openclaw: "https://openclaw.ai/",
-  hermes: "https://github.com/NousResearch/hermes-agent",
+  hermes: "https://hermesagent.com/",
   qoder: "https://qoder.cn/",
   doubaowork: "https://www.doubao.com/work",
   trae: "https://www.trae.cn/",
