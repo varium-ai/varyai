@@ -124,6 +124,34 @@ impl Adapter {
     }
 }
 
+/// Resolve the canonical built-in tool schema identifier for a known client.
+pub fn schema_for_client(client: &str) -> Option<&'static str> {
+    match client {
+        "claude" | "claude_code" => Some(CLAUDE_TOOLS_SCHEMA),
+        "claude-desktop" => Some(CLAUDE_DESKTOP_TOOLS_SCHEMA),
+        "codex" => Some(CODEX_TOOLS_SCHEMA),
+        "gemini" => Some(GEMINI_TOOLS_SCHEMA),
+        "openai" => Some(OPENAI_TOOLS_SCHEMA),
+        "pi" => Some(PI_TOOLS_SCHEMA),
+        "workbuddy" => Some(WORKBUDDY_TOOLS_SCHEMA),
+        "workbuddy-ai" => Some(WORKBUDDY_AI_TOOLS_SCHEMA),
+        "qoder" => Some(QODER_TOOLS_SCHEMA),
+        "kimi" => Some(KIMI_TOOLS_SCHEMA),
+        "qwen" => Some(QWEN_TOOLS_SCHEMA),
+        "zcode" => Some(ZCODE_TOOLS_SCHEMA),
+        "deepseek-harness" => Some(HARNESS_TOOLS_SCHEMA),
+        "t3code" => Some(T3_TOOLS_SCHEMA),
+        "opencode" => Some(OPENCODE_TOOLS_SCHEMA),
+        "openclaw" => Some(OPENCLAW_TOOLS_SCHEMA),
+        "hermes" => Some(HERMES_TOOLS_SCHEMA),
+        "grokbuild" => Some(GROKBUILD_TOOLS_SCHEMA),
+        "trae" => Some(TRAE_TOOLS_SCHEMA),
+        "trae-intl" => Some(TRAE_INTL_TOOLS_SCHEMA),
+        "doubaowork" => Some(DOUBAO_TOOLS_SCHEMA),
+        _ => None,
+    }
+}
+
 fn registered_adapter(obs: &ToolObservation) -> Option<Adapter> {
     if obs.source == ObservationSource::ClientReport {
         return (obs.stage == ObservationStage::Reported
@@ -156,30 +184,7 @@ fn registered_adapter(obs: &ToolObservation) -> Option<Adapter> {
         return None;
     }
     let client = obs.tool.client.as_deref()?;
-    let schema = match client {
-        "claude" | "claude_code" => CLAUDE_TOOLS_SCHEMA,
-        "claude-desktop" => CLAUDE_DESKTOP_TOOLS_SCHEMA,
-        "codex" => CODEX_TOOLS_SCHEMA,
-        "gemini" => GEMINI_TOOLS_SCHEMA,
-        "openai" => OPENAI_TOOLS_SCHEMA,
-        "pi" => PI_TOOLS_SCHEMA,
-        "workbuddy" => WORKBUDDY_TOOLS_SCHEMA,
-        "workbuddy-ai" => WORKBUDDY_AI_TOOLS_SCHEMA,
-        "qoder" => QODER_TOOLS_SCHEMA,
-        "kimi" => KIMI_TOOLS_SCHEMA,
-        "qwen" => QWEN_TOOLS_SCHEMA,
-        "zcode" => ZCODE_TOOLS_SCHEMA,
-        "deepseek-harness" => HARNESS_TOOLS_SCHEMA,
-        "t3code" => T3_TOOLS_SCHEMA,
-        "opencode" => OPENCODE_TOOLS_SCHEMA,
-        "openclaw" => OPENCLAW_TOOLS_SCHEMA,
-        "hermes" => HERMES_TOOLS_SCHEMA,
-        "grokbuild" => GROKBUILD_TOOLS_SCHEMA,
-        "trae" => TRAE_TOOLS_SCHEMA,
-        "trae-intl" => TRAE_INTL_TOOLS_SCHEMA,
-        "doubaowork" => DOUBAO_TOOLS_SCHEMA,
-        _ => return None,
-    };
+    let schema = schema_for_client(client)?;
     if obs.tool.definition_ref.as_deref() != Some(schema) {
         return None;
     }

@@ -33,8 +33,10 @@ impl AgentPlugin for HermesPlugin {
     fn security_audit(&self) -> SecurityAuditSpec {
         SecurityAuditSpec {
             session_label_prefix: Some("hermes_"),
+            audit_session_prefix: Some("hermes_"),
             headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
             private_headers_to_strip: PRIVATE_HEADERS,
+            ..SecurityAuditSpec::default_for(self.id())
         }
     }
 }

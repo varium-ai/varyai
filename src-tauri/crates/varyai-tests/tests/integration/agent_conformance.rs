@@ -634,3 +634,130 @@ fn history_registry_installed_with_22_agent_parity_and_dual_delete_contracts() {
         "LegacyReadOnly Glm must not be registered in HistoryPluginRegistry"
     );
 }
+
+#[test]
+fn security_audit_spec_matches_tool_risk_catalog_and_hot_path_policies() {
+    let registry = varyai_agents::ensure_installed();
+
+    // 1. Every Agent's SecurityAuditSpec.tool_schema_id matches varyai-tool-risk-core.
+    for id in varyai_agent_spec::AgentId::ALL {
+        let plugin = registry
+            .get(id)
+            .unwrap_or_else(|| panic!("missing plugin for {id}"));
+        let audit = plugin.security_audit();
+        let expected_schema =
+            varyai_backend::services::tool_risk::adapters::schema_for_client(id.as_str());
+        assert_eq!(
+            audit.tool_schema_id, expected_schema,
+            "tool_schema_id mismatch for {id}"
+        );
+        assert_eq!(
+            varyai_backend::agent_plugin::security_audit_for(id),
+            audit,
+            "security_audit_for({id}) must reflect installed plugin"
+        );
+    }
+
+    // 2. Every KNOWN_CLIENTS entry (except non-Agent aliases "claude_code" and "openai")
+    //    resolves to an installed AgentPlugin with a non-None tool_schema_id.
+    for &client in varyai_backend::services::tool_risk::types::KNOWN_CLIENTS {
+        if matches!(client, "claude_code" | "openai") {
+            continue;
+        }
+        let plugin = registry
+            .get_by_str(client)
+            .unwrap_or_else(|| panic!("KNOWN_CLIENTS entry '{client}' missing from AgentRegistry"));
+        assert!(
+            plugin.security_audit().tool_schema_id.is_some(),
+            "KNOWN_CLIENTS entry '{client}' must declare tool_schema_id"
+        );
+    }
+
+    // 3. OpenClaw headerless skew window is 10s; default is 3s.
+    assert_eq!(
+        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::OpenClaw)
+            .headerless_skew_ms,
+        10_000
+    );
+    assert_eq!(
+        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::Claude)
+            .headerless_skew_ms,
+        3_000
+    );
+
+    // 4. Private header stripping removes only client-declared private headers.
+    let mut hermes_headers = reqwest::header::HeaderMap::new();
+    hermes_headers.insert(
+        "x-vary-hermes-session-id",
+        "synthetic-session".parse().expect("header"),
+    );
+    hermes_headers.insert("x-request-id", "keep-me".parse().expect("header"));
+    varyai_backend::agent_plugin::strip_private_headers(
+        varyai_agent_spec::AgentId::Hermes,
+        &mut hermes_headers,
+    );
+    assert!(!hermes_headers.contains_key("x-vary-hermes-session-id"));
+    assert_eq!(
+        hermes_headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok()),
+        Some("keep-me")
+    );
+
+    let mut pi_headers = reqwest::header::HeaderMap::new();
+    pi_headers.insert(
+        "x-vary-pi-session-id",
+        "synthetic-pi".parse().expect("header"),
+    );
+    pi_headers.insert("x-request-id", "keep-pi".parse().expect("header"));
+    varyai_backend::agent_plugin::strip_private_headers(
+        varyai_agent_spec::AgentId::Pi,
+        &mut pi_headers,
+    );
+    assert!(!pi_headers.contains_key("x-vary-pi-session-id"));
+    assert_eq!(
+        pi_headers.get("x-request-id").and_then(|v| v.to_str().ok()),
+        Some("keep-pi")
+    );
+
+    // 5. audit_session_id applies plugin-declared audit_session_prefix.
+    let mut h = reqwest::header::HeaderMap::new();
+    h.insert(
+        "x-vary-hermes-session-id",
+        "sess-123".parse().expect("header"),
+    );
+    assert_eq!(
+        varyai_backend::proxy::security::audit_session_id(
+            &varyai_backend::app_config::AppType::Hermes,
+            &h,
+            &json!({})
+        )
+        .as_deref(),
+        Some("hermes_sess-123")
+    );
+
+    // 6. collect_tool_schemas resolves built-in schemas through SecurityAuditSpec
+    //    and enforces the 1,024-tool catalog ceiling.
+    let body = json!({
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "terminal",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "command": { "type": "string" } },
+                    "required": ["command"]
+                }
+            }
+        }]
+    });
+    let schemas = varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&body, "hermes");
+    assert_eq!(schemas.len(), 1);
+    assert_eq!(schemas[0].name, "terminal");
+    assert_eq!(
+        schemas[0].schema,
+        varyai_backend::services::tool_risk::adapters::HERMES_TOOLS_SCHEMA
+    );
+    // Non-agent "openai" client has no built-in client-side schemas.
+    assert!(varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&body, "openai").is_empty());
+}

@@ -484,24 +484,10 @@ pub fn audit_session_id(app_type: &AppType, headers: &HeaderMap, body: &Value) -
         {
             return edition.session_id(id);
         }
-        let prefix = format!("{}_", app_type.as_str());
-        let id = if matches!(
-            app_type,
-            AppType::WorkBuddy
-                | AppType::WorkBuddyAi
-                | AppType::Kimi
-                | AppType::Qwen
-                | AppType::ZCode
-                | AppType::DeepSeekHarness
-                | AppType::Glm
-                | AppType::OpenCode
-                | AppType::Hermes
-                | AppType::DoubaoWork
-        ) && !id.starts_with(&prefix)
-        {
-            format!("{prefix}{id}")
-        } else {
-            id.to_string()
+        let audit = crate::agent_plugin::security_audit_for(app_type.agent_id());
+        let id = match audit.audit_session_prefix {
+            Some(prefix) if !id.starts_with(prefix) => format!("{prefix}{id}"),
+            _ => id.to_string(),
         };
         (id.len() <= 256).then_some(id)
     } else {

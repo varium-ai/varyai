@@ -43,6 +43,7 @@ impl AgentPlugin for TraeFamilyPlugin {
             }),
             headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
             private_headers_to_strip: &[],
+            ..SecurityAuditSpec::default_for(self.id())
         }
     }
 }

@@ -32,6 +32,7 @@ impl AgentPlugin for CodexPlugin {
             session_label_prefix: Some("codex_"),
             headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
             private_headers_to_strip: &[],
+            ..SecurityAuditSpec::default_for(self.id())
         }
     }
 }

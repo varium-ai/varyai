@@ -15,9 +15,8 @@ use varyai_backend::proxy::security::identity::ContentFingerprint;
 
 const TURN_WINDOW_MS: i64 = 60_000;
 const AMBIGUOUS_MARGIN_MS: i64 = 5_000;
-const HEADERLESS_REQUEST_SKEW_MS: i64 = 3_000;
-// OpenClaw can persist a user turn several seconds before sending the request.
-const OPENCLAW_REQUEST_DELAY_MS: i64 = 10_000;
+const HEADERLESS_REQUEST_SKEW_MS: i64 =
+    varyai_backend::agent_plugin::SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS;
 const MAX_CANDIDATES: usize = 24;
 
 pub use varyai_backend::session_manager::history_shared::{
@@ -96,11 +95,9 @@ struct Candidates {
 }
 impl Candidates {
     fn attributable_id(&self, index: usize, finding: &Finding) -> Option<&str> {
-        let limit = if finding.agent == Agent::Openclaw {
-            OPENCLAW_REQUEST_DELAY_MS
-        } else {
-            HEADERLESS_REQUEST_SKEW_MS
-        };
+        let limit =
+            varyai_backend::agent_plugin::security_audit_for(finding.agent.agent_id())
+                .headerless_skew_ms;
         if is_headerless_like(finding) && self.best_delta[index] > limit {
             return None;
         }

@@ -237,6 +237,7 @@ pub async fn handle(
         }
         headers.append(name.clone(), value.clone());
     }
+    crate::agent_plugin::strip_private_headers(app_type.agent_id(), &mut headers);
     headers.insert(
         header::ACCEPT_ENCODING,
         http::HeaderValue::from_static("identity"),

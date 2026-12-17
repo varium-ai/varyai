@@ -36,8 +36,10 @@ impl AgentPlugin for PiPlugin {
     fn security_audit(&self) -> SecurityAuditSpec {
         SecurityAuditSpec {
             session_label_prefix: None,
+            audit_session_prefix: None,
             headerless_skew_ms: SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS,
             private_headers_to_strip: PRIVATE_HEADERS,
+            ..SecurityAuditSpec::default_for(self.id())
         }
     }
 }

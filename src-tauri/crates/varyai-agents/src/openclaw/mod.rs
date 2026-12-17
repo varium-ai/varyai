@@ -39,8 +39,10 @@ impl AgentPlugin for OpenClawPlugin {
     fn security_audit(&self) -> SecurityAuditSpec {
         SecurityAuditSpec {
             session_label_prefix: None,
+            audit_session_prefix: None,
             headerless_skew_ms: OPENCLAW_REQUEST_DELAY_MS,
             private_headers_to_strip: &[],
+            ..SecurityAuditSpec::default_for(self.id())
         }
     }
 }
