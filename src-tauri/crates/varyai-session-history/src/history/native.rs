@@ -607,8 +607,16 @@ fn decode_records_mode(
         let mut owners = HashMap::new();
         let mut supplements: HashMap<usize, Vec<&Value>> = HashMap::new();
         for (index, row) in chain.iter().enumerate() {
-            if claude_message_id(row).is_some() {
-                owners.insert(field(row, "uuid"), index);
+            if row["type"] == "assistant" && row["message"]["role"] == "assistant" {
+                let owner = owners
+                    .get(field(row, "parentUuid"))
+                    .copied()
+                    .filter(|&parent| {
+                        claude_message_id(row).is_some()
+                            && claude_message_id(row) == claude_message_id(chain[parent])
+                    })
+                    .unwrap_or(index);
+                owners.insert(field(row, "uuid"), owner);
             }
         }
         for key in &claude_order {
@@ -630,27 +638,103 @@ fn decode_records_mode(
             owners.insert(key.as_str(), owner);
             supplements.entry(owner).or_default().push(row);
         }
-        for (index, anchor) in chain.into_iter().enumerate() {
-            for v in std::iter::once(anchor).chain(supplements.remove(&index).into_iter().flatten())
+        let selected: HashSet<_> = chain
+            .iter()
+            .copied()
+            .chain(supplements.values().flatten().copied())
+            .map(|row| field(row, "uuid"))
+            .collect();
+        let mut calls = HashMap::new();
+        let mut results = HashSet::new();
+        let mut indexed = HashSet::new();
+        for key in &claude_order {
+            if !selected.contains(key.as_str()) || !indexed.insert(key.as_str()) {
+                continue;
+            }
+            let Some(row) = nodes.get(key) else { continue };
+            for block in row["message"]["content"].as_array().into_iter().flatten() {
+                if row["type"] == "assistant"
+                    && row["isMeta"] != true
+                    && row["isApiErrorMessage"] != true
+                    && block["type"] == "tool_use"
+                {
+                    let id = field(block, "id");
+                    if !id.trim().is_empty() {
+                        let owner = owners.get(key.as_str()).copied();
+                        // Ambiguous call identities must not pull in another branch.
+                        calls
+                            .entry(id)
+                            .and_modify(|value| *value = None)
+                            .or_insert(owner);
+                    }
+                } else if row["type"] == "user" && block["type"] == "tool_result" {
+                    results.insert(field(block, "tool_use_id"));
+                }
+            }
+        }
+        let mut recovered: HashMap<&str, Vec<Value>> = HashMap::new();
+        let mut result_owners = HashMap::new();
+        for key in &claude_order {
+            let Some(row) = nodes.get(key) else { continue };
+            if row["type"] != "user"
+                || row["message"]["role"] != "user"
+                || row["isMeta"] == true
+                || row["isCompactSummary"] == true
             {
-                if v["isMeta"] != true || v["isCompactSummary"] == true {
-                    if let Some(event) = super::super::providers::claude_events::event(v) {
-                        out.turns
-                            .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
-                        continue;
-                    }
-                    let role = field(v, "type");
-                    if matches!(role, "user" | "assistant") {
-                        let result = &v["toolUseResult"];
-                        out.blocks(
-                            role,
-                            &v["message"]["content"],
-                            field(v, "timestamp"),
-                            v["message"]["role"] == role
-                                && result["interrupted"] != true
-                                && result["backgroundTaskId"].is_null(),
-                        );
-                    }
+                continue;
+            }
+            let parent = field(row, "parentUuid");
+            let parent_owner = owners
+                .get(parent)
+                .or_else(|| result_owners.get(parent))
+                .copied();
+            for block in row["message"]["content"].as_array().into_iter().flatten() {
+                let id = field(block, "tool_use_id");
+                if block["type"] != "tool_result" || id.trim().is_empty() {
+                    continue;
+                }
+                let Some(Some(owner)) = calls.get(id) else {
+                    continue;
+                };
+                if parent_owner != Some(*owner) {
+                    continue;
+                }
+                result_owners.insert(key.as_str(), *owner);
+                if !selected.contains(key.as_str()) && results.insert(id) {
+                    recovered
+                        .entry(key.as_str())
+                        .or_default()
+                        .push(block.clone());
+                }
+            }
+        }
+        // UUID nodes are emitted once in journal order, retaining native timestamps.
+        let mut emitted = HashSet::new();
+        for key in &claude_order {
+            if !emitted.insert(key.as_str()) {
+                continue;
+            }
+            let Some(v) = nodes.get(key) else { continue };
+            let extra = recovered.remove(key.as_str()).map(Value::Array);
+            if (selected.contains(key.as_str()) || extra.is_some())
+                && (v["isMeta"] != true || v["isCompactSummary"] == true)
+            {
+                if let Some(event) = super::super::providers::claude_events::event(v) {
+                    out.turns
+                        .push(Turn::text(event.role, &event.text, field(v, "timestamp")));
+                    continue;
+                }
+                let role = field(v, "type");
+                if matches!(role, "user" | "assistant") {
+                    let result = &v["toolUseResult"];
+                    out.blocks(
+                        role,
+                        extra.as_ref().unwrap_or(&v["message"]["content"]),
+                        field(v, "timestamp"),
+                        v["message"]["role"] == role
+                            && result["interrupted"] != true
+                            && result["backgroundTaskId"].is_null(),
+                    );
                 }
             }
         }

@@ -54,6 +54,258 @@ fn claude_native_events_preserve_answers_and_retry_reason_without_extra_rounds()
     }
 }
 
+fn parallel_tools() -> Vec<Value> {
+    vec![
+        json!({"type":"assistant","uuid":"calls","parentUuid":"u","message":{"id":"message-1","role":"assistant","content":[{"type":"tool_use","id":"tool-a","name":"Bash","input":{"command":"fixture-a"}},{"type":"tool_use","id":"tool-b","name":"Bash","input":{"command":"fixture-b"}},{"type":"tool_use","id":"tool-c","name":"Read","input":{"file_path":"/fixture"}}]}}),
+        json!({"type":"user","uuid":"result-a","parentUuid":"calls","timestamp":"2026-12-17T01:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-a","content":"Synthetic parallel output A"}]}}),
+        json!({"type":"user","uuid":"result-b","parentUuid":"calls","timestamp":"2026-12-17T01:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-b","is_error":true,"content":"Synthetic parallel output B"}]}}),
+        json!({"type":"user","uuid":"result-c","parentUuid":"calls","timestamp":"2026-12-17T01:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-c","content":"Synthetic parallel output C"}]}}),
+        json!({"type":"assistant","uuid":"answer","parentUuid":"result-c","message":{"id":"message-2","role":"assistant","content":"Synthetic final answer"}}),
+    ]
+}
+
+#[test]
+fn claude_parallel_results_recover_siblings_in_source_order_once() {
+    let mut rows = parallel_tools();
+    rows.insert(2, rows[1].clone());
+    let (id, bytes) = journal(rows);
+    let parsed = decode(Agent::Claude, &id, &bytes, true).unwrap();
+    assert!(!parsed.complete);
+    let results: Vec<_> = parsed
+        .turns
+        .iter()
+        .filter(|t| {
+            t.text.starts_with("[Historical tool result")
+                || t.text.starts_with("[Historical tool error")
+        })
+        .collect();
+    assert_eq!(results.len(), 3);
+    for (turn, (tool, at)) in results.iter().zip([
+        ("tool-a", "2026-12-17T01:00:01Z"),
+        ("tool-b", "2026-12-17T01:00:02Z"),
+        ("tool-c", "2026-12-17T01:00:03Z"),
+    ]) {
+        assert_eq!(turn.tool.as_ref().unwrap().id, tool);
+        assert_eq!(turn.at, at);
+    }
+    assert!(results[1].text.starts_with("[Historical tool error"));
+    assert_eq!(parsed.turns.last().unwrap().text, "Synthetic final answer");
+}
+
+#[test]
+fn claude_parallel_results_cover_split_calls_and_filter_unselected_blocks() {
+    let mut rows = parallel_tools();
+    let call_b = rows[0]["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .remove(1);
+    rows.insert(1, json!({"type":"assistant","uuid":"split","parentUuid":"calls","message":{"id":"message-1","role":"assistant","content":[call_b]}}));
+    rows[3]["parentUuid"] = json!("split");
+    rows[2]["message"]["content"].as_array_mut().unwrap().extend([
+        json!({"type":"text","text":"Synthetic abandoned prompt"}),
+        json!({"type":"tool_result","tool_use_id":"unselected","content":"Synthetic unrelated output"}),
+    ]);
+    let (id, bytes) = journal(rows);
+    let parsed = decode(Agent::Claude, &id, &bytes, true).unwrap();
+    for tool in ["tool-a", "tool-b", "tool-c"] {
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .filter(|t| t.tool.as_ref().is_some_and(|r| r.id == tool))
+                .count(),
+            2
+        );
+    }
+    assert!(!parsed
+        .turns
+        .iter()
+        .any(|t| t.text.contains("Synthetic abandoned") || t.text.contains("Synthetic unrelated")));
+    assert_eq!(parsed.turn_count(), Some(1));
+}
+
+#[test]
+fn claude_parallel_results_reject_untrusted_nodes_and_ambiguous_calls() {
+    for change in [
+        "sidechain",
+        "meta",
+        "role",
+        "parent",
+        "empty-id",
+        "unknown-id",
+        "duplicate-call",
+        "compact",
+    ] {
+        let mut rows = parallel_tools();
+        match change {
+            "sidechain" => rows[1]["isSidechain"] = json!(true),
+            "meta" => rows[1]["isMeta"] = json!(true),
+            "role" => rows[1]["message"]["role"] = json!("assistant"),
+            "parent" => rows[1]["parentUuid"] = json!("abandoned"),
+            "empty-id" => rows[1]["message"]["content"][0]["tool_use_id"] = json!(""),
+            "unknown-id" => rows[1]["message"]["content"][0]["tool_use_id"] = json!("unknown"),
+            "duplicate-call" => {
+                let call = rows[0]["message"]["content"][0].clone();
+                rows[0]["message"]["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(call);
+            }
+            "compact" => {
+                rows[4]["parentUuid"] = json!("boundary");
+                rows.insert(4, json!({"type":"system","subtype":"compact_boundary","uuid":"boundary","parentUuid":"result-c"}));
+            }
+            _ => unreachable!(),
+        }
+        let (id, bytes) = journal(rows);
+        let parsed = decode(Agent::Claude, &id, &bytes, true).unwrap();
+        assert!(
+            !parsed
+                .turns
+                .iter()
+                .any(|t| t.text.contains("Synthetic parallel output A")),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn claude_parallel_results_support_chained_results_and_calls_without_message_ids() {
+    let mut rows = parallel_tools();
+    rows[0]["message"].as_object_mut().unwrap().remove("id");
+    rows[2]["parentUuid"] = json!("result-a");
+    // Result C still selects the original call directly, bypassing A and B.
+    let (id, bytes) = journal(rows);
+    let parsed = decode(Agent::Claude, &id, &bytes, true).unwrap();
+    assert!(parsed.complete);
+    assert_eq!(parsed.turn_count(), Some(1));
+    for output in [
+        "Synthetic parallel output A",
+        "Synthetic parallel output B",
+        "Synthetic parallel output C",
+    ] {
+        assert_eq!(
+            parsed
+                .turns
+                .iter()
+                .filter(|t| t.text.contains(output))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn claude_parallel_results_prefer_selected_result_over_sibling_duplicate() {
+    let mut rows = parallel_tools();
+    let mut duplicate = rows[1].clone();
+    duplicate["uuid"] = json!("duplicate-a");
+    duplicate["message"]["content"][0]["content"] = json!("Synthetic discarded duplicate");
+    rows.insert(1, duplicate);
+    rows[3]["parentUuid"] = json!("result-a");
+    rows[4]["parentUuid"] = json!("result-b");
+    let (id, bytes) = journal(rows);
+    let parsed = decode(Agent::Claude, &id, &bytes, true).unwrap();
+    assert!(!parsed
+        .turns
+        .iter()
+        .any(|t| t.text.contains("Synthetic discarded duplicate")));
+    assert_eq!(
+        parsed
+            .turns
+            .iter()
+            .filter(|t| t.text.contains("Synthetic parallel output A"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn claude_parallel_results_recover_every_result_in_large_batches() {
+    for count in [58, 147] {
+        let calls: Vec<_> = (0..count).map(|i| json!({"type":"tool_use","id":format!("tool-{i}"),"name":"Read","input":{"file_path":"/fixture"}})).collect();
+        let mut rows = vec![
+            json!({"type":"assistant","uuid":"calls","parentUuid":"u","message":{"role":"assistant","content":calls}}),
+        ];
+        rows.extend((0..count).map(|i| json!({"type":"user","uuid":format!("result-{i}"),"parentUuid":"calls","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":format!("tool-{i}"),"content":format!("Synthetic output {i}")}]}})));
+        rows.push(json!({"type":"assistant","uuid":"answer","parentUuid":format!("result-{}",count-1),"message":{"role":"assistant","content":"Synthetic answer"}}));
+        let (id, bytes) = journal(rows);
+        let parsed = decode(Agent::Claude, &id, &bytes, true).unwrap();
+        assert!(parsed.complete);
+        assert_eq!(parsed.turn_count(), Some(1));
+        assert_eq!(parsed.turns.len(), 2 * count + 2);
+        let results: Vec<_> = parsed
+            .turns
+            .iter()
+            .filter(|t| t.text.starts_with("[Historical tool result"))
+            .collect();
+        assert_eq!(results.len(), count);
+        for (i, turn) in results.iter().enumerate() {
+            assert_eq!(turn.tool.as_ref().unwrap().id, format!("tool-{i}"));
+        }
+    }
+}
+
+#[test]
+fn claude_parallel_results_preserve_search_export_handoff_and_source() {
+    let (id, bytes) = journal(parallel_tools());
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("projects/fixture");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("{id}.jsonl"));
+    std::fs::write(&path, &bytes).unwrap();
+    let home = store(temp.path()).unwrap();
+    let (files, _) = walk(&home, Agent::Claude, temp.path()).unwrap();
+    let (parsed, revision) =
+        load_snapshot(Agent::Claude, temp.path(), &home, &files[0], None).unwrap();
+    assert!(parsed.complete);
+    assert_eq!(revision, digest(&bytes));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    for tools in [false, true] {
+        let doc = export::markdown(
+            temp.path(),
+            Agent::Claude,
+            &files[0],
+            &revision,
+            tools,
+            &varyai_backend::proxy::security::SecurityRuntimeConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(doc.text.contains("Synthetic parallel output A"), tools);
+        assert_eq!(doc.text.contains("Synthetic parallel output B"), tools);
+        assert!(doc.text.contains("Synthetic final answer"));
+    }
+    let roots = [(temp.path(), home)];
+    let search = HistorySearch {
+        text: "synthetic parallel output a".into(),
+        project: None,
+    };
+    assert_eq!(
+        list_page(
+            Agent::Claude,
+            0,
+            &roots,
+            &trash::Index::new(),
+            Some(&search)
+        )
+        .unwrap()
+        .rows
+        .len(),
+        1
+    );
+    for target in [Agent::Claude, Agent::Codex] {
+        let copied = encode(target, &id, "/fixture", "", &parsed.turns).unwrap();
+        let copied = decode(target, &id, &copied, true).unwrap();
+        for output in [
+            "Synthetic parallel output A",
+            "Synthetic parallel output B",
+            "Synthetic parallel output C",
+        ] {
+            assert!(copied.turns.iter().any(|t| t.text.contains(output)));
+        }
+    }
+}
+
 #[test]
 fn claude_native_trailing_retry_is_visible_and_other_branches_are_not() {
     let (id, bytes) = journal(vec![
