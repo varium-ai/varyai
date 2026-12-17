@@ -255,31 +255,20 @@ pub(crate) async fn get_agent_connection(
             configuration_issue: None,
         });
     }
-    let plugin_integration = varyai_backend::agent_plugin::global_registry()
-        .and_then(|registry| registry.get_by_str(&app))
-        .and_then(|plugin| plugin.integration());
-    if plugin_integration.is_none()
-        && Edition::parse(&app).is_none()
-        && !agent_connections::APPS.contains(&app.as_str())
-    {
-        return Err(FAILED.into());
-    }
-    let async_bridge = plugin_integration
-        .map(|adapter| adapter.uses_async_bridge_delivery())
-        .unwrap_or_else(|| Edition::parse(&app).is_some());
+    let registry = varyai_agents::ensure_installed();
+    let plugin_integration = registry
+        .get_by_str(&app)
+        .and_then(|plugin| plugin.integration())
+        .ok_or_else(|| FAILED.to_owned())?;
+    let async_bridge = plugin_integration.uses_async_bridge_delivery();
     let manager = state.proxy_service.agent_connections.clone();
     let app_id = app.clone();
     let mut status = tokio::task::spawn_blocking(move || {
-        if let Some(adapter) = varyai_backend::agent_plugin::global_registry()
-            .and_then(|registry| registry.get_by_str(&app_id))
+        varyai_agents::ensure_installed()
+            .get_by_str(&app_id)
             .and_then(|plugin| plugin.integration())
-        {
-            adapter.status(&manager, &app_id)
-        } else if let Some(edition) = Edition::parse(&app_id) {
-            manager.bridge_for(edition).bridge_status()
-        } else {
-            manager.status(&app_id)
-        }
+            .ok_or_else(|| FAILED.to_owned())?
+            .status(&manager, &app_id)
     })
     .await
     .map_err(|_| FAILED)??;

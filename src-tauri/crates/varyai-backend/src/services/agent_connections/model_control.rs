@@ -6,7 +6,9 @@ const UNAVAILABLE: &str = "agentConnections.modelControlUnavailable";
 const ADAPTER_REVISION: u32 = 3;
 
 pub fn supports(app: &str) -> bool {
-    matches!(app, "workbuddy" | "workbuddy-ai" | "qoder")
+    varyai_agent_spec::AgentId::parse(app).is_some_and(|id| {
+        id.spec().capabilities.default_model == varyai_agent_spec::ModelControlMode::DesktopHelper
+    })
 }
 
 /// Native loopback-debugging clients launch through the OS shell and attach the helper to their verified PID.
@@ -53,6 +55,13 @@ pub(super) fn pending(app: &str) -> bool {
 
 #[cfg(any(target_os = "macos", windows, test))]
 fn profile_root_for(app: &str) -> Option<PathBuf> {
+    if let Some(helper) = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.default_model())
+        .and_then(|adapter| adapter.desktop_helper())
+    {
+        return helper.profile_root;
+    }
     match app {
         "workbuddy" => Some(crate::workbuddy_config::get_workbuddy_dir()),
         "workbuddy-ai" => Some(crate::config::get_home_dir().join(".workbuddy-ai")),
