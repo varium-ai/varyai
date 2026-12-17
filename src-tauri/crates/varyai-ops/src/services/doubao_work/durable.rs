@@ -1,5 +1,5 @@
 //! Encrypted native history mappings, scoped to the official conversation identity.
-use crate::proxy::intent::checkpoint::{Context, Store as Cipher};
+use varyai_backend::proxy::intent::checkpoint::{Context, Store as Cipher};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -65,7 +65,7 @@ impl Store {
         let context = self.context(conversation)?;
         let plaintext = serde_json::to_string(&known).map_err(|_| ())?;
         let seal = self.cipher.seal(&context, &plaintext).map_err(|_| ())?;
-        crate::config::atomic_write_private(
+        varyai_backend::config::atomic_write_private(
             &self.directory.join(format!("{}.seal", context.identity)),
             seal.as_bytes(),
         )

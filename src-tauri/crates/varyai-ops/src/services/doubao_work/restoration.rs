@@ -1,5 +1,5 @@
 //! Buffered native SSE text projection. Metadata and executable carriers are never restored.
-use crate::proxy::security::doubao_restoration::DoubaoTurn;
+use varyai_backend::proxy::security::doubao_restoration::DoubaoTurn;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -41,7 +41,7 @@ fn flush(run: &mut Run, frames: &mut [Frame], turn: &DoubaoTurn) -> Result<(), (
 pub(super) fn restore_history(
     body: &str,
     authorities: &[(
-        crate::proxy::security::identity::ContentFingerprint,
+        varyai_backend::proxy::security::identity::ContentFingerprint,
         std::sync::Arc<DoubaoTurn>,
     )],
 ) -> Result<String, ()> {
@@ -327,7 +327,7 @@ pub(super) fn restore_sse(body: &str, turn: &DoubaoTurn) -> Result<String, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::security::{types::AuditAction, SecurityRuntimeConfig};
+    use varyai_backend::proxy::security::{types::AuditAction, SecurityRuntimeConfig};
     use serde_json::json;
 
     fn fixture() -> (DoubaoTurn, String) {

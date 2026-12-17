@@ -1,17 +1,14 @@
 //! Profiles of shared gateway connections store selectors, never gateway credentials.
-use super::{error, library, AppError, AppState, AppType, ProfileChange, ProfileSelection};
-use crate::services::agent_connections::{self, ModelVisibility};
-use serde::{Deserialize, Serialize};
+use super::{
+    error,
+    library::{self, LibrarySelectionExt},
+    AppError, AppState, AppType, ProfileChange, ProfileSelection,
+};
+use varyai_backend::services::agent_connections::{self, ModelVisibility};
 use serde_json::Value;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Connection {
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<Value>,
-}
+pub use varyai_backend::services::profile_bundle::SharedConnection as Connection;
 
 fn supported(app: &AppType) -> bool {
     agent_connections::APPS.contains(&app.as_str())
@@ -79,7 +76,7 @@ pub(super) fn prepare(state: &AppState, bundle: &super::ProfileBundle) -> Result
     Ok(())
 }
 
-fn menu(state: &AppState) -> Result<std::sync::Arc<crate::proxy::intent::Menu>, AppError> {
+fn menu(state: &AppState) -> Result<std::sync::Arc<varyai_backend::proxy::intent::Menu>, AppError> {
     state
         .proxy_service
         .intent_runtime
@@ -136,7 +133,7 @@ pub(super) fn codex_slug_label(state: &AppState, wire: &str) -> Option<String> {
     if provider.is_empty() || model.is_empty() {
         return None;
     }
-    let id = crate::services::intent_routing::menu::direct_id(provider, model);
+    let id = varyai_backend::services::intent_routing::menu::direct_id(provider, model);
     let labels = state
         .db
         .get_usage_model_labels(std::slice::from_ref(&id))
@@ -163,7 +160,7 @@ pub(super) fn codex_slug_label(state: &AppState, wire: &str) -> Option<String> {
 /// (recovery, manual restore). Preview must then keep the shared view instead
 /// of presenting the residue as an unrelated provider's native model.
 pub(super) fn codex_residue_model(state: &AppState) -> Result<Option<String>, AppError> {
-    let text = match std::fs::read_to_string(crate::codex_config::get_codex_config_path()) {
+    let text = match std::fs::read_to_string(varyai_backend::codex_config::get_codex_config_path()) {
         Ok(text) => text,
         Err(_) => return Ok(None),
     };
@@ -482,14 +479,14 @@ pub(super) fn restore(state: &AppState, app: &AppType) -> Result<(), AppError> {
 #[cfg(test)]
 mod codex_slug_tests {
     use super::*;
-    use crate::services::usage_model_labels::UsageModelLabel;
+    use varyai_backend::services::usage_model_labels::UsageModelLabel;
 
     #[test]
     fn retained_routing_slugs_resolve_without_exposing_the_execution_identity() {
         let state = AppState::new(std::sync::Arc::new(
-            crate::database::Database::memory().unwrap(),
+            varyai_backend::database::Database::memory().unwrap(),
         ));
-        let id = crate::services::intent_routing::menu::direct_id(
+        let id = varyai_backend::services::intent_routing::menu::direct_id(
             "provider-syntheticidentity",
             "zai-org/synthetic-model",
         );

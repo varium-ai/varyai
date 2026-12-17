@@ -110,7 +110,7 @@ impl InvitationCompletions {
 }
 
 fn tool_collection_enabled() -> bool {
-    crate::services::tool_risk::runtime::collection_enabled()
+    varyai_backend::services::tool_risk::runtime::collection_enabled()
 }
 
 fn page(target: &Value) -> bool {
@@ -147,7 +147,7 @@ pub(super) async fn run(mut stop: watch::Receiver<bool>, legacy: Arc<AtomicBool>
         if *stop.borrow() {
             return;
         }
-        if tool_collection_enabled() || crate::star_invitation::needs_usage_days() {
+        if tool_collection_enabled() || varyai_backend::star_invitation::needs_usage_days() {
             if let Some(endpoint) = super::discover().await {
                 if connect(&endpoint, stop.clone(), &legacy).await.is_err() {
                     log::debug!("[ToolRisk] client=doubaowork report_observer=unavailable; native execution unchanged");
@@ -179,11 +179,11 @@ async fn connect(
     let mut streams: HashMap<Key, Stream> = HashMap::new();
     let mut pending: HashMap<u64, Key> = HashMap::new();
     let mut invitation = InvitationCompletions::default();
-    let mut tool_generation = crate::services::tool_risk::runtime::collection_generation();
+    let mut tool_generation = varyai_backend::services::tool_risk::runtime::collection_generation();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
         if *stop.borrow()
-            || (!tool_collection_enabled() && !crate::star_invitation::needs_usage_days())
+            || (!tool_collection_enabled() && !varyai_backend::star_invitation::needs_usage_days())
         {
             break;
         }
@@ -211,7 +211,7 @@ async fn connect(
         };
         let event: Value = serde_json::from_str(&raw).map_err(|_| ())?;
         let collect_tools = tool_collection_enabled();
-        let generation = crate::services::tool_risk::runtime::collection_generation();
+        let generation = varyai_backend::services::tool_risk::runtime::collection_generation();
         if !collect_tools || generation != tool_generation {
             streams.clear();
             pending.clear();
@@ -275,10 +275,10 @@ async fn connect(
                     continue;
                 }
                 let key = (session.to_owned(), request.to_owned());
-                if crate::star_invitation::needs_usage_days()
+                if varyai_backend::star_invitation::needs_usage_days()
                     && invitation.observe(&key, method, params)
                 {
-                    crate::star_invitation::record_completed_model_request();
+                    varyai_backend::star_invitation::record_completed_model_request();
                 }
                 match method {
                     "Network.responseReceived"
@@ -363,9 +363,9 @@ fn ingest(stream: &mut Stream, bytes: &[u8], legacy: &AtomicBool) {
     for observation in stream.parser.feed(bytes) {
         // A working legacy pre-execution hook takes precedence over later reports.
         if !legacy.load(Ordering::Acquire)
-            && crate::services::tool_risk::runtime::collection_enabled()
+            && varyai_backend::services::tool_risk::runtime::collection_enabled()
         {
-            crate::proxy::tool_observation::channel::observe_native(observation);
+            varyai_backend::proxy::tool_observation::channel::observe_native(observation);
         }
     }
 }

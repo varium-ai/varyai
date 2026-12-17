@@ -117,7 +117,7 @@ impl Native {
             .await
             .map_err(|_| UNAVAILABLE)?;
         let mut next = 0;
-        let rpc = varyai_backend::services::doubao_checkin::rpc;
+        let rpc = varyai_ops::services::doubao_checkin::rpc;
         let targets = rpc(&mut socket, &mut next, None, "Target.getTargets", json!({}))
             .await
             .map_err(|_| UNAVAILABLE)?;

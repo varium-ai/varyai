@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
-use varyai_backend::services::checkin_history::CheckinHistory;
+use super::checkin_history::CheckinHistory;
 
 const ENDPOINT: &str = "https://copilot.tencent.com";
 const STATUS_PATH: &str = "/v2/billing/meter/checkin-activity-status";

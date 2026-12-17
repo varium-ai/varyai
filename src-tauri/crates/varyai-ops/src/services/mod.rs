@@ -1,8 +1,12 @@
 pub mod agent_rewards;
 pub mod balance;
+pub mod checkin_history;
 pub mod diagnostics;
+pub mod doubao_checkin;
+pub mod doubao_work;
 pub mod env_manager;
 pub mod profile;
+pub mod profile_bundle;
 pub mod prompt;
 pub mod s3;
 pub mod s3_auto_sync;

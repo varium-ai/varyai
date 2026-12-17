@@ -122,7 +122,7 @@ fn restore(path: &Path, node: &Node) -> Result<(), AppError> {
     }
     remove(path)?;
     match node {
-        Node::File(bytes) => crate::config::atomic_write_private(path, bytes),
+        Node::File(bytes) => varyai_backend::config::atomic_write_private(path, bytes),
         Node::Link(target) => {
             if let Some(p) = path.parent() {
                 std::fs::create_dir_all(p).map_err(|_| error("restoreFailed"))?;

@@ -105,7 +105,7 @@ pub struct Snapshot {
 
 pub struct Manager {
     path: PathBuf,
-    db: Arc<crate::database::Database>,
+    db: Arc<varyai_backend::database::Database>,
     lock: Mutex<()>,
     #[cfg(any(test, feature = "test-support"))]
     test_endpoint: Option<String>,
@@ -121,7 +121,7 @@ fn day(timestamp: i64) -> String {
 }
 
 impl Manager {
-    pub fn new(path: PathBuf, db: Arc<crate::database::Database>) -> Self {
+    pub fn new(path: PathBuf, db: Arc<varyai_backend::database::Database>) -> Self {
         Self {
             path,
             db,
@@ -142,7 +142,7 @@ impl Manager {
         let path = self.path.clone();
         let bytes = serde_json::to_vec(store).map_err(|_| STORAGE_ERROR.to_owned())?;
         tokio::task::spawn_blocking(move || {
-            crate::config::atomic_write_private(&path, &bytes).map_err(|_| STORAGE_ERROR.to_owned())
+            varyai_backend::config::atomic_write_private(&path, &bytes).map_err(|_| STORAGE_ERROR.to_owned())
         })
         .await
         .map_err(|_| STORAGE_ERROR.to_owned())?
@@ -494,6 +494,7 @@ impl Manager {
 }
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+#[allow(clippy::result_unit_err)]
 pub async fn rpc(
     socket: &mut Socket,
     next: &mut u64,
@@ -529,6 +530,7 @@ async fn evaluate(endpoint: &str, input: Value) -> Result<Value, ()> {
     evaluate_script(endpoint, SCRIPT, input).await
 }
 
+#[allow(clippy::result_unit_err)]
 pub async fn evaluate_script(endpoint: &str, script: &str, input: Value) -> Result<Value, ()> {
     let (mut socket, _) = tokio_tungstenite::connect_async(endpoint)
         .await

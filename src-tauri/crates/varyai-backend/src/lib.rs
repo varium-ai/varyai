@@ -83,7 +83,6 @@ pub use prompt::Prompt;
 pub use provider::{Provider, ProviderMeta};
 pub use services::{
     profile::{ProfilePayload, ProfileScope},
-    profile_bundle::ProfileBundleService,
     provider::reapply_current_codex_official_live,
     skill::{migrate_skills_to_ssot, ImportSkillSelection},
     ConfigService, McpService, ProviderService, ProxyService, SkillService,

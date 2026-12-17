@@ -168,7 +168,7 @@ pub(super) async fn discover_in(paths: &[PathBuf], expected_pid: u32) -> Result<
                 .await
                 .map_err(|_| UNAVAILABLE)?;
             let mut next = 0;
-            let info = varyai_backend::services::doubao_checkin::rpc(
+            let info = varyai_ops::services::doubao_checkin::rpc(
                 &mut socket,
                 &mut next,
                 None,
@@ -199,7 +199,7 @@ async fn evaluate(endpoint: &str, input: &Value) -> Result<Value> {
         .await
         .map_err(|_| UNAVAILABLE)?;
     let mut next = 0;
-    let rpc = varyai_backend::services::doubao_checkin::rpc;
+    let rpc = varyai_ops::services::doubao_checkin::rpc;
     let targets = rpc(&mut socket, &mut next, None, "Target.getTargets", json!({}))
         .await
         .map_err(|_| UNAVAILABLE)?;

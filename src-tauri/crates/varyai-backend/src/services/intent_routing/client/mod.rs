@@ -963,7 +963,7 @@ impl Manager {
             })
             .cloned())
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn activate_menu(
         &self,
         menu: Arc<crate::proxy::intent::Menu>,
@@ -971,7 +971,7 @@ impl Manager {
     ) -> Result<(), String> {
         self.activate_menu_with_native(menu, base, None, false)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn activate_menu_with_native(
         &self,
         menu: Arc<crate::proxy::intent::Menu>,

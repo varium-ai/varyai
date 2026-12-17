@@ -1,6 +1,6 @@
 use super::{error, AppError, AppState, AppType};
-use crate::services::{McpService, SkillService};
-use serde::{Deserialize, Serialize};
+use varyai_backend::services::{McpService, SkillService};
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 pub fn mcp(app: &AppType) -> bool {
@@ -27,23 +27,22 @@ pub fn skills(app: &AppType) -> bool {
     )
 }
 pub fn instructions(app: &AppType) -> bool {
-    crate::prompt_files::prompt_file_path(app).is_ok()
+    varyai_backend::prompt_files::prompt_file_path(app).is_ok()
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct LibrarySelection {
-    pub mcp: Option<Vec<String>>,
-    pub skills: Option<Vec<String>>,
-    pub prompts: Option<Vec<String>>,
-    pub instructions: Option<String>,
-    #[serde(default)]
-    pub templates: Option<Vec<crate::services::pi_prompt_files::PiPromptTemplate>>,
+pub use varyai_backend::services::profile_bundle::LibrarySelection;
+
+pub(super) trait LibrarySelectionExt: Sized {
+    fn capture(state: &AppState, app: &AppType) -> Result<Self, AppError>;
+    fn validate(&self, state: &AppState, app: &AppType) -> Result<(), AppError>;
+    fn apply(&self, state: &AppState, app: &AppType) -> Result<(), AppError>;
+    fn preview(&self, state: &AppState, app: &AppType) -> Result<LibraryPreview, AppError>;
 }
-impl LibrarySelection {
-    pub fn capture(state: &AppState, app: &AppType) -> Result<Self, AppError> {
+
+impl LibrarySelectionExt for LibrarySelection {
+    fn capture(state: &AppState, app: &AppType) -> Result<Self, AppError> {
         let prompt_content = if instructions(app) {
-            let path = crate::prompt_files::prompt_file_path(app)?;
+            let path = varyai_backend::prompt_files::prompt_file_path(app)?;
             match std::fs::read_to_string(path) {
                 Ok(s) => Some(s),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -93,13 +92,13 @@ impl LibrarySelection {
             },
             instructions: prompt_content,
             templates: if *app == AppType::Pi {
-                Some(crate::services::pi_prompt_files::PiPromptTemplateService::list()?)
+                Some(varyai_backend::services::pi_prompt_files::PiPromptTemplateService::list()?)
             } else {
                 None
             },
         })
     }
-    pub fn validate(&self, state: &AppState, app: &AppType) -> Result<(), AppError> {
+    fn validate(&self, state: &AppState, app: &AppType) -> Result<(), AppError> {
         if self.mcp.is_some() && !mcp(app)
             || self.skills.is_some() && !skills(app)
             || self.prompts.is_some() && !instructions(app)
@@ -129,7 +128,7 @@ impl LibrarySelection {
         }
         Ok(())
     }
-    pub fn apply(&self, state: &AppState, app: &AppType) -> Result<(), AppError> {
+    fn apply(&self, state: &AppState, app: &AppType) -> Result<(), AppError> {
         self.validate(state, app)?;
         if let Some(ids) = &self.mcp {
             for server in state.db.get_all_mcp_servers()?.values() {
@@ -155,7 +154,7 @@ impl LibrarySelection {
                 state.db.save_prompt(app.as_str(), &prompt)?;
             }
             if let Some(templates) = &self.templates {
-                use crate::services::pi_prompt_files::PiPromptTemplateService as Service;
+                use varyai_backend::services::pi_prompt_files::PiPromptTemplateService as Service;
                 let existing = Service::list()?;
                 for old in &existing {
                     if !templates.iter().any(|t| t.slug == old.slug) {
@@ -171,9 +170,9 @@ impl LibrarySelection {
                     Service::upsert(&template.slug, None, revision, &template.content)?;
                 }
             }
-            let path = crate::prompt_files::prompt_file_path(app)?;
+            let path = varyai_backend::prompt_files::prompt_file_path(app)?;
             match &self.instructions {
-                Some(text) => crate::config::atomic_write_private(&path, text.as_bytes())?,
+                Some(text) => varyai_backend::config::atomic_write_private(&path, text.as_bytes())?,
                 None => {
                     if path.exists() {
                         std::fs::remove_file(path).map_err(|_| error("applyFailed"))?;
@@ -183,14 +182,58 @@ impl LibrarySelection {
         }
         Ok(())
     }
+
+    fn preview(&self, state: &AppState, app: &AppType) -> Result<LibraryPreview, AppError> {
+        let servers = state.db.get_all_mcp_servers()?;
+        let skills = state.db.get_all_installed_skills()?;
+        let prompts = state.db.get_prompts(app.as_str())?;
+        Ok(LibraryPreview {
+            mcp: self.mcp.as_ref().map(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        servers
+                            .get(id)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| id.clone())
+                    })
+                    .collect()
+            }),
+            skills: self.skills.as_ref().map(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        skills
+                            .get(id)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| id.clone())
+                    })
+                    .collect()
+            }),
+            prompts: self.prompts.as_ref().map(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        prompts
+                            .get(id)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_else(|| id.clone())
+                    })
+                    .collect()
+            }),
+            instructions: self.instructions.is_some(),
+            templates: self
+                .templates
+                .as_ref()
+                .map(|ts| ts.iter().map(|t| t.slug.clone()).collect())
+                .unwrap_or_default(),
+        })
+    }
 }
 
 // Codex/Grok restore the entire TOML file when takeover stops. Keep managed
 // MCP assignments in that backup without copying proxy endpoints or credentials.
 fn sync_mcp_restore_backup(state: &AppState, app: &AppType) -> Result<(), AppError> {
     let path = match app {
-        AppType::Codex => crate::codex_config::get_codex_config_path(),
-        AppType::GrokBuild => crate::grok_config::get_grok_config_path(),
+        AppType::Codex => varyai_backend::codex_config::get_codex_config_path(),
+        AppType::GrokBuild => varyai_backend::grok_config::get_grok_config_path(),
         _ => return Ok(()),
     };
     let Some(backup) = futures::executor::block_on(state.db.get_live_backup(app.as_str()))? else {
@@ -252,7 +295,7 @@ pub fn fingerprint(state: &AppState, app: &AppType) -> Result<serde_json::Value,
 pub struct LibraryBefore {
     mcp: BTreeMap<String, bool>,
     skills: BTreeMap<String, bool>,
-    prompts: Vec<crate::prompt::Prompt>,
+    prompts: Vec<varyai_backend::prompt::Prompt>,
 }
 impl LibraryBefore {
     pub fn capture(state: &AppState, app: &AppType) -> Result<Self, AppError> {
@@ -305,49 +348,4 @@ pub struct LibraryPreview {
     pub prompts: Option<Vec<String>>,
     pub instructions: bool,
     pub templates: Vec<String>,
-}
-impl LibrarySelection {
-    pub fn preview(&self, state: &AppState, app: &AppType) -> Result<LibraryPreview, AppError> {
-        let servers = state.db.get_all_mcp_servers()?;
-        let skills = state.db.get_all_installed_skills()?;
-        let prompts = state.db.get_prompts(app.as_str())?;
-        Ok(LibraryPreview {
-            mcp: self.mcp.as_ref().map(|ids| {
-                ids.iter()
-                    .map(|id| {
-                        servers
-                            .get(id)
-                            .map(|s| s.name.clone())
-                            .unwrap_or_else(|| id.clone())
-                    })
-                    .collect()
-            }),
-            skills: self.skills.as_ref().map(|ids| {
-                ids.iter()
-                    .map(|id| {
-                        skills
-                            .get(id)
-                            .map(|s| s.name.clone())
-                            .unwrap_or_else(|| id.clone())
-                    })
-                    .collect()
-            }),
-            prompts: self.prompts.as_ref().map(|ids| {
-                ids.iter()
-                    .map(|id| {
-                        prompts
-                            .get(id)
-                            .map(|p| p.name.clone())
-                            .unwrap_or_else(|| id.clone())
-                    })
-                    .collect()
-            }),
-            instructions: self.instructions.is_some(),
-            templates: self
-                .templates
-                .as_ref()
-                .map(|ts| ts.iter().map(|t| t.slug.clone()).collect())
-                .unwrap_or_default(),
-        })
-    }
 }

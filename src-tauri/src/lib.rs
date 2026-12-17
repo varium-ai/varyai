@@ -29,40 +29,41 @@ pub use varyai_backend::{
     update_settings, url_for_log, url_for_log_with_secrets, usage_events, usage_script,
     workbuddy_config, write_codex_live_atomic, AppError, AppSettings, AppState, AppType,
     ConfigService, Database, ImportSkillSelection, InstalledSkill, McpApps, McpServer, McpService,
-    MultiAppConfig, Profile, ProfileBundleService, ProfilePayload, ProfileScope, Prompt, Provider,
-    ProviderMeta, ProviderService, ProxyService, RedactedUrl, SkillApps, SkillService,
+    MultiAppConfig, Profile, ProfilePayload, ProfileScope, Prompt, Provider, ProviderMeta,
+    ProviderService, ProxyService, RedactedUrl, SkillApps, SkillService,
 };
 #[allow(unused_imports)]
 pub use varyai_ops::{
     codex_history_migration, deeplink, import_provider_from_deeplink, parse_deeplink_url,
-    telemetry, DeepLinkImportRequest, EndpointLatency, ProfileService, PromptService,
-    SpeedtestService,
+    telemetry, DeepLinkImportRequest, EndpointLatency, ProfileBundleService, ProfileService,
+    PromptService, SpeedtestService,
 };
 pub mod services {
     #[cfg(any(target_os = "macos", windows, test))]
     pub use varyai_backend::services::codex_app_server;
     #[allow(unused_imports)]
     pub use varyai_backend::services::{
-        agent_clients, agent_connections, checkin_history, codex_oauth_models, codex_provider,
-        codex_proxy_diagnostic, coding_plan, config, deepseek_harness, doubao_checkin, doubao_work,
-        env_checker, grok_subscription, intent_routing, mcp, model_fetch, model_pricing,
-        native_subscription, omo, pi_prompt_files, pi_routing, pi_state, profile_bundle, provider,
-        provider_icons, provider_import, provider_protocol_detection, proxy, qoder_certificate,
-        qoder_proxy, quota_panel, routing_provider_quota, routing_upstreams, skill, sql_helpers,
-        stream_check, subscription, subscription_grok, subscription_login_page, subscription_plan,
-        subscription_provider, sync_hooks, sync_protocol, tool_risk, trae_bridge,
-        upstream_protocol, usage_cache, usage_model_labels, usage_stats, workbuddy_proxy,
-        ConfigService, DailyStats, DiscoverableSkill, LogFilters, McpService, ModelStats,
-        OmoService, PaginatedLogs, ProviderLimitStatus, ProviderService, ProviderSortUpdate,
-        ProviderStats, ProxyService, RequestLogDetail, Skill, SkillRepo, SkillService,
-        SwitchResult, UsageCache, UsageSummary, UsageSummaryByApp,
+        agent_clients, agent_connections, codex_oauth_models, codex_provider,
+        codex_proxy_diagnostic, coding_plan, config, deepseek_harness, env_checker,
+        grok_subscription, intent_routing, mcp, model_fetch, model_pricing, native_subscription,
+        omo, pi_prompt_files, pi_routing, pi_state, provider, provider_icons, provider_import,
+        provider_protocol_detection, proxy, qoder_certificate, qoder_proxy, quota_panel,
+        routing_provider_quota, routing_upstreams, skill, sql_helpers, stream_check, subscription,
+        subscription_grok, subscription_login_page, subscription_plan, subscription_provider,
+        sync_hooks, sync_protocol, tool_risk, trae_bridge, upstream_protocol, usage_cache,
+        usage_model_labels, usage_stats, workbuddy_proxy, ConfigService, DailyStats,
+        DiscoverableSkill, LogFilters, McpService, ModelStats, OmoService, PaginatedLogs,
+        ProviderLimitStatus, ProviderService, ProviderSortUpdate, ProviderStats, ProxyService,
+        RequestLogDetail, Skill, SkillRepo, SkillService, SwitchResult, UsageCache, UsageSummary,
+        UsageSummaryByApp,
     };
     #[allow(unused_imports)]
     pub use varyai_ops::services::{
-        agent_rewards, balance, diagnostics, env_manager, profile, prompt, s3, s3_auto_sync,
-        s3_sync, session_usage, session_usage_codex, session_usage_gemini, session_usage_grokbuild,
-        session_usage_opencode, session_usage_pi, speedtest, webdav, webdav_auto_sync, webdav_sync,
-        workbuddy_checkin, EndpointLatency, PromptService, SpeedtestService,
+        agent_rewards, balance, checkin_history, diagnostics, doubao_checkin, doubao_work,
+        env_manager, profile, profile_bundle, prompt, s3, s3_auto_sync, s3_sync, session_usage,
+        session_usage_codex, session_usage_gemini, session_usage_grokbuild, session_usage_opencode,
+        session_usage_pi, speedtest, webdav, webdav_auto_sync, webdav_sync, workbuddy_checkin,
+        EndpointLatency, PromptService, SpeedtestService,
     };
 }
 pub use commands::open_provider_terminal;
@@ -863,9 +864,12 @@ pub fn run() {
     varyai_backend::settings::ensure_config_host();
     // Register vertical Agent plugins for Strangler Fig dispatch.
     varyai_agents::ensure_installed();
-    // Register runtime Qwen version detector from varyai-ops.
+    // Register runtime Qwen version detector and Doubao Work controller from varyai-ops.
     varyai_backend::services::agent_clients::register_qwen_version_detector(
         varyai_ops::misc_commands::detect_qwen_version,
+    );
+    varyai_backend::services::doubao_work::register_controller_factory(
+        varyai_ops::services::doubao_work::new_controller,
     );
 
     let mut builder = tauri::Builder::default();

@@ -99,7 +99,7 @@ async fn calendar_preserves_dated_confirmations_after_automatic_claim() {
 async fn saved_auto_mode_survives_reopening_without_a_native_account() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let path = dir.path().join("checkin.json");
-    let db = Arc::new(crate::database::Database::memory().expect("database"));
+    let db = Arc::new(varyai_backend::database::Database::memory().expect("database"));
     let manager = Manager::new(path.clone(), db.clone());
     let mut store = Store::default();
     store.enabled.insert(key("synthetic-account"), true);
@@ -231,7 +231,7 @@ async fn fixture() -> Fixture {
             });
         }
     });
-    let db = Arc::new(crate::database::Database::memory().expect("in-memory database"));
+    let db = Arc::new(varyai_backend::database::Database::memory().expect("in-memory database"));
     db.set_setting(crate::services::doubao_work::CONSENT_KEY, "true")
         .expect("local connection consent");
     let mut manager = Manager::new(directory.path().join("checkin.json"), db);

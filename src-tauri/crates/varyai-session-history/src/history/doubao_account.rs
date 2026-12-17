@@ -133,13 +133,13 @@ pub async fn read(
         })
         .await
         .map_err(|_| FAILED)??;
-    let endpoint = varyai_backend::services::doubao_work::discover()
+    let endpoint = varyai_ops::services::doubao_work::discover()
         .await
         .ok_or(ACCOUNT_ERROR)?;
     let input = json!({"conversationId":id,"expectedAccountId":owner,"cursor":cursor});
     let value = tokio::time::timeout(
         std::time::Duration::from_secs(25),
-        varyai_backend::services::doubao_checkin::evaluate_script(&endpoint, SCRIPT, input),
+        varyai_ops::services::doubao_checkin::evaluate_script(&endpoint, SCRIPT, input),
     )
     .await
     .map_err(|_| ACCOUNT_ERROR)?

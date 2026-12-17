@@ -38,3 +38,4 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"
 toml_edit = "0.22"
 uuid = { version = "1.11", features = ["v4", "v7"] }
 varyai-backend = { path = "../varyai-backend", features = ["test-support"] }
+varyai-ops = { path = "../varyai-ops" }

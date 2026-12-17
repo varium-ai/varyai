@@ -148,7 +148,7 @@ impl std::ops::Deref for PublishedMenu {
         &self.menu
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl From<Arc<Menu>> for PublishedMenu {
     fn from(menu: Arc<Menu>) -> Self {
         Self {

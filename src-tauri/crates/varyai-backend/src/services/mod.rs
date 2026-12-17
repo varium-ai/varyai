@@ -1,4 +1,3 @@
-pub mod checkin_history;
 #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
 pub mod codex_app_server;
 pub mod codex_oauth_models;
@@ -6,7 +5,6 @@ pub mod codex_provider;
 pub mod codex_proxy_diagnostic;
 pub mod coding_plan;
 pub mod config;
-pub mod doubao_checkin;
 pub mod env_checker;
 pub mod grok_subscription;
 pub mod mcp;

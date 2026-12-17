@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use varyai_backend::database::Database;
 use varyai_backend::provider::Provider;
 use varyai_backend::services::agent_connections;
-use varyai_backend::services::profile_bundle;
+use varyai_ops::services::profile_bundle;
 use varyai_backend::services::proxy::ProxyService;
 
 struct TempHome {
@@ -606,9 +606,10 @@ async fn shared_catalog_profiles_capture_apply_and_undo_without_legacy_providers
     varyai_agents::ensure_installed();
     tokio::task::spawn_blocking(|| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         use varyai_backend::services::{
-            agent_connections, profile_bundle,
+            agent_connections,
             routing_upstreams::{RoutingUpstream, UpstreamSource},
         };
+        use varyai_ops::services::profile_bundle;
         let _home = TempHome::new();
         varyai_backend::settings::reload_settings()?;
         let db = Arc::new(Database::memory()?);

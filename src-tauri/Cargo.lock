@@ -6701,6 +6701,7 @@ dependencies = [
  "uuid",
  "varyai-agent-spec",
  "varyai-backend",
+ "varyai-ops",
  "varyai-session-history",
 ]
 
@@ -6761,7 +6762,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-rustls",
- "tokio-tungstenite",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "tower",
@@ -6843,6 +6843,7 @@ dependencies = [
  "hmac",
  "http",
  "indexmap 2.13.0",
+ "json5",
  "libc",
  "log",
  "objc2-app-kit",
@@ -6865,6 +6866,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "url",

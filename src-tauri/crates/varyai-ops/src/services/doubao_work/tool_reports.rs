@@ -1,5 +1,5 @@
 //! Passive native shell reports. Never infer execution from ordinary message text.
-use crate::proxy::tool_observation::{native::doubao_report_observation, types::ToolObservation};
+use varyai_backend::proxy::tool_observation::{native::doubao_report_observation, types::ToolObservation};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -58,7 +58,7 @@ impl Reports {
     }
 
     fn event(&mut self, event: &Value, out: &mut Vec<ToolObservation>) {
-        use crate::proxy::tool_observation::types::normalized_session_id;
+        use varyai_backend::proxy::tool_observation::types::normalized_session_id;
         for meta in [&event["ack_client_meta"], &event["meta"]] {
             if let Some(id) = normalized_session_id(meta["conversation_id"].as_str()) {
                 if self.session.as_ref().is_some_and(|old| old != &id) {
@@ -89,7 +89,7 @@ impl Reports {
     }
 
     fn content(&mut self, content: &Value, kind: u64, out: &mut Vec<ToolObservation>) {
-        use crate::proxy::tool_observation::types::normalized_session_id;
+        use varyai_backend::proxy::tool_observation::types::normalized_session_id;
         let (Some(session), Some(message), Some(blocks)) = (
             self.session.as_deref(),
             self.message.as_deref(),
@@ -192,12 +192,12 @@ mod tests {
             Some(json!({"command":"kubectl delete pod synthetic --dry-run=client"}))
         );
         assert!(
-            !crate::services::tool_risk::adapters::adapt_observation(event)
+            !varyai_backend::services::tool_risk::adapters::adapt_observation(event)
                 .operations
                 .is_empty()
         );
         let mut wrong_stage = event.clone();
-        wrong_stage.stage = crate::proxy::tool_observation::types::ObservationStage::PreExecution;
+        wrong_stage.stage = varyai_backend::proxy::tool_observation::types::ObservationStage::PreExecution;
         assert!(wrong_stage.validate().is_err());
     }
 

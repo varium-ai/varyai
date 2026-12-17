@@ -36,7 +36,7 @@ pub(super) async fn run(mut stop: watch::Receiver<bool>, legacy: Arc<AtomicBool>
         if *stop.borrow() {
             return;
         }
-        if crate::services::tool_risk::runtime::collection_enabled() {
+        if varyai_backend::services::tool_risk::runtime::collection_enabled() {
             if let Some(endpoint) = super::discover().await {
                 let result = connect(&endpoint, stop.clone(), &legacy).await;
                 if result.is_err() && !failed {
@@ -226,7 +226,7 @@ async fn observe(
     .await?;
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
-        if *stop.borrow() || !crate::services::tool_risk::runtime::collection_enabled() {
+        if *stop.borrow() || !varyai_backend::services::tool_risk::runtime::collection_enabled() {
             return Ok(());
         }
         let item = tokio::select! {
@@ -270,10 +270,10 @@ async fn observe(
         };
         if let Ok(value) = serde_json::from_str::<Value>(payload) {
             if let Some(observation) =
-                crate::proxy::tool_observation::native::doubao_observation(&value)
+                varyai_backend::proxy::tool_observation::native::doubao_observation(&value)
             {
                 legacy.store(true, Ordering::Release);
-                crate::proxy::tool_observation::channel::observe_native(observation);
+                varyai_backend::proxy::tool_observation::channel::observe_native(observation);
             }
         }
     }

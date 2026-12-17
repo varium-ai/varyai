@@ -5,39 +5,39 @@ use std::path::PathBuf;
 pub fn configuration_paths(app: &AppType) -> Result<Vec<PathBuf>, AppError> {
     Ok(match app {
         AppType::Claude => vec![
-            crate::config::get_claude_settings_path(),
-            crate::config::get_default_claude_mcp_path(),
+            varyai_backend::config::get_claude_settings_path(),
+            varyai_backend::config::get_default_claude_mcp_path(),
         ],
-        AppType::ClaudeDesktop => crate::claude_desktop_config::profile_configuration_paths()?,
+        AppType::ClaudeDesktop => varyai_backend::claude_desktop_config::profile_configuration_paths()?,
         AppType::Codex => vec![
-            crate::codex_config::get_codex_auth_path(),
-            crate::codex_config::get_codex_config_path(),
-            crate::codex_config::get_codex_model_catalog_path(),
-            crate::codex_config::get_codex_managed_oauth_live_auth_marker_path(),
+            varyai_backend::codex_config::get_codex_auth_path(),
+            varyai_backend::codex_config::get_codex_config_path(),
+            varyai_backend::codex_config::get_codex_model_catalog_path(),
+            varyai_backend::codex_config::get_codex_managed_oauth_live_auth_marker_path(),
         ],
         AppType::Gemini => vec![
-            crate::gemini_config::get_gemini_env_path(),
-            crate::gemini_config::get_gemini_settings_path(),
+            varyai_backend::gemini_config::get_gemini_env_path(),
+            varyai_backend::gemini_config::get_gemini_settings_path(),
         ],
-        AppType::GrokBuild => vec![crate::grok_config::get_grok_config_path()],
+        AppType::GrokBuild => vec![varyai_backend::grok_config::get_grok_config_path()],
         AppType::OpenCode => vec![
-            crate::opencode_config::get_opencode_config_path(),
-            crate::opencode_config::get_opencode_env_path(),
+            varyai_backend::opencode_config::get_opencode_config_path(),
+            varyai_backend::opencode_config::get_opencode_env_path(),
         ],
-        AppType::OpenClaw => vec![crate::openclaw_config::get_openclaw_config_path()],
-        AppType::Hermes => vec![crate::hermes_config::get_hermes_config_path()],
+        AppType::OpenClaw => vec![varyai_backend::openclaw_config::get_openclaw_config_path()],
+        AppType::Hermes => vec![varyai_backend::hermes_config::get_hermes_config_path()],
         AppType::Pi => vec![
-            crate::pi_config::get_pi_models_path()?,
-            crate::pi_config::get_pi_settings_path()?,
+            varyai_backend::pi_config::get_pi_models_path()?,
+            varyai_backend::pi_config::get_pi_settings_path()?,
         ],
         AppType::WorkBuddy => vec![
-            crate::workbuddy_config::get_workbuddy_config_path(),
-            crate::workbuddy_config::ownership_path(),
+            varyai_backend::workbuddy_config::get_workbuddy_config_path(),
+            varyai_backend::workbuddy_config::ownership_path(),
         ],
-        AppType::WorkBuddyAi => vec![crate::workbuddy_config::get_workbuddy_ai_config_path()],
-        AppType::Qoder => vec![crate::qoder_config::path()],
+        AppType::WorkBuddyAi => vec![varyai_backend::workbuddy_config::get_workbuddy_ai_config_path()],
+        AppType::Qoder => vec![varyai_backend::qoder_config::path()],
         AppType::Kimi | AppType::Qwen | AppType::ZCode | AppType::DeepSeekHarness => {
-            vec![crate::services::agent_clients::config_path(app.as_str())?]
+            vec![varyai_backend::services::agent_clients::config_path(app.as_str())?]
         }
         // TRAE has no file adapter. Profiles save local selection separately
         // from best-effort delivery to an already connected bridge.
@@ -51,24 +51,24 @@ pub fn configuration_paths(app: &AppType) -> Result<Vec<PathBuf>, AppError> {
 
 pub fn enabled(state: &AppState, app: &AppType) -> Result<Vec<String>, AppError> {
     match app {
-        AppType::OpenCode => Ok(crate::opencode_config::get_providers()?
+        AppType::OpenCode => Ok(varyai_backend::opencode_config::get_providers()?
             .keys()
             .cloned()
             .collect()),
-        AppType::OpenClaw => Ok(crate::openclaw_config::get_providers()?
+        AppType::OpenClaw => Ok(varyai_backend::openclaw_config::get_providers()?
             .keys()
             .cloned()
             .collect()),
-        AppType::Hermes => Ok(crate::hermes_config::get_providers()?
+        AppType::Hermes => Ok(varyai_backend::hermes_config::get_providers()?
             .keys()
             .cloned()
             .collect()),
-        AppType::Pi => Ok(crate::pi_config::read_pi_native_providers()?
+        AppType::Pi => Ok(varyai_backend::pi_config::read_pi_native_providers()?
             .keys()
             .cloned()
             .collect()),
-        AppType::Qoder => crate::services::provider::get_qoder_live_provider_ids(state),
-        AppType::WorkBuddy => crate::services::provider::get_workbuddy_live_provider_ids(state),
+        AppType::Qoder => varyai_backend::services::provider::get_qoder_live_provider_ids(state),
+        AppType::WorkBuddy => varyai_backend::services::provider::get_workbuddy_live_provider_ids(state),
         _ => Ok(state
             .db
             .get_all_providers(app.as_str())?
@@ -119,18 +119,18 @@ fn safe_models(value: &Value) -> Value {
 }
 pub fn live_provider(app: &AppType, provider: &Provider) -> Result<Provider, AppError> {
     let value = match app {
-        AppType::Pi => crate::pi_config::read_pi_native_provider(&provider.id)?,
-        AppType::OpenCode => crate::opencode_config::get_providers()?
+        AppType::Pi => varyai_backend::pi_config::read_pi_native_provider(&provider.id)?,
+        AppType::OpenCode => varyai_backend::opencode_config::get_providers()?
             .get(&provider.id)
             .cloned(),
-        AppType::OpenClaw => crate::openclaw_config::get_providers()?
+        AppType::OpenClaw => varyai_backend::openclaw_config::get_providers()?
             .get(&provider.id)
             .cloned(),
-        AppType::Hermes => crate::hermes_config::get_providers()?
+        AppType::Hermes => varyai_backend::hermes_config::get_providers()?
             .get(&provider.id)
             .cloned(),
-        AppType::Qoder => crate::qoder_config::providers()?
-            .get(&crate::qoder_config::native_id(&provider.id))
+        AppType::Qoder => varyai_backend::qoder_config::providers()?
+            .get(&varyai_backend::qoder_config::native_id(&provider.id))
             .cloned(),
         _ => None,
     };
@@ -238,10 +238,10 @@ fn selection_fields(app: &AppType) -> &'static [&'static str] {
         _ => &[],
     }
 }
-fn qwen_routes(state: &AppState) -> Result<Vec<crate::services::agent_clients::Route>, AppError> {
+fn qwen_routes(state: &AppState) -> Result<Vec<varyai_backend::services::agent_clients::Route>, AppError> {
     futures::executor::block_on(state.db.get_live_backup("qwen"))?
         .map(|saved| {
-            serde_json::from_str::<crate::services::agent_clients::Backup>(&saved.original_config)
+            serde_json::from_str::<varyai_backend::services::agent_clients::Backup>(&saved.original_config)
         })
         .transpose()
         .map(|backup| backup.map(|backup| backup.routes).unwrap_or_default())
@@ -249,9 +249,9 @@ fn qwen_routes(state: &AppState) -> Result<Vec<crate::services::agent_clients::R
 }
 
 fn qwen_profile_selection(
-    doc: &crate::services::agent_clients::Document,
+    doc: &varyai_backend::services::agent_clients::Document,
     saved: &Value,
-    routes: &[crate::services::agent_clients::Route],
+    routes: &[varyai_backend::services::agent_clients::Route],
 ) -> Option<Value> {
     let upstream = |value: &Value| {
         routes
@@ -286,10 +286,10 @@ fn qwen_profile_selection(
 }
 
 pub fn selection(state: &AppState, app: &AppType) -> Result<Value, AppError> {
-    if crate::services::agent_clients::supported(app.as_str()) {
-        let mut doc = crate::services::agent_clients::Document::read(
+    if varyai_backend::services::agent_clients::supported(app.as_str()) {
+        let mut doc = varyai_backend::services::agent_clients::Document::read(
             app.as_str(),
-            &crate::services::agent_clients::config_path(app.as_str())?,
+            &varyai_backend::services::agent_clients::config_path(app.as_str())?,
         )?;
         if *app == AppType::Qwen {
             // Profile identities survive proxy ports and route IDs changing.
@@ -301,12 +301,12 @@ pub fn selection(state: &AppState, app: &AppType) -> Result<Value, AppError> {
     }
     if *app == AppType::OpenClaw {
         return Ok(
-            json!({"model":crate::openclaw_config::get_default_model()?,"catalog":crate::openclaw_config::get_model_catalog()?}),
+            json!({"model":varyai_backend::openclaw_config::get_default_model()?,"catalog":varyai_backend::openclaw_config::get_model_catalog()?}),
         );
     }
     if *app == AppType::Hermes {
         return Ok(safe_models(
-            &serde_json::to_value(crate::hermes_config::get_model_config()?)
+            &serde_json::to_value(varyai_backend::hermes_config::get_model_config()?)
                 .map_err(|_| error("invalidConfig"))?,
         ));
     }
@@ -355,9 +355,9 @@ pub fn selection_for_provider(
     Ok(saved)
 }
 pub fn apply_selection(state: &AppState, app: &AppType, saved: &Value) -> Result<(), AppError> {
-    if crate::services::agent_clients::supported(app.as_str()) {
-        let path = crate::services::agent_clients::config_path(app.as_str())?;
-        let mut doc = crate::services::agent_clients::Document::read(app.as_str(), &path)?;
+    if varyai_backend::services::agent_clients::supported(app.as_str()) {
+        let path = varyai_backend::services::agent_clients::config_path(app.as_str())?;
+        let mut doc = varyai_backend::services::agent_clients::Document::read(app.as_str(), &path)?;
         let native_default = *app == AppType::Qwen
             && (saved["model"].is_null() && saved["auth"].is_null()
                 || saved["auth"].as_str().is_some_and(|auth| {
@@ -386,8 +386,8 @@ pub fn apply_selection(state: &AppState, app: &AppType, saved: &Value) -> Result
         return doc.write(&path);
     }
     if *app == AppType::OpenClaw {
-        let mut defaults = crate::openclaw_config::get_agents_defaults()?.unwrap_or_else(|| {
-            crate::openclaw_config::OpenClawAgentsDefaults {
+        let mut defaults = varyai_backend::openclaw_config::get_agents_defaults()?.unwrap_or_else(|| {
+            varyai_backend::openclaw_config::OpenClawAgentsDefaults {
                 model: None,
                 models: None,
                 extra: Default::default(),
@@ -397,26 +397,26 @@ pub fn apply_selection(state: &AppState, app: &AppType, saved: &Value) -> Result
             serde_json::from_value(saved["model"].clone()).map_err(|_| error("invalidConfig"))?;
         defaults.models =
             serde_json::from_value(saved["catalog"].clone()).map_err(|_| error("invalidConfig"))?;
-        crate::openclaw_config::set_agents_defaults(&defaults)?;
+        varyai_backend::openclaw_config::set_agents_defaults(&defaults)?;
         return Ok(());
     }
     if *app == AppType::Hermes {
         if !saved.is_null() {
-            crate::hermes_config::set_model_config(
+            varyai_backend::hermes_config::set_model_config(
                 &serde_json::from_value(merge_models(
-                    &serde_json::to_value(crate::hermes_config::get_model_config()?)
+                    &serde_json::to_value(varyai_backend::hermes_config::get_model_config()?)
                         .map_err(|_| error("invalidConfig"))?,
                     saved,
                 ))
                 .map_err(|_| error("invalidConfig"))?,
             )?;
         } else {
-            let mut defaults = crate::hermes_config::get_model_config()?.unwrap_or_default();
+            let mut defaults = varyai_backend::hermes_config::get_model_config()?.unwrap_or_default();
             defaults.default = None;
             defaults.provider = None;
             defaults.context_length = None;
             defaults.max_tokens = None;
-            crate::hermes_config::set_model_config(&defaults)?;
+            varyai_backend::hermes_config::set_model_config(&defaults)?;
         }
         return Ok(());
     }
@@ -446,7 +446,7 @@ pub fn apply_selection(state: &AppState, app: &AppType, saved: &Value) -> Result
             map.insert((*key).into(), saved[*key].clone());
         }
     }
-    crate::config::atomic_write_private(
+    varyai_backend::config::atomic_write_private(
         path,
         serde_json::to_string_pretty(&doc)
             .map_err(|_| error("invalidConfig"))?
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn qwen_profile_identity_preserves_protocol_endpoint_and_ambiguity_checks() {
-        let doc = crate::services::agent_clients::Document::parse(
+        let doc = varyai_backend::services::agent_clients::Document::parse(
             "qwen",
             &json!({
                 "modelProviders":{"openai":[
