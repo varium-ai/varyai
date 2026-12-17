@@ -437,7 +437,7 @@ impl AppSnapshot {
         }
         let mut sources = Vec::new();
         if library::skills(&app) {
-            let root = varyai_backend::services::SkillService::get_app_skills_dir(&app)
+            let root = crate::services::skill::SkillService::get_app_skills_dir(&app)
                 .map_err(|_| error("readFailed"))?;
             for skill in state.db.get_all_installed_skills()?.into_values() {
                 if std::path::Path::new(&skill.directory).components().count() != 1 {
@@ -445,7 +445,7 @@ impl AppSnapshot {
                 }
                 trees.push(files::Tree::capture(root.join(&skill.directory))?);
                 sources.push(files::Tree::capture(
-                    varyai_backend::services::SkillService::get_ssot_dir()
+                    crate::services::skill::SkillService::get_ssot_dir()
                         .map_err(|_| error("readFailed"))?
                         .join(skill.directory),
                 )?);

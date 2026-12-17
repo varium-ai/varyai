@@ -12,8 +12,8 @@ use crate::services::s3::{self, S3Credentials};
 use varyai_backend::error::AppError;
 use varyai_backend::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
-pub use varyai_backend::services::sync_protocol::run_with_sync_lock;
-use varyai_backend::services::sync_protocol::{
+pub use crate::services::sync_protocol::run_with_sync_lock;
+use crate::services::sync_protocol::{
     apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
     validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
     RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
@@ -22,7 +22,7 @@ use varyai_backend::services::sync_protocol::{
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    varyai_backend::services::sync_protocol::sync_mutex()
+    crate::services::sync_protocol::sync_mutex()
 }
 
 // ─── Public API ──────────────────────────────────────────────

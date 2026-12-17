@@ -36,13 +36,11 @@ pub mod subscription_grok;
 pub use varyai_proxy_core::subscription_plan;
 pub mod subscription_provider;
 pub mod sync_hooks;
-pub mod sync_protocol;
 pub mod tool_risk;
 pub mod usage_cache;
 pub mod usage_model_labels;
 pub mod usage_scope;
 pub mod usage_stats;
-pub mod webdav_sync_archive;
 pub mod workbuddy_proxy;
 
 pub use config::ConfigService;
@@ -51,7 +49,7 @@ pub use omo::OmoService;
 pub use provider::{ProviderService, ProviderSortUpdate, SwitchResult};
 pub use proxy::ProxyService;
 #[allow(unused_imports)]
-pub use skill::{DiscoverableSkill, Skill, SkillRepo, SkillService};
+pub use skill::{DiscoverableSkill, Skill, SkillRepo};
 pub use usage_cache::UsageCache;
 #[allow(unused_imports)]
 pub use usage_stats::{

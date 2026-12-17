@@ -69,7 +69,6 @@ rustls = { version = "0.23", features = ["aws_lc_rs", "prefer-post-quantum"] }
 regex = "1.10"
 thiserror = "2.0"
 anyhow = "1.0"
-zip = { version = "2.2", default-features = false, features = ["deflate-flate2", "flate2"] }
 serde_yaml = "0.9"
 tempfile = "3"
 same-file = "1"

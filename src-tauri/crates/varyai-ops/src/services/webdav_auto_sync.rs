@@ -10,7 +10,7 @@ use tokio::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::services::webdav_sync as webdav_sync_service;
 use varyai_backend::error::AppError;
-use varyai_backend::services::sync_protocol::should_trigger_auto_sync_for_table;
+use crate::services::sync_protocol::should_trigger_auto_sync_for_table;
 use varyai_backend::settings::{self, WebDavSyncSettings};
 
 const AUTO_SYNC_DEBOUNCE_MS: u64 = 1000;

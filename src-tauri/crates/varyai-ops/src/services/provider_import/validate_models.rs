@@ -1,6 +1,6 @@
 //! Validate CC Switch imported models against the provider's live `/models` catalog.
 use super::Selected;
-use crate::services::{
+use varyai_backend::services::{
     model_fetch::{fetch_models, FetchedModel},
     routing_upstreams::{model_id, RoutingUpstream, UpstreamSource},
 };
@@ -187,7 +187,7 @@ fn fetch_headers_for_upstream(
                 .iter()
                 .filter(|(name, _)| {
                     http::HeaderName::from_bytes(name.as_bytes()).is_ok_and(|name| {
-                        !crate::proxy::is_protected_local_proxy_override_header(&name)
+                        !varyai_backend::proxy::is_protected_local_proxy_override_header(&name)
                     })
                 })
                 .map(|(name, value)| (name.clone(), value.clone()))

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
-use crate::error::AppError;
+use varyai_backend::error::AppError;
 use crate::services::skill::{skill_state_read_guard, skill_state_write_guard};
 
 // Re-export archive functions for use by transport layers.
@@ -142,7 +142,7 @@ impl RemoteLayout {
 
 // ─── Snapshot building ───────────────────────────────────────
 
-pub fn build_local_snapshot(db: &crate::database::Database) -> Result<LocalSnapshot, AppError> {
+pub fn build_local_snapshot(db: &varyai_backend::database::Database) -> Result<LocalSnapshot, AppError> {
     // Keep the DB's skill rows and the filesystem SSOT at one logical point in
     // time. Skill writers take the matching write guard around both mutations.
     let _skill_state_guard = skill_state_read_guard();
@@ -346,7 +346,7 @@ pub fn verify_artifact(
 // ─── Snapshot application ────────────────────────────────────
 
 pub fn apply_snapshot(
-    db: &crate::database::Database,
+    db: &varyai_backend::database::Database,
     db_sql: &[u8],
     skills_zip: &[u8],
 ) -> Result<(), AppError> {
@@ -357,7 +357,7 @@ pub fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
-    crate::proxy::security::runtime::update_security_runtime(db, |db| {
+    varyai_backend::proxy::security::runtime::update_security_runtime(db, |db| {
         // Exclude installs, uninstalls, updates, and local projection while Skills
         // are backed up/replaced and the corresponding database snapshot is applied.
         let _skill_state_guard = skill_state_write_guard();
@@ -728,8 +728,8 @@ mod tests {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod security_publication_test_support {
-    use crate::database::{CustomSecurityRule, Database, SecurityAuditSettings};
-    use crate::proxy::security::runtime::{
+    use varyai_backend::database::{CustomSecurityRule, Database, SecurityAuditSettings};
+    use varyai_backend::proxy::security::runtime::{
         get_security_runtime, reload_security_runtime, set_security_runtime_for_test,
         SecurityRuntimeConfig,
     };
@@ -757,8 +757,8 @@ pub mod security_publication_test_support {
             let config = fixture.home.path().join(".cc-switch");
             std::fs::create_dir_all(&config)?;
             std::fs::File::create(config.join("cc-switch.db"))?;
-            assert!(crate::config::get_app_config_dir().starts_with(fixture.home.path()));
-            crate::settings::reload_settings()?;
+            assert!(varyai_backend::config::get_app_config_dir().starts_with(fixture.home.path()));
+            varyai_backend::settings::reload_settings()?;
             set_security_runtime_for_test(SecurityRuntimeConfig::default());
             Ok(fixture)
         }
@@ -809,7 +809,7 @@ pub mod security_publication_test_support {
                 Some(previous) => std::env::set_var("CC_SWITCH_TEST_HOME", previous),
                 None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
             }
-            let _ = crate::settings::reload_settings();
+            let _ = varyai_backend::settings::reload_settings();
         }
     }
 
@@ -847,7 +847,7 @@ pub mod security_publication_test_support {
     pub fn legacy_source() -> TestResult<Database> {
         let connection = rusqlite::Connection::open_in_memory()?;
         Database::create_shared_tables_on_conn(&connection)?;
-        Database::set_user_version(&connection, crate::database::SHARED_SCHEMA_VERSION)?;
+        Database::set_user_version(&connection, varyai_backend::database::SHARED_SCHEMA_VERSION)?;
         Ok(Database {
             conn: std::sync::Mutex::new(connection),
             extension_conn: None,
@@ -862,8 +862,8 @@ pub mod security_publication_test_support {
         assert!(runtime.custom_rules.is_empty());
         assert!(runtime.builtin_action_overrides.is_empty());
         let mut body = serde_json::json!({"input": "synthetic_policy_marker"});
-        assert!(crate::proxy::security::inspect_and_intercept_mut(
-            &crate::app_config::AppType::Codex,
+        assert!(varyai_backend::proxy::security::inspect_and_intercept_mut(
+            &varyai_backend::app_config::AppType::Codex,
             &mut body,
         )?
         .is_none());
@@ -879,11 +879,11 @@ pub mod security_publication_test_support {
         assert_eq!(runtime.custom_rules[0].id, "imported-rule");
         assert_eq!(
             runtime.builtin_action_overrides.get("chinese_phone_number"),
-            Some(&crate::proxy::security::types::AuditAction::Audit)
+            Some(&varyai_backend::proxy::security::types::AuditAction::Audit)
         );
         let mut body = serde_json::json!({"input": "synthetic_policy_marker"});
         let inspection =
-            crate::proxy::security::SecurityAuditEngine::inspect_and_redact_with_runtime(
+            varyai_backend::proxy::security::SecurityAuditEngine::inspect_and_redact_with_runtime(
                 &mut body, &runtime,
             );
         assert!(!inspection.is_blocked());
@@ -893,8 +893,8 @@ pub mod security_publication_test_support {
             .any(|finding| finding.rule_id == "imported-rule"));
         assert_ne!(body["input"], "synthetic_policy_marker");
         let mut body = serde_json::json!({"input": "synthetic harmless fixture"});
-        assert!(crate::proxy::security::inspect_and_intercept_mut(
-            &crate::app_config::AppType::Codex,
+        assert!(varyai_backend::proxy::security::inspect_and_intercept_mut(
+            &varyai_backend::app_config::AppType::Codex,
             &mut body,
         )?
         .is_none());
@@ -903,14 +903,14 @@ pub mod security_publication_test_support {
 
     pub fn assert_closed() -> TestResult {
         let mut body = serde_json::json!({"input": "synthetic harmless fixture"});
-        let response = crate::proxy::security::inspect_and_intercept_mut(
-            &crate::app_config::AppType::Codex,
+        let response = varyai_backend::proxy::security::inspect_and_intercept_mut(
+            &varyai_backend::app_config::AppType::Codex,
             &mut body,
         )?
         .ok_or("closed policy must reject HTTP admission")?;
         assert_eq!(
             response.status(),
-            axum::http::StatusCode::SERVICE_UNAVAILABLE
+            http::StatusCode::SERVICE_UNAVAILABLE
         );
         Ok(())
     }
@@ -1076,12 +1076,12 @@ mod security_publication_tests {
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(skill)?, "old synthetic skill");
         assert_eq!(
-            crate::proxy::security::runtime::get_security_runtime().custom_rules[0].id,
+            varyai_backend::proxy::security::runtime::get_security_runtime().custom_rules[0].id,
             "stale-rule"
         );
         let mut body = serde_json::json!({"input": "synthetic harmless fixture"});
-        assert!(crate::proxy::security::inspect_and_intercept_mut(
-            &crate::app_config::AppType::Codex,
+        assert!(varyai_backend::proxy::security::inspect_and_intercept_mut(
+            &varyai_backend::app_config::AppType::Codex,
             &mut body,
         )?
         .is_none());

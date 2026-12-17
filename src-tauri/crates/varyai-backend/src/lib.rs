@@ -84,8 +84,7 @@ pub use provider::{Provider, ProviderMeta};
 pub use services::{
     profile::{ProfilePayload, ProfileScope},
     provider::reapply_current_codex_official_live,
-    skill::{migrate_skills_to_ssot, ImportSkillSelection},
-    ConfigService, McpService, ProviderService, ProxyService, SkillService,
+    ConfigService, McpService, ProviderService, ProxyService,
 };
 pub use settings::{update_settings, AppSettings};
 pub use startup::{

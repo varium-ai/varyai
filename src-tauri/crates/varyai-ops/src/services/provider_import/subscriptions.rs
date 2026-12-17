@@ -1,6 +1,6 @@
 //! Visible Magpie providers and their backend-only saved authorization.
 use super::*;
-use crate::{
+use varyai_backend::{
     proxy::providers::{
         codex_oauth_auth::{imported_identity, CodexOAuthManager},
         copilot_auth::{provider_import::ImportedAccount as CopilotAccount, CopilotAuthManager},

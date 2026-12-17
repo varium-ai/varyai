@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::codex_provider::ModelMode;
+use varyai_backend::services::codex_provider::ModelMode;
 
 pub(super) fn claude(path: &Path) -> Result<Vec<Candidate>, String> {
     let settings = json_file(path)?;
@@ -242,7 +242,7 @@ pub(super) fn cc_switch(path: &Path) -> Result<Vec<Candidate>, String> {
             let settings: Value = serde_json::from_str(&raw).map_err(|_| INVALID)?;
             let meta: Value = serde_json::from_str(&meta).map_err(|_| INVALID)?;
             let mut c = client(format!("{app}/{id}"), &app, name, &settings);
-            c.record.icon = crate::services::provider_icons::imported(&icon, None);
+            c.record.icon = varyai_backend::services::provider_icons::imported(&icon, None);
             apply_meta(&mut c, &meta);
             out.push(c);
         }
@@ -258,7 +258,7 @@ pub(super) fn cc_switch(path: &Path) -> Result<Vec<Candidate>, String> {
                         &provider["settingsConfig"],
                     );
                     c.record.icon =
-                        crate::services::provider_icons::imported(&text(provider, &["icon"]), None);
+                        varyai_backend::services::provider_icons::imported(&text(provider, &["icon"]), None);
                     apply_meta(&mut c, &provider["meta"]);
                     out.push(c);
                 }
@@ -277,7 +277,7 @@ fn apply_meta(candidate: &mut Candidate, meta: &Value) {
     {
         let api = text(meta, &["apiFormat"]);
         if !api.is_empty() {
-            if crate::services::routing_upstreams::valid_format(&api) {
+            if varyai_backend::services::routing_upstreams::valid_format(&api) {
                 *api_format = api;
             } else {
                 candidate.skip = Some("unsupported".into());
@@ -486,7 +486,7 @@ pub(super) fn opencode(paths: &ImportPaths) -> Result<Vec<Candidate>, String> {
             &config,
         );
         result.record.icon =
-            crate::services::provider_icons::imported(&text(&config, &["icon"]), None);
+            varyai_backend::services::provider_icons::imported(&text(&config, &["icon"]), None);
         if matches!(login["type"].as_str(), Some("oauth" | "wellknown"))
             && text(&config["options"], &["apiKey"]).is_empty()
         {
@@ -526,7 +526,7 @@ fn magpie_key_models(provider: &Value, key: &str) -> Option<Vec<String>> {
                     .as_array()
                     .is_some_and(|keys| keys.iter().any(|key| key.as_str() == Some(&reference)))
             })
-            .filter_map(|row| crate::services::routing_upstreams::model_id(row).map(str::to_owned))
+            .filter_map(|row| varyai_backend::services::routing_upstreams::model_id(row).map(str::to_owned))
             .collect()
     })
 }
@@ -594,7 +594,7 @@ pub(super) fn provider_backup(path: &Path) -> Result<Vec<Candidate>, String> {
         );
         result.record.id = id.clone();
         result.record.icon =
-            crate::services::provider_icons::imported(&text(p, &["icon"]), path.parent());
+            varyai_backend::services::provider_icons::imported(&text(p, &["icon"]), path.parent());
         result.record.enabled = p["off"] != true;
         let mut transport = ImportedTransport {
             primary_name: p
@@ -660,8 +660,8 @@ pub(super) fn provider_backup(path: &Path) -> Result<Vec<Candidate>, String> {
             let mut vendor = super::models(&p["pickedFrom"]);
             for row in models.iter() {
                 if let Some(existing) = vendor.iter_mut().find(|v| {
-                    crate::services::routing_upstreams::model_id(v)
-                        == crate::services::routing_upstreams::model_id(row)
+                    varyai_backend::services::routing_upstreams::model_id(v)
+                        == varyai_backend::services::routing_upstreams::model_id(row)
                 }) {
                     if let (Some(existing), Some(row)) = (existing.as_object_mut(), row.as_object())
                     {

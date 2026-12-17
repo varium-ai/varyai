@@ -7,7 +7,8 @@ use varyai_backend::app_config::AppType;
 use varyai_backend::database::{Profile, MAX_PROFILE_NAME_LEN};
 use varyai_backend::error::AppError;
 pub use varyai_backend::services::profile::{PerApp, ProfilePayload, ProfileScope};
-use varyai_backend::services::{McpService, ProviderService, SkillService};
+use crate::services::skill::SkillService;
+use varyai_backend::services::{McpService, ProviderService};
 use varyai_backend::store::AppState;
 
 /// 计算从当前启用状态到目标集合的最小 toggle 集

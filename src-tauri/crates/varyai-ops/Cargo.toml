@@ -16,6 +16,7 @@ test-support = ["varyai-backend/test-support"]
 [dependencies]
 varyai-backend = { path = "../varyai-backend" }
 aho-corasick = "1.1"
+anyhow = "1.0"
 arboard = { version = "3.6", default-features = false }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }

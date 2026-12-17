@@ -15,6 +15,8 @@ pub mod telemetry;
 
 pub use deeplink::{import_provider_from_deeplink, parse_deeplink_url, DeepLinkImportRequest};
 pub use services::{
-    profile::ProfileService, profile_bundle::ProfileBundleService, EndpointLatency, PromptService,
-    SpeedtestService,
+    profile::ProfileService,
+    profile_bundle::ProfileBundleService,
+    skill::{migrate_skills_to_ssot, ImportSkillSelection, SkillService},
+    EndpointLatency, PromptService, SpeedtestService,
 };

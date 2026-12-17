@@ -1,6 +1,6 @@
 //! Translate source model metadata without inventing supported effort levels.
 use super::*;
-use crate::services::intent_routing::{effort::Capability, model_preferences};
+use varyai_backend::services::intent_routing::{effort::Capability, model_preferences};
 
 fn levels(value: &Value) -> Option<Vec<String>> {
     value.as_array()?;
@@ -83,14 +83,14 @@ pub(super) fn normalize(row: &mut Value) {
     } else {
         default
     };
-    if crate::services::intent_routing::effort::valid_member_level(&default) {
+    if varyai_backend::services::intent_routing::effort::valid_member_level(&default) {
         row["defaultReasoningLevel"] = json!(default);
     }
 }
 
 pub(super) fn selected(row: &mut Value, effort: Option<&str>) {
     if let Some(effort) =
-        effort.filter(|effort| crate::services::intent_routing::effort::valid_member_level(effort))
+        effort.filter(|effort| varyai_backend::services::intent_routing::effort::valid_member_level(effort))
     {
         row["defaultReasoningLevel"] = json!(effort);
     }
@@ -173,7 +173,7 @@ pub(super) fn preferences(
         if !value.as_array().is_some_and(|values| {
             values.iter().all(|value| {
                 value.as_str().is_some_and(|level| {
-                    crate::services::intent_routing::effort::valid_member_level(
+                    varyai_backend::services::intent_routing::effort::valid_member_level(
                         &level.trim().to_ascii_lowercase(),
                     )
                 })

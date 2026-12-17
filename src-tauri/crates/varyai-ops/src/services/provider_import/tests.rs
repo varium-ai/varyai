@@ -198,12 +198,12 @@ fn magpie_advanced_settings_do_not_block_usable_api_imports(
         assert_eq!(std::fs::read(&paths.provider_backup)?, original);
         let saved = db.list_routing_upstreams()?.remove(0);
         let resolved = db.routing_discovery_provider(&saved.id, saved.revision)?;
-        let variants = crate::services::routing_upstreams::variants(&resolved);
+        let variants = varyai_backend::services::routing_upstreams::variants(&resolved);
         assert_eq!(
             variants.len(),
             if advanced.get("keys").is_some() { 2 } else { 1 }
         );
-        let (base, key) = variants[0].resolve_usage_credentials(&crate::app_config::AppType::Codex);
+        let (base, key) = variants[0].resolve_usage_credentials(&varyai_backend::app_config::AppType::Codex);
         assert_eq!(base, "https://synthetic.invalid/v1");
         assert!(key == "synthetic-only");
         assert_eq!(
@@ -599,7 +599,7 @@ fn backup_keys_use_their_own_protocol_endpoint_and_do_not_copy_pool_secrets(
     )?;
     let saved = db.list_routing_upstreams()?.remove(0);
     let provider = db.routing_discovery_provider(&saved.id, saved.revision)?;
-    let variants = crate::services::routing_upstreams::variants(&provider);
+    let variants = varyai_backend::services::routing_upstreams::variants(&provider);
     assert_eq!(variants.len(), 3);
     assert!(variants
         .iter()
@@ -607,13 +607,13 @@ fn backup_keys_use_their_own_protocol_endpoint_and_do_not_copy_pool_secrets(
     let backup = variants
         .iter()
         .find(|p| {
-            p.resolve_usage_credentials(&crate::app_config::AppType::Codex)
+            p.resolve_usage_credentials(&varyai_backend::app_config::AppType::Codex)
                 .1
                 == "synthetic-backup"
         })
         .ok_or("missing backup variant")?;
     assert_eq!(backup.settings_config["apiFormat"], "anthropic");
-    let (base, token) = backup.resolve_usage_credentials(&crate::app_config::AppType::Codex);
+    let (base, token) = backup.resolve_usage_credentials(&varyai_backend::app_config::AppType::Codex);
     assert_eq!(base, "https://relay.example/anthropic");
     assert!(token == "synthetic-backup");
     Ok(())
@@ -681,7 +681,7 @@ fn subscription_auth(subject: &str, workspace: &str) -> Value {
 #[tokio::test]
 async fn magpie_missing_api_endpoints_remain_visible_but_unimportable_and_distinct_from_empty_files(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
     let (dir, paths) = fixture()?;
     let db = Arc::new(Database::memory()?);
@@ -794,7 +794,7 @@ fn magpie_visible_subscriptions_replace_policy_rows_and_hide_unlisted_history(
 #[tokio::test]
 async fn magpie_native_subscriptions_import_with_bound_accounts_models_and_no_source_writes(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::{
+    use varyai_backend::proxy::providers::{
         codex_oauth_auth::CodexOAuthManager, copilot_auth::CopilotAuthManager,
     };
     use std::sync::Arc;
@@ -866,7 +866,7 @@ async fn magpie_native_subscriptions_import_with_bound_accounts_models_and_no_so
                 .len(),
             1
         );
-        assert!(crate::services::subscription_provider::binding(&provider).is_some());
+        assert!(varyai_backend::services::subscription_provider::binding(&provider).is_some());
     }
     assert!(!serde_json::to_string(&records)?.contains("synthetic-"));
     assert_eq!(std::fs::read(&logins)?, original);
@@ -934,7 +934,7 @@ fn provider_backup_backup_endpoints_cannot_point_back_into_the_local_gateway(
 #[tokio::test]
 async fn mixed_subscription_batch_rejects_changed_visibility_and_rolls_back_all_account_stores(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::{
+    use varyai_backend::proxy::providers::{
         codex_oauth_auth::CodexOAuthManager, copilot_auth::CopilotAuthManager,
     };
     use std::sync::Arc;
@@ -1002,7 +1002,7 @@ async fn mixed_subscription_batch_rejects_changed_visibility_and_rolls_back_all_
     assert!(manager.list_accounts().await.is_empty());
     write(&logins, rows)?;
     db.import_native_providers(
-        (0..crate::services::routing_upstreams::MAX_UPSTREAMS)
+        (0..varyai_backend::services::routing_upstreams::MAX_UPSTREAMS)
             .map(|i| Selected {
                 record: candidate(
                     i.to_string(),
@@ -1033,7 +1033,7 @@ async fn mixed_subscription_batch_rejects_changed_visibility_and_rolls_back_all_
     );
     assert_eq!(
         db.list_routing_upstreams()?.len(),
-        crate::services::routing_upstreams::MAX_UPSTREAMS
+        varyai_backend::services::routing_upstreams::MAX_UPSTREAMS
     );
     assert!(!paths.subscription_store.exists());
     assert!(!dir.path().join("copilot-store/copilot_auth.json").exists());
@@ -1045,7 +1045,7 @@ async fn mixed_subscription_batch_rejects_changed_visibility_and_rolls_back_all_
 #[tokio::test]
 async fn provider_backup_codex_subscriptions_import_into_managed_accounts_without_touching_sources(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
     let (dir, paths) = fixture()?;
     write(
@@ -1120,7 +1120,7 @@ async fn provider_backup_codex_subscriptions_import_into_managed_accounts_withou
 #[tokio::test]
 async fn provider_backup_subscription_rejects_stale_auth_and_failed_batches_leave_no_managed_accounts(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
     let (dir, paths) = fixture()?;
     let logins = paths.provider_backup.with_file_name("logins.json");
@@ -1200,7 +1200,7 @@ fn provider_backup_saved_subscription_rotation_flags_do_not_disable_explicit_imp
 #[tokio::test]
 async fn account_store_rolls_back_when_provider_transaction_rejects_the_batch(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     let dir = tempfile::tempdir()?;
     let manager = CodexOAuthManager::new(dir.path().to_owned());
     let value = subscription_auth("synthetic-user", "synthetic-workspace");
@@ -1258,7 +1258,7 @@ fn provider_backup_model_context_overrides_and_vendor_catalog_remain_independent
 #[test]
 fn provider_import_rejects_both_application_default_gateway_ports() {
     let gateways = gateways::Gateways::default();
-    for port in [15721, crate::proxy::types::DEFAULT_PROXY_PORT] {
+    for port in [15721, varyai_backend::proxy::types::DEFAULT_PROXY_PORT] {
         assert!(gateways.matches_url(&format!("http://127.0.0.1:{port}/v1")));
     }
     assert!(!gateways.matches_url("https://synthetic-upstream.example/v1"));
@@ -1461,7 +1461,7 @@ fn provider_import_excludes_takeover_markers_across_native_and_saved_clients(
 #[tokio::test]
 async fn provider_import_rechecks_current_application_listener_on_confirmation(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
     let (dir, paths) = fixture()?;
     write(
@@ -1510,7 +1510,7 @@ async fn provider_import_rechecks_current_application_listener_on_confirmation(
 #[tokio::test]
 async fn provider_backup_imports_saved_reasoning_preferences_into_shared_agent_catalogs(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::{
+    use varyai_backend::{
         proxy::providers::codex_oauth_auth::CodexOAuthManager,
         services::intent_routing::{effort::Capability, menu},
     };
@@ -1556,7 +1556,7 @@ async fn provider_backup_imports_saved_reasoning_preferences_into_shared_agent_c
     );
     let saved = db.list_routing_upstreams()?.remove(0);
     let mut provider = db.routing_discovery_provider(&saved.id, saved.revision)?;
-    crate::services::routing_upstreams::filter_models(&mut provider);
+    varyai_backend::services::routing_upstreams::filter_models(&mut provider);
     assert_eq!(
         Capability::for_provider(&provider, "vendor/exact").levels,
         ["low", "high", "max"]
@@ -1575,7 +1575,7 @@ async fn provider_backup_imports_saved_reasoning_preferences_into_shared_agent_c
     );
     let manager = Arc::new(CodexOAuthManager::new(dir.path().join("accounts")));
     let menu = menu::prepare(manager, vec![provider], vec![], None).await?;
-    let models = crate::services::agent_connections::models(&menu);
+    let models = varyai_backend::services::agent_connections::models(&menu);
     let exact = models
         .iter()
         .find(|model| model.name == "Custom · Synthetic" && model.group == "Synthetic")
@@ -1586,11 +1586,11 @@ async fn provider_backup_imports_saved_reasoning_preferences_into_shared_agent_c
         .iter()
         .any(|target| target.provider_id == saved.id && target.model == "vendor/exact"));
     assert_eq!(
-        crate::services::agent_connections::pi_model(exact)["thinkingLevelMap"]["max"],
+        varyai_backend::services::agent_connections::pi_model(exact)["thinkingLevelMap"]["max"],
         "max"
     );
     assert_eq!(
-        crate::services::agent_connections::opencode_model(exact)["variants"]["max"]
+        varyai_backend::services::agent_connections::opencode_model(exact)["variants"]["max"]
             ["reasoningEffort"],
         "max"
     );
@@ -1622,7 +1622,7 @@ fn codex_import_keeps_catalog_levels_when_the_selected_model_is_also_listed(
         return Err("API fixture".into());
     };
     assert_eq!(models.len(), 1);
-    let capability = crate::services::intent_routing::effort::Capability::parse(&models[0]);
+    let capability = varyai_backend::services::intent_routing::effort::Capability::parse(&models[0]);
     assert_eq!(capability.levels, ["low", "high", "max"]);
     assert_eq!(models[0]["defaultReasoningLevel"], "max");
     assert_eq!(capability.default_level.as_deref(), Some("max"));
@@ -1658,7 +1658,7 @@ fn provider_backup_keeps_vendor_levels_separate_from_manual_reasoning_preference
         json!(["high"])
     );
     assert_eq!(
-        crate::services::intent_routing::effort::Capability::parse(&models[0]).levels,
+        varyai_backend::services::intent_routing::effort::Capability::parse(&models[0]).levels,
         ["high"]
     );
     assert_eq!(catalog[0]["reasoningLevels"], json!(["low", "high", "max"]));
@@ -1695,7 +1695,7 @@ fn invalid_reasoning_preferences_and_unreadable_sidecars_do_not_import_defaults(
 #[tokio::test]
 async fn imported_default_reasoning_reaches_codex_publication_without_restricting_choices(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::{
+    use varyai_backend::{
         proxy::providers::codex_oauth_auth::CodexOAuthManager,
         services::intent_routing::{client, menu},
     };
@@ -1721,7 +1721,7 @@ async fn imported_default_reasoning_reaches_codex_publication_without_restrictin
     )?;
     let record = db.list_routing_upstreams()?.remove(0);
     let mut provider = db.routing_discovery_provider(&record.id, record.revision)?;
-    crate::services::routing_upstreams::filter_models(&mut provider);
+    varyai_backend::services::routing_upstreams::filter_models(&mut provider);
     let manager = std::sync::Arc::new(CodexOAuthManager::new(dir.path().join("accounts")));
     let menu = menu::prepare(manager, vec![provider], vec![], None).await?;
     let alias = menu.default_model.as_deref().ok_or("missing model")?;
@@ -1738,7 +1738,7 @@ async fn imported_default_reasoning_reaches_codex_publication_without_restrictin
             .len(),
         3
     );
-    let models = crate::services::agent_connections::models(&menu);
+    let models = varyai_backend::services::agent_connections::models(&menu);
     assert_eq!(models[0].default_reasoning_level.as_deref(), Some("low"));
     Ok(())
 }
@@ -1763,7 +1763,7 @@ fn opencode_import_reads_enabled_reasoning_variants_and_the_saved_default(
         .find(|row| row["model"] == "exact")
         .ok_or("missing model")?;
     assert_eq!(
-        crate::services::intent_routing::effort::Capability::parse(exact).levels,
+        varyai_backend::services::intent_routing::effort::Capability::parse(exact).levels,
         ["low", "max"]
     );
     assert_eq!(exact["defaultReasoningLevel"], "high");
@@ -1772,7 +1772,7 @@ fn opencode_import_reads_enabled_reasoning_variants_and_the_saved_default(
         .find(|row| row["model"] == "toggle")
         .ok_or("missing model")?;
     assert_eq!(
-        crate::services::intent_routing::effort::Capability::parse(toggle).levels,
+        varyai_backend::services::intent_routing::effort::Capability::parse(toggle).levels,
         ["none", "low", "medium", "high", "xhigh", "max"]
     );
     Ok(())
@@ -1906,7 +1906,7 @@ async fn spawn_mock_models_server(
 #[tokio::test]
 async fn cc_switch_import_filters_models_absent_from_vendor_list_and_preserves_valid_preferences(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
 
     let (base_url, server) = spawn_mock_models_server(
@@ -1990,7 +1990,7 @@ async fn cc_switch_import_filters_models_absent_from_vendor_list_and_preserves_v
     };
     let selected_ids: Vec<&str> = models
         .iter()
-        .filter_map(crate::services::routing_upstreams::model_id)
+        .filter_map(varyai_backend::services::routing_upstreams::model_id)
         .collect();
     assert_eq!(selected_ids, vec!["gpt-5.6-luna"]);
     assert_eq!(models[0]["defaultReasoningLevel"], "max");
@@ -2001,7 +2001,7 @@ async fn cc_switch_import_filters_models_absent_from_vendor_list_and_preserves_v
     assert_eq!(models[0]["contextWindow"], 272000);
     let catalog_ids: Vec<&str> = catalog
         .iter()
-        .filter_map(crate::services::routing_upstreams::model_id)
+        .filter_map(varyai_backend::services::routing_upstreams::model_id)
         .collect();
     assert_eq!(catalog_ids, vec!["gpt-5.6-luna", "gpt-6-sol"]);
     Ok(())
@@ -2010,7 +2010,7 @@ async fn cc_switch_import_filters_models_absent_from_vendor_list_and_preserves_v
 #[tokio::test]
 async fn cc_switch_import_clears_selected_models_when_none_exist_in_vendor_list(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
 
     let (base_url, server) = spawn_mock_models_server(
@@ -2078,7 +2078,7 @@ async fn cc_switch_import_clears_selected_models_when_none_exist_in_vendor_list(
     assert_eq!(
         catalog
             .iter()
-            .filter_map(crate::services::routing_upstreams::model_id)
+            .filter_map(varyai_backend::services::routing_upstreams::model_id)
             .collect::<Vec<_>>(),
         vec!["gpt-6-sol"]
     );
@@ -2088,7 +2088,7 @@ async fn cc_switch_import_clears_selected_models_when_none_exist_in_vendor_list(
 #[tokio::test]
 async fn cc_switch_import_keeps_models_when_vendor_catalog_is_unavailable_or_empty(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
 
     for (status, body) in [
@@ -2145,7 +2145,7 @@ async fn cc_switch_import_keeps_models_when_vendor_catalog_is_unavailable_or_emp
         assert_eq!(
             models
                 .iter()
-                .filter_map(crate::services::routing_upstreams::model_id)
+                .filter_map(varyai_backend::services::routing_upstreams::model_id)
                 .collect::<Vec<_>>(),
             vec!["gpt-5.6-sol"]
         );

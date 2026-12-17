@@ -8,7 +8,7 @@ pub(super) struct Gateways {
 impl Default for Gateways {
     fn default() -> Self {
         Self {
-            ports: [3425, 15721, crate::proxy::types::DEFAULT_PROXY_PORT]
+            ports: [3425, 15721, varyai_backend::proxy::types::DEFAULT_PROXY_PORT]
                 .into_iter()
                 .collect(),
         }

@@ -1,5 +1,6 @@
 use super::{error, AppError, AppState, AppType};
-use varyai_backend::services::{McpService, SkillService};
+use crate::services::skill::SkillService;
+use varyai_backend::services::McpService;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -92,7 +93,7 @@ impl LibrarySelectionExt for LibrarySelection {
             },
             instructions: prompt_content,
             templates: if *app == AppType::Pi {
-                Some(varyai_backend::services::pi_prompt_files::PiPromptTemplateService::list()?)
+                Some(crate::services::pi_prompt_files::PiPromptTemplateService::list()?)
             } else {
                 None
             },
@@ -154,7 +155,7 @@ impl LibrarySelectionExt for LibrarySelection {
                 state.db.save_prompt(app.as_str(), &prompt)?;
             }
             if let Some(templates) = &self.templates {
-                use varyai_backend::services::pi_prompt_files::PiPromptTemplateService as Service;
+                use crate::services::pi_prompt_files::PiPromptTemplateService as Service;
                 let existing = Service::list()?;
                 for old in &existing {
                     if !templates.iter().any(|t| t.slug == old.slug) {

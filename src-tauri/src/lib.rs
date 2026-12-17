@@ -16,27 +16,27 @@ pub use varyai_backend::{
     extract_codex_experimental_bearer_token, gemini_config, gemini_mcp, get_claude_mcp_path,
     get_claude_settings_path, get_codex_auth_path, get_codex_config_path, get_grok_config_path,
     grok_config, hermes_config, import_from_claude, import_from_codex, import_from_gemini,
-    import_from_grokbuild, init_status, log_redaction, mcp, migrate_skills_to_ssot,
-    model_capabilities, openclaw_config, opencode_config, panic_hook, pi_config, prompt,
-    prompt_files, provider, proxy, qoder_config, read_codex_live_settings, read_json_file,
-    reapply_current_codex_official_live, redact_known_secrets, redact_known_secrets_strict,
-    redact_url_for_log, redact_url_for_log_with_secrets, redact_url_origin_for_log,
-    remove_server_from_claude, remove_server_from_codex, remove_server_from_gemini,
-    remove_server_from_grokbuild, security_events, session_manager, settings, star_invitation,
-    startup, storage_setup, store, sync_enabled_to_claude, sync_enabled_to_codex,
-    sync_enabled_to_gemini, sync_single_server_to_claude, sync_single_server_to_codex,
-    sync_single_server_to_gemini, sync_single_server_to_grokbuild, tool_risk_events,
-    update_settings, url_for_log, url_for_log_with_secrets, usage_events, usage_script,
-    workbuddy_config, write_codex_live_atomic, AppError, AppSettings, AppState, AppType,
-    ConfigService, Database, ImportSkillSelection, InstalledSkill, McpApps, McpServer, McpService,
-    MultiAppConfig, Profile, ProfilePayload, ProfileScope, Prompt, Provider, ProviderMeta,
-    ProviderService, ProxyService, RedactedUrl, SkillApps, SkillService,
+    import_from_grokbuild, init_status, log_redaction, mcp, model_capabilities, openclaw_config,
+    opencode_config, panic_hook, pi_config, prompt, prompt_files, provider, proxy, qoder_config,
+    read_codex_live_settings, read_json_file, reapply_current_codex_official_live,
+    redact_known_secrets, redact_known_secrets_strict, redact_url_for_log,
+    redact_url_for_log_with_secrets, redact_url_origin_for_log, remove_server_from_claude,
+    remove_server_from_codex, remove_server_from_gemini, remove_server_from_grokbuild,
+    security_events, session_manager, settings, star_invitation, startup, storage_setup, store,
+    sync_enabled_to_claude, sync_enabled_to_codex, sync_enabled_to_gemini,
+    sync_single_server_to_claude, sync_single_server_to_codex, sync_single_server_to_gemini,
+    sync_single_server_to_grokbuild, tool_risk_events, update_settings, url_for_log,
+    url_for_log_with_secrets, usage_events, usage_script, workbuddy_config,
+    write_codex_live_atomic, AppError, AppSettings, AppState, AppType, ConfigService, Database,
+    InstalledSkill, McpApps, McpServer, McpService, MultiAppConfig, Profile, ProfilePayload,
+    ProfileScope, Prompt, Provider, ProviderMeta, ProviderService, ProxyService, RedactedUrl,
+    SkillApps,
 };
 #[allow(unused_imports)]
 pub use varyai_ops::{
-    codex_history_migration, deeplink, import_provider_from_deeplink, parse_deeplink_url,
-    telemetry, DeepLinkImportRequest, EndpointLatency, ProfileBundleService, ProfileService,
-    PromptService, SpeedtestService,
+    codex_history_migration, deeplink, import_provider_from_deeplink, migrate_skills_to_ssot,
+    parse_deeplink_url, telemetry, DeepLinkImportRequest, EndpointLatency, ImportSkillSelection,
+    ProfileBundleService, ProfileService, PromptService, SkillService, SpeedtestService,
 };
 pub mod services {
     #[cfg(any(target_os = "macos", windows, test))]
@@ -46,24 +46,24 @@ pub mod services {
         agent_clients, agent_connections, codex_oauth_models, codex_provider,
         codex_proxy_diagnostic, coding_plan, config, deepseek_harness, env_checker,
         grok_subscription, intent_routing, mcp, model_fetch, model_pricing, native_subscription,
-        omo, pi_prompt_files, pi_routing, pi_state, provider, provider_icons, provider_import,
-        provider_protocol_detection, proxy, qoder_certificate, qoder_proxy, quota_panel,
-        routing_provider_quota, routing_upstreams, skill, sql_helpers, stream_check, subscription,
-        subscription_grok, subscription_login_page, subscription_plan, subscription_provider,
-        sync_hooks, sync_protocol, tool_risk, trae_bridge, upstream_protocol, usage_cache,
-        usage_model_labels, usage_stats, workbuddy_proxy, ConfigService, DailyStats,
-        DiscoverableSkill, LogFilters, McpService, ModelStats, OmoService, PaginatedLogs,
+        omo, pi_routing, pi_state, provider, provider_icons, provider_protocol_detection, proxy,
+        qoder_certificate, qoder_proxy, quota_panel, routing_provider_quota, routing_upstreams,
+        sql_helpers, stream_check, subscription, subscription_grok, subscription_login_page,
+        subscription_plan, subscription_provider, sync_hooks, tool_risk, trae_bridge,
+        upstream_protocol, usage_cache, usage_model_labels, usage_stats, workbuddy_proxy,
+        ConfigService, DailyStats, LogFilters, McpService, ModelStats, OmoService, PaginatedLogs,
         ProviderLimitStatus, ProviderService, ProviderSortUpdate, ProviderStats, ProxyService,
-        RequestLogDetail, Skill, SkillRepo, SkillService, SwitchResult, UsageCache, UsageSummary,
-        UsageSummaryByApp,
+        RequestLogDetail, SwitchResult, UsageCache, UsageSummary, UsageSummaryByApp,
     };
     #[allow(unused_imports)]
     pub use varyai_ops::services::{
         agent_rewards, balance, checkin_history, diagnostics, doubao_checkin, doubao_work,
-        env_manager, profile, profile_bundle, prompt, s3, s3_auto_sync, s3_sync, session_usage,
-        session_usage_codex, session_usage_gemini, session_usage_grokbuild, session_usage_opencode,
-        session_usage_pi, speedtest, webdav, webdav_auto_sync, webdav_sync, workbuddy_checkin,
-        EndpointLatency, PromptService, SpeedtestService,
+        env_manager, pi_prompt_files, profile, profile_bundle, prompt, provider_import, s3,
+        s3_auto_sync, s3_sync, session_usage, session_usage_codex, session_usage_gemini,
+        session_usage_grokbuild, session_usage_opencode, session_usage_pi, skill, speedtest,
+        sync_protocol, webdav, webdav_auto_sync, webdav_sync, webdav_sync_archive,
+        workbuddy_checkin, DiscoverableSkill, EndpointLatency, PromptService, Skill, SkillRepo,
+        SkillService, SpeedtestService,
     };
 }
 pub use commands::open_provider_terminal;
@@ -864,12 +864,15 @@ pub fn run() {
     varyai_backend::settings::ensure_config_host();
     // Register vertical Agent plugins for Strangler Fig dispatch.
     varyai_agents::ensure_installed();
-    // Register runtime Qwen version detector and Doubao Work controller from varyai-ops.
+    // Register runtime Qwen version detector, Doubao Work controller, and Skill live sync from varyai-ops.
     varyai_backend::services::agent_clients::register_qwen_version_detector(
         varyai_ops::misc_commands::detect_qwen_version,
     );
     varyai_backend::services::doubao_work::register_controller_factory(
         varyai_ops::services::doubao_work::new_controller,
+    );
+    varyai_backend::services::skill::register_sync_to_app_handler(
+        varyai_ops::services::skill::SkillService::sync_to_app,
     );
 
     let mut builder = tauri::Builder::default();
