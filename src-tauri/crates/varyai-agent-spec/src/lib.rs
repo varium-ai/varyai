@@ -11,6 +11,7 @@ mod error;
 mod flags;
 mod id;
 mod manifest;
+mod security;
 
 pub use catalog::{all_specs, spec_by_id, SPECS};
 pub use error::{PluginError, PluginErrorKind, UnknownAgentIdError};
@@ -20,3 +21,4 @@ pub use manifest::{
     AgentCapabilities, AgentManifest, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
     GatewayProfileSpec, IntegrationKind, ModelControlMode, TrashEffectKind,
 };
+pub use security::{SecurityAuditSpec, ToolFieldRule, ToolRiskSchemaEntry};
