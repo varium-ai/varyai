@@ -134,8 +134,25 @@ pub(super) fn codex<'a>(home: &Dir, root: &Path, rows: impl IntoIterator<Item = 
         "SELECT model FROM threads WHERE id=?1 AND typeof(model)='text' AND length(model)<=4096"
     ).ok()
     });
+    let mut tokens_used = db.as_ref().and_then(|db| {
+        db.conn
+            .prepare(
+                "SELECT tokens_used FROM threads WHERE id=?1 AND typeof(tokens_used)='integer' AND tokens_used>0",
+            )
+            .ok()
+    });
     for row in rows {
         let id = &row.native_id;
+        if row.native_usage.is_empty() && row.native_total_tokens.is_none() {
+            if let Some(total) = tokens_used
+                .as_mut()
+                .and_then(|s| s.query_row([id], |r| r.get::<_, i64>(0)).ok())
+                .and_then(|v| u64::try_from(v).ok())
+                .filter(|&v| v > 0)
+            {
+                row.native_total_tokens = Some(total);
+            }
+        }
         if row.model.is_none() && row.model_alias.is_none() {
             if let Some(name) = models
                 .as_mut()

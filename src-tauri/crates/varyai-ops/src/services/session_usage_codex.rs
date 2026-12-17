@@ -227,6 +227,7 @@ struct ParsedCodexFile {
     /// consumed records so an incomplete tail can be retried after an append.
     observed_bytes: i64,
     has_billable_tokens: bool,
+    total_tokens_fallback: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -747,11 +748,17 @@ pub fn history_usage(
     Some(totals)
 }
 
-pub fn history_usage_events(
+#[derive(Debug, Default)]
+pub struct CodexHistoryUsage {
+    pub events: Vec<(String, TokenUsage)>,
+    pub total_tokens: Option<u64>,
+}
+
+pub fn history_usage_with_total(
     file_path: &Path,
     id: &str,
     bytes: &[u8],
-) -> Option<Vec<(String, TokenUsage)>> {
+) -> Option<CodexHistoryUsage> {
     let parsed = parse_codex_reader(bytes, file_path, Some(id.to_owned())).ok()?;
     if parsed.meta_thread_id.as_deref() != Some(id)
         || !matches!(parsed.parent, ParentResolution::None)
@@ -759,7 +766,8 @@ pub fn history_usage_events(
     {
         return None;
     }
-    parsed
+    let fallback_total = parsed.total_tokens_fallback;
+    let events: Vec<(String, TokenUsage)> = parsed
         .token_events
         .into_iter()
         .filter(|e| !e.delta.is_zero())
@@ -779,7 +787,24 @@ pub fn history_usage_events(
                 },
             ))
         })
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    let total_tokens = if events.is_empty() {
+        fallback_total
+    } else {
+        None
+    };
+    Some(CodexHistoryUsage {
+        events,
+        total_tokens,
+    })
+}
+
+pub fn history_usage_events(
+    file_path: &Path,
+    id: &str,
+    bytes: &[u8],
+) -> Option<Vec<(String, TokenUsage)>> {
+    history_usage_with_total(file_path, id, bytes).map(|usage| usage.events)
 }
 
 fn parse_codex_reader(
@@ -812,6 +837,8 @@ fn parse_codex_reader(
     let mut line_offset = 0i64;
     let mut observed_bytes = 0i64;
     let mut has_billable_tokens = false;
+    let mut total_tokens_high_water = 0u64;
+    let mut last_total_tokens_sum = 0u64;
 
     loop {
         let mut bytes = Vec::new();
@@ -969,6 +996,14 @@ fn parse_codex_reader(
                 let already_accounted = optional_last_replay
                     || accounted_signature_by_source.get(&snapshot_source) == Some(&signature)
                     || previous_accounted_signature.as_ref() == Some(&signature);
+                if let Some(total_tokens) = signature.total.as_ref().and_then(|s| s.total) {
+                    total_tokens_high_water = total_tokens_high_water.max(total_tokens);
+                }
+                if !duplicate_snapshot && !optional_last_replay {
+                    if let Some(last_total) = signature.last.as_ref().and_then(|s| s.total) {
+                        last_total_tokens_sum = last_total_tokens_sum.saturating_add(last_total);
+                    }
+                }
                 if has_total_snapshot {
                     last_signature_by_source.insert(snapshot_source.clone(), signature.clone());
                 }
@@ -1055,6 +1090,14 @@ fn parse_codex_reader(
         }
     }
 
+    let total_tokens_fallback = if total_tokens_high_water > 0 {
+        Some(total_tokens_high_water)
+    } else if last_total_tokens_sum > 0 {
+        Some(last_total_tokens_sum)
+    } else {
+        None
+    };
+
     Ok(ParsedCodexFile {
         root_thread_id,
         meta_thread_id,
@@ -1066,6 +1109,7 @@ fn parse_codex_reader(
         line_offset,
         observed_bytes,
         has_billable_tokens,
+        total_tokens_fallback,
     })
 }
 

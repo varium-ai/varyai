@@ -98,6 +98,7 @@ export const historyAccessApi = {
 export type HistorySearch = { text: string; project: string | null };
 export type HistoryRef = { agent: HistoryAgent; key: string };
 export type HistoryMetrics = {
+  totalTokens?: number | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
   cacheReadTokens?: number | null;

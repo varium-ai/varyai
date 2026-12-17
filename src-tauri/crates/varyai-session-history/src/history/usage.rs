@@ -34,7 +34,7 @@ pub(super) fn codex_journal(
     prefix: &[u8],
     whole: bool,
     budget: &mut usize,
-) -> Option<Vec<(String, varyai_backend::proxy::usage::TokenUsage)>> {
+) -> Option<varyai_ops::services::session_usage_codex::CodexHistoryUsage> {
     codex_journal_path(home, &file.path, &file.id, prefix, whole, budget)
 }
 
@@ -45,10 +45,10 @@ pub(super) fn codex_journal_path(
     prefix: &[u8],
     whole: bool,
     budget: &mut usize,
-) -> Option<Vec<(String, varyai_backend::proxy::usage::TokenUsage)>> {
-    use varyai_ops::services::session_usage_codex::history_usage_events;
+) -> Option<varyai_ops::services::session_usage_codex::CodexHistoryUsage> {
+    use varyai_ops::services::session_usage_codex::history_usage_with_total;
     if whole {
-        return history_usage_events(path, id, prefix);
+        return history_usage_with_total(path, id, prefix);
     }
     let len = usize::try_from(home.symlink_metadata(path).ok()?.len()).ok()?;
     if len > super::MAX_BYTES.min(*budget) {
@@ -59,7 +59,7 @@ pub(super) fn codex_journal_path(
     if !complete {
         return None;
     }
-    history_usage_events(path, id, &bytes)
+    history_usage_with_total(path, id, &bytes)
 }
 
 pub(super) fn sum_events(
@@ -228,7 +228,7 @@ fn prefixed(agent: Agent) -> bool {
 
 pub(crate) trait HistoryMetricsExt {
     fn native(usage: &NativeUsage) -> Self;
-    fn fill_native_tokens(&mut self, usage: &NativeUsage);
+    fn fill_native_tokens(&mut self, usage: &NativeUsage, fallback_total: Option<u64>);
 }
 
 impl HistoryMetricsExt for HistoryMetrics {
@@ -264,7 +264,7 @@ impl HistoryMetricsExt for HistoryMetrics {
             ..Default::default()
         }
     }
-    fn fill_native_tokens(&mut self, usage: &NativeUsage) {
+    fn fill_native_tokens(&mut self, usage: &NativeUsage, fallback_total: Option<u64>) {
         if self.input_tokens.is_none() && self.output_tokens.is_none() {
             let native = Self::native(usage);
             self.input_tokens = native.input_tokens;
@@ -272,6 +272,13 @@ impl HistoryMetricsExt for HistoryMetrics {
             self.cache_read_tokens = native.cache_read_tokens;
             self.cache_creation_tokens = native.cache_creation_tokens;
             self.cache_hit_rate = self.cache_hit_rate.or(native.cache_hit_rate);
+            if self.input_tokens.is_none()
+                && self.output_tokens.is_none()
+                && self.cache_read_tokens.is_none()
+                && self.cache_creation_tokens.is_none()
+            {
+                self.total_tokens = fallback_total.filter(|&total| total > 0);
+            }
         }
     }
 }
@@ -578,6 +585,7 @@ fn lookup_for_sessions(
         model_alias,
         models: models.into_iter().collect(),
         metrics: HistoryMetrics {
+            total_tokens: None,
             input_tokens: (total_input > 0 || output_tokens > 0).then_some(fresh_tokens),
             output_tokens: (total_input > 0 || output_tokens > 0).then_some(output_tokens),
             cache_read_tokens: (total_input > 0 || output_tokens > 0).then_some(total_hits),
@@ -996,7 +1004,8 @@ pub fn native(
         }
     }
     for row in rows.iter_mut() {
-        row.metrics.fill_native_tokens(&row.native_usage);
+        row.metrics
+            .fill_native_tokens(&row.native_usage, row.native_total_tokens);
         for model in row
             .native_usage
             .keys()
@@ -1194,6 +1203,7 @@ mod tests {
             metrics: Default::default(),
             cost_credits: None,
             native_usage: HashMap::from([(alias.clone(), tokens.clone())]),
+            native_total_tokens: None,
             native_usage_events: (agent == Agent::Codex)
                 .then(|| vec![(alias.clone(), tokens.clone())]),
             hermes_audit_scope: None,
@@ -1562,6 +1572,7 @@ mod tests {
                 metrics: Default::default(),
                 cost_credits: None,
                 native_usage: Default::default(),
+                native_total_tokens: None,
                 native_usage_events: None,
                 hermes_audit_scope: None,
                 gateway_session_ids: vec![bound.into()],
@@ -1582,6 +1593,170 @@ mod tests {
             assert_eq!(metrics["outputTokens"], 3, "{agent:?}");
             assert_eq!(metrics["redactions"], 1, "{agent:?}");
         }
+    }
+
+    #[test]
+    fn codex_total_tokens_without_breakdown_surfaces_total_only_metrics() {
+        let temp = tempfile::tempdir().unwrap();
+        let canonical = temp.path().canonicalize().unwrap();
+        let root = canonical.as_path();
+        let folder = root.join("sessions");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let id_total_snapshot = uuid::Uuid::new_v4().to_string();
+        let id_last_only = uuid::Uuid::new_v4().to_string();
+        let id_db_only = uuid::Uuid::new_v4().to_string();
+        let id_normal = uuid::Uuid::new_v4().to_string();
+
+        // 1. total_token_usage has total_tokens=740 with all 4 breakdown fields 0 (including duplicate replay)
+        let tc_740 = serde_json::json!({
+            "timestamp": "2026-12-16T04:01:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": 0,
+                        "cached_input_tokens": 0,
+                        "cache_write_input_tokens": 0,
+                        "output_tokens": 0,
+                        "reasoning_output_tokens": 0,
+                        "total_tokens": 740
+                    },
+                    "last_token_usage": {
+                        "input_tokens": 0,
+                        "cached_input_tokens": 0,
+                        "cache_write_input_tokens": 0,
+                        "output_tokens": 0,
+                        "reasoning_output_tokens": 0,
+                        "total_tokens": 0
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            folder.join(format!("rollout-2026-{id_total_snapshot}.jsonl")),
+            format!(
+                "{}\n{}\n{tc_740}\n{tc_740}\n",
+                serde_json::json!({"type":"session_meta","payload":{"id":id_total_snapshot,"cwd":"/fixture"}}),
+                serde_json::json!({"timestamp":"2026-12-16T04:01:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic prompt"}]}})
+            ),
+        )
+        .unwrap();
+
+        // 2. last_token_usage has total_tokens=291 while total_token_usage.total_tokens=0 and all parts=0
+        let tc_291 = serde_json::json!({
+            "timestamp": "2026-12-16T04:02:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                    "last_token_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 291}
+                }
+            }
+        });
+        std::fs::write(
+            folder.join(format!("rollout-2026-{id_last_only}.jsonl")),
+            format!(
+                "{}\n{}\n{tc_291}\n",
+                serde_json::json!({"type":"session_meta","payload":{"id":id_last_only,"cwd":"/fixture"}}),
+                serde_json::json!({"timestamp":"2026-12-16T04:02:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic prompt"}]}})
+            ),
+        )
+        .unwrap();
+
+        // 3. No token_count in rollout, but state_5.sqlite records tokens_used=16
+        std::fs::write(
+            folder.join(format!("rollout-2026-{id_db_only}.jsonl")),
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({"type":"session_meta","payload":{"id":id_db_only,"cwd":"/fixture"}}),
+                serde_json::json!({"timestamp":"2026-12-16T04:03:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic prompt"}]}})
+            ),
+        )
+        .unwrap();
+        let state = rusqlite::Connection::open(
+            root.join(varyai_backend::codex_state_db::CODEX_STATE_DB_FILENAME),
+        )
+        .unwrap();
+        state
+            .execute_batch("CREATE TABLE threads(id TEXT, title TEXT, model TEXT, tokens_used INTEGER)")
+            .unwrap();
+        state
+            .execute(
+                "INSERT INTO threads VALUES(?1, 'DB total', 'gpt-5', 16)",
+                [&id_db_only],
+            )
+            .unwrap();
+        drop(state);
+
+        // 4. Normal session with real breakdown keeps breakdown counters and omits totalTokens
+        let tc_normal = serde_json::json!({
+            "timestamp": "2026-12-16T04:04:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": 100,
+                        "cached_input_tokens": 20,
+                        "output_tokens": 30,
+                        "total_tokens": 130
+                    }
+                }
+            }
+        });
+        std::fs::write(
+            folder.join(format!("rollout-2026-{id_normal}.jsonl")),
+            format!(
+                "{}\n{}\n{tc_normal}\n",
+                serde_json::json!({"type":"session_meta","payload":{"id":id_normal,"cwd":"/fixture"}}),
+                serde_json::json!({"timestamp":"2026-12-16T04:04:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic prompt"}]}})
+            ),
+        )
+        .unwrap();
+
+        let mut page = crate::history::list_page(
+            Agent::Codex,
+            0,
+            &[(root, crate::history::store(root).unwrap())],
+            &crate::history::trash::Index::new(),
+            None,
+        )
+        .unwrap();
+        let db = Database::memory().unwrap();
+        let store = Store::default();
+        native(&db, &store, Agent::Codex, &mut page.rows, None);
+
+        let by_id: HashMap<_, _> = page
+            .rows
+            .iter()
+            .map(|r| (r.native_id.as_str(), r))
+            .collect();
+
+        for (id, expected_total) in [
+            (id_total_snapshot.as_str(), 740_u64),
+            (id_last_only.as_str(), 291_u64),
+            (id_db_only.as_str(), 16_u64),
+        ] {
+            let row = by_id[id];
+            let m = serde_json::to_value(&row.metrics).unwrap();
+            assert_eq!(m["totalTokens"], expected_total, "id={id}");
+            assert!(m.get("inputTokens").is_none(), "id={id}");
+            assert!(m.get("outputTokens").is_none(), "id={id}");
+            assert!(m.get("cacheReadTokens").is_none(), "id={id}");
+            assert!(m.get("cacheCreationTokens").is_none(), "id={id}");
+            assert!(row.cost_usd.is_none(), "must not fabricate cost for total-only row");
+            assert!(row.metrics.cache_hit_rate.is_none());
+        }
+
+        let normal = by_id[id_normal.as_str()];
+        let nm = serde_json::to_value(&normal.metrics).unwrap();
+        assert!(nm.get("totalTokens").is_none());
+        assert_eq!(nm["inputTokens"], 80);
+        assert_eq!(nm["cacheReadTokens"], 20);
+        assert_eq!(nm["outputTokens"], 30);
     }
 }
 

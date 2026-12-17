@@ -172,19 +172,13 @@ impl CacheStore {
             .map(|entry| entry.status)
     }
 
-    pub(super) fn put_subagent(
-        &mut self,
-        key: String,
-        stamp: FileStamp,
-        status: SubagentStatus,
-    ) {
+    pub(super) fn put_subagent(&mut self, key: String, stamp: FileStamp, status: SubagentStatus) {
         if let Some(existing) = self.codex_subagent.get(&key) {
             if existing.stamp == stamp && existing.status == status {
                 return;
             }
         }
-        if self.codex_subagent.len() >= MAX_CACHE_ENTRIES
-            && !self.codex_subagent.contains_key(&key)
+        if self.codex_subagent.len() >= MAX_CACHE_ENTRIES && !self.codex_subagent.contains_key(&key)
         {
             self.codex_subagent.clear();
         }

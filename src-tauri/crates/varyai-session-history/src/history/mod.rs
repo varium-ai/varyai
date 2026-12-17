@@ -130,6 +130,8 @@ pub struct Row {
     #[serde(skip)]
     native_usage: usage::NativeUsage,
     #[serde(skip)]
+    native_total_tokens: Option<u64>,
+    #[serde(skip)]
     native_usage_events: Option<Vec<(String, varyai_backend::proxy::usage::TokenUsage)>>,
     #[serde(skip)]
     hermes_audit_scope: Option<String>,
@@ -624,6 +626,7 @@ fn build_card_with_verifier(
     let mut model = f.model.as_deref().and_then(usage::recorded_model);
     let (mut cost_usd, mut cost_credits) = (None, None);
     let mut native_usage = usage::NativeUsage::new();
+    let mut native_total_tokens = None;
     let mut native_usage_events = None;
     if hide_empty && agent == Agent::Zcode {
         if let Ok((parsed, _)) = sources::load(agent, root, home, f, None) {
@@ -677,12 +680,20 @@ fn build_card_with_verifier(
         model = titles::model(agent, &f.id, &b, &tail);
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
-        } else if codex_pages::uses_pages(f) {
-            native_usage_events = codex_pages::usage_with_verifier(home, verifier, f, metadata_budget);
-        } else if expanded_whole {
-            native_usage_events = usage::codex_journal(home, f, &tail, true, metadata_budget);
-        } else if whole || !compression::packed(&f.path) {
-            native_usage_events = usage::codex_journal(home, f, &b, whole, metadata_budget);
+        } else {
+            let codex_usage = if codex_pages::uses_pages(f) {
+                codex_pages::usage_with_verifier(home, verifier, f, metadata_budget)
+            } else if expanded_whole {
+                usage::codex_journal(home, f, &tail, true, metadata_budget)
+            } else if whole || !compression::packed(&f.path) {
+                usage::codex_journal(home, f, &b, whole, metadata_budget)
+            } else {
+                None
+            };
+            if let Some(codex_usage) = codex_usage {
+                native_total_tokens = codex_usage.total_tokens;
+                native_usage_events = Some(codex_usage.events);
+            }
         }
         if let Some(events) = &native_usage_events {
             native_usage = usage::sum_events(events).unwrap_or_default();
@@ -779,6 +790,7 @@ fn build_card_with_verifier(
         metrics: Default::default(),
         cost_credits,
         native_usage,
+        native_total_tokens,
         native_usage_events,
         hermes_audit_scope: None,
         gateway_session_ids: Vec::new(),

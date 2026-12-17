@@ -96,7 +96,8 @@ fn scan_single_file_activity(
         }
         Agent::Claude => {
             let handle = home.open(&file.path).ok()?;
-            let parsed = native::stream_activity(handle, &file.path, Agent::Claude, &file.id).ok()?;
+            let parsed =
+                native::stream_activity(handle, &file.path, Agent::Claude, &file.id).ok()?;
             parsed
                 .body_unavailable
                 .is_none()
@@ -211,10 +212,7 @@ pub(super) fn refresh_with_verifiers(
                         local
                     }));
                 }
-                handles
-                    .into_iter()
-                    .filter_map(|h| h.join().ok())
-                    .collect()
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
             for batch in per_worker {
                 computed.extend(batch);
@@ -412,10 +410,7 @@ impl<'a> CodexActivityScanner<'a> {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            *self
-                .response_text
-                .entry((self.segment, text))
-                .or_default() += 1;
+            *self.response_text.entry((self.segment, text)).or_default() += 1;
         }
     }
 

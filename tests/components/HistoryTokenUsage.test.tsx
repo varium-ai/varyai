@@ -170,4 +170,76 @@ describe("history token presentation", () => {
       expect(screen.queryByText(/Cache hit/)).toBeNull();
     },
   );
+
+  it.each(Object.keys(resources))(
+    "shows native total tokens with unknown breakdown in %s when breakdown is absent or all zero",
+    async (language) => {
+      for (const metrics of [
+        { totalTokens: 740 },
+        {
+          totalTokens: 740,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        },
+      ]) {
+        const { i18n, unmount } = await mount(metrics, language);
+        const trigger = screen.getByRole("button", {
+          name: i18n.t("sessionHistory.tokenUsage"),
+        });
+        expect(trigger).toHaveTextContent(
+          i18n.t("sessionHistory.compactTotal", { amount: "740" }),
+        );
+        expect(trigger).not.toHaveTextContent(
+          i18n.t("sessionHistory.compactCache", { amount: "0" }),
+        );
+        fireEvent.focus(trigger);
+        const tip = await screen.findByRole("tooltip");
+        expect(
+          within(tip).getByText(
+            i18n.t("sessionHistory.tokenCount", {
+              amount: (740).toLocaleString(language),
+            }),
+          ),
+        ).toBeInTheDocument();
+        for (const key of [
+          "inputTokensUnknown",
+          "outputTokensUnknown",
+          "cacheReadTokensUnknown",
+          "cacheWriteTokensUnknown",
+        ] as const) {
+          expect(
+            within(tip).getByText(i18n.t(`sessionHistory.${key}`)),
+          ).toBeInTheDocument();
+        }
+        unmount();
+      }
+    },
+  );
+
+  it.each([9, 16, 291, 740])(
+    "displays reported Codex total-only token count %s instead of hiding usage",
+    async (totalTokens) => {
+      await mount({ totalTokens }, "zh");
+      expect(screen.getByRole("button")).toHaveTextContent(
+        `总 Token ${totalTokens}`,
+      );
+    },
+  );
+
+  it("treats native totalTokens as recorded metrics in recordedTokenMetrics and rejects unsafe totalTokens", async () => {
+    const totalOnly = { totalTokens: 740 };
+    expect(recordedTokenMetrics(totalOnly, example)).toBe(totalOnly);
+    for (const invalid of [
+      { totalTokens: 0 },
+      { totalTokens: -1 },
+      { totalTokens: Number.NaN },
+      { totalTokens: 1.5 },
+    ]) {
+      const { unmount } = await mount(invalid);
+      expect(screen.queryByRole("group", { name: "Token usage" })).toBeNull();
+      unmount();
+    }
+  });
 });

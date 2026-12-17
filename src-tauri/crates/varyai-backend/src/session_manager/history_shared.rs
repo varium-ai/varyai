@@ -41,6 +41,8 @@ const BOSAGENT_PREVIOUS: &str =
 #[serde(rename_all = "camelCase")]
 pub struct HistoryMetrics {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
@@ -55,7 +57,8 @@ pub struct HistoryMetrics {
 
 impl HistoryMetrics {
     pub fn is_empty(&self) -> bool {
-        self.input_tokens.is_none()
+        self.total_tokens.is_none()
+            && self.input_tokens.is_none()
             && self.output_tokens.is_none()
             && self.cache_read_tokens.is_none()
             && self.cache_creation_tokens.is_none()

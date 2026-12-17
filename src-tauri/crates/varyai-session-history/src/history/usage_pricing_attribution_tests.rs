@@ -23,6 +23,7 @@ fn row(agent: Agent) -> Row {
         metrics: Default::default(),
         cost_credits: None,
         native_usage: NativeUsage::new(),
+        native_total_tokens: None,
         native_usage_events: None,
         hermes_audit_scope: None,
         gateway_session_ids: Vec::new(),

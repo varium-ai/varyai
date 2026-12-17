@@ -896,6 +896,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 cost_credits: None,
                 metrics: Default::default(),
                 native_usage: Default::default(),
+                native_total_tokens: None,
                 native_usage_events: None,
                 hermes_audit_scope: None,
                 gateway_session_ids: Vec::new(),

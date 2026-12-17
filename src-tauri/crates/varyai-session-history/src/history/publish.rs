@@ -239,12 +239,9 @@ impl<'a> Verification<'a> {
         if cacheable {
             if let (Some(stamps), Ok(cache)) = (stamps.as_ref(), PROJECTION_CACHE.lock()) {
                 if let Some(entry) = cache.get(&db_path).filter(|e| &e.stamps == stamps) {
-                    return entry
-                        .rows
-                        .get(id)
-                        .is_some_and(|&(count, end)| {
-                            projection_matches_bounds(count, end, records, size, current_size)
-                        });
+                    return entry.rows.get(id).is_some_and(|&(count, end)| {
+                        projection_matches_bounds(count, end, records, size, current_size)
+                    });
                 }
             }
         }

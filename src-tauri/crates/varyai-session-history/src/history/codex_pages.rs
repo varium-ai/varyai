@@ -285,7 +285,7 @@ pub(super) fn usage(
     file: &FileEntry,
     budget: &mut usize,
 ) -> Option<Vec<(String, varyai_backend::proxy::usage::TokenUsage)>> {
-    usage_with_verifier(home, &publish::Verification::new(root), file, budget)
+    usage_with_verifier(home, &publish::Verification::new(root), file, budget).map(|u| u.events)
 }
 
 pub(super) fn usage_with_verifier(
@@ -293,7 +293,7 @@ pub(super) fn usage_with_verifier(
     verifier: &publish::Verification,
     file: &FileEntry,
     budget: &mut usize,
-) -> Option<Vec<(String, varyai_backend::proxy::usage::TokenUsage)>> {
+) -> Option<varyai_ops::services::session_usage_codex::CodexHistoryUsage> {
     let mut bytes = Vec::new();
     load_mode(
         home,
@@ -305,7 +305,7 @@ pub(super) fn usage_with_verifier(
         false,
     )
     .ok()?;
-    varyai_ops::services::session_usage_codex::history_usage_events(&file.path, &file.id, &bytes)
+    varyai_ops::services::session_usage_codex::history_usage_with_total(&file.path, &file.id, &bytes)
 }
 
 pub(super) fn activity_timestamp(

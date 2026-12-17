@@ -63,10 +63,7 @@ pub(super) fn filter(home: &Dir, files: &mut Vec<FileEntry>, partial: &mut bool)
                         local
                     }));
                 }
-                handles
-                    .into_iter()
-                    .filter_map(|h| h.join().ok())
-                    .collect()
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
             batches.into_iter().flatten().collect()
         };

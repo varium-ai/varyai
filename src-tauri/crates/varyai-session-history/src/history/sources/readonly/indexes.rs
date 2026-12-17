@@ -478,6 +478,7 @@ pub(in crate::history) fn t3_metadata<'a>(
             continue;
         }
         let mut combined = Vec::new();
+        let mut fallback_total = 0u64;
         let mut complete = true;
         for id in &row.gateway_session_ids {
             let Some(Some(path)) = rollouts.get(id) else {
@@ -494,17 +495,22 @@ pub(in crate::history) fn t3_metadata<'a>(
                 archived: false,
                 summary: None,
             };
-            let Some(events) = usage::codex_journal(home, &entry, &[], false, budget) else {
+            let Some(codex_usage) = usage::codex_journal(home, &entry, &[], false, budget) else {
                 complete = false;
                 break;
             };
-            combined.extend(events);
+            if let Some(total) = codex_usage.total_tokens {
+                fallback_total = fallback_total.saturating_add(total);
+            }
+            combined.extend(codex_usage.events);
         }
         if complete && !combined.is_empty() {
             if let Some(totals) = usage::sum_events(&combined) {
                 row.native_usage = totals;
                 row.native_usage_events = Some(combined);
             }
+        } else if complete && fallback_total > 0 {
+            row.native_total_tokens = Some(fallback_total);
         }
     }
 }
