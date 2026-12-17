@@ -1,10 +1,26 @@
-use super::*;
+#![allow(dead_code, unused_imports)]
+mod support;
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use varyai_backend::services::agent_connections::document::Format;
+use varyai_backend::services::agent_connections::{
+    at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
+    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
+    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+};
+use varyai_backend::config::atomic_write_private;
+
+
 use std::sync::Arc;
 
 #[tokio::test]
 #[serial_test::serial]
 async fn model_identities_preserve_legacy_choices_and_survive_display_label_changes(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    varyai_agents::ensure_installed();
     let dir = tempfile::tempdir()?;
     struct Home(Option<std::ffi::OsString>);
     impl Drop for Home {
@@ -13,24 +29,24 @@ async fn model_identities_preserve_legacy_choices_and_survive_display_label_chan
                 Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
                 None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
             }
-            let _ = crate::settings::reload_settings();
+            let _ = varyai_backend::settings::reload_settings();
         }
     }
     let _home = Home(std::env::var_os("CC_SWITCH_TEST_HOME"));
     std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-    crate::settings::reload_settings()?;
-    crate::gemini_config::write_gemini_env_text_atomic(
+    varyai_backend::settings::reload_settings()?;
+    varyai_backend::gemini_config::write_gemini_env_text_atomic(
         "GEMINI_CLI_CUSTOM_HEADERS=\"X-Fixture: a, b\"\n",
     )?;
-    let provider = crate::provider::Provider::with_id(
+    let provider = varyai_backend::provider::Provider::with_id(
         "fixture".into(),
         "Synthetic".into(),
         json!({"auth":{"OPENAI_API_KEY":"synthetic-only"},"apiFormat":"openai_chat","config":"model='model-a'\nmodel_provider='fixture'\n[model_providers.fixture]\nbase_url='https://synthetic.invalid/v1'\nwire_api='chat'","modelCatalog":{"models":[{"model":"model-a","displayName":"Zeta Model A"},{"model":"model-b","displayName":"Zeta Model B"}]}}),
         None,
     );
-    let menu = crate::services::intent_routing::menu::prepare(
+    let menu = varyai_backend::services::intent_routing::menu::prepare(
         Arc::new(
-            crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
                 dir.path().to_owned(),
             ),
         ),
@@ -246,7 +262,7 @@ async fn model_identities_preserve_legacy_choices_and_survive_display_label_chan
         suspended: false,
         applied_at_ms: None,
     };
-    projections::build(
+    varyai_agents::shared::projections::build(
         "gemini",
         std::slice::from_ref(&gemini_group),
         "http://127.0.0.1:1/connections/gemini",

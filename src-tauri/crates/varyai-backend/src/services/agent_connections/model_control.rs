@@ -230,7 +230,7 @@ impl Manager {
             .map_err(|_| FAILED.into())
     }
 
-    pub(super) fn sync_model_control(
+    pub fn sync_model_control(
         &self,
         receipt: &Receipt,
         restore: bool,

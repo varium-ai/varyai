@@ -22,7 +22,7 @@ mod opencode;
 mod pi;
 mod qoder;
 mod qwen;
-mod shared;
+pub mod shared;
 mod t3code;
 mod trae;
 mod workbuddy;

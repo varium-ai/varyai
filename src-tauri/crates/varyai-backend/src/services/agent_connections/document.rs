@@ -68,7 +68,7 @@ impl Format {
         }
         Ok(value)
     }
-    pub(super) fn encode(self, source: Option<&str>, next: &Value) -> Result<String, String> {
+    pub fn encode(self, source: Option<&str>, next: &Value) -> Result<String, String> {
         let before = self.parse(source)?;
         match self {
             Self::BosAgentRegistry => super::bosagent::encode_registry(next),

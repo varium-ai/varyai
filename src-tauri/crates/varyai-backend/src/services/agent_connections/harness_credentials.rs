@@ -14,7 +14,7 @@ pub(super) fn path(profile: &Path) -> Result<PathBuf, String> {
     Ok(home.join(".credentials.yaml"))
 }
 
-pub(super) fn parse(text: Option<&str>) -> Result<Value, String> {
+pub fn parse(text: Option<&str>) -> Result<Value, String> {
     let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
         return Ok(json!({"version":1}));
     };

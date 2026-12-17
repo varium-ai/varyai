@@ -1,9 +1,25 @@
-use super::*;
+#![allow(dead_code, unused_imports)]
+mod support;
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use varyai_backend::services::agent_connections::document::Format;
+use varyai_backend::services::agent_connections::{
+    at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
+    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
+    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+};
+use varyai_backend::config::atomic_write_private;
+
+
 
 const KEY: &str = "VARYAI_HARNESS_GATEWAY_KEY";
 
 #[test]
 fn deepseek_native_credentials_follow_the_connection_lifecycle() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let profile = root.path().join("profiles/desktop/cordis.patch.yml");
     let credentials = root.path().join(".credentials.yaml");
@@ -12,9 +28,9 @@ fn deepseek_native_credentials_follow_the_connection_lifecycle() -> Result<(), S
     let manager = Manager {
         root: root.path().join("receipts"),
     };
-    let menu = tests::fixture_menu();
+    let menu = support::fixture_menu();
     let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-    crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
         let receipt = manager.build("deepseek-harness", &menu, "http://127.0.0.1:1", selected)?;
         assert_eq!(
             receipt.files.len(),
@@ -40,7 +56,7 @@ fn deepseek_native_credentials_follow_the_connection_lifecycle() -> Result<(), S
         assert!(stored["refs"][KEY].as_str() == Some(token.as_str()));
         assert!(stored["refs"]["NATIVE_API_KEY"] == "synthetic-native");
         assert!(stored["refs"]["MAGPIE_GATEWAY_KEY"] == "synthetic-other-manager");
-        let doc = crate::services::deepseek_harness::parse(&read(&profile)?.ok_or(FAILED)?)?;
+        let doc = varyai_backend::services::deepseek_harness::parse(&read(&profile)?.ok_or(FAILED)?)?;
         let route = &doc["providers"]["varyai-provider-shared-catalog"]["config"]["providers"]
             ["varyai-shared-catalog"];
         assert_eq!(route["apiKeyEnv"], KEY);
@@ -58,6 +74,7 @@ fn deepseek_native_credentials_follow_the_connection_lifecycle() -> Result<(), S
 
 #[test]
 fn deepseek_native_credentials_reject_ambiguous_stores_without_writes() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     for source in [
         "version: 2\nrefs: {}\n",
         "version: 1\nrefs: []\n",
@@ -75,9 +92,9 @@ fn deepseek_native_credentials_reject_ambiguous_stores_without_writes() -> Resul
         let manager = Manager {
             root: root.path().join("receipts"),
         };
-        let menu = tests::fixture_menu();
+        let menu = support::fixture_menu();
         let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-        crate::services::agent_clients::with_test_config(&profile, || {
+        varyai_backend::services::agent_clients::with_test_config(&profile, || {
             assert!(manager
                 .build("deepseek-harness", &menu, "http://127.0.0.1:1", selected)
                 .is_err());
@@ -91,16 +108,17 @@ fn deepseek_native_credentials_reject_ambiguous_stores_without_writes() -> Resul
 #[test]
 fn deepseek_native_credentials_upgrade_header_receipts_and_restore_the_original_baseline(
 ) -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let profile = root.path().join("profiles/desktop/cordis.patch.yml");
     let credentials = root.path().join(".credentials.yaml");
     let manager = Manager {
         root: root.path().join("receipts"),
     };
-    let menu = tests::fixture_menu();
+    let menu = support::fixture_menu();
     let selected = menu.default_model.as_deref().ok_or(FAILED)?;
     let file = FileEdit::prepare_format(profile.clone(), Format::Cordis, |value| {
-        crate::services::deepseek_harness::apply(
+        varyai_backend::services::deepseek_harness::apply(
             value,
             "shared-catalog",
             "Vary AI",
@@ -120,7 +138,7 @@ fn deepseek_native_credentials_upgrade_header_receipts_and_restore_the_original_
         applied_at_ms: None,
     })?;
     assert!(!credentials.exists());
-    crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
         let next = manager
             .refresh("deepseek-harness", &menu, "http://127.0.0.1:1")?
             .ok_or(FAILED)?;
@@ -139,15 +157,16 @@ fn deepseek_native_credentials_upgrade_header_receipts_and_restore_the_original_
 
 #[test]
 fn deepseek_native_credentials_preserve_keys_added_after_connecting() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let profile = root.path().join("profiles/desktop/cordis.patch.yml");
     let credentials = root.path().join(".credentials.yaml");
     let manager = Manager {
         root: root.path().join("receipts"),
     };
-    let menu = tests::fixture_menu();
+    let menu = support::fixture_menu();
     let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-    crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
         manager.install(manager.build(
             "deepseek-harness",
             &menu,
@@ -175,6 +194,7 @@ fn deepseek_native_credentials_preserve_keys_added_after_connecting() -> Result<
 #[test]
 fn deepseek_native_credentials_detect_external_changes_and_recover_on_refresh() -> Result<(), String>
 {
+    varyai_agents::ensure_installed();
     for change in ["credential", "reference", "missing-store", "auth-header"] {
         let root = tempfile::tempdir().map_err(|_| FAILED)?;
         let profile = root.path().join("profiles/desktop/cordis.patch.yml");
@@ -182,9 +202,9 @@ fn deepseek_native_credentials_detect_external_changes_and_recover_on_refresh() 
         let manager = Manager {
             root: root.path().join("receipts"),
         };
-        let menu = tests::fixture_menu();
+        let menu = support::fixture_menu();
         let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-        crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+        varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
             manager.install(manager.build(
                 "deepseek-harness",
                 &menu,
@@ -193,13 +213,13 @@ fn deepseek_native_credentials_detect_external_changes_and_recover_on_refresh() 
             )?)?;
             if change == "auth-header" {
                 let source = read(&profile)?.ok_or(FAILED)?;
-                let mut doc = crate::services::deepseek_harness::parse(&source)?;
+                let mut doc = varyai_backend::services::deepseek_harness::parse(&source)?;
                 doc["providers"]["varyai-provider-shared-catalog"]["config"]["providers"]
                     ["varyai-shared-catalog"]["headers"]["authorization"] =
                     json!("Bearer synthetic-external");
                 fs::write(
                     &profile,
-                    crate::services::deepseek_harness::encode(&source, &doc)?,
+                    varyai_backend::services::deepseek_harness::encode(&source, &doc)?,
                 )
                 .map_err(|_| FAILED)?;
             } else if change == "reference" {
@@ -240,15 +260,16 @@ fn deepseek_native_credentials_detect_external_changes_and_recover_on_refresh() 
 #[test]
 fn deepseek_native_credentials_corrupt_store_blocks_recovery_before_any_profile_write(
 ) -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let profile = root.path().join("profiles/desktop/cordis.patch.yml");
     let credentials = root.path().join(".credentials.yaml");
     let manager = Manager {
         root: root.path().join("receipts"),
     };
-    let menu = tests::fixture_menu();
+    let menu = support::fixture_menu();
     let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-    crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
         manager.install(manager.build(
             "deepseek-harness",
             &menu,
@@ -267,15 +288,16 @@ fn deepseek_native_credentials_corrupt_store_blocks_recovery_before_any_profile_
 
 #[test]
 fn deepseek_native_credentials_install_race_rolls_back_the_profile() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let profile = root.path().join("profiles/desktop/cordis.patch.yml");
     let credentials = root.path().join(".credentials.yaml");
     let manager = Manager {
         root: root.path().join("receipts"),
     };
-    let menu = tests::fixture_menu();
+    let menu = support::fixture_menu();
     let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-    crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
         let receipt = manager.build("deepseek-harness", &menu, "http://127.0.0.1:1", selected)?;
         let changed = "version: 1\nrefs: {VARYAI_HARNESS_GATEWAY_KEY: synthetic-race}\n";
         fs::write(&credentials, changed).map_err(|_| FAILED)?;
@@ -288,6 +310,7 @@ fn deepseek_native_credentials_install_race_rolls_back_the_profile() -> Result<(
 
 #[test]
 fn deepseek_native_credentials_accept_empty_native_documents() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     for original in [
         "",
         "# Empty native store\n",
@@ -302,9 +325,9 @@ fn deepseek_native_credentials_accept_empty_native_documents() -> Result<(), Str
         let manager = Manager {
             root: root.path().join("receipts"),
         };
-        let menu = tests::fixture_menu();
+        let menu = support::fixture_menu();
         let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-        crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+        varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
             manager.install(manager.build(
                 "deepseek-harness",
                 &menu,
@@ -322,15 +345,16 @@ fn deepseek_native_credentials_accept_empty_native_documents() -> Result<(), Str
 
 #[test]
 fn deepseek_orphan_gateway_credentials_can_be_replaced_and_restored() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let profile = root.path().join("profiles/desktop/cordis.patch.yml");
     let credentials = root.path().join(".credentials.yaml");
     let manager = Manager {
         root: root.path().join("receipts"),
     };
-    let menu = tests::fixture_menu();
+    let menu = support::fixture_menu();
     let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-    crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
         let first = manager.build("deepseek-harness", &menu, "http://127.0.0.1:1", selected)?;
         let old_token = first.token.clone();
         manager.install(first)?;
@@ -352,6 +376,7 @@ fn deepseek_orphan_gateway_credentials_can_be_replaced_and_restored() -> Result<
 
 #[test]
 fn deepseek_orphan_key_is_not_claimed_by_foreign_profiles() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     for (id, route, base) in [
         (
             "varyai-provider-shared-catalog",
@@ -403,17 +428,18 @@ fn deepseek_orphan_key_is_not_claimed_by_foreign_profiles() -> Result<(), String
 
 #[test]
 fn deepseek_reapply_after_both_native_entries_disappear() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let profile = root.path().join("profiles/desktop/cordis.patch.yml");
     let credentials = root.path().join(".credentials.yaml");
     let manager = Manager {
         root: root.path().join("receipts"),
     };
-    let menu = tests::fixture_menu();
+    let menu = support::fixture_menu();
     let selected = menu.default_model.as_deref().ok_or(FAILED)?;
     let app = "deepseek-harness";
     let origin = "http://127.0.0.1:1";
-    crate::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
+    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
         let original = manager.build(app, &menu, origin, selected)?;
         let token = original.token.clone();
         manager.install(original)?;

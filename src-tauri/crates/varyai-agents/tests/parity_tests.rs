@@ -1,12 +1,28 @@
-use super::*;
+#![allow(dead_code, unused_imports)]
+mod support;
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use varyai_backend::services::agent_connections::document::Format;
+use varyai_backend::services::agent_connections::{
+    at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
+    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
+    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+};
+use varyai_backend::config::atomic_write_private;
+
+
 use std::sync::Arc;
 
 #[tokio::test]
 #[serial_test::serial]
 async fn catalog_refresh_retains_selected_alias_across_reload_and_resume(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    varyai_agents::ensure_installed();
     let dir = tempfile::tempdir()?;
-    let provider = crate::provider::Provider::with_id(
+    let provider = varyai_backend::provider::Provider::with_id(
         "fixture".into(),
         "Synthetic".into(),
         json!({
@@ -17,9 +33,9 @@ async fn catalog_refresh_retains_selected_alias_across_reload_and_resume(
         }),
         None,
     );
-    let menu = crate::services::intent_routing::menu::prepare(
+    let menu = varyai_backend::services::intent_routing::menu::prepare(
         Arc::new(
-            crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
                 dir.path().join("accounts"),
             ),
         ),
@@ -42,7 +58,7 @@ async fn catalog_refresh_retains_selected_alias_across_reload_and_resume(
         let manager = Manager {
             root: dir.path().join(format!("{app}-receipts")),
         };
-        crate::services::agent_clients::with_test_config(&path, || -> Result<(), String> {
+        varyai_backend::services::agent_clients::with_test_config(&path, || -> Result<(), String> {
             manager.install(manager.build(app, &menu, "http://127.0.0.1:1", default)?)?;
             manager
                 .update(app, &menu, "http://127.0.0.1:1", Some(selected))?
@@ -105,6 +121,7 @@ async fn catalog_refresh_retains_selected_alias_across_reload_and_resume(
 #[serial_test::serial]
 async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    varyai_agents::ensure_installed();
     let dir = tempfile::tempdir()?;
     struct Home(Option<std::ffi::OsString>);
     impl Drop for Home {
@@ -113,21 +130,21 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
                 Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
                 None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
             }
-            let _ = crate::settings::reload_settings();
+            let _ = varyai_backend::settings::reload_settings();
         }
     }
     let _home = Home(std::env::var_os("CC_SWITCH_TEST_HOME"));
     std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-    crate::settings::reload_settings()?;
-    let provider = crate::provider::Provider::with_id(
+    varyai_backend::settings::reload_settings()?;
+    let provider = varyai_backend::provider::Provider::with_id(
         "fixture".into(),
         "Synthetic".into(),
         json!({"auth":{"OPENAI_API_KEY":"synthetic-only"},"apiFormat":"openai_chat","config":"model='synthetic-model'\nmodel_provider='fixture'\n[model_providers.fixture]\nbase_url='https://synthetic.invalid/v1'\nwire_api='chat'","modelCatalog":{"models":[{"model":"synthetic-model","name":"First label"}]}}),
         None,
     );
-    let menu = crate::services::intent_routing::menu::prepare(
+    let menu = varyai_backend::services::intent_routing::menu::prepare(
         Arc::new(
-            crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
                 dir.path().to_owned(),
             ),
         ),
@@ -170,7 +187,7 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
     official.official = true;
     assert_eq!(preferred_api([&official].into_iter()), "openai-responses");
     let selected = menu.default_model.as_deref().ok_or("fixture default")?;
-    let claude_path = crate::config::get_claude_settings_path();
+    let claude_path = varyai_backend::config::get_claude_settings_path();
     fs::create_dir_all(claude_path.parent().ok_or("parent")?)?;
     let original = json!({"env":{"CLAUDE_CODE_USE_BEDROCK":"1","ANTHROPIC_MODEL":"native","CLAUDE_CODE_MAX_CONTEXT_TOKENS":"1048576"},"model":"native-choice","availableModels":["sonnet"],"modelPicker":{"options":[{"model":"native-extra","label":"Native extra"}]}}).to_string();
     fs::write(&claude_path, &original)?;
@@ -248,7 +265,7 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
     assert_eq!(refreshed.files[0].installed, *installed);
     manager.disconnect("claude")?;
     assert_eq!(fs::read_to_string(&claude_path)?, original);
-    let json_path = crate::opencode_config::get_opencode_dir().join("opencode.json");
+    let json_path = varyai_backend::opencode_config::get_opencode_dir().join("opencode.json");
     fs::create_dir_all(json_path.parent().ok_or("parent")?)?;
     let original = r#"{"small_model":"mine/small","provider":{"mine":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"https://synthetic.invalid/v1","apiKey":"synthetic-only"},"models":{"small":{"name":"Small"}}}}}"#;
     fs::write(&json_path, original)?;
@@ -287,7 +304,7 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
     assert_eq!(receipt.files[0].path, jsonc);
     receipt.files[0].write()?;
     assert!(fs::read_to_string(&jsonc)?.contains("// retained comment"));
-    crate::services::agent_connections::jsonc::parse(&fs::read_to_string(&jsonc)?)?;
+    varyai_backend::services::agent_connections::jsonc::parse(&fs::read_to_string(&jsonc)?)?;
     assert!(!json_path.exists());
     receipt.files[0].restore()?;
     let manager = Manager {
@@ -296,12 +313,12 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
     manager.install(receipt)?;
     manager.refresh("opencode", &menu, "http://127.0.0.1:1")?;
     let live = fs::read_to_string(&jsonc)?;
-    crate::services::agent_connections::jsonc::parse(&live)?;
+    varyai_backend::services::agent_connections::jsonc::parse(&live)?;
     let edited = live.replace("\"theme\": \"synthetic\"", "\"theme\": \"edited\"");
     assert_ne!(live, edited);
     fs::write(&jsonc, edited)?;
     manager.disconnect("opencode")?;
-    let restored = crate::services::agent_connections::jsonc::parse(&fs::read_to_string(&jsonc)?)?;
+    let restored = varyai_backend::services::agent_connections::jsonc::parse(&fs::read_to_string(&jsonc)?)?;
     assert_eq!(restored["theme"], "edited");
     assert!(restored.get("model").is_none());
     assert!(fs::read_to_string(&jsonc)?.contains("// retained comment"));
@@ -417,7 +434,7 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
         assert!(restored["mcpServers"].get("removed").is_none());
         let profile = desktop_dir
             .join("Claude-3p/configLibrary")
-            .join(format!("{}.json", crate::claude_desktop_config::PROFILE_ID));
+            .join(format!("{}.json", varyai_backend::claude_desktop_config::PROFILE_ID));
         fs::write(
             &profile,
             json!({"toolSearchEnabled":false,"customSetting":true}).to_string(),
@@ -455,8 +472,9 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
 #[tokio::test]
 async fn qoder_refresh_ages_only_effective_startup_changes(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    varyai_agents::ensure_installed();
     let dir = tempfile::tempdir()?;
-    let provider = crate::provider::Provider::with_id(
+    let provider = varyai_backend::provider::Provider::with_id(
         "freshness-fixture".into(),
         "Synthetic freshness".into(),
         json!({"auth":{"OPENAI_API_KEY":"synthetic-only"},"apiFormat":"openai_chat",
@@ -464,9 +482,9 @@ async fn qoder_refresh_ages_only_effective_startup_changes(
             "modelCatalog":{"models":[{"model":"alpha"},{"model":"beta"}]}}),
         None,
     );
-    let menu = crate::services::intent_routing::menu::prepare(
+    let menu = varyai_backend::services::intent_routing::menu::prepare(
         Arc::new(
-            crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
                 dir.path().join("accounts"),
             ),
         ),
@@ -479,7 +497,7 @@ async fn qoder_refresh_ages_only_effective_startup_changes(
     let manager = Manager {
         root: dir.path().join("receipts"),
     };
-    crate::qoder_config::with_test_dir(&dir.path().join("qoder"), || -> Result<(), String> {
+    varyai_backend::qoder_config::with_test_dir(&dir.path().join("qoder"), || -> Result<(), String> {
         let mut receipt = manager.build("qoder", &menu, "http://127.0.0.1:1", selected)?;
         receipt.applied_at_ms = Some(1000);
         manager.install(receipt)?;
@@ -564,6 +582,7 @@ async fn qoder_refresh_ages_only_effective_startup_changes(
 #[serial_test::serial]
 async fn claude_desktop_default_model_switch_advances_applied_at_and_marks_restart_required(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    varyai_agents::ensure_installed();
     let dir = tempfile::tempdir()?;
     struct Home(Option<std::ffi::OsString>);
     impl Drop for Home {
@@ -572,14 +591,14 @@ async fn claude_desktop_default_model_switch_advances_applied_at_and_marks_resta
                 Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
                 None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
             }
-            let _ = crate::settings::reload_settings();
+            let _ = varyai_backend::settings::reload_settings();
         }
     }
     let _home = Home(std::env::var_os("CC_SWITCH_TEST_HOME"));
     std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-    crate::settings::reload_settings()?;
+    varyai_backend::settings::reload_settings()?;
 
-    let provider = crate::provider::Provider::with_id(
+    let provider = varyai_backend::provider::Provider::with_id(
         "desktop-switch-fixture".into(),
         "Synthetic desktop".into(),
         json!({
@@ -590,9 +609,9 @@ async fn claude_desktop_default_model_switch_advances_applied_at_and_marks_resta
         }),
         None,
     );
-    let menu = crate::services::intent_routing::menu::prepare(
+    let menu = varyai_backend::services::intent_routing::menu::prepare(
         Arc::new(
-            crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
                 dir.path().join("accounts"),
             ),
         ),

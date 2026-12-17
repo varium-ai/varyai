@@ -1,4 +1,19 @@
-use super::*;
+#![allow(dead_code, unused_imports)]
+mod support;
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use varyai_backend::services::agent_connections::document::Format;
+use varyai_backend::services::agent_connections::{
+    at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
+    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
+    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+};
+use varyai_backend::config::atomic_write_private;
+
+
 
 fn recovery_files(root: &Path) -> Result<Vec<fs::DirEntry>, String> {
     Ok(fs::read_dir(root)
@@ -12,7 +27,7 @@ fn recovery_files(root: &Path) -> Result<Vec<fs::DirEntry>, String> {
 
 fn install(manager: &Manager, path: &Path) -> Result<(), String> {
     let file = FileEdit::prepare_format(path.into(), Format::Cordis, |value| {
-        crate::services::deepseek_harness::apply(
+        varyai_backend::services::deepseek_harness::apply(
             value,
             "shared-catalog",
             "VaryAI",
@@ -63,6 +78,7 @@ fn damage(path: &Path, change: impl FnOnce(&mut Value)) -> Result<String, String
 #[test]
 fn explicit_reapply_keeps_structural_client_saves_and_the_other_managers_disconnect(
 ) -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let manager = Manager {
         root: root.path().join("receipts"),
@@ -86,7 +102,7 @@ fn explicit_reapply_keeps_structural_client_saves_and_the_other_managers_disconn
     let clean = read(&path)?.ok_or(FAILED)?;
     assert!(clean.starts_with("# Native customization\n"));
     assert!(clean.contains("enabled: false"));
-    let parsed = crate::services::deepseek_harness::parse(&clean)?;
+    let parsed = varyai_backend::services::deepseek_harness::parse(&clean)?;
     assert_eq!(parsed["providers"], json!({}));
     assert!(
         !clean.contains("https://native.invalid/"),
@@ -108,6 +124,7 @@ fn explicit_reapply_keeps_structural_client_saves_and_the_other_managers_disconn
 
 #[test]
 fn explicit_reapply_rewrites_changed_owned_fields() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     for field in ["baseURL", "headers", "models"] {
         let root = tempfile::tempdir().map_err(|_| FAILED)?;
         let manager = Manager {
@@ -123,7 +140,7 @@ fn explicit_reapply_rewrites_changed_owned_fields() -> Result<(), String> {
         assert_eq!(read(&path)?.as_deref(), Some(damaged.as_str()));
         manager.release_for_reapply("deepseek-harness")?;
         assert_eq!(recovery_files(&manager.root)?.len(), 1);
-        let clean = crate::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
+        let clean = varyai_backend::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
         assert_eq!(clean["providers"], json!({}));
         install(&manager, &path)?;
         assert!(manager.status("deepseek-harness")?.configured);
@@ -133,6 +150,7 @@ fn explicit_reapply_rewrites_changed_owned_fields() -> Result<(), String> {
 
 #[test]
 fn recovery_rejects_ambiguous_boundaries_and_invalid_documents() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     for case in ["duplicate_route", "invalid_yaml", "foreign_plugin"] {
         let root = tempfile::tempdir().map_err(|_| FAILED)?;
         let manager = Manager {
@@ -168,6 +186,7 @@ fn recovery_rejects_ambiguous_boundaries_and_invalid_documents() -> Result<(), S
 /// rebuild without surfacing a conflict to the user.
 #[test]
 fn recovery_tolerates_externally_renamed_provider_routes() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let manager = Manager {
         root: root.path().join("receipts"),
@@ -186,7 +205,7 @@ fn recovery_tolerates_externally_renamed_provider_routes() -> Result<(), String>
     // foreign provider entry is preserved.
     assert!(!manager.path("deepseek-harness")?.is_file());
     let live = read(&path)?.ok_or(FAILED)?;
-    let doc = crate::services::deepseek_harness::parse(&live)?;
+    let doc = varyai_backend::services::deepseek_harness::parse(&live)?;
     assert!(doc["providers"]
         .as_object()
         .is_some_and(serde_json::Map::is_empty));
@@ -196,6 +215,7 @@ fn recovery_tolerates_externally_renamed_provider_routes() -> Result<(), String>
 
 #[test]
 fn explicit_reapply_keeps_a_native_choice_for_later_disconnect() -> Result<(), String> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir().map_err(|_| FAILED)?;
     let manager = Manager {
         root: root.path().join("receipts"),
@@ -206,17 +226,17 @@ fn explicit_reapply_keeps_a_native_choice_for_later_disconnect() -> Result<(), S
         entries[1]["config"] = json!({"provider":"deepseek-official","model":"native-model"});
     })?;
     manager.release_for_reapply("deepseek-harness")?;
-    let native = crate::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
+    let native = varyai_backend::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
     assert_eq!(
-        crate::services::deepseek_harness::selection(&native),
+        varyai_backend::services::deepseek_harness::selection(&native),
         json!({"provider":"deepseek-official","model":"native-model"})
     );
     install(&manager, &path)?;
     manager.disconnect("deepseek-harness")?;
-    let restored = crate::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
+    let restored = varyai_backend::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
     assert_eq!(
-        crate::services::deepseek_harness::selection(&restored),
-        crate::services::deepseek_harness::selection(&native)
+        varyai_backend::services::deepseek_harness::selection(&restored),
+        varyai_backend::services::deepseek_harness::selection(&native)
     );
     Ok(())
 }

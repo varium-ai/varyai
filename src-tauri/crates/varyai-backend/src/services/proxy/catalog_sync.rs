@@ -46,7 +46,7 @@ impl Job {
         });
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn drain(&self) {
         loop {
             let idle = self.idle.notified();
@@ -90,8 +90,8 @@ impl CatalogSync {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    #[cfg(test)]
-    pub(super) async fn drain(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn drain(&self) {
         self.global.drain().await;
         futures::future::join_all(self.clients.values().map(|job| job.drain())).await;
     }

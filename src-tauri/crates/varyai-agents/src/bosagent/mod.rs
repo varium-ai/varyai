@@ -1,5 +1,7 @@
 //! BosAgent vertical plugin (Pilot A).
 
+pub mod projection;
+
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
@@ -33,7 +35,7 @@ impl ClientIntegrationAdapter for BosAgentPlugin {
 
     fn project(&self, ctx: &mut ProjectionContext<'_>) -> Result<(), String> {
         let root = bosagent::root()?;
-        bosagent::project(&root, ctx.catalog, ctx.base_url, ctx.receipt, ctx.previous)
+        projection::project(&root, ctx.catalog, ctx.base_url, ctx.receipt, ctx.previous)
     }
 }
 

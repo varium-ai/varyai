@@ -1,4 +1,19 @@
-use super::*;
+#![allow(dead_code, unused_imports)]
+mod support;
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use varyai_backend::services::agent_connections::document::Format;
+use varyai_backend::services::agent_connections::{
+    at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
+    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
+    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+};
+use varyai_backend::config::atomic_write_private;
+
+
 use std::sync::Arc;
 
 fn contains_label(value: &Value, label: &str) -> bool {
@@ -14,6 +29,7 @@ fn contains_label(value: &Value, label: &str) -> bool {
 #[serial_test::serial]
 async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    varyai_agents::ensure_installed();
     let root = tempfile::tempdir()?;
     struct Environment(Vec<(&'static str, Option<std::ffi::OsString>)>);
     impl Drop for Environment {
@@ -24,7 +40,7 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
                     None => std::env::remove_var(key),
                 }
             }
-            let _ = crate::settings::reload_settings();
+            let _ = varyai_backend::settings::reload_settings();
         }
     }
     let _environment = Environment(
@@ -42,11 +58,11 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
         })
         .collect(),
     );
-    crate::settings::reload_settings()?;
+    varyai_backend::settings::reload_settings()?;
     let providers = [("source-a", "Relay A", "Model A"), ("source-b", "Relay B", "Model B")]
         .into_iter()
         .map(|(id, name, model)| {
-            crate::provider::Provider::with_id(
+            varyai_backend::provider::Provider::with_id(
                 id.into(),
                 name.into(),
                 json!({
@@ -59,9 +75,9 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
             )
         })
         .collect();
-    let menu = crate::services::intent_routing::menu::prepare(
+    let menu = varyai_backend::services::intent_routing::menu::prepare(
         Arc::new(
-            crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
+            varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
                 root.path().join("accounts"),
             ),
         ),
@@ -82,7 +98,7 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
         );
     }
     let selected = &catalog.first().ok_or("fixture catalog")?.id;
-    let codex = crate::services::intent_routing::client::menu_catalog(&menu, "")?;
+    let codex = varyai_backend::services::intent_routing::client::menu_catalog(&menu, "")?;
     for row in &catalog {
         assert!(
             contains_label(&codex, &row.name),
@@ -112,7 +128,7 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
             continue;
         }
         let config = root.path().join(app).join("config");
-        crate::services::agent_clients::with_test_config(&config, || -> Result<(), String> {
+        varyai_backend::services::agent_clients::with_test_config(&config, || -> Result<(), String> {
             let initial = build(app, &menu, "http://127.0.0.1:1", selected)?;
             let mut prior_menu = legacy.clone();
             if app == "pi" {
@@ -260,7 +276,7 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
                 let encoded = file
                     .format
                     .encode(file.original.as_deref(), &file.installed)?;
-                let actual = crate::services::deepseek_harness::parse(&encoded)?;
+                let actual = varyai_backend::services::deepseek_harness::parse(&encoded)?;
                 for row in &catalog {
                     assert!(
                         contains_label(&actual, &row.name),

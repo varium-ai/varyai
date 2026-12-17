@@ -1,12 +1,35 @@
 //! Claude Desktop vertical plugin (Wave 3B).
 
+use std::path::Path;
+
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
 };
 use varyai_backend::claude_desktop_config;
-use varyai_backend::services::agent_connections::native::desktop_selection;
-use varyai_backend::services::agent_connections::{desktop_config, FAILED};
+use varyai_backend::services::agent_connections::document::Format;
+use varyai_backend::services::agent_connections::native::model_string;
+use varyai_backend::services::agent_connections::{desktop_config, read, FAILED};
+
+use crate::shared::read_config_object;
+
+pub fn desktop_selection(library: &Path) -> Result<Option<String>, String> {
+    let meta = Format::Json.parse(read(&library.join("_meta.json"))?.as_deref())?;
+    let Some(id) = meta.get("appliedId").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let id = id.as_str().ok_or(FAILED)?;
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(FAILED.into());
+    }
+    let value = read_config_object(&library.join(format!("{id}.json")), Format::Json)?;
+    model_string(value.pointer("/inferenceModels/0/name"))
+}
 
 pub struct ClaudeDesktopPlugin;
 
@@ -68,5 +91,38 @@ impl DefaultModelAdapter for ClaudeDesktopPlugin {
     fn observe_native_model(&self) -> Result<Option<String>, String> {
         let library = claude_desktop_config::get_config_library_path().map_err(|_| FAILED)?;
         desktop_selection(&library)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use varyai_backend::services::agent_connections::FAILED;
+
+    use super::desktop_selection;
+
+    #[test]
+    fn desktop_observation_uses_only_the_active_profile_and_rejects_path_escape(
+    ) -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+        fs::write(
+            dir.path().join("_meta.json"),
+            r#"{"appliedId":"native-profile"}"#,
+        )
+        .map_err(|_| FAILED)?;
+        fs::write(
+            dir.path().join("native-profile.json"),
+            r#"{"inferenceModels":[{"name":"native-default"}]}"#,
+        )
+        .map_err(|_| FAILED)?;
+        assert_eq!(desktop_selection(dir.path())?, Some("native-default".into()));
+        fs::write(
+            dir.path().join("_meta.json"),
+            r#"{"appliedId":"../outside"}"#,
+        )
+        .map_err(|_| FAILED)?;
+        assert!(desktop_selection(dir.path()).is_err());
+        Ok(())
     }
 }
