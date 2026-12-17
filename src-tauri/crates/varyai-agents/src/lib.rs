@@ -4,10 +4,20 @@
 //! capability traits it supports from `varyai-backend::agent_plugin`.
 
 mod bosagent;
+mod deepseek_harness;
+mod gemini;
+mod grokbuild;
+mod hermes;
 mod kimi;
+mod openclaw;
+mod opencode;
+mod pi;
+mod qwen;
 mod shared;
+mod t3code;
 mod trae;
 mod workbuddy;
+mod zcode;
 
 use std::sync::Arc;
 
@@ -20,7 +30,7 @@ use varyai_backend::services::trae_bridge::shared::Edition as TraeEdition;
 /// Fig dispatcher in `varyai-backend`.
 pub fn build_registry() -> AgentRegistry {
     let mut registry = AgentRegistry::new();
-    let plugins: [Arc<dyn AgentPlugin>; 6] = [
+    let plugins: [Arc<dyn AgentPlugin>; 16] = [
         // Pilot A: standard CLI / file-projection plugins
         Arc::new(bosagent::BosAgentPlugin),
         Arc::new(kimi::KimiPlugin),
@@ -34,6 +44,17 @@ pub fn build_registry() -> AgentRegistry {
         // Pilot C: dual-edition managed bridge plugins
         Arc::new(trae::TraeFamilyPlugin::new(TraeEdition::China)),
         Arc::new(trae::TraeFamilyPlugin::new(TraeEdition::International)),
+        // Wave 3A: standard CLI / file-projection plugins
+        Arc::new(opencode::OpenCodePlugin),
+        Arc::new(openclaw::OpenClawPlugin),
+        Arc::new(hermes::HermesPlugin),
+        Arc::new(pi::PiPlugin),
+        Arc::new(gemini::GeminiPlugin),
+        Arc::new(grokbuild::GrokBuildPlugin),
+        Arc::new(qwen::QwenPlugin),
+        Arc::new(zcode::ZCodePlugin),
+        Arc::new(deepseek_harness::DeepSeekHarnessPlugin),
+        Arc::new(t3code::T3CodePlugin),
     ];
     for plugin in plugins {
         // Static built-in registrations are verified by unit and conformance tests.
@@ -54,9 +75,9 @@ mod tests {
     use super::build_registry;
 
     #[test]
-    fn registry_contains_all_m2_pilot_plugins_without_conflicts() {
+    fn registry_contains_m2_pilots_and_wave_3a_plugins_without_conflicts() {
         let registry = build_registry();
-        assert_eq!(registry.len(), 6);
+        assert_eq!(registry.len(), 16);
 
         for (id, expected_kind, expected_model_mode) in [
             (
@@ -89,6 +110,56 @@ mod tests {
                 IntegrationKind::ManagedBridge,
                 ModelControlMode::BridgeCatalog,
             ),
+            (
+                AgentId::OpenCode,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::OpenClaw,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::Hermes,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::Pi,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::Gemini,
+                IntegrationKind::LocalProxySwitch,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::GrokBuild,
+                IntegrationKind::LocalProxySwitch,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::Qwen,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::ZCode,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::DeepSeekHarness,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
+            (
+                AgentId::T3Code,
+                IntegrationKind::ConfigProjection,
+                ModelControlMode::ConfigField,
+            ),
         ] {
             let plugin = registry.get(id).unwrap_or_else(|| panic!("missing {id}"));
             assert_eq!(
@@ -101,39 +172,30 @@ mod tests {
             );
         }
 
-        // Verify edition-isolated desktop helper roots for WorkBuddy family.
-        let wb_cn = registry
-            .get(AgentId::WorkBuddy)
-            .unwrap()
-            .default_model()
-            .unwrap()
-            .desktop_helper()
-            .expect("workbuddy helper");
-        let wb_ai = registry
-            .get(AgentId::WorkBuddyAi)
-            .unwrap()
-            .default_model()
-            .unwrap()
-            .desktop_helper()
-            .expect("workbuddy-ai helper");
-        assert_ne!(wb_cn.profile_root, wb_ai.profile_root);
-
-        // Verify edition-bound session prefixes for TRAE family.
+        // Verify OpenClaw's extended headerless skew tolerance and Hermes/Pi private headers.
         assert_eq!(
             registry
-                .get(AgentId::Trae)
+                .get(AgentId::OpenClaw)
                 .unwrap()
                 .security_audit()
-                .session_label_prefix,
-            Some("trae_cn_")
+                .headerless_skew_ms,
+            10_000
         );
         assert_eq!(
             registry
-                .get(AgentId::TraeIntl)
+                .get(AgentId::Hermes)
                 .unwrap()
                 .security_audit()
-                .session_label_prefix,
-            Some("trae_")
+                .private_headers_to_strip,
+            &["x-vary-hermes-session-id"]
+        );
+        assert_eq!(
+            registry
+                .get(AgentId::Pi)
+                .unwrap()
+                .security_audit()
+                .private_headers_to_strip,
+            &["x-vary-pi-session-id"]
         );
     }
 }

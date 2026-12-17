@@ -93,7 +93,7 @@ fn selected_config_in(root: &Path, data: &[PathBuf]) -> Result<PathBuf, String> 
     profile_path(root, &selected)
 }
 
-pub(super) fn selected_config() -> Result<PathBuf, String> {
+pub fn selected_config() -> Result<PathBuf, String> {
     let root = crate::hermes_config::get_hermes_dir();
     // Desktop remembers its launch profile independently of the CLI preference.
     let data = if let Some(path) = std::env::var_os("HERMES_DESKTOP_USER_DATA_DIR") {

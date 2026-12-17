@@ -29,7 +29,7 @@ pub fn current_catalog(
     catalog_names(catalog, selected, model_map, PickerIds::CurrentLabels)
 }
 
-pub(super) fn pi_catalog(
+pub fn pi_catalog(
     catalog: &[Model],
     selected: &str,
     model_map: &mut BTreeMap<String, String>,
@@ -181,7 +181,7 @@ fn gemini_custom_headers(existing: &str) -> String {
     }
 }
 
-pub(super) fn build(
+pub fn build(
     app: &str,
     catalog: &[Model],
     base: &str,

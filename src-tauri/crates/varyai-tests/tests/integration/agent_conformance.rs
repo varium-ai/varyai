@@ -39,7 +39,8 @@ impl Drop for EnvGuard {
 
 fn synthetic_menu() -> Menu {
     let group: Group = serde_json::from_value(json!({
-        "id": "fixture",
+        "id": "vary-auto/fixture",
+        "modelAlias": "vary-auto/fixture",
         "name": "Fixture",
         "revision": 0,
         "enabled": true,
@@ -382,5 +383,97 @@ fn pilot_trae_dual_edition_bridge_status_stays_isolated() {
         assert_eq!(status.app, app);
         assert!(!status.enabled);
         assert!(!status.configured);
+    }
+}
+
+#[test]
+#[serial]
+fn wave_3a_standard_cli_plugins_round_trip_and_restore_cleanly() {
+    let _lock = super::support::test_mutex()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    super::support::reset_test_fs();
+
+    let registry = varyai_agents::ensure_installed();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hermes_home = dir.path().join("hermes-home");
+    let pi_home = dir.path().join("pi-home");
+    let qwen_home = dir.path().join("qwen-home");
+    let t3code_home = dir.path().join("t3code-home");
+    for path in [&hermes_home, &pi_home, &qwen_home, &t3code_home] {
+        std::fs::create_dir_all(path).expect("create isolated agent home");
+    }
+    let _env = EnvGuard::set(&[
+        ("HERMES_HOME", &hermes_home),
+        ("PI_CODING_AGENT_DIR", &pi_home),
+        ("QWEN_HOME", &qwen_home),
+        ("T3CODE_HOME", &t3code_home),
+    ]);
+    varyai_backend::settings::reload_settings().expect("reload settings");
+
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+    let menu = synthetic_menu();
+    let alias = menu.default_model.clone().expect("default model");
+    let origin = "http://127.0.0.1:9";
+
+    for app in [
+        "opencode",
+        "openclaw",
+        "hermes",
+        "pi",
+        "gemini",
+        "grokbuild",
+        "qwen",
+        "zcode",
+        "deepseek-harness",
+        "t3code",
+    ] {
+        assert!(
+            registry.get_by_str(app).is_some(),
+            "wave 3A plugin '{app}' must be registered"
+        );
+        let receipt = manager
+            .build(app, &menu, origin, &alias)
+            .unwrap_or_else(|err| panic!("build {app} via plugin failed: {err}"));
+        let expected_model = receipt.model.clone();
+        manager
+            .install(receipt)
+            .unwrap_or_else(|err| panic!("install {app} failed: {err}"));
+
+        let status = manager
+            .status(app)
+            .unwrap_or_else(|err| panic!("status {app} failed: {err}"));
+        assert!(status.enabled, "{app} should be enabled");
+        assert!(status.configured, "{app} should be configured");
+        assert_eq!(
+            status.model.as_deref(),
+            Some(expected_model.as_str()),
+            "{app} status model"
+        );
+
+        // Read-only native model observation dispatches through DefaultModelAdapter without error.
+        let observed = native::starting_model(app)
+            .unwrap_or_else(|err| panic!("observe native model for {app} failed: {err}"));
+        assert!(
+            observed.is_some(),
+            "{app} should expose an observable starting model after install"
+        );
+
+        let refreshed = manager
+            .refresh(app, &menu, origin)
+            .unwrap_or_else(|err| panic!("refresh {app} failed: {err}"))
+            .unwrap_or_else(|| panic!("refresh {app} returned None"));
+        assert_eq!(refreshed.model, expected_model, "{app} refreshed model");
+
+        manager
+            .disconnect(app)
+            .unwrap_or_else(|err| panic!("disconnect {app} failed: {err}"));
+        let disconnected = manager
+            .status(app)
+            .unwrap_or_else(|err| panic!("disconnected status {app} failed: {err}"));
+        assert!(!disconnected.enabled, "{app} should be disabled");
+        assert!(!disconnected.configured, "{app} should be unconfigured");
     }
 }

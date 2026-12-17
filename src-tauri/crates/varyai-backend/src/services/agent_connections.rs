@@ -7,7 +7,7 @@ pub mod desktop;
 pub mod desktop_config;
 pub mod document;
 mod harness_credentials;
-mod hermes;
+pub mod hermes;
 
 pub fn hermes_history_home() -> Result<PathBuf, String> {
     hermes::selected_config()?
@@ -548,7 +548,7 @@ fn parse(text: Option<&str>) -> Result<Value, String> {
 fn at<'a>(value: &'a Value, parts: &[String]) -> Option<&'a Value> {
     parts.iter().try_fold(value, |node, part| node.get(part))
 }
-fn put(value: &mut Value, parts: &[String], next: Option<Value>) -> Result<(), String> {
+pub fn put(value: &mut Value, parts: &[String], next: Option<Value>) -> Result<(), String> {
     let Some((first, rest)) = parts.split_first() else {
         *value = next.ok_or(FAILED)?;
         return Ok(());

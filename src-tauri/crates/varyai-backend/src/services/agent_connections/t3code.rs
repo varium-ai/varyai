@@ -12,7 +12,7 @@ pub fn settings_path() -> PathBuf {
         .join("userdata/settings.json")
 }
 
-pub(super) fn project(
+pub fn project(
     settings: &Path,
     catalog: &Value,
     base: &str,

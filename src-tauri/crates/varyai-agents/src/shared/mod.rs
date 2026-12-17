@@ -14,3 +14,18 @@ pub fn read_config_object(path: &Path, format: Format) -> Result<Value, String> 
     }
     Ok(value)
 }
+
+/// Traverse a nested JSON object field path, failing closed on non-object intermediates.
+pub fn object_field<'a>(value: &'a Value, path: &[&str]) -> Result<Option<&'a Value>, String> {
+    let mut node = value;
+    for key in path {
+        if node.is_null() {
+            return Ok(None);
+        }
+        let Some(next) = node.as_object().ok_or(FAILED)?.get(*key) else {
+            return Ok(None);
+        };
+        node = next;
+    }
+    Ok(Some(node))
+}
