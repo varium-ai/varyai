@@ -7,7 +7,7 @@ pub(super) struct Journal {
     reader: BufReader<Box<dyn Read>>,
     file: cap_std::fs::File,
     packed: bool,
-    hash: Sha256,
+    hash: Option<Sha256>,
     line: Vec<u8>,
     size: usize,
     expected: u64,
@@ -18,6 +18,14 @@ pub(super) struct Journal {
 
 impl Journal {
     pub fn open(file: cap_std::fs::File, path: &Path) -> Result<Self> {
+        Self::open_with_hash(file, path, true)
+    }
+
+    pub fn open_unhashed(file: cap_std::fs::File, path: &Path) -> Result<Self> {
+        Self::open_with_hash(file, path, false)
+    }
+
+    fn open_with_hash(file: cap_std::fs::File, path: &Path, compute_hash: bool) -> Result<Self> {
         let meta = file.metadata().map_err(|_| STALE)?;
         if !meta.is_file() {
             return Err(STALE);
@@ -29,7 +37,7 @@ impl Journal {
             reader: BufReader::with_capacity(64 * 1024, reader),
             file,
             packed,
-            hash: Sha256::new(),
+            hash: compute_hash.then(Sha256::new),
             line: Vec::new(),
             size: 0,
             expected,
@@ -40,6 +48,47 @@ impl Journal {
     }
     pub(super) fn offset(&self) -> usize {
         self.size
+    }
+
+    pub(super) fn next_raw_line(&mut self) -> Result<Option<Option<&[u8]>>> {
+        loop {
+            self.line.clear();
+            let mut oversized = false;
+            loop {
+                let buf = match self.reader.fill_buf() {
+                    Ok(buf) => buf,
+                    Err(_) => return Err(FAILED),
+                };
+                if buf.is_empty() {
+                    self.eof = true;
+                    if self.line.is_empty() && !oversized {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                let newline = buf.iter().position(|&b| b == b'\n');
+                let n = newline.map_or(buf.len(), |i| i + 1);
+                if let Some(hash) = self.hash.as_mut() {
+                    hash.update(&buf[..n]);
+                }
+                self.size += n;
+                oversized |= self.line.len().saturating_add(n) > MAX_BYTES;
+                if !oversized {
+                    self.line.extend_from_slice(&buf[..n]);
+                }
+                self.reader.consume(n);
+                self.terminated = newline.is_some();
+                if self.terminated {
+                    break;
+                }
+            }
+            if oversized {
+                return Ok(Some(None));
+            }
+            if !self.line.iter().all(u8::is_ascii_whitespace) {
+                return Ok(Some(Some(&self.line)));
+            }
+        }
     }
 
     pub fn finish(self) -> Result<(String, usize, bool, u64)> {
@@ -54,7 +103,9 @@ impl Journal {
             return Err(STALE);
         }
         Ok((
-            format!("{:x}", self.hash.finalize()),
+            self.hash
+                .map(|hash| format!("{:x}", hash.finalize()))
+                .unwrap_or_default(),
             self.size,
             self.terminated
                 && if self.packed {
@@ -74,41 +125,11 @@ impl Journal {
 impl Iterator for Journal {
     type Item = Result<Option<Value>>;
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            self.line.clear();
-            let mut oversized = false;
-            loop {
-                let buf = match self.reader.fill_buf() {
-                    Ok(buf) => buf,
-                    Err(_) => return Some(Err(FAILED)),
-                };
-                if buf.is_empty() {
-                    self.eof = true;
-                    if self.line.is_empty() && !oversized {
-                        return None;
-                    }
-                    break;
-                }
-                let newline = buf.iter().position(|&b| b == b'\n');
-                let n = newline.map_or(buf.len(), |i| i + 1);
-                self.hash.update(&buf[..n]);
-                self.size += n;
-                oversized |= self.line.len().saturating_add(n) > MAX_BYTES;
-                if !oversized {
-                    self.line.extend_from_slice(&buf[..n]);
-                }
-                self.reader.consume(n);
-                self.terminated = newline.is_some();
-                if self.terminated {
-                    break;
-                }
-            }
-            if oversized {
-                return Some(Ok(None));
-            }
-            if !self.line.iter().all(u8::is_ascii_whitespace) {
-                return Some(Ok(serde_json::from_slice(&self.line).ok()));
-            }
+        match self.next_raw_line() {
+            Ok(None) => None,
+            Ok(Some(None)) => Some(Ok(None)),
+            Ok(Some(Some(line))) => Some(Ok(serde_json::from_slice(line).ok())),
+            Err(error) => Some(Err(error)),
         }
     }
 }

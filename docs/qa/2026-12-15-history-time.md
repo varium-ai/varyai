@@ -224,3 +224,28 @@ At submission preparation, concurrent Hermes installer edits in the requested
 branch checkout were preserved and excluded from this change. Changes made
 after these commands require affected checks to be rerun. Follow-up remote CI
 and installed-app acceptance were not yet complete at that point.
+
+## Codex and cross-Agent history list performance follow-up (2026-12-17)
+
+Large Codex histories (thousands of plain and `.zst`-compressed rollouts plus a multi-gigabyte WAL-mode `thread_history_1.sqlite`) exposed three compounding bottlenecks in `list_page`:
+
+1. `activity::refresh` called `load_snapshot` per file with a fresh `publish::Verification::new(root)`. For every paginated Codex session, `Verification::verified` opened `thread_history_1.sqlite` via `metadata_db::Database::open`, copying the entire database and `-wal` to a temporary directory and deleting it repeatedly, even though `activity::refresh` never reads `parsed.complete` or transcript revisions. `codex_pages::usage` and `codex_pages::search` also triggered unused projection verification.
+2. `activity::refresh` and `codex_list::filter` ran single-threaded with full SHA-256 hashing, full `serde_json::Value` parsing of non-message records (such as post-user `compacted` checkpoints, tool outputs, reasoning items, and non-message `item_completed` events), and base64 image validation.
+3. Neither `activity::refresh` nor `codex_list::filter` cached derived per-file metadata across pages, refreshes, filter switches, or application restarts.
+
+### Implementation summary
+
+- **Shared verification and projection avoidance**: `list_page` creates one `publish::Verification` per root and passes it through `walk_with_verifier`, `activity::refresh_with_verifiers`, `build_card_with_verifier`, and `HistorySearch::matches_with_verifier`. `Verification` caches `pragma_table_info('threads')` schema probes and caches `thread_history_projection_state` in memory by file stamp (with a 2-second racy-clean guard) for both macOS and Windows. `activity::refresh`, `codex_pages::usage`, and `codex_pages::search` skip projection verification and SHA-256 hashing.
+- **Fast SQLite WAL snapshots**: On macOS APFS, `metadata_db::Database::open` tries `clonefile(..., CLONE_NOFOLLOW)` with regular-file validation before falling back to `Dir::copy`, avoiding multi-gigabyte byte copies while preserving read-only live-source isolation. Non-macOS platforms retain `Dir::copy` plus the cross-platform stamp-validated projection cache.
+- **Fast streaming activity extraction**: Added `Journal::open_unhashed` / `next_raw_line`, a zero-allocation JSON prefix classifier (`can_skip_codex_line`) and `CodexActivityScanner` with identical semantics to `load_snapshot` + `activity::latest` (preserving `session_meta` identity checks, pre-user `compacted`, `thread_rolled_back`, mirrored/unmirrored `agent_message` and `item_completed:AgentMessage` events, and multi-page chain boundaries), plus `native::stream_activity` for Claude (skipping SHA-256, image base64 decoding, and tool-note formatting).
+- **Parallelism and privacy-safe fingerprint cache**: `activity::refresh_with_verifiers` and `codex_list::filter` evaluate cache misses across a bounded `std::thread::scope` worker pool (up to 8 threads) and cache opaque SHA-256 session keys, `(len, mtime)` fingerprints, epoch timestamps, and worker classifications in memory plus a device-local private file (`session-history-index-cache.json`) with a 2-second racy-clean guard. Single-file adapters across all supported file-backed Agents (Codex, Claude, Pi, oh-my-pi, Bosagent, Gemini, Kimi, Qwen, Qoder, OpenClaw, DeepSeek Harness, and non-index Claude Desktop / WorkBuddy / WorkBuddy AI / Hermes) reuse this cache; multi-file/database index adapters (OpenCode, Grok Build, Doubao Work, ZCode, T3 Code, index-backed rows) remain live-scanned; TRAE China/international retain native inventory clocks; GLM remains gateway-only.
+
+### Verification (2026-12-17)
+
+- Host: macOS arm64; branch `fix/codex-session-history-perf` over `307328d18`.
+- Added regressions in `activity_tests.rs`: Codex fast scanner equivalence across edge cases, paginated Codex list skipping `thread_history_1.sqlite`, opaque index cache persistence and racy-clean guard, and WAL projection cache invalidation.
+- `cargo fmt --check`, `cargo check`, `cargo clippy -- -D warnings` (all with `--manifest-path src-tauri/Cargo.toml`): passed.
+- `cargo test -p varyai-session-history --lib --manifest-path src-tauri/Cargo.toml`: 332 passed, 0 failed, 6 ignored (including all 17 `activity_` tests).
+- `pnpm format:check` and `pnpm typecheck`: passed.
+- Local release-mode read-only benchmark on a 2,539-file (~3.64 GiB on disk, 2,188 `.jsonl.zst` archives) Codex store: cold page-0 load ~3.03 s, warm page-0 load ~124 ms, warm page-2 load ~101 ms.
+- Full cross-crate `cargo test`, Windows compilation/execution, remote CI, and live installed-app UI acceptance remain pending until CI and desktop verification complete.

@@ -83,9 +83,45 @@ fn state_database(root: &Path) -> Result<Option<metadata_db::Database>> {
         .transpose()
 }
 
+struct CachedProjection {
+    stamps: metadata_db::FileStamps,
+    rows: HashMap<String, (usize, usize)>,
+}
+
+const MAX_PROJECTION_CACHE_ROOTS: usize = 4;
+const MAX_PROJECTION_CACHE_ROWS: usize = 100_000;
+
+static PROJECTION_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedProjection>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn stamps_are_racy(stamps: &metadata_db::FileStamps) -> bool {
+    let now = std::time::SystemTime::now();
+    let is_racy = |modified: std::time::SystemTime| match now.duration_since(modified) {
+        Ok(elapsed) => elapsed < std::time::Duration::from_secs(2),
+        Err(future) => future.duration() < std::time::Duration::from_secs(2),
+    };
+    is_racy(stamps.0 .1)
+        || stamps.1.is_some_and(|(_, m)| is_racy(m))
+        || stamps.2.is_some_and(|(_, m)| is_racy(m))
+}
+
+fn projection_matches_bounds(
+    count: usize,
+    end: usize,
+    records: usize,
+    size: usize,
+    current_size: u64,
+) -> bool {
+    // The reader pins EOF on open. A live Codex process may already
+    // have projected later, appended ordinals by the time it finishes.
+    (count, end) == (records, size) || (count > records && end > size && end as u64 <= current_size)
+}
+
 pub(super) struct Verification<'a> {
     root: &'a Path,
     state: std::cell::OnceCell<Result<Option<metadata_db::Database>>>,
+    has_history_mode: std::cell::OnceCell<Result<bool>>,
+    has_rollout_path: std::cell::OnceCell<Result<bool>>,
     projection: std::cell::OnceCell<Result<metadata_db::Database>>,
 }
 
@@ -94,6 +130,8 @@ impl<'a> Verification<'a> {
         Self {
             root,
             state: Default::default(),
+            has_history_mode: Default::default(),
+            has_rollout_path: Default::default(),
             projection: Default::default(),
         }
     }
@@ -107,11 +145,18 @@ impl<'a> Verification<'a> {
             .map_err(|e| *e)?;
         let Some(db) = state else { return Ok(None) };
         let conn = &db.conn;
-        let schema =
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='history_mode')";
-        let has: bool = conn
-            .query_row(schema, [], |r| r.get(0))
-            .map_err(|_| UNSUPPORTED)?;
+        let has = *self
+            .has_history_mode
+            .get_or_init(|| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='history_mode')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| UNSUPPORTED)
+            })
+            .as_ref()
+            .map_err(|e| *e)?;
         let sql = if has {
             "SELECT coalesce(history_mode,'legacy'),model_provider FROM threads WHERE id=?1"
         } else {
@@ -129,7 +174,19 @@ impl<'a> Verification<'a> {
             .as_ref()
             .map_err(|e| *e)?;
         let Some(db) = state else { return Ok(None) };
-        let has: bool = db.conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='rollout_path')", [], |row| row.get(0)).map_err(|_| UNSUPPORTED)?;
+        let has = *self
+            .has_rollout_path
+            .get_or_init(|| {
+                db.conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='rollout_path')",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|_| UNSUPPORTED)
+            })
+            .as_ref()
+            .map_err(|e| *e)?;
         if !has {
             return Ok(None);
         }
@@ -176,10 +233,45 @@ impl<'a> Verification<'a> {
             && self.projection_matches(page, records, size, current_size)
     }
     fn projection_matches(&self, id: &str, records: usize, size: usize, current_size: u64) -> bool {
-        let projection = self.projection.get_or_init(|| {
-            metadata_db::Database::open(&self.root.join("thread_history_1.sqlite"))
-        });
+        let db_path = self.root.join("thread_history_1.sqlite");
+        let stamps = metadata_db::file_stamps(&db_path).ok();
+        let cacheable = stamps.as_ref().is_some_and(|s| !stamps_are_racy(s));
+        if cacheable {
+            if let (Some(stamps), Ok(cache)) = (stamps.as_ref(), PROJECTION_CACHE.lock()) {
+                if let Some(entry) = cache.get(&db_path).filter(|e| &e.stamps == stamps) {
+                    return entry
+                        .rows
+                        .get(id)
+                        .is_some_and(|&(count, end)| {
+                            projection_matches_bounds(count, end, records, size, current_size)
+                        });
+                }
+            }
+        }
+        let projection = self
+            .projection
+            .get_or_init(|| metadata_db::Database::open(&db_path));
         let Ok(db) = projection else { return false };
+        if cacheable {
+            if let Some(stamps) = stamps {
+                if let Some(rows) = load_projection_rows(&db.conn) {
+                    if metadata_db::file_stamps(&db_path).ok().as_ref() == Some(&stamps) {
+                        let matched = rows.get(id).is_some_and(|&(count, end)| {
+                            projection_matches_bounds(count, end, records, size, current_size)
+                        });
+                        if let Ok(mut cache) = PROJECTION_CACHE.lock() {
+                            if cache.len() >= MAX_PROJECTION_CACHE_ROOTS
+                                && !cache.contains_key(&db_path)
+                            {
+                                cache.clear();
+                            }
+                            cache.insert(db_path, CachedProjection { stamps, rows });
+                        }
+                        return matched;
+                    }
+                }
+            }
+        }
         let sql = "SELECT next_rollout_ordinal, next_rollout_byte_offset
                            FROM thread_history_projection_state WHERE thread_id=?1";
         db.conn
@@ -187,12 +279,36 @@ impl<'a> Verification<'a> {
                 Ok((r.get::<_, usize>(0)?, r.get::<_, usize>(1)?))
             })
             .is_ok_and(|(count, end)| {
-                // The reader pins EOF on open. A live Codex process may already
-                // have projected later, appended ordinals by the time it finishes.
-                (count, end) == (records, size)
-                    || (count > records && end > size && end as u64 <= current_size)
+                projection_matches_bounds(count, end, records, size, current_size)
             })
     }
+}
+
+fn load_projection_rows(conn: &rusqlite::Connection) -> Option<HashMap<String, (usize, usize)>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT thread_id, next_rollout_ordinal, next_rollout_byte_offset
+             FROM thread_history_projection_state",
+        )
+        .ok()?;
+    let iter = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, usize>(1)?,
+                r.get::<_, usize>(2)?,
+            ))
+        })
+        .ok()?;
+    let mut rows = HashMap::new();
+    for item in iter {
+        let (thread_id, count, end) = item.ok()?;
+        if rows.len() >= MAX_PROJECTION_CACHE_ROWS {
+            return None;
+        }
+        rows.insert(thread_id, (count, end));
+    }
+    Some(rows)
 }
 pub(super) fn thread_state(root: &Path, id: &str) -> Result<Option<(String, String)>> {
     Verification::new(root).thread_state(id)

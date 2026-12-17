@@ -1,5 +1,20 @@
 # Agent feature coverage
 
+## Conversation history list performance and fingerprint caching (2026-12-17)
+
+Pre-implementation inventory checked against `APP_IDS`, backend connection registries, and all 22 `varyai_session_history::access::Agent::ALL` identities across macOS and Windows. See [verification record](2026-12-15-history-time.md#codex-and-cross-agent-history-list-performance-follow-up-2026-12-17).
+
+| Agent | Entry and adapters | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| codex | CLI/Desktop legacy & paginated JSONL, `.zst`/`.gz` archives, `state_5.sqlite` leaf selector | Fast unhashed streaming activity scanner, parallel worker filter & activity scan, skip projection DB during list/usage/search, APFS `clonefile` + cross-platform projection cache, opaque fingerprint cache | Synthetic equivalence, paginated list, WAL projection cache & index cache regressions passed on macOS; Windows & native UI pending |
+| claude | CLI JSONL / compressed archives | Unhashed `stream_activity` (no SHA-256, base64 image decode, or tool-note allocation), parallel scan, opaque fingerprint cache | Existing synthetic Claude activity regressions passed on macOS; Windows & native UI pending |
+| pi, omp, bosagent | Native active-branch JSONL / compressed archives (CN & global) | Parallel activity scan and opaque single-file fingerprint cache | Existing compressed Pi-family regressions passed on macOS; Windows & native UI pending |
+| gemini, kimi, qwen, qoder, openclaw, deepseek-harness | Single-file native JSON/JSONL & compressed archives | Parallel activity scan and opaque single-file fingerprint cache (non-index paths) | Existing synthetic file-adapter regressions passed on macOS; Windows & native UI pending |
+| claude-desktop, workbuddy, workbuddy-ai, hermes | Native transcript files (cached when single-file) and native indexes (live-scanned) | Shared macOS/Windows list clock and cache safety for index-backed entries across domestic/international editions | Existing synthetic regressions passed on macOS; Windows & native UI pending |
+| grokbuild, opencode, doubaowork, zcode, t3code | Multi-file / SQLite / LevelDB native sources | Live-scanned in parallel without stale companion-file caching; existing native clock fallback preserved | Existing history suite passed on macOS; Windows & native UI pending |
+| trae, trae-intl | Native inventory (China & international editions) | Unchanged native inventory timestamps without per-session bridge calls | Existing TRAE regressions passed on macOS; Windows & native UI pending |
+| glm | Outside native `Agent::ALL` history registry | Gateway rows use shared list clock only | Inapplicable for native scanner |
+
 ## Codex complete native recycle for paginated histories (2026-12-16)
 
 Pre-implementation inventory checked against APP_IDS and native connection/history registries. Codex CLI/Desktop on macOS and Windows must recycle every owned rollout page and explicit subagent, restore all staged artifacts, purge exact native thread/catalog records and keep neighboring threads and forks. Codex preparation failures must not silently create visibility-only receipts. Existing Codex visibility receipts are upgraded on native purge with a durable staging phase. See [verification record](2026-12-16-codex-paginated-trash.md).

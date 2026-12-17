@@ -16,6 +16,7 @@ pub mod export;
 mod export_tests;
 mod handoff;
 mod images;
+mod index_cache;
 mod journal;
 mod metadata_db;
 mod native;
@@ -204,10 +205,20 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn walk(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
+    let verifier = publish::Verification::new(root);
+    walk_with_verifier(home, agent, root, &verifier)
+}
+
+fn walk_with_verifier(
+    home: &Dir,
+    agent: Agent,
+    root: &Path,
+    verifier: &publish::Verification,
+) -> Result<(Vec<FileEntry>, bool)> {
     let (mut rows, mut partial) = walk_files(home, agent, root)?;
     if agent == Agent::Codex {
         codex_list::filter(home, &mut rows, &mut partial);
-        partial |= codex_pages::group(home, root, &mut rows);
+        partial |= codex_pages::group(home, verifier, &mut rows);
     }
     Ok((rows, partial))
 }
@@ -343,7 +354,19 @@ pub struct HistorySearch {
 }
 
 impl HistorySearch {
+    #[cfg(test)]
     fn matches(&self, row: &Row, root: &Path, home: &Dir, file: &FileEntry) -> Result<bool> {
+        self.matches_with_verifier(row, root, home, file, &publish::Verification::new(root))
+    }
+
+    fn matches_with_verifier(
+        &self,
+        row: &Row,
+        root: &Path,
+        home: &Dir,
+        file: &FileEntry,
+        verifier: &publish::Verification,
+    ) -> Result<bool> {
         if self
             .project
             .as_deref()
@@ -360,15 +383,12 @@ impl HistorySearch {
         let agent = row.reference.agent;
         if agent == Agent::Codex {
             if codex_pages::uses_pages(file) {
-                return codex_pages::search(
-                    home,
-                    file,
-                    &publish::Verification::new(root),
-                    &self.text,
-                );
+                return codex_pages::search(home, file, verifier, &self.text);
             }
-            let mut reader =
-                journal::Journal::open(home.open(&file.path).map_err(|_| STALE)?, &file.path)?;
+            let mut reader = journal::Journal::open_unhashed(
+                home.open(&file.path).map_err(|_| STALE)?,
+                &file.path,
+            )?;
             let found = native::search_records(&file.id, reader.by_ref(), &self.text)?;
             reader.finish()?;
             return Ok(found);
@@ -426,10 +446,14 @@ fn list_page(
     hidden: &trash::Index,
     search: Option<&HistorySearch>,
 ) -> Result<Page> {
+    let verifiers: Vec<_> = roots
+        .iter()
+        .map(|(root, _)| publish::Verification::new(root))
+        .collect();
     let mut files = Vec::new();
     let mut partial = false;
     for (index, (root, home)) in roots.iter().enumerate() {
-        let (entries, incomplete) = walk(home, agent, root)?;
+        let (entries, incomplete) = walk_with_verifier(home, agent, root, &verifiers[index])?;
         let duplicates = duplicate_ids(&entries);
         partial |= incomplete || !duplicates.is_empty();
         files.extend(
@@ -439,7 +463,7 @@ fn list_page(
                 .map(|f| (index, f)),
         );
     }
-    let activity = activity::refresh(agent, roots, &mut files);
+    let activity = activity::refresh_with_verifiers(agent, roots, &verifiers, &mut files);
     files.sort_unstable_by(|(_, a), (_, b)| {
         activity
             .get(&b.key)
@@ -468,7 +492,15 @@ fn list_page(
                 f.model = model;
             }
         }
-        match build_card(agent, root, home, &f, &mut metadata_budget, true) {
+        match build_card_with_verifier(
+            agent,
+            root,
+            home,
+            &f,
+            &mut metadata_budget,
+            true,
+            &verifiers[index],
+        ) {
             Ok(None) => continue,
             Ok(Some(mut row)) => {
                 row.updated = activity.get(&f.key).copied().unwrap_or(row.updated);
@@ -514,7 +546,7 @@ fn list_page(
             .zip(candidates)
             .filter_map(|(row, (index, file))| {
                 let (root, home) = &roots[index];
-                match search.matches(&row, root, home, &file) {
+                match search.matches_with_verifier(&row, root, home, &file, &verifiers[index]) {
                     Ok(true) => Some(row),
                     Ok(false) => None,
                     Err(_) => {
@@ -539,7 +571,10 @@ fn display_row(
     f: &FileEntry,
     metadata_budget: &mut usize,
 ) -> Result<Row> {
-    let mut row = build_card(agent, root, home, f, metadata_budget, false)?.ok_or(STALE)?;
+    let verifier = publish::Verification::new(root);
+    let mut row =
+        build_card_with_verifier(agent, root, home, f, metadata_budget, false, &verifier)?
+            .ok_or(STALE)?;
     if agent == Agent::Gemini && f.model.is_none() {
         let mut budget = MAX_BYTES;
         if let Some((title, _)) = sources::readonly::gemini_card(home, f, &mut budget) {
@@ -557,6 +592,7 @@ fn confirmed_empty(parsed: &native::Parsed) -> bool {
         && parsed.turns.is_empty()
 }
 
+#[cfg(test)]
 fn build_card(
     agent: Agent,
     root: &Path,
@@ -564,6 +600,26 @@ fn build_card(
     f: &FileEntry,
     metadata_budget: &mut usize,
     hide_empty: bool,
+) -> Result<Option<Row>> {
+    build_card_with_verifier(
+        agent,
+        root,
+        home,
+        f,
+        metadata_budget,
+        hide_empty,
+        &publish::Verification::new(root),
+    )
+}
+
+fn build_card_with_verifier(
+    agent: Agent,
+    root: &Path,
+    home: &Dir,
+    f: &FileEntry,
+    metadata_budget: &mut usize,
+    hide_empty: bool,
+    verifier: &publish::Verification,
 ) -> Result<Option<Row>> {
     let mut model = f.model.as_deref().and_then(usage::recorded_model);
     let (mut cost_usd, mut cost_credits) = (None, None);
@@ -583,7 +639,7 @@ fn build_card(
     let (mut title, project) = if matches!(agent, Agent::Claude | Agent::Codex) {
         let (head_path, tail_path, multi_page_chain) =
             if agent == Agent::Codex && codex_pages::uses_pages(f) {
-                codex_pages::card_paths(root, home, f)
+                codex_pages::card_paths(verifier, home, f)
             } else {
                 (f.path.clone(), f.path.clone(), false)
             };
@@ -622,7 +678,7 @@ fn build_card(
         if agent == Agent::Claude {
             parsed.title = titles::claude(&f.id, &b, &tail).or(parsed.title);
         } else if codex_pages::uses_pages(f) {
-            native_usage_events = codex_pages::usage(home, root, f, metadata_budget);
+            native_usage_events = codex_pages::usage_with_verifier(home, verifier, f, metadata_budget);
         } else if expanded_whole {
             native_usage_events = usage::codex_journal(home, f, &tail, true, metadata_budget);
         } else if whole || !compression::packed(&f.path) {
