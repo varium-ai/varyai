@@ -9345,3 +9345,9 @@ The backend-only legacy omp alias retains the Pi/OMP history adapter. Native acc
 ## OpenClaw 2026.12.4 appended runtime context (2026-12-17)
 
 The [complete per-Agent matrix and verification report](2026-12-17-openclaw-runtime-context.md) covers all managed identities plus external OMP and legacy GLM before implementation. The OpenClaw adapter recognizes the complete native appended user-role runtime-context envelope for current-turn audit selection, while retaining inspection of that text. Strict native timestamp/runtime suffix normalization supports fingerprint correlation with JSONL and current SQLite transcripts. Model parameters, headers, context and response semantics remain unchanged. Synthetic audit/notification and SQLite card-count regressions passed; repaired installed-client UI and Windows native acceptance remain pending.
+
+## Doubao full-history account validation (2026-12-17)
+
+The [per-Agent matrix and evidence](2026-12-17-doubao-history-owner.md) records the
+pre-implementation inventory and separates snapshot owner validation from sidebar
+body parsing. Reporter and Windows native acceptance remain pending.
