@@ -1,6 +1,17 @@
 import React from "react";
 import type { TFunction } from "i18next";
 import type { AppId } from "@/lib/api/types";
+import {
+  findAgentManifest,
+  selectAdditiveAgentIds,
+  selectManagedAgentAppIds,
+  selectMcpAgentIds,
+  selectProxyAgentIds,
+  selectRoutingAgentIds,
+  selectSkillsAgentIds,
+  selectTakeoverAgentIds,
+  type AgentManifest,
+} from "@/lib/api/agentManifests";
 import type { VisibleApps } from "@/types";
 import {
   ClaudeIcon,
@@ -150,20 +161,146 @@ export const TAKEOVER_APP_IDS = [
 /** Applications controlled by the settings routing switches, including Pi's custom provider. */
 export const ROUTING_APP_IDS = [...TAKEOVER_APP_IDS, "pi"] as const;
 
+const FALLBACK_MANAGED_AGENT_APPS = [
+  "trae",
+  "trae-intl",
+  "kimi",
+  "qwen",
+  "zcode",
+] as const;
+
+let loadedAgentManifests: readonly AgentManifest[] | null = null;
+
+/** Hydrate runtime capability predicates from backend `get_agent_manifests`. */
+export function applyAgentManifests(manifests: readonly AgentManifest[]): void {
+  if (manifests.length === 0) {
+    return;
+  }
+  loadedAgentManifests = manifests;
+}
+
+/** Clear hydrated backend manifests (restoring compile-time fallback sets). */
+export function resetAgentManifests(): void {
+  loadedAgentManifests = null;
+}
+
+export function getLoadedAgentManifests(): readonly AgentManifest[] | null {
+  return loadedAgentManifests;
+}
+
+export function getAgentManifest(appId: string): AgentManifest | undefined {
+  if (!loadedAgentManifests) {
+    return undefined;
+  }
+  return findAgentManifest(loadedAgentManifests, appId);
+}
+
+export interface AgentCapabilitySets {
+  proxy: readonly string[];
+  takeover: readonly string[];
+  routing: readonly string[];
+  additive: readonly string[];
+  mcp: readonly string[];
+  skills: readonly string[];
+  managedAgentApps: readonly string[];
+}
+
+export function getAgentCapabilitySets(
+  manifests?: readonly AgentManifest[] | null,
+): AgentCapabilitySets {
+  const source =
+    manifests && manifests.length > 0 ? manifests : loadedAgentManifests;
+  if (!source) {
+    return {
+      proxy: PROXY_APP_IDS,
+      takeover: TAKEOVER_APP_IDS,
+      routing: ROUTING_APP_IDS,
+      additive: ADDITIVE_APP_IDS,
+      mcp: MCP_APP_IDS,
+      skills: SKILLS_APP_IDS,
+      managedAgentApps: FALLBACK_MANAGED_AGENT_APPS,
+    };
+  }
+  return {
+    proxy: selectProxyAgentIds(source),
+    takeover: selectTakeoverAgentIds(source),
+    routing: selectRoutingAgentIds(source),
+    additive: selectAdditiveAgentIds(source),
+    mcp: selectMcpAgentIds(source),
+    skills: selectSkillsAgentIds(source),
+    managedAgentApps: selectManagedAgentAppIds(source),
+  };
+}
+
 export function isRoutingAppId(
   appId: string,
 ): appId is (typeof ROUTING_APP_IDS)[number] {
+  if (loadedAgentManifests) {
+    return (
+      findAgentManifest(loadedAgentManifests, appId)?.capabilities
+        .routingSwitch ?? false
+    );
+  }
   return (ROUTING_APP_IDS as readonly string[]).includes(appId);
 }
 
 export function isTakeoverAppId(
   appId: string,
 ): appId is (typeof TAKEOVER_APP_IDS)[number] {
+  if (loadedAgentManifests) {
+    return (
+      findAgentManifest(loadedAgentManifests, appId)?.capabilities.takeover ??
+      false
+    );
+  }
   return (TAKEOVER_APP_IDS as readonly string[]).includes(appId);
 }
 
 export function isProxyAppId(appId: string): appId is ProxyAppId {
+  if (loadedAgentManifests) {
+    return (
+      findAgentManifest(loadedAgentManifests, appId)?.capabilities.localProxy ??
+      false
+    );
+  }
   return (PROXY_APP_IDS as string[]).includes(appId);
+}
+
+export function isSkillsAppId(
+  appId: string,
+): appId is (typeof SKILLS_APP_IDS)[number] {
+  if (loadedAgentManifests) {
+    return (
+      findAgentManifest(loadedAgentManifests, appId)?.capabilities.skills ??
+      false
+    );
+  }
+  return (SKILLS_APP_IDS as readonly string[]).includes(appId);
+}
+
+export function isDesktopRestartAppId(appId: string): boolean {
+  if (loadedAgentManifests) {
+    return (
+      findAgentManifest(loadedAgentManifests, appId)?.supportsDesktopRestart ??
+      false
+    );
+  }
+  return [
+    "claude-desktop",
+    "codex",
+    "hermes",
+    "workbuddy",
+    "workbuddy-ai",
+    "qoder",
+    "doubaowork",
+    "trae",
+    "trae-intl",
+    "kimi",
+    "zcode",
+    "deepseek-harness",
+    "t3code",
+    "bosagent",
+  ].includes(appId);
 }
 
 export type AdditiveAppId = Extract<
@@ -200,6 +337,13 @@ export const ADDITIVE_APP_IDS: AdditiveAppId[] = [
 ];
 
 export function isAdditiveAppId(appId: string): appId is AdditiveAppId {
+  if (loadedAgentManifests) {
+    const manifest = findAgentManifest(loadedAgentManifests, appId);
+    return (
+      manifest?.lifecycle === "active" &&
+      manifest.capabilities.configWriteMode === "additive"
+    );
+  }
   return (ADDITIVE_APP_IDS as string[]).includes(appId);
 }
 
@@ -233,6 +377,11 @@ export const MCP_APP_IDS: McpAppId[] = [
 ];
 
 export function isMcpAppId(appId: string): appId is McpAppId {
+  if (loadedAgentManifests) {
+    return (
+      findAgentManifest(loadedAgentManifests, appId)?.capabilities.mcp ?? false
+    );
+  }
   return (MCP_APP_IDS as string[]).includes(appId);
 }
 
@@ -444,8 +593,11 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
 };
 
 export function getAppLabel(appId: string): string {
-  const id = appId === "claude_code" ? "claude" : appId;
-  return APP_ICON_MAP[id as AppId]?.label ?? appId;
+  const canonical =
+    (loadedAgentManifests
+      ? findAgentManifest(loadedAgentManifests, appId)?.id
+      : undefined) ?? (appId === "claude_code" ? "claude" : appId);
+  return APP_ICON_MAP[canonical as AppId]?.label ?? appId;
 }
 
 export function getWorkspaceAgentLabel(t: TFunction, app: AppId): string {
@@ -453,5 +605,11 @@ export function getWorkspaceAgentLabel(t: TFunction, app: AppId): string {
 }
 
 export function isManagedAgentApp(app: string): boolean {
-  return ["trae", "trae-intl", "kimi", "qwen", "zcode"].includes(app);
+  if (loadedAgentManifests) {
+    return (
+      findAgentManifest(loadedAgentManifests, app)?.capabilities
+        .managedAgentApp ?? false
+    );
+  }
+  return (FALLBACK_MANAGED_AGENT_APPS as readonly string[]).includes(app);
 }

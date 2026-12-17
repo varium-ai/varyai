@@ -16,6 +16,7 @@ import { useSettingsQuery } from "@/lib/query";
 import { proxyApi } from "@/lib/api/proxy";
 import { proxyKeys } from "@/lib/query/proxy";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
+import { useAgentManifests } from "@/hooks/useAgentManifests";
 import { useSyncLanguage } from "@/hooks/useSyncLanguage";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { isMac, DRAG_REGION_ATTR } from "@/lib/platform";
@@ -116,6 +117,7 @@ export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
     queryFn: proxyApi.getProxyStatus,
     refetchInterval: 5000,
   });
+  useAgentManifests();
   useUsageCacheBridge();
   useSyncLanguage(settings.data?.language);
   useEffect(() => {
