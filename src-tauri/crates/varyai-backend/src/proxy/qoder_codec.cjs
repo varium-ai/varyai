@@ -52,6 +52,16 @@ function main() {
       bootstrap:
         'N9i();V9i();bel({module:Buffer.from(gel,"base64")});module.exports=j9i;',
     },
+    b08cb37636e29cac394dc23110ae0f7a3f8fe1b9cbad0b8f4bbd130387e91c48: {
+      start: "var g1u,",
+      end: 'import*as NRt from"node:fs/promises";',
+      xor: "_$d1",
+      salt: "qvqQdvObDLPa",
+      exports: "rt",
+      once: "Q",
+      bootstrap:
+        'fSs();wSs();v1u({module:Buffer.from(g1u,"base64")});module.exports=QSs;',
+    },
   };
   const binding =
     bindings[crypto.createHash("sha256").update(source).digest("hex")];

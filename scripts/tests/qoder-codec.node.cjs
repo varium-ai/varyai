@@ -102,10 +102,20 @@ test("unknown installed workers fail closed without evaluating client code", () 
   assert.deepEqual(JSON.parse(r.stdout), { error: "qoder_codec_unavailable" });
   assert.equal(r.stderr, "");
 });
+const runInstalledQoder = process.env.VARYAI_TEST_INSTALLED_QODER === "1";
 test(
   "installed Qoder codec preserves large payloads and original account context",
-  { skip: !fs.existsSync(worker) },
+  {
+    skip: runInstalledQoder
+      ? false
+      : "opt-in: set VARYAI_TEST_INSTALLED_QODER=1 to test installed Qoder CN runtime",
+  },
   () => {
+    assert.equal(
+      fs.existsSync(worker),
+      true,
+      `expected installed Qoder CN worker at ${worker}`,
+    );
     const payload = {
       session_id: "synthetic-session",
       model_config: { key: "synthetic", source: "system" },
