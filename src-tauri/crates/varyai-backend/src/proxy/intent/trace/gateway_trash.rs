@@ -133,6 +133,7 @@ impl Index {
                             provider: None,
                             model_alias: None,
                             cost_usd: None,
+                            cost_status: None,
                             metrics: Default::default(),
                             live: false,
                             updated: cutoff,

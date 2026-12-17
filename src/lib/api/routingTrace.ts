@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { HistoryCostStatus } from "./sessions";
 
 export interface RoutingCandidate {
   providerId: string;
@@ -55,6 +56,7 @@ export interface RoutingTrace {
   cacheReadTokens?: number | null;
   estimatedTokens?: number | null;
   costUsd?: string | null;
+  costStatus?: HistoryCostStatus | null;
 }
 export interface RoutingAccount {
   id?: string;

@@ -21,6 +21,7 @@ import {
   type HistoryRef,
   type HistoryAccess,
   type HistoryAgent,
+  type HistoryCostStatus,
   type HistoryRow,
 } from "@/lib/api/sessions";
 import type { GatewayHistoryRef } from "@/lib/sessions/gatewayTrash";
@@ -70,6 +71,7 @@ function HistoryCardMetadata({
   model,
   modelGateway,
   costUsd,
+  costStatus,
   costCredits,
   redactions,
   term,
@@ -78,6 +80,7 @@ function HistoryCardMetadata({
   model?: string | null;
   modelGateway?: string | null;
   costUsd?: string | null;
+  costStatus?: HistoryCostStatus | null;
   costCredits?: string | null;
   redactions?: number;
   term?: string;
@@ -105,11 +108,31 @@ function HistoryCardMetadata({
     costCredits && /^\d+(?:\.\d+)?$/.test(costCredits)
       ? t("sessionHistory.costCredits", { amount: costCredits })
       : undefined;
-  const cost = priced
+  const formattedAmount = priced
     ? amount > 0 && amount < 0.000001
       ? `<${format(0.000001)}`
       : format(amount)
+    : undefined;
+  const cost = priced
+    ? costStatus === "free"
+      ? t("sessionHistory.costFreeLabel")
+      : costStatus === "partial"
+        ? t("sessionHistory.costPartialLabel", { amount: formattedAmount })
+        : costStatus === "estimated"
+          ? t("sessionHistory.costEstimatedLabel", { amount: formattedAmount })
+          : formattedAmount
     : credits;
+  const costTitle = priced
+    ? costStatus === "free"
+      ? t("sessionHistory.costFree")
+      : costStatus === "partial"
+        ? t("sessionHistory.costPartial", { amount: costUsd })
+        : costStatus === "estimated"
+          ? t("sessionHistory.costEstimated", { amount: costUsd })
+          : costStatus === "complete"
+            ? t("sessionHistory.costComplete", { amount: costUsd })
+            : t("sessionHistory.costRecorded", { amount: costUsd })
+    : t("sessionHistory.creditsRecorded");
   return (
     <span className="history-card-meta">
       <span className="history-card-model" title={label}>
@@ -121,11 +144,8 @@ function HistoryCardMetadata({
             <span
               className="history-card-cost"
               data-priced="true"
-              title={
-                priced
-                  ? t("sessionHistory.costRecorded", { amount: costUsd })
-                  : t("sessionHistory.creditsRecorded")
-              }
+              data-cost-status={priced ? (costStatus ?? undefined) : undefined}
+              title={costTitle}
             >
               {cost}
             </span>
@@ -1005,6 +1025,9 @@ function HistoryBrowserContent({
                         !model.provider ? r.modelGateway : undefined
                       }
                       costUsd={r.costUsd ?? route?.costUsd}
+                      costStatus={
+                        r.costUsd != null ? r.costStatus : route?.costStatus
+                      }
                       costCredits={r.costCredits}
                       redactions={
                         r.metrics?.redactions || route?.metrics?.redactions
@@ -1054,6 +1077,7 @@ function HistoryBrowserContent({
                     term={term}
                     model={historyModel(undefined, o).label}
                     costUsd={o.costUsd}
+                    costStatus={o.costStatus}
                     redactions={o.metrics?.redactions}
                   />
                 </button>

@@ -305,7 +305,9 @@ pub(super) fn usage_with_verifier(
         false,
     )
     .ok()?;
-    varyai_ops::services::session_usage_codex::history_usage_with_total(&file.path, &file.id, &bytes)
+    varyai_ops::services::session_usage_codex::history_usage_with_total(
+        &file.path, &file.id, &bytes,
+    )
 }
 
 pub(super) fn activity_timestamp(

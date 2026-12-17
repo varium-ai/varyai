@@ -107,6 +107,7 @@ export type HistoryMetrics = {
   cacheSavedUsd?: string | null;
   redactions?: number;
 };
+export type HistoryCostStatus = "complete" | "partial" | "estimated" | "free";
 export type HistoryRoute = {
   provider?: string | null;
   model: string;
@@ -120,6 +121,7 @@ export type HistoryRow = {
   metrics?: HistoryMetrics;
   model?: string | null;
   costUsd?: string | null;
+  costStatus?: HistoryCostStatus | null;
   costCredits?: string | null;
   matchKey?: string | null;
   extraMatchKeys?: string[];
@@ -159,6 +161,7 @@ export const nativeHistoryApi = {
         agent: HistoryAgent;
         key: string;
         costUsd?: string | null;
+        costStatus?: HistoryCostStatus | null;
         updated: number;
       })[]
     >("recent_history_observations"),

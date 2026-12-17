@@ -20,6 +20,7 @@ fn row(agent: Agent) -> Row {
         model_alias: None,
         response_id: None,
         cost_usd: None,
+        cost_status: None,
         metrics: Default::default(),
         cost_credits: None,
         native_usage: NativeUsage::new(),

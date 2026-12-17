@@ -893,6 +893,7 @@ fn native_history_model_labels_preserve_unmapped_ids_for_every_agent() {
                 model_gateway: None,
                 response_id: None,
                 cost_usd: None,
+                cost_status: None,
                 cost_credits: None,
                 metrics: Default::default(),
                 native_usage: Default::default(),
@@ -2511,6 +2512,7 @@ fn hermes_prices_only_reconciled_main_conversation_model_usage() {
     .unwrap();
     let priced = page.rows.iter().find(|r| r.native_id == "ok").unwrap();
     assert_eq!(priced.cost_usd.as_deref(), Some("0.25"));
+    assert_eq!(priced.cost_status, Some(usage::CostStatus::Estimated));
     assert_eq!(priced.native_usage["first"].input_tokens, 12);
     assert_eq!(priced.native_usage["second"].cache_read_tokens, 5);
 }
@@ -2592,8 +2594,10 @@ fn hermes_uses_its_sessions_recorded_price_and_fractional_message_clock() {
     )
     .unwrap();
     assert_eq!(page.rows[0].cost_usd.as_deref(), Some("0.017"));
+    assert_eq!(page.rows[0].cost_status, Some(usage::CostStatus::Complete));
     assert_eq!(page.rows[0].updated, 1700000900);
     assert!(page.rows[1].cost_usd.is_none());
+    assert!(page.rows[1].cost_status.is_none());
 }
 
 #[test]
@@ -3089,6 +3093,7 @@ fn t3_usage_and_match_key_correlate_through_codex_native_thread_binding() {
         Some(traces.history_match_key("t3code", native_unpriced).as_str())
     );
     assert!(unpriced.cost_usd.is_none());
+    assert!(unpriced.cost_status.is_none());
     let unpriced_metrics = serde_json::to_value(&unpriced.metrics).unwrap();
     assert_eq!(unpriced_metrics["inputTokens"], 80);
     assert_eq!(unpriced_metrics["outputTokens"], 15);
@@ -3312,6 +3317,7 @@ fn t3_wire_labels_and_managed_codex_rollout_fallback_resolve_without_double_coun
     assert_eq!(ledger.model.as_deref(), Some("zai-org/GLM-5.3-Flash"));
     assert_eq!(ledger.provider.as_deref(), Some("Fixture Supplier"));
     assert_eq!(ledger.cost_usd.as_deref(), Some("0.05"));
+    assert_eq!(ledger.cost_status, Some(usage::CostStatus::Complete));
     assert_eq!(
         serde_json::to_value(&ledger.metrics).unwrap()["inputTokens"],
         500,
@@ -3323,6 +3329,7 @@ fn t3_wire_labels_and_managed_codex_rollout_fallback_resolve_without_double_coun
     assert_eq!(rollout.model.as_deref(), Some("zai-org/GLM-5.3-Flash"));
     assert_eq!(rollout.provider.as_deref(), Some("Fixture Supplier"));
     assert_eq!(rollout.cost_usd.as_deref(), Some("0.176"));
+    assert_eq!(rollout.cost_status, Some(usage::CostStatus::Estimated));
     let rollout_metrics = serde_json::to_value(&rollout.metrics).unwrap();
     assert_eq!(rollout_metrics["inputTokens"], 800_000);
     assert_eq!(rollout_metrics["cacheReadTokens"], 200_000);
@@ -3332,6 +3339,7 @@ fn t3_wire_labels_and_managed_codex_rollout_fallback_resolve_without_double_coun
     assert_eq!(unpriced.model.as_deref(), Some("zai-org/GLM-5-FP8"));
     assert_eq!(unpriced.provider.as_deref(), Some("Fixture Supplier"));
     assert!(unpriced.cost_usd.is_none());
+    assert!(unpriced.cost_status.is_none());
     let unpriced_metrics = serde_json::to_value(&unpriced.metrics).unwrap();
     assert_eq!(unpriced_metrics["inputTokens"], 500_000);
     assert_eq!(unpriced_metrics["outputTokens"], 50_000);

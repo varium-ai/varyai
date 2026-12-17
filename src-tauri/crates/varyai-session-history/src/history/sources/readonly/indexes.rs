@@ -692,19 +692,22 @@ pub(in crate::history) fn hermes_metadata<'a>(
     let Ok(columns) = schema(&db.conn, "sessions") else {
         return;
     };
-    let actual = columns
-        .contains("actual_cost_usd")
-        .then_some("actual_cost_usd");
-    let estimated = columns.contains("estimated_cost_usd").then_some(if columns.contains("cost_status") {
-        "CASE WHEN cost_status = 'estimated' OR estimated_cost_usd > 0 THEN estimated_cost_usd END"
-    } else {"estimated_cost_usd"});
-    let amount = match (actual, estimated) {
-        (Some(a), Some(e)) => format!("COALESCE({a},{e})"),
-        (Some(value), None) | (None, Some(value)) => value.to_owned(),
-        _ => "NULL".to_owned(),
+    let actual_expr = if columns.contains("actual_cost_usd") {
+        "CAST(actual_cost_usd AS TEXT)"
+    } else {
+        "NULL"
+    };
+    let estimated_expr = if columns.contains("estimated_cost_usd") {
+        if columns.contains("cost_status") {
+            "CAST(CASE WHEN cost_status = 'estimated' OR estimated_cost_usd > 0 THEN estimated_cost_usd END AS TEXT)"
+        } else {
+            "CAST(estimated_cost_usd AS TEXT)"
+        }
+    } else {
+        "NULL"
     };
     let Ok(mut stmt) = db.conn.prepare(&format!(
-        "SELECT CAST({amount} AS TEXT) FROM sessions WHERE id=?1"
+        "SELECT {actual_expr}, {estimated_expr} FROM sessions WHERE id=?1"
     )) else {
         return;
     };
@@ -734,11 +737,34 @@ pub(in crate::history) fn hermes_metadata<'a>(
                 })
                 .ok();
         }
-        if let Ok(value) = stmt.query_row([&row.native_id], |r| r.get::<_, String>(0)) {
-            if let Ok(n) = value.parse::<Decimal>() {
-                if n >= Decimal::ZERO {
-                    row.cost_usd = Some(n.normalize().to_string());
-                }
+        if let Ok((actual_val, estimated_val)) = stmt.query_row([&row.native_id], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
+        }) {
+            if let Some(n) = actual_val
+                .as_deref()
+                .and_then(|value| value.parse::<Decimal>().ok())
+                .filter(|n| *n >= Decimal::ZERO)
+            {
+                row.cost_usd = Some(n.normalize().to_string());
+                row.cost_status = Some(if n.is_zero() {
+                    usage::CostStatus::Free
+                } else {
+                    usage::CostStatus::Complete
+                });
+            } else if let Some(n) = estimated_val
+                .as_deref()
+                .and_then(|value| value.parse::<Decimal>().ok())
+                .filter(|n| *n >= Decimal::ZERO)
+            {
+                row.cost_usd = Some(n.normalize().to_string());
+                row.cost_status = Some(if n.is_zero() {
+                    usage::CostStatus::Free
+                } else {
+                    usage::CostStatus::Estimated
+                });
             }
         }
         if let Some(stmt) = by_model.as_mut() {

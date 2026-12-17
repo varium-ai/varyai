@@ -378,6 +378,15 @@
 .history-card-cost[data-priced="true"] {
   color: var(--mp-link);
 }
+.history-card-cost[data-cost-status="partial"] {
+  color: var(--warning);
+}
+.history-card-cost[data-cost-status="estimated"] {
+  color: var(--mp-fg-2);
+}
+.history-card-cost[data-cost-status="free"] {
+  color: var(--mp-green);
+}
 .history-detail {
   padding: 14px 18px;
   background: var(--mp-card);
