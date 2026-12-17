@@ -135,6 +135,28 @@ async fn legacy_restore_moves_the_old_default_but_keeps_custom_ports() {
 }
 
 #[test]
+fn native_v25_upgrades_usage_scope_without_changing_existing_bills(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("varyai.db");
+    drop(Database::init_native_at(&path)?);
+    let conn = Connection::open(&path)?;
+    conn.execute_batch("DROP TRIGGER usage_scopes_delete; DROP TABLE usage_request_scopes;
+        INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,total_cost_usd,latency_ms,status_code,created_at) VALUES('fixture','fixture','claude','fixture','0.130576',0,200,1);
+        PRAGMA user_version=25;")?;
+    drop(conn);
+    let db = Database::init_native_at(&path)?;
+    let conn = db.conn.lock().map_err(|_| "database lock")?;
+    let row:(String,i64)=conn.query_row("SELECT total_cost_usd,(SELECT COUNT(*) FROM usage_request_scopes) FROM proxy_request_logs WHERE request_id='fixture'",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    assert_eq!(row, ("0.130576".into(), 0));
+    assert_eq!(
+        Database::get_user_version(&conn)?,
+        super::NATIVE_MAIN_SCHEMA_VERSION
+    );
+    Ok(())
+}
+
+#[test]
 fn native_v24_usage_keeps_existing_logs_and_identifies_legacy_classifier_results(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

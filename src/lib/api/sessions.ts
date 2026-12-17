@@ -97,8 +97,18 @@ export const historyAccessApi = {
 
 export type HistorySearch = { text: string; project: string | null };
 export type HistoryRef = { agent: HistoryAgent; key: string };
+export type HistoryUsageBreakdown = {
+  kind: "main" | "subagent" | "auxiliary" | "unclassified";
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  costUsd?: string | null;
+};
 export type HistoryMetrics = {
   totalTokens?: number | null;
+  usageBreakdown?: HistoryUsageBreakdown[];
   inputTokens?: number | null;
   outputTokens?: number | null;
   cacheReadTokens?: number | null;

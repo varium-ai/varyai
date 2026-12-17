@@ -80,7 +80,7 @@ fn selection(app: &str) -> Result<Option<String>, String> {
         "grokbuild" => crate::grok_config::get_grok_config_path(),
         "opencode" => crate::opencode_config::get_opencode_projection_path(),
         "openclaw" => crate::openclaw_config::get_openclaw_config_path(),
-        "hermes" => crate::hermes_config::get_hermes_config_path(),
+        "hermes" => super::hermes::selected_config()?,
         "kimi" | "qwen" | "zcode" | "deepseek-harness" => {
             crate::services::agent_clients::config_path(app).map_err(|_| FAILED)?
         }

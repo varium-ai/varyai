@@ -42,6 +42,7 @@ pub mod sync_protocol;
 pub mod tool_risk;
 pub mod usage_cache;
 pub mod usage_model_labels;
+pub mod usage_scope;
 pub mod usage_stats;
 pub mod webdav_sync_archive;
 pub mod workbuddy_proxy;

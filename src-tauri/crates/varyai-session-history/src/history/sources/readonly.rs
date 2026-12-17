@@ -82,7 +82,9 @@ pub fn home(agent: Agent) -> Option<PathBuf> {
         }
         Agent::Gemini => return Some(varyai_backend::gemini_config::get_gemini_dir()),
         Agent::DeepseekHarness => return Some(deepseek_harness::dsh_home()),
-        Agent::Hermes => return Some(varyai_backend::hermes_config::get_hermes_dir()),
+        Agent::Hermes => {
+            return varyai_backend::services::agent_connections::hermes_history_home().ok()
+        }
         Agent::Kimi => return config_dir("kimi"),
         Agent::Qwen => return config_dir("qwen"),
         Agent::Zcode => return config_dir("zcode"),

@@ -14,7 +14,6 @@ mod qoder;
 #[cfg(test)]
 mod tests;
 pub(super) mod workbuddy;
-mod zcode;
 use super::*;
 use std::{collections::BTreeMap, fs, io::ErrorKind};
 
@@ -87,7 +86,6 @@ pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
             Effect::NativeRecycle
         }
         agent if vary_only(agent) => Effect::VaryOnly,
-        Agent::Zcode => Effect::NativeArchive,
         Agent::Workbuddy | Agent::WorkbuddyAi => Effect::WorkbuddyDeferred,
         Agent::ClaudeDesktop => {
             match store(root).and_then(|home| claude_desktop::artifacts(&home, file)) {
@@ -112,7 +110,12 @@ pub struct TrashList {
 fn vary_only(agent: Agent) -> bool {
     matches!(
         agent,
-        Agent::Hermes | Agent::Openclaw | Agent::Trae | Agent::TraeIntl | Agent::Opencode
+        Agent::Hermes
+            | Agent::Openclaw
+            | Agent::Trae
+            | Agent::TraeIntl
+            | Agent::Opencode
+            | Agent::Zcode
     )
 }
 
@@ -252,69 +255,79 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
             if deleted.phase == Phase::GatewayCutoff {
                 continue;
             }
-            let (title, project, cleanup_effect) =
-                if matches!(deleted.phase, Phase::Restored | Phase::Purged) {
-                    (
-                        None,
-                        None,
-                        if deleted.manifest.is_some() {
-                            Effect::NativeRecycle
-                        } else {
-                            Effect::VaryOnly
-                        },
-                    )
-                } else if let Some(hash) = &deleted.manifest {
-                    let owner = store(owner_root(&grant, deleted.root_index)?)?;
-                    let bin = files::bin(&owner, &deleted.key, false)?;
-                    let mut plan = files::read(&bin, hash)?;
-                    if agent == Agent::Codex && plan.title.is_none() {
-                        plan.title = codex::legacy_title(
-                            owner_root(&grant, deleted.root_index)?,
-                            &owner,
-                            &bin,
-                            &plan,
-                            &id,
-                        );
-                    }
-                    if agent == Agent::Kimi && plan.title.is_none() {
-                        plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
-                    }
-                    if matches!(agent, Agent::Qoder | Agent::Qwen) && plan.title.is_none() {
-                        plan.title = plan.paths.first().and_then(|path| {
-                            sources::readonly::staged_journal_title(agent, &bin, path, &id)
-                        });
-                    }
-                    let effect = if (agent == Agent::Qoder && plan.qoder.is_none())
-                        || (matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
-                            && plan.workbuddy.is_none())
-                    {
-                        Effect::Unsupported
-                    } else if plan
-                        .workbuddy
-                        .as_ref()
-                        .is_some_and(|native| native.deferred)
-                    {
-                        Effect::WorkbuddyDeferred
-                    } else if plan.archive.is_some()
-                        || plan.workbuddy.is_some()
-                        || agent == Agent::Zcode
-                    {
-                        Effect::NativeArchive
-                    } else {
-                        Effect::NativeRecycle
-                    };
-                    (plan.title, plan.project, effect)
+            let (title, project, cleanup_effect) = if agent == Agent::Zcode {
+                // Legacy labels are optional: missing manifests must not prevent
+                // clearing a local receipt after an interrupted native deletion.
+                let plan = deleted.manifest.as_deref().and_then(|hash| {
+                    let owner = store(owner_root(&grant, deleted.root_index).ok()?).ok()?;
+                    let bin = files::bin(&owner, &deleted.key, false).ok()?;
+                    files::read(&bin, hash).ok()
+                });
+                if let Some(plan) = plan {
+                    (plan.title, plan.project, Effect::VaryOnly)
                 } else {
-                    // A missing or changed source must surface a native deletion error,
-                    // never turn an old Codex receipt into a successful local-only purge.
-                    let cleanup = if agent == Agent::Codex && deleted.native_key.is_some() {
+                    active.insert(id.clone(), entries.len());
+                    (None, None, Effect::VaryOnly)
+                }
+            } else if matches!(deleted.phase, Phase::Restored | Phase::Purged) {
+                (
+                    None,
+                    None,
+                    if deleted.manifest.is_some() {
                         Effect::NativeRecycle
                     } else {
                         Effect::VaryOnly
-                    };
-                    active.insert(id, entries.len());
-                    (None, None, cleanup)
+                    },
+                )
+            } else if let Some(hash) = &deleted.manifest {
+                let owner = store(owner_root(&grant, deleted.root_index)?)?;
+                let bin = files::bin(&owner, &deleted.key, false)?;
+                let mut plan = files::read(&bin, hash)?;
+                if agent == Agent::Codex && plan.title.is_none() {
+                    plan.title = codex::legacy_title(
+                        owner_root(&grant, deleted.root_index)?,
+                        &owner,
+                        &bin,
+                        &plan,
+                        &id,
+                    );
+                }
+                if agent == Agent::Kimi && plan.title.is_none() {
+                    plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
+                }
+                if matches!(agent, Agent::Qoder | Agent::Qwen) && plan.title.is_none() {
+                    plan.title = plan.paths.first().and_then(|path| {
+                        sources::readonly::staged_journal_title(agent, &bin, path, &id)
+                    });
+                }
+                let effect = if (agent == Agent::Qoder && plan.qoder.is_none())
+                    || (matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
+                        && plan.workbuddy.is_none())
+                {
+                    Effect::Unsupported
+                } else if plan
+                    .workbuddy
+                    .as_ref()
+                    .is_some_and(|native| native.deferred)
+                {
+                    Effect::WorkbuddyDeferred
+                } else if plan.archive.is_some() || plan.workbuddy.is_some() {
+                    Effect::NativeArchive
+                } else {
+                    Effect::NativeRecycle
                 };
+                (plan.title, plan.project, effect)
+            } else {
+                // A missing or changed source must surface a native deletion error,
+                // never turn an old Codex receipt into a successful local-only purge.
+                let cleanup = if agent == Agent::Codex && deleted.native_key.is_some() {
+                    Effect::NativeRecycle
+                } else {
+                    Effect::VaryOnly
+                };
+                active.insert(id, entries.len());
+                (None, None, cleanup)
+            };
             entries.push(TrashEntry {
                 workbuddy_token: None,
                 native_reference: deleted.native_key.map(|key| Reference { agent, key }),
@@ -332,7 +345,11 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
     // Labels are optional if the original file is gone or ambiguous. The index remains restorable.
     if !active.is_empty() {
         let home = store(&grant.root)?;
-        let (files, _) = walk(&home, agent, &grant.root)?;
+        let (files, _) = match walk(&home, agent, &grant.root) {
+            Ok(entries) => entries,
+            Err(_) if agent == Agent::Zcode => (Vec::new(), false),
+            Err(error) => return Err(error),
+        };
         let duplicates = duplicate_ids(&files);
         if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
             for file in &files {
@@ -471,8 +488,6 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                 }
                 let result = if let Some(card) = &plan.archive {
                     card.set_archived(&home, &plan.paths[0], true)
-                } else if agent == Agent::Zcode {
-                    zcode::archive(&grant.root, &id, &plan.task_scope, true)
                 } else {
                     catalog::apply(&plan.catalogs, &grant.root, false).and_then(|()| {
                         files::transfer(&home, &bin, &plan, false).or_else(|e| {
@@ -485,7 +500,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                     // A failed file rollback stays recoverable through its durable receipt.
                     if bin.entries().map_err(|_| FAILED)?.count() == 1
                         && plan.catalogs.iter().all(|c| c.original(&grant.root))
-                        && (agent == Agent::Zcode || files::all_at_source(&home, &plan))
+                        && files::all_at_source(&home, &plan)
                     {
                         // Grok can keep a readable journal open without allowing a directory move.
                         // Downgrade only a fully rolled-back I/O failure to a visibility receipt.
@@ -584,15 +599,23 @@ fn finish_at(
         let mut hash = deleted.manifest.clone();
         let recover_codex =
             !purge && grant.agent == Agent::Codex && phase == Phase::Purging && hash.is_some();
-        if (purge && phase == Phase::Restored)
-            || (!purge
-                && !recover_codex
-                && matches!(phase, Phase::StagingPurge | Phase::Purging | Phase::Purged))
+        if grant.agent != Agent::Zcode
+            && ((purge && phase == Phase::Restored)
+                || (!purge
+                    && !recover_codex
+                    && matches!(phase, Phase::StagingPurge | Phase::Purging | Phase::Purged)))
         {
             return Err(STALE);
         }
         stage.set("store");
         let home = store(root)?;
+        // Old ZCode receipts contain only a manifest; preserve their native archive
+        // state and discard local bookkeeping without invoking a native adapter.
+        if grant.agent == Agent::Zcode && hash.is_some() {
+            stage.set("remove_bin");
+            files::remove_bin(&home, &reference.key)?;
+            hash = None;
+        }
         if purge
             && grant.agent == Agent::Codex
             && hash.is_none()
@@ -719,10 +742,6 @@ fn finish_at(
                             files::require_staged(&bin, &plan)?;
                             record(&mut index, Phase::Purging)?;
                         }
-                    } else if grant.agent == Agent::Zcode {
-                        zcode::purge(root, &id, &plan.task_scope, phase == Phase::Purging, || {
-                            record(&mut index, Phase::Purging)
-                        })?;
                     } else if phase == Phase::Ready {
                         stage.set("staged_files");
                         files::require_staged(&bin, &plan)?;
@@ -772,8 +791,6 @@ fn finish_at(
                     } else if let Some(card) = &plan.archive {
                         stage.set("archive_restore");
                         card.set_archived(&home, plan.paths.first().ok_or(STALE)?, false)?;
-                    } else if grant.agent == Agent::Zcode {
-                        zcode::archive(&grant.root, &id, &plan.task_scope, false)?;
                     } else {
                         stage.set("restore_files");
                         if matches!(grant.agent, Agent::Claude | Agent::Codex) {
@@ -802,7 +819,7 @@ fn finish_at(
         }
         if purge {
             let deleted = index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
-            if deleted.gateway_cutoff.is_some() {
+            if deleted.gateway_cutoff.is_some() && grant.agent != Agent::Zcode {
                 deleted.phase = Phase::GatewayCutoff;
                 deleted.manifest = None;
                 deleted.key.clear();

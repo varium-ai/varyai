@@ -273,6 +273,54 @@ fn credential_record(key: &[u8; 32], token: &str, revision: u64) -> Result<Value
     }))
 }
 
+fn native_model_metadata(model: &Value) -> bool {
+    model.get("reasoning").is_none_or(Value::is_boolean)
+        && model.get("thinking").is_none_or(|thinking| {
+            thinking.as_object().is_some_and(|fields| fields.len() == 3)
+                && thinking["mode"] == "effort"
+                && thinking["requiresEffort"].is_boolean()
+                && thinking["efforts"].as_array().is_some_and(|levels| {
+                    !levels.is_empty()
+                        && levels.iter().all(|level| {
+                            level.as_str().is_some_and(|level| {
+                                matches!(
+                                    level,
+                                    "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+                                )
+                            })
+                        })
+                })
+        })
+}
+
+fn runtime_with_native_metadata(installed: &Value, live: &Value) -> Option<Value> {
+    let previous = installed["providers"][PROVIDER]["models"].as_array()?;
+    let current = live["providers"][PROVIDER]["models"].as_array()?;
+    if previous.len() != current.len() {
+        return None;
+    }
+    let mut normalized = live.clone();
+    for (index, (before, after)) in previous.iter().zip(current).enumerate() {
+        if !native_model_metadata(after) {
+            return None;
+        }
+        for key in ["reasoning", "thinking"] {
+            let model = normalized["providers"][PROVIDER]["models"][index].as_object_mut()?;
+            if let Some(value) = before.get(key) {
+                model.insert(key.into(), value.clone());
+            } else {
+                model.remove(key);
+            }
+        }
+    }
+    // Compare only our provider; unrelated providers are never adopted.
+    (normalized["providers"][PROVIDER] == installed["providers"][PROVIDER]).then(|| {
+        let mut next = installed.clone();
+        next["providers"][PROVIDER] = live["providers"][PROVIDER].clone();
+        next
+    })
+}
+
 fn is_orphan_runtime(provider: &Value) -> bool {
     let Some(fields) = provider.as_object() else {
         return false;
@@ -542,6 +590,30 @@ pub(super) fn project(
         },
     )?;
     runtime.fields = vec![runtime_path];
+    if let Some(prior) = previous.and_then(|receipt| {
+        receipt
+            .files
+            .iter()
+            .find(|file| matches!(file.format, Format::BosAgentRuntime))
+    }) {
+        if let (Some(old), Some(models)) = (
+            prior.installed["providers"][PROVIDER]["models"].as_array(),
+            runtime.installed["providers"][PROVIDER]["models"].as_array_mut(),
+        ) {
+            for model in models {
+                if let Some(native) = old
+                    .iter()
+                    .find(|native| native["id"] == model["id"] && native_model_metadata(native))
+                {
+                    for key in ["reasoning", "thinking"] {
+                        if let Some(value) = native.get(key) {
+                            model[key] = value.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
     let desktop = FileEdit::prepare_format(desktop_path(root), Format::BosAgentDesktop, |doc| {
         let path = vec!["authCatalogs".into(), PROVIDER.into()];
         if at(doc, &path).is_some() && previous.is_none() {
@@ -617,6 +689,16 @@ pub(super) fn starting_model(value: &Value) -> Option<&Value> {
 pub(super) fn adopt(receipt: &mut Receipt) -> Result<(), String> {
     if receipt.suspended {
         return Ok(());
+    }
+    for file in receipt
+        .files
+        .iter_mut()
+        .filter(|file| matches!(file.format, Format::BosAgentRuntime))
+    {
+        let live = file.format.parse(read(&file.path)?.as_deref())?;
+        if let Some(adopted) = runtime_with_native_metadata(&file.installed, &live) {
+            file.installed = adopted;
+        }
     }
     let file = receipt
         .files
@@ -976,6 +1058,88 @@ mod tests {
         assert!(state["authCatalogs"].get(PROVIDER).is_none());
         assert!(paths[..3].iter().all(|path| !path.exists()));
         assert!(paths[0].with_file_name(".machine-key").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn bosagent_native_runtime_metadata_does_not_disconnect_or_overwrite_edits(
+    ) -> Result<(), String> {
+        struct ResetRoot;
+        impl Drop for ResetRoot {
+            fn drop(&mut self) {
+                TEST_ROOT.with(|root| root.replace(None));
+            }
+        }
+        let _reset = ResetRoot;
+        for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+            let dir = tempfile::tempdir().map_err(|_| FAILED)?;
+            let root = dir.path().join(edition);
+            TEST_ROOT.with(|slot| slot.replace(Some(root.clone())));
+            let manager = Manager {
+                root: dir.path().join("receipts"),
+            };
+            let menu = super::super::tests::fixture_menu();
+            let model = menu.default_model.as_deref().ok_or(EMPTY)?;
+            manager.install(manager.build("bosagent", &menu, "http://127.0.0.1:1", model)?)?;
+            let receipt = manager.load("bosagent")?.ok_or(FAILED)?;
+            let file = receipt
+                .files
+                .iter()
+                .find(|f| matches!(f.format, Format::BosAgentRuntime))
+                .ok_or(FAILED)?;
+            let mut live = file.installed.clone();
+            for model in live["providers"][PROVIDER]["models"]
+                .as_array_mut()
+                .ok_or(FAILED)?
+            {
+                model["reasoning"] = json!(true);
+                model["thinking"] =
+                    json!({"mode":"effort","efforts":["low","high"],"requiresEffort":false});
+            }
+            fs::write(&file.path, live.to_string()).map_err(|_| FAILED)?;
+            for _ in 0..3 {
+                assert!(manager.status("bosagent")?.configured, "{edition}");
+            }
+            assert!(manager
+                .refresh_for_reapply("bosagent", &menu, "http://127.0.0.1:1", model)?
+                .is_some());
+            assert!(manager.status("bosagent")?.configured);
+            for change in [
+                "endpoint",
+                "credential",
+                "protocol",
+                "model",
+                "headers",
+                "malformed-thinking",
+            ] {
+                let mut edited = live.clone();
+                let provider = &mut edited["providers"][PROVIDER];
+                match change {
+                    "endpoint" => provider["baseUrl"] = json!("https://example.invalid/v1"),
+                    "credential" => provider["apiKey"] = json!("SYNTHETIC_OTHER_KEY"),
+                    "protocol" => provider["api"] = json!("anthropic-messages"),
+                    "model" => provider["models"][0]["id"] = json!("unmanaged-model"),
+                    "headers" => provider["headers"] = json!({"X-Fixture":"synthetic"}),
+                    "malformed-thinking" => {
+                        provider["models"][0]["thinking"] = json!({"mode":"unknown"})
+                    }
+                    _ => return Err(FAILED.into()),
+                }
+                fs::write(&file.path, edited.to_string()).map_err(|_| FAILED)?;
+                assert!(
+                    manager.status("bosagent")?.recovery_pending,
+                    "{edition}/{change}"
+                );
+                assert_eq!(
+                    serde_json::from_str::<Value>(&read(&file.path)?.ok_or(FAILED)?)
+                        .map_err(|_| FAILED)?,
+                    edited
+                );
+            }
+            fs::write(&file.path, live.to_string()).map_err(|_| FAILED)?;
+            manager.disconnect("bosagent")?;
+            assert!(!file.path.exists());
+        }
         Ok(())
     }
 

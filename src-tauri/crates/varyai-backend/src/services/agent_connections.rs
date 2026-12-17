@@ -7,6 +7,14 @@ pub mod desktop;
 pub mod desktop_config;
 mod document;
 mod harness_credentials;
+mod hermes;
+
+pub fn hermes_history_home() -> Result<PathBuf, String> {
+    hermes::selected_config()?
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| FAILED.into())
+}
 #[cfg(test)]
 mod harness_credentials_tests;
 pub mod jsonc;

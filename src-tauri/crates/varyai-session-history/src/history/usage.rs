@@ -618,7 +618,8 @@ fn lookup_for_sessions(
                 OR l.session_id IN (SELECT value FROM json_each(?5)))
            ) SELECT l.model,l.total_cost_usd,l.pricing_model,{fresh},l.cache_read_tokens,l.cache_creation_tokens,
                     l.cost_multiplier,l.input_cost_usd,l.cache_read_cost_usd,l.provider_id,
-                    (SELECT p.name FROM providers p WHERE p.id=l.provider_id AND p.app_type=l.app_type),l.output_tokens,l.data_source FROM proxy_request_logs l
+                    (SELECT p.name FROM providers p WHERE p.id=l.provider_id AND p.app_type=l.app_type),l.output_tokens,l.data_source,
+                    (SELECT s.kind FROM usage_request_scopes s WHERE s.request_id=l.request_id AND s.app_type=l.app_type) FROM proxy_request_logs l
          WHERE {dedup} ORDER BY l.created_at DESC,l.log_order DESC"
     ))?;
     let mut records = stmt.query(params![
@@ -643,6 +644,13 @@ fn lookup_for_sessions(
     let mut write_tokens = 0_u64;
     let mut saved = Some(Decimal::ZERO);
     let mut rates = HashMap::new();
+    let mut breakdown = std::collections::BTreeMap::<
+        String,
+        (
+            varyai_backend::session_manager::history_shared::UsageBreakdown,
+            Option<Decimal>,
+        ),
+    >::new();
     let mut models = std::collections::BTreeSet::new();
     let mut per_model: std::collections::BTreeMap<String, PerModelAcc> =
         std::collections::BTreeMap::new();
@@ -785,6 +793,27 @@ fn lookup_for_sessions(
                 .or_default()
                 .record(priced, from_estimate)?;
         }
+        let kind = record
+            .get::<_, Option<String>>(13)?
+            .filter(|kind| matches!(kind.as_str(), "main" | "subagent" | "auxiliary"))
+            .unwrap_or_else(|| "unclassified".into());
+        let (category, category_cost) = breakdown.entry(kind.clone()).or_insert_with(|| {
+            (
+                varyai_backend::session_manager::history_shared::UsageBreakdown {
+                    kind,
+                    ..Default::default()
+                },
+                Some(Decimal::ZERO),
+            )
+        });
+        category.requests += 1;
+        category.input_tokens += fresh;
+        category.output_tokens += record.get::<_, u64>(11)?;
+        category.cache_read_tokens += hits;
+        category.cache_creation_tokens += writes;
+        *category_cost = category_cost
+            .zip(priced)
+            .and_then(|(sum, cost)| sum.checked_add(cost));
         if let Some(v) = priced {
             used_estimate |= from_estimate;
             sum = Some(
@@ -809,6 +838,13 @@ fn lookup_for_sessions(
         models: models.into_iter().collect(),
         metrics: HistoryMetrics {
             total_tokens: None,
+            usage_breakdown: breakdown
+                .into_values()
+                .map(|(mut category, cost)| {
+                    category.cost_usd = cost.map(|v| v.normalize().to_string());
+                    category
+                })
+                .collect(),
             input_tokens: (total_input > 0 || output_tokens > 0).then_some(fresh_tokens),
             output_tokens: (total_input > 0 || output_tokens > 0).then_some(output_tokens),
             cache_read_tokens: (total_input > 0 || output_tokens > 0).then_some(total_hits),

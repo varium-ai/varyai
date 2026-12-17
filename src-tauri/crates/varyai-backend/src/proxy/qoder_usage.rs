@@ -80,6 +80,7 @@ impl Collector {
     }
 }
 pub struct Job {
+    pub scope: Option<crate::services::usage_scope::UsageScope>,
     pub app_type: String,
     pub db: Arc<Database>,
     pub provider_id: String,
@@ -113,7 +114,7 @@ fn start_worker() -> Option<tokio::sync::mpsc::Sender<Job>> {
         .name("native-usage".into())
         .spawn(move || {
             while let Some(job) = rx.blocking_recv() {
-                let logger = UsageLogger::new(&job.db);
+                let logger = UsageLogger::new(&job.db).with_scope(job.scope);
                 let model = job
                     .usage
                     .model
@@ -173,6 +174,7 @@ mod tests {
         drop(runtime);
         sender
             .try_send(Job {
+                scope: None,
                 app_type: "kimi".into(),
                 db: db.clone(),
                 provider_id: "synthetic-provider".into(),

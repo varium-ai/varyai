@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { APP_IDS } from "@/config/appConfig";
 import { recordedTokenMetrics } from "@/components/sessions/HistoryTokenUsage";
 import { HistorySource } from "@/components/sessions/HistorySource";
-import type { HistoryMetrics } from "@/lib/api/sessions";
+import type { HistoryMetrics, HistoryRow } from "@/lib/api/sessions";
 import en from "@/i18n/locales/en.json";
 import zh from "@/i18n/locales/zh.json";
 import ja from "@/i18n/locales/ja.json";
@@ -42,6 +42,134 @@ async function mount(metrics?: HistoryMetrics, language = "en") {
 }
 
 describe("history token presentation", () => {
+  it.each(Object.keys(resources))(
+    "explains recorded request scope in the token tooltip in %s",
+    async (language) => {
+      const { i18n } = await mount(example, language);
+      fireEvent.focus(
+        screen.getByRole("button", {
+          name: i18n.t("sessionHistory.tokenUsage"),
+        }),
+      );
+      const tip = await screen.findByRole("tooltip");
+      expect(tip).toHaveTextContent(
+        i18n.t("sessionHistory.accountingScopeHelp"),
+      );
+      expect(tip).toHaveTextContent(i18n.t("sessionHistory.scopeMainHelp"));
+    },
+  );
+
+  it.each([...APP_IDS.filter((agent) => agent !== "glm"), "omp"])(
+    "keeps scope help behind a question-mark tooltip for %s with cost-only history",
+    async (agent) => {
+      const { i18n } = await mount();
+      render(
+        <I18nextProvider i18n={i18n}>
+          <HistorySource
+            row={
+              {
+                reference: { agent, key: "fixture" },
+                costUsd: "0.130576",
+              } as HistoryRow
+            }
+          />
+        </I18nextProvider>,
+      );
+      expect(
+        screen.queryByText(i18n.t("sessionHistory.transcriptScopeHelp")),
+      ).toBeNull();
+      expect(
+        screen.queryByText(i18n.t("sessionHistory.accountingScopeHelp")),
+      ).toBeNull();
+      fireEvent.focus(
+        screen.getByRole("button", {
+          name: i18n.t("sessionHistory.scopeHelp"),
+        }),
+      );
+      const tooltip = await screen.findByRole("tooltip");
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.transcriptScopeHelp"),
+      );
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.accountingScopeHelp"),
+      );
+    },
+  );
+  it.each(Object.keys(resources))(
+    "opens and dismisses the scope help on keyboard focus in %s",
+    async (language) => {
+      const { i18n } = await mount(undefined, language);
+      render(
+        <I18nextProvider i18n={i18n}>
+          <HistorySource
+            row={
+              { reference: { agent: "codex", key: "fixture" } } as HistoryRow
+            }
+          />
+        </I18nextProvider>,
+      );
+      const trigger = screen.getByRole("button", {
+        name: i18n.t("sessionHistory.scopeHelp"),
+      });
+      expect(trigger).toHaveAttribute("type", "button");
+      expect(trigger.querySelector("svg")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.focus(trigger);
+      const tooltip = await screen.findByRole("tooltip");
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.transcriptScopeHelp"),
+      );
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.accountingScopeHelp"),
+      );
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    },
+  );
+  it("shows source-independent scope totals and partial costs without guessing unknown usage", async () => {
+    await mount({
+      ...example,
+      usageBreakdown: [
+        {
+          kind: "main",
+          inputTokens: 16,
+          outputTokens: 18,
+          cacheReadTokens: 12800,
+          cacheCreationTokens: 0,
+          costUsd: "0.1",
+          requests: 1,
+        },
+        {
+          kind: "subagent",
+          inputTokens: 59676,
+          outputTokens: 1020,
+          cacheReadTokens: 10240,
+          cacheCreationTokens: 0,
+          costUsd: "0.130576",
+          requests: 4,
+        },
+        {
+          kind: "unclassified",
+          inputTokens: 10,
+          outputTokens: 2,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          costUsd: null,
+          requests: 1,
+        },
+      ],
+    });
+    fireEvent.focus(screen.getByRole("button", { name: "Token usage" }));
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("Main conversation");
+    expect(tip).toHaveTextContent("Subagents");
+    expect(tip).toHaveTextContent("Unclassified");
+    expect(tip).toHaveTextContent("70,936");
+    expect(tip).toHaveTextContent("0.130576");
+  });
   it("shows total tokens before input, output and cache", async () => {
     await mount(
       {

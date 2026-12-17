@@ -43,8 +43,12 @@ Explicit supplier switches replace VaryAI-owned custom provider groups, includin
 
 See [takeover service](../../src-tauri/src/services/qoder_proxy.rs), [certificate handling](../../src-tauri/src/services/qoder_certificate.rs), and [native codec](../../src-tauri/src/proxy/qoder_codec.rs). Synthetic codec tests are not a claim that every vendor version, account, model, installed package or system trust configuration has been accepted.
 
-The codec includes a hash-pinned binding for the official macOS Qoder CN 0.5.7
-worker, alongside the previously supported workers. Unknown worker contents
-remain unsupported. The installed-runtime regression verifies large synthetic
-payload round trips, preserved account context, and redaction followed by signing;
-it does not use live account credentials or send an upstream request.
+The codec includes hash-pinned bindings for the official macOS Qoder CN 0.4.8,
+0.5.3, 0.5.7, and 0.5.21 workers. Unknown worker contents remain unsupported and
+fail closed before evaluation. The installed-runtime regressions verify large
+synthetic payload round trips, preserved account context, and redaction followed
+by signing without using live account credentials or sending upstream requests.
+Because they depend on the locally installed macOS application, they are
+explicitly opt-in (`cargo test --lib -p varyai-backend --manifest-path src-tauri/Cargo.toml qoder_codec -- --ignored`
+and `VARYAI_TEST_INSTALLED_QODER=1 pnpm test:qoder-codec`), while default test
+runs verify the synthetic fail-closed and CA-trust guards.

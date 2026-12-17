@@ -761,6 +761,7 @@ async fn dropped_route_stream_keeps_observed_usage_from_the_actual_model(
             trace: request_trace,
             collector: Collector::new(Protocol::Chat),
             job: Some(Job {
+                scope: None,
                 classification: None,
                 app_type: "deepseek-harness",
                 db: db.clone(),
@@ -2152,6 +2153,7 @@ async fn stream_observation_normalizes_cache_inclusive_storage_and_logs_stream_f
             trace: request_trace,
             collector: Collector::new(protocol),
             job: Some(Job {
+            scope: None,
                 classification: None,
                 app_type,
                 db: db.clone(),
@@ -2245,6 +2247,7 @@ async fn stream_observation_normalizes_cache_inclusive_storage_and_logs_stream_f
         trace: failed_trace,
         collector: Collector::new(Protocol::Responses),
         job: Some(Job {
+            scope: None,
             classification: None,
             app_type: "codex",
             db: db.clone(),
@@ -2296,6 +2299,7 @@ async fn stream_observation_normalizes_cache_inclusive_storage_and_logs_stream_f
         trace: cancelled_trace,
         collector: Collector::new(Protocol::Responses),
         job: Some(Job {
+            scope: None,
             classification: None,
             app_type: "codex",
             db: db.clone(),

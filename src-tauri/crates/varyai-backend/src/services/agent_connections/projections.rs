@@ -259,6 +259,14 @@ pub(super) fn build(
         super::harness_credentials::protect_profile(&mut file)?;
     }
     receipt.files.push(file);
+    if app == "hermes" {
+        // Own each existing local profile separately so restore keeps foreign fields.
+        for path in super::hermes::config_paths()?.into_iter().skip(1) {
+            receipt
+                .files
+                .push(edit(app, path, &projected, base, token, &chosen)?);
+        }
+    }
     if let Some(credentials) = credentials {
         receipt.files.push(credentials);
     }
@@ -644,6 +652,54 @@ pub(super) fn client_config(catalog: &[Model], base: &str, token: &str, selected
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hermes_desktop_named_profiles_receive_the_same_provider_and_restore_independently(
+    ) -> Result<(), String> {
+        let root = tempfile::tempdir().map_err(|_| FAILED)?;
+        let profile = root.path().join("profiles/work");
+        std::fs::create_dir_all(&profile).map_err(|_| FAILED)?;
+        let original = "# synthetic profile\ntheme: light\nmodel: {default: native, provider: native}\nproviders: {native: {base_url: 'https://synthetic.invalid/v1'}}\n";
+        std::fs::write(profile.join("config.yaml"), original).map_err(|_| FAILED)?;
+        let catalog = vec![Model {
+            api: "openai-completions",
+            native_model: None,
+            output_tokens: None,
+            cost: None,
+            icon: None,
+            id: "auto/shared".into(),
+            name: "Shared".into(),
+            context_window: Some(100000),
+            compact_at: None,
+            group: "routing".into(),
+            reasoning_levels: vec![],
+            reasoning: false,
+            default_reasoning_level: None,
+            images: true,
+        }];
+        for path in super::super::hermes::config_paths_in(root.path())? {
+            let file = edit(
+                "hermes",
+                path.clone(),
+                &catalog,
+                "http://127.0.0.1:1/connections/synthetic",
+                "synthetic-local",
+                "auto/shared",
+            )?;
+            file.write()?;
+            assert_eq!(
+                file.installed["providers"]["varyai"]["session_affinity_header"],
+                "x-vary-hermes-session-id"
+            );
+            assert_eq!(file.installed["model"]["provider"], "varyai");
+            assert!(file.intact()?);
+            file.restore()?;
+            if path == profile.join("config.yaml") {
+                assert_eq!(std::fs::read_to_string(path).map_err(|_| FAILED)?, original);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn qoder_display_labels_refresh_without_changing_existing_wire_aliases() -> Result<(), String> {

@@ -97,6 +97,7 @@ pub struct Classification {
 pub struct UsageLogger<'a> {
     db: &'a Database,
     classification: Option<Classification>,
+    scope: Option<crate::services::usage_scope::UsageScope>,
 }
 
 impl<'a> UsageLogger<'a> {
@@ -104,6 +105,20 @@ impl<'a> UsageLogger<'a> {
         Self {
             db,
             classification: None,
+            scope: None,
+        }
+    }
+
+    pub fn with_scope(mut self, scope: Option<crate::services::usage_scope::UsageScope>) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    fn record_scope(&self, conn: &rusqlite::Connection, request: &str, app: &str) {
+        if let Some(scope) = &self.scope {
+            if crate::services::usage_scope::record(conn, request, app, scope).is_err() {
+                log::warn!("Usage scope persistence unavailable");
+            }
         }
     }
 
@@ -156,6 +171,7 @@ impl<'a> UsageLogger<'a> {
                 if data_source.as_deref().unwrap_or("proxy") == "proxy"
                     && existing_semantic == semantic =>
             {
+                self.record_scope(&conn, &log.request_id, &log.app_type);
                 return Ok(());
             }
             Some(_) => {
@@ -166,6 +182,7 @@ impl<'a> UsageLogger<'a> {
                     if data_source.as_deref().unwrap_or("proxy") == "proxy"
                         && existing_semantic == semantic
                     {
+                        self.record_scope(&conn, &fallback, &log.app_type);
                         return Ok(());
                     }
                     return Err(AppError::Database(format!(
@@ -236,6 +253,7 @@ impl<'a> UsageLogger<'a> {
             crate::usage_events::notify_log_recorded();
         }
 
+        self.record_scope(&conn, &request_id, &log.app_type);
         Ok(())
     }
 

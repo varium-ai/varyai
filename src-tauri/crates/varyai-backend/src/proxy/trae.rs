@@ -90,6 +90,7 @@ pub async fn audit(
                 .flatten()
                 .unwrap_or_else(|| "trae-official".into());
         super::qoder_usage::emit(super::qoder_usage::Job {
+            scope: None,
             app_type: "trae".into(),
             db: state.db,
             provider_id,

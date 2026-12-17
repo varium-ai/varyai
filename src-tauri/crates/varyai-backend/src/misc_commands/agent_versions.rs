@@ -74,6 +74,7 @@ pub fn detect_qwen_version() -> Option<String> {
 }
 
 const AGENTS: &[&str] = &[
+    "hermes",
     "claude-desktop",
     "codex",
     "workbuddy",

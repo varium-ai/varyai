@@ -138,7 +138,7 @@ function HistoryCardMetadata({
               className="history-card-cost"
               data-priced="true"
               data-cost-status={priced ? (costStatus ?? undefined) : undefined}
-              title={costTitle}
+              title={`${costTitle} ${t("sessionHistory.accountingScopeHelp")}`}
             >
               {cost}
             </span>

@@ -1746,6 +1746,7 @@ pub fn emit_failed_usage_log(
     streaming: bool,
 ) {
     super::pi::usage::emit(super::pi::usage::Job {
+        scope: None,
         classification: None,
         app_type,
         db,
@@ -2658,10 +2659,17 @@ async fn execute(
         trace.session(key, &consumer);
     }
     let mut dsh_tool_hint = None;
-    let mut history_usage_session = None;
+    let history_usage_session = (!external && !count_tokens)
+        .then(|| {
+            state
+                .intent_runtime
+                .traces
+                .accounting_history_id(agent, &parts.headers, &original)
+        })
+        .flatten();
     if !external && !count_tokens && desktop_purpose.is_none() {
         if !is_compact {
-            history_usage_session = trace.observe_history(agent, &parts.headers, &original);
+            trace.observe_history(agent, &parts.headers, &original);
         }
         if let Some(id) = identity::title_session(agent, &parts.headers, &original, true) {
             if !is_compact {
@@ -3406,6 +3414,10 @@ async fn execute(
                                     || result.outcome == "request_failed")
                                     .then(|| format!("classification_{}", result.outcome));
                                 super::pi::usage::emit(super::pi::usage::Job {
+                                    scope: Some(crate::services::usage_scope::UsageScope {
+                                        kind: "auxiliary",
+                                        subagent: None,
+                                    }),
                                     classification: Some(super::usage::logger::Classification {
                                         outcome: result.outcome,
                                         difficulty,
@@ -3419,7 +3431,7 @@ async fn execute(
                                         )
                                         .to_owned(),
                                     request_model: telemetry.model,
-                                    session_id: None,
+                                    session_id: history_usage_session.clone(),
                                     usage,
                                     latency_ms: telemetry.latency_ms,
                                     status,
@@ -5921,6 +5933,11 @@ async fn execute(
             Protocol::Gemini => crate::services::pi_routing::catalog::Protocol::Gemini,
         });
         let job = super::pi::usage::Job {
+            scope: crate::services::usage_scope::UsageScope::request(
+                agent,
+                &parts.headers,
+                &original,
+            ),
             classification: None,
             app_type: if external {
                 "external"

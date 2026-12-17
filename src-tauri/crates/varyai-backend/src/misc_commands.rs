@@ -2199,6 +2199,17 @@ fn qwen_extra_search_paths(
     paths
 }
 
+fn hermes_extra_search_paths(home: &Path, install_dir: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let mut paths = vec![home.join("bin")];
+    let install = install_dir
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("hermes-agent"));
+    // Official source installs publish a stable launcher before exposing it on PATH.
+    push_unique_path(&mut paths, install.join(".hermes/bin"));
+    paths
+}
+
 pub fn tool_executable_candidates(tool: &str, dir: &Path) -> Vec<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -2479,10 +2490,12 @@ pub fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
     // 常见的安装路径（原生安装优先）
     let mut search_paths: Vec<std::path::PathBuf> = Vec::new();
     if tool == "hermes" {
-        push_unique_path(
-            &mut search_paths,
-            crate::hermes_config::get_hermes_dir().join("bin"),
-        );
+        for path in hermes_extra_search_paths(
+            &crate::hermes_config::get_hermes_dir(),
+            std::env::var_os("HERMES_INSTALL_DIR"),
+        ) {
+            push_unique_path(&mut search_paths, path);
+        }
     }
     if tool == "codex" {
         push_env_single_dir(&mut search_paths, std::env::var_os("CODEX_INSTALL_DIR"));
@@ -4545,6 +4558,7 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
     match app {
         "claude-desktop" => &["Claude.app"],
         "codex" => &["Codex.app", "ChatGPT.app"],
+        "hermes" => &["Hermes Agent.app", "Hermes.app", "HermesBundled.app"],
         "workbuddy" => &["WorkBuddy.app"],
         "workbuddy-ai" => &["WorkBuddy AI.app"],
         "qoder" => &["Qoder CN.app"],
@@ -4605,6 +4619,12 @@ fn agent_installed_in(app: &str, desktop_roots: &[PathBuf], cli_dirs: &[PathBuf]
 #[cfg(target_os = "macos")]
 pub fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
     desktop_apps::find(app)
+}
+
+#[cfg(target_os = "macos")]
+pub fn installed_hermes_desktop_identity() -> Option<String> {
+    let bundle = desktop_apps::find("hermes")?;
+    desktop_apps::field(&bundle, "CFBundleIdentifier")
 }
 
 #[cfg(target_os = "macos")]
@@ -4765,13 +4785,9 @@ fn cli_config_installed_with_env(
             paths
         }
         "openclaw" => vec![home.join(".openclaw/openclaw.json")],
-        "hermes" => {
-            let mut paths = vec![home.join(".hermes/config.yaml")];
-            if let Some(dir) = env_dir("HERMES_HOME") {
-                paths.insert(0, dir.join("config.yaml"));
-            }
-            paths
-        }
+        // Hermes Desktop preserves its CLI-compatible data when uninstalled.
+        // Presence must come from the Desktop or a remaining standalone CLI.
+        "hermes" => return false,
         "kimi" => {
             let mut paths = Vec::new();
             if let Some(dir) = env_dir("KIMI_CODE_HOME") {
@@ -4885,6 +4901,76 @@ pub async fn get_agent_versions() -> Result<HashMap<String, AgentVersion>, Strin
 #[cfg(test)]
 mod agent_installation_tests {
     use super::*;
+
+    #[test]
+    fn hermes_source_install_is_discovered_without_a_published_path_command() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("hermes-home");
+        let custom = root.path().join("custom-checkout");
+        for override_dir in [None, Some(custom.into_os_string())] {
+            let install = override_dir
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("hermes-agent"));
+            let bin = install.join(".hermes/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let paths = hermes_extra_search_paths(&home, override_dir);
+            assert!(paths.contains(&bin));
+            assert!(!agent_installed_in("hermes", &[], &paths));
+            let command = bin.join(if cfg!(windows) {
+                "hermes.cmd"
+            } else {
+                "hermes"
+            });
+            std::fs::write(&command, "synthetic launcher").unwrap();
+            assert!(agent_installed_in("hermes", &[], &paths));
+            std::fs::remove_file(command).unwrap();
+            assert!(!agent_installed_in("hermes", &[], &paths));
+        }
+        let paths = hermes_extra_search_paths(&home, None);
+        assert!(paths.contains(&home.join("bin")));
+        assert!(paths.contains(&home.join("hermes-agent/.hermes/bin")));
+    }
+
+    #[test]
+    fn hermes_uninstall_preserves_data_without_reporting_an_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let custom = home.join("custom-hermes-home");
+        for dir in [home.join(".hermes"), custom.clone()] {
+            std::fs::create_dir_all(dir.join("installs/desktop-runtime")).unwrap();
+            std::fs::write(dir.join("config.yaml"), "model: synthetic\n").unwrap();
+            std::fs::write(dir.join("state.db"), []).unwrap();
+        }
+        let env = |name: &str| (name == "HERMES_HOME").then(|| custom.clone().into_os_string());
+        assert!(!cli_config_installed_with_env("hermes", home, &env));
+        let bin = home.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        assert!(!agent_installed_in(
+            "hermes",
+            &[],
+            std::slice::from_ref(&bin)
+        ));
+        let command = bin.join(if cfg!(windows) {
+            "hermes.exe"
+        } else {
+            "hermes"
+        });
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("removed-desktop/hermes"), &command).unwrap();
+            assert!(!agent_installed_in(
+                "hermes",
+                &[],
+                std::slice::from_ref(&bin)
+            ));
+            std::fs::remove_file(&command).unwrap();
+        }
+        std::fs::write(&command, "synthetic standalone CLI").unwrap();
+        assert!(agent_installed_in("hermes", &[], &[bin]));
+        assert!(home.join(".hermes/config.yaml").is_file());
+        assert!(custom.join("state.db").is_file());
+    }
 
     #[test]
     fn history_presence_requires_an_installed_omp_executable() {
@@ -5116,7 +5202,6 @@ mod agent_installation_tests {
             ("opencode", ".config/opencode/opencode.jsonc"),
             ("pi", ".pi/agent/settings.json"),
             ("openclaw", ".openclaw/openclaw.json"),
-            ("hermes", ".hermes/config.yaml"),
             ("kimi", ".kimi/config.toml"),
             ("kimi", ".kimi-code/config.toml"),
             ("qwen", ".qwen/settings.json"),

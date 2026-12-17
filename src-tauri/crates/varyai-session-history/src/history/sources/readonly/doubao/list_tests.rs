@@ -15,6 +15,7 @@ fn string(text: &str, bytes: &mut Vec<u8>) {
 }
 fn value(row: &Value, bytes: &mut Vec<u8>) {
     match row {
+        Value::Null => bytes.push(b'0'),
         Value::String(text) => string(text, bytes),
         Value::Bool(flag) => bytes.push(if *flag { b'T' } else { b'F' }),
         Value::Array(rows) => {
@@ -51,6 +52,9 @@ fn physical(data: &[u8]) -> Vec<u8> {
     .concat()
 }
 fn write_catalog(root: &Path, profile: &str, doc: Value) {
+    write_catalogs(root, profile, &[doc]);
+}
+fn write_catalogs(root: &Path, profile: &str, docs: &[Value]) {
     let folder = root.join(profile).join(catalog::DATABASE);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("CURRENT"), "MANIFEST-000001\n").unwrap();
@@ -65,16 +69,17 @@ fn write_catalog(root: &Path, profile: &str, doc: Value) {
         .encode_utf16()
         .flat_map(u16::to_be_bytes)
         .collect();
-    let mut payload = vec![1, 255, 21, 254];
-    payload.extend([0; 12]);
-    payload.extend([255, 15]);
-    value(&doc, &mut payload);
     let mut batch = 1_u64.to_le_bytes().to_vec();
-    batch.extend(2_u32.to_le_bytes());
-    for (key, body) in [
-        (vec![0, 1, 0, 0, 50, 2, 0], store),
-        (vec![0, 1, 2, 1, 0], payload),
-    ] {
+    batch.extend((docs.len() as u32 + 1).to_le_bytes());
+    let mut records = vec![(vec![0, 1, 0, 0, 50, 2, 0], store)];
+    for (i, doc) in docs.iter().enumerate() {
+        let mut payload = vec![1, 255, 21, 254];
+        payload.extend([0; 12]);
+        payload.extend([255, 15]);
+        value(doc, &mut payload);
+        records.push((vec![0, 1, 2, 1, i as u8], payload));
+    }
+    for (key, body) in records {
         batch.push(1);
         varint(key.len(), &mut batch);
         batch.extend(key);
@@ -89,6 +94,70 @@ fn doc(more: Option<bool>) -> Value {
         row["data"]["hasMore"] = json!(more);
     }
     row
+}
+#[test]
+fn history_owner_does_not_require_supported_sidebar_body() {
+    let root = tempfile::tempdir().unwrap();
+    for body in [
+        json!({"conversations": "new-format"}),
+        json!({"future": []}),
+    ] {
+        write_catalog(
+            root.path(),
+            "Default",
+            json!({
+                "schema":"conversation-list-data-overall-v2",
+                "uid":"fixture-owner", "data":body
+            }),
+        );
+        let path = root.path().join("Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_fixture/system/trajectory.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"role":"user","content":"Synthetic question"}"#).unwrap();
+        let home = store(root.path()).unwrap();
+        let (rows, partial) = super::super::entries(Agent::DoubaoWork, root.path(), &home).unwrap();
+        assert!(partial);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(account_owner(&home, &rows[0]), Ok("fixture-owner".into()));
+        let mut budget = MAX_DISCOVERY_BYTES;
+        assert!(catalog::read(&home, Path::new("Default"), &mut budget).is_err());
+    }
+}
+
+#[test]
+fn history_owner_rejects_absent_or_invalid_snapshot_identity() {
+    let root = tempfile::tempdir().unwrap();
+    for identity in [json!(null), json!(""), json!([])] {
+        write_catalog(
+            root.path(),
+            "Default",
+            json!({
+                "schema":"conversation-list-data-overall-v2", "uid":identity,
+                "data":{"conversations": []}
+            }),
+        );
+        let home = store(root.path()).unwrap();
+        let file = entry(Agent::DoubaoWork, root.path(), "100".into(), PathBuf::from("Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_fixture/system/trajectory.jsonl"), 0);
+        assert!(account_owner(&home, &file).is_err());
+    }
+}
+
+#[test]
+fn history_owner_rejects_conflicting_live_owners_and_missing_envelopes() {
+    let root = tempfile::tempdir().unwrap();
+    for docs in [
+        vec![],
+        vec![json!({"uid":"fixture-owner", "data":{}})],
+        vec![json!({"schema":"fixture", "uid":"fixture-owner"})],
+        vec![
+            doc(Some(false)),
+            json!({"schema":"future-sidebar-v1", "uid":"another-owner", "data":{}}),
+        ],
+    ] {
+        write_catalogs(root.path(), "Default", &docs);
+        let home = store(root.path()).unwrap();
+        let file = entry(Agent::DoubaoWork, root.path(), "100".into(), PathBuf::from("Default/.doubaowork/agent_mode/workspace/.sessions/100/agents/m_fixture/system/trajectory.jsonl"), 0);
+        assert!(account_owner(&home, &file).is_err());
+    }
 }
 #[test]
 fn incomplete_account_catalog_is_reported_without_inventing_or_hiding_cached_sessions() {

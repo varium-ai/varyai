@@ -63,6 +63,8 @@ pub struct ModelCost {
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryMetrics {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usage_breakdown: Vec<UsageBreakdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,9 +80,22 @@ pub struct HistoryMetrics {
     pub redactions: u64,
 }
 
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBreakdown {
+    pub kind: String,
+    pub requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub cost_usd: Option<String>,
+}
+
 impl HistoryMetrics {
     pub fn is_empty(&self) -> bool {
         self.total_tokens.is_none()
+            && self.usage_breakdown.is_empty()
             && self.input_tokens.is_none()
             && self.output_tokens.is_none()
             && self.cache_read_tokens.is_none()
@@ -212,7 +227,11 @@ fn unwrap_user_input(text: &str) -> &str {
 
 fn native_prompt<'a>(text: &'a str, actor: &str) -> &'a str {
     if actor == "openclaw" {
-        return without_openclaw_timestamp(text);
+        let prompt = without_openclaw_timestamp(text);
+        if prompt.len() == text.len() {
+            return prompt;
+        }
+        return without_openclaw_runtime_suffix(prompt);
     }
     if matches!(actor, "workbuddy" | "workbuddy-ai") {
         let mut rest = text.trim();
@@ -269,6 +288,39 @@ fn without_openclaw_timestamp(text: &str) -> &str {
         .is_err()
         || prompt.trim().is_empty()
     {
+        return text;
+    }
+    prompt
+}
+
+fn without_openclaw_runtime_suffix(text: &str) -> &str {
+    let Some((prompt, runtime)) = text.rsplit_once("\n\nRuntime: ") else {
+        return text;
+    };
+    if prompt.trim().is_empty() || runtime.len() > 8192 || runtime.chars().any(char::is_control) {
+        return text;
+    }
+    let mut fields = runtime.split(" | ");
+    for key in [
+        "agent",
+        "session",
+        "host",
+        "os",
+        "node",
+        "active_node",
+        "active_node_identity",
+        "model",
+        "default_model",
+        "shell",
+    ] {
+        let Some((name, value)) = fields.next().and_then(|field| field.split_once('=')) else {
+            return text;
+        };
+        if name != key || value.is_empty() || (key == "session" && !value.starts_with("agent:")) {
+            return text;
+        }
+    }
+    if fields.next().is_some() {
         return text;
     }
     prompt

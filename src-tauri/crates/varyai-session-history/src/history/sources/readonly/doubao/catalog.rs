@@ -65,7 +65,6 @@ pub(super) struct Card {
 }
 #[derive(Default)]
 pub(super) struct Catalog {
-    pub(super) owner: Option<String>,
     pub(super) active: HashMap<String, Card>,
     pub(super) archived: HashSet<String>,
     pub(super) complete: bool,
@@ -98,6 +97,23 @@ fn archived(row: Field<'_>) -> bool {
         .or_else(|| row.string("status"))
         .as_deref()
         == Some("8")
+}
+
+// History authorization needs the live store's owner, not sidebar body compatibility.
+pub(super) fn owner(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Option<String>> {
+    let mut owner = None;
+    for (_, bytes) in super::store::current(home, &profile.join(DATABASE), budget)? {
+        let (root, heap) = super::store::payload(&bytes)?;
+        let row = Field(&heap, &root);
+        row.string("schema").ok_or(UNSUPPORTED)?;
+        row.get("data").ok_or(UNSUPPORTED)?;
+        let uid = row.string("uid").ok_or(UNSUPPORTED)?;
+        if owner.as_ref().is_some_and(|previous| previous != &uid) {
+            return Err(UNSUPPORTED);
+        }
+        owner = Some(uid);
+    }
+    Ok(owner)
 }
 
 pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Option<Catalog>> {
@@ -229,6 +245,5 @@ pub(super) fn read(home: &Dir, profile: &Path, budget: &mut usize) -> Result<Opt
             .remove(id)
             .or_else(|| refs.get(id).and_then(|pid| project_ids.get(pid)).cloned());
     }
-    result.owner = owner;
     Ok(Some(result))
 }

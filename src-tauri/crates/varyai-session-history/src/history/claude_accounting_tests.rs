@@ -1,5 +1,225 @@
 use super::*;
 
+#[test]
+fn subagent_scope_totals_are_independent_of_proxy_or_native_billing_source() {
+    use varyai_backend::services::usage_scope::{self, UsageScope};
+    for proxy in [false, true] {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        for (request, kind, tokens, cost) in [
+            ("main", "main", [16, 18, 0, 0], "0.1"),
+            ("child", "subagent", [59676, 1020, 10240, 0], "0.130576"),
+            ("helper", "auxiliary", [10, 2, 0, 0], "0.02"),
+        ] {
+            insert(
+                &conn,
+                request,
+                "claude",
+                200,
+                tokens,
+                cost,
+                if proxy { "proxy" } else { "session_log" },
+            );
+            usage_scope::record(
+                &conn,
+                request,
+                "claude",
+                &UsageScope {
+                    kind,
+                    subagent: (kind == "subagent").then(|| "fixture-agent".into()),
+                },
+            )
+            .unwrap();
+        }
+        let usage = lookup(
+            &conn,
+            Agent::Claude,
+            "fixture",
+            Some("fixture-session"),
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(usage.metrics.input_tokens, Some(59702));
+        assert_eq!(usage.metrics.output_tokens, Some(1040));
+        assert_eq!(usage.cost.as_deref(), Some("0.250576"));
+        let child = usage
+            .metrics
+            .usage_breakdown
+            .iter()
+            .find(|b| b.kind == "subagent")
+            .unwrap();
+        assert_eq!(
+            child.input_tokens
+                + child.output_tokens
+                + child.cache_read_tokens
+                + child.cache_creation_tokens,
+            70936
+        );
+        assert_eq!(child.cost_usd.as_deref(), Some("0.130576"));
+        assert_eq!(
+            usage
+                .metrics
+                .usage_breakdown
+                .iter()
+                .map(|b| b.input_tokens)
+                .sum::<u64>(),
+            59702
+        );
+    }
+}
+
+#[test]
+fn unassigned_proxy_reconciliation_restores_session_totals_without_global_double_counting() {
+    use varyai_backend::services::usage_stats::{reconcile_proxy_session, DedupKey};
+    let db = Database::memory().unwrap();
+    for agent in Agent::ALL {
+        let conn = db.conn.lock().unwrap();
+        conn.execute("DELETE FROM proxy_request_logs", []).unwrap();
+        insert(
+            &conn,
+            "unassigned",
+            agent.gateway_id(),
+            200,
+            [17609, 63, 10240, 0],
+            "0.37183",
+            "proxy",
+        );
+        conn.execute("UPDATE proxy_request_logs SET session_id=NULL", [])
+            .unwrap();
+        let before = lookup(&conn, agent, "fixture", Some("fixture-session"), &[], true).unwrap();
+        assert!(before.metrics.is_empty());
+        let key = DedupKey {
+            app_type: agent.gateway_id(),
+            model: "unpriced-fixture-model",
+            input_tokens: 17609,
+            output_tokens: 63,
+            cache_read_tokens: 10240,
+            cache_creation_tokens: 0,
+            created_at: 1,
+        };
+        assert!(
+            reconcile_proxy_session(&conn, &key, "fixture-session").unwrap(),
+            "{agent:?}"
+        );
+        assert!(!reconcile_proxy_session(&conn, &key, "fixture-session").unwrap());
+        let usage = lookup(&conn, agent, "fixture", Some("fixture-session"), &[], true).unwrap();
+        assert_eq!(usage.metrics.input_tokens, Some(17609));
+        assert_eq!(usage.metrics.output_tokens, Some(63));
+        assert_eq!(usage.metrics.cache_read_tokens, Some(10240));
+        assert_eq!(usage.cost.as_deref(), Some("0.37183"));
+        assert!(lookup(&conn, agent, "other", Some("other"), &[], true)
+            .unwrap()
+            .metrics
+            .is_empty());
+        drop(conn);
+        let global = db
+            .get_usage_summary(None, None, Some(agent.gateway_id()), None, None)
+            .unwrap();
+        assert_eq!(global.total_requests, 1);
+        assert_eq!(global.total_input_tokens, 17609);
+        assert_eq!(global.total_output_tokens, 63);
+        assert_eq!(
+            global.total_cost.parse::<Decimal>().unwrap(),
+            Decimal::new(37183, 5)
+        );
+    }
+}
+
+#[test]
+fn proxy_session_reconciliation_rejects_ambiguous_failed_conflicting_or_malformed_evidence() {
+    use varyai_backend::services::usage_stats::{reconcile_proxy_session, DedupKey};
+    for change in [
+        "ambiguous",
+        "failed",
+        "foreign-app",
+        "tokens",
+        "model",
+        "time",
+        "assigned",
+        "blank",
+        "malformed",
+    ] {
+        let db = Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        insert(
+            &conn,
+            "unassigned",
+            "claude",
+            200,
+            [10, 3, 20, 5],
+            "0.125",
+            "proxy",
+        );
+        conn.execute("UPDATE proxy_request_logs SET session_id=NULL", [])
+            .unwrap();
+        match change {
+            "ambiguous" => {
+                insert(
+                    &conn,
+                    "second",
+                    "claude",
+                    200,
+                    [10, 3, 20, 5],
+                    "0.125",
+                    "proxy",
+                );
+            }
+            "failed" => {
+                conn.execute("UPDATE proxy_request_logs SET status_code=500", [])
+                    .unwrap();
+            }
+            "foreign-app" => {
+                conn.execute("UPDATE proxy_request_logs SET app_type='codex'", [])
+                    .unwrap();
+            }
+            "tokens" => {
+                conn.execute("UPDATE proxy_request_logs SET output_tokens=4", [])
+                    .unwrap();
+            }
+            "model" => {
+                conn.execute("UPDATE proxy_request_logs SET model='other'", [])
+                    .unwrap();
+            }
+            "time" => {
+                conn.execute("UPDATE proxy_request_logs SET created_at=10000", [])
+                    .unwrap();
+            }
+            "assigned" => {
+                conn.execute("UPDATE proxy_request_logs SET session_id='other'", [])
+                    .unwrap();
+            }
+            _ => {}
+        }
+        let key = DedupKey {
+            app_type: "claude",
+            model: "unpriced-fixture-model",
+            input_tokens: 10,
+            output_tokens: 3,
+            cache_read_tokens: 20,
+            cache_creation_tokens: 5,
+            created_at: 1,
+        };
+        let session = match change {
+            "blank" => "",
+            "malformed" => "bad session",
+            _ => "fixture-session",
+        };
+        assert!(
+            !reconcile_proxy_session(&conn, &key, session).unwrap(),
+            "{change}"
+        );
+        let cost: String = conn
+            .query_row(
+                "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id='unassigned'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cost, "0.125");
+    }
+}
+
 fn insert(
     conn: &Connection,
     request: &str,
@@ -153,7 +373,14 @@ fn observed_failure_projection_is_agent_and_session_scoped_for_every_agent() {
             "proxy",
         );
         let usage = lookup(&conn, agent, "fixture", Some("fixture-session"), &[], true).unwrap();
-        assert!(usage.metrics.is_empty(), "{agent:?}");
+        assert!(usage.metrics.input_tokens.is_none(), "{agent:?}");
+        assert!(usage.metrics.output_tokens.is_none(), "{agent:?}");
+        assert_eq!(usage.metrics.usage_breakdown.len(), 1);
+        assert_eq!(usage.metrics.usage_breakdown[0].kind, "unclassified");
+        assert_eq!(
+            usage.metrics.usage_breakdown[0].cost_usd.as_deref(),
+            Some("0.25")
+        );
         assert_eq!(usage.cost.as_deref(), Some("0.25"), "{agent:?}");
     }
 }

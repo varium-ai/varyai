@@ -170,6 +170,7 @@ pub struct StreamingTimeoutConfig {
 /// - 日志标签
 /// - Session ID（用于日志关联）
 pub struct RequestContext {
+    pub usage_scope: Option<crate::services::usage_scope::UsageScope>,
     /// Original client session for observations; never an internal routing affinity.
     pub tool_session_id: Option<String>,
     pub converted_output: bool,
@@ -312,6 +313,11 @@ impl RequestContext {
         };
 
         Ok(Self {
+            usage_scope: crate::services::usage_scope::UsageScope::request(
+                app_type_str,
+                headers,
+                body,
+            ),
             tool_session_id: session_result.client_provided.then(|| session_id.clone()),
             converted_output: false,
             tool_schemas,
@@ -347,6 +353,7 @@ impl RequestContext {
         session: Option<&str>,
     ) -> Self {
         Self {
+            usage_scope: None,
             tool_session_id: None,
             converted_output: false,
             tool_schemas: crate::proxy::tool_observation::mount::collect_tool_schemas(body, actor),
@@ -385,6 +392,7 @@ impl RequestContext {
     #[cfg(test)]
     pub(super) fn for_tool_risk_test(body: &serde_json::Value) -> Self {
         Self {
+            usage_scope: None,
             tool_session_id: None,
             converted_output: false,
             tool_schemas: crate::proxy::tool_observation::mount::collect_tool_schemas(

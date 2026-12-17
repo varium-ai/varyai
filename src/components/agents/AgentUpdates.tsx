@@ -162,7 +162,9 @@ export function AgentVersionTag({
   const cliVersion =
     cli?.version ?? (desktop?.source === "cli" ? desktop.version : null);
   const appVersion =
-    app !== "codex" && desktop?.source === "desktop" ? desktop.version : null;
+    app !== "codex" && app !== "hermes" && desktop?.source === "desktop"
+      ? desktop.version
+      : null;
   const waitingForExit = updates.deferred.includes(app);
   const updating = updates.active.includes(app);
   const showVersions = updatePromptState.visible;

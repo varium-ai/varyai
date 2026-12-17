@@ -24,7 +24,8 @@ use varyai_backend::error::AppError;
 use varyai_backend::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use varyai_backend::proxy::usage::parser::TokenUsage;
 use varyai_backend::services::usage_stats::{
-    find_model_pricing, has_matching_proxy_usage_log, should_skip_session_insert, DedupKey,
+    find_model_pricing, has_matching_proxy_usage_log, reconcile_proxy_session,
+    should_skip_session_insert, DedupKey,
 };
 
 #[path = "session_usage_claude_repair.rs"]
@@ -517,6 +518,8 @@ fn sync_single_file(
     let mut read_error: Option<String> = None;
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
+    let mut scopes = HashMap::new();
+    let nested = native_subagent_path(file_path);
 
     loop {
         buf.clear();
@@ -605,7 +608,10 @@ fn sync_single_file(
                 .get("timestamp")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
-            session_id: current_session_id.clone(),
+            session_id: nested
+                .as_ref()
+                .map(|(parent, _)| parent.clone())
+                .or_else(|| current_session_id.clone()),
         };
 
         if let Some(existing) = messages.get(&msg_id) {
@@ -619,6 +625,12 @@ fn sync_single_file(
                 .cache_creation_tokens
                 .max(existing.cache_creation_tokens);
             parsed.stop_reason = parsed.stop_reason.or_else(|| existing.stop_reason.clone());
+        }
+        if let Some(scope) = varyai_backend::services::usage_scope::UsageScope::native_claude(
+            &value,
+            nested.as_ref().map(|(_, agent)| agent.as_str()),
+        ) {
+            scopes.insert(msg_id.clone(), scope);
         }
         messages.insert(msg_id, parsed);
     }
@@ -657,6 +669,15 @@ fn sync_single_file(
             msg.message_id
         );
 
+        if let Some(scope) = scopes.get(&msg.message_id) {
+            let key = native_dedup_key(msg);
+            varyai_backend::services::usage_stats::record_native_usage_scope(
+                &tx,
+                &request_id,
+                &key,
+                scope,
+            )?;
+        }
         match insert_session_log_entry_on_conn(&tx, &request_id, msg) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
@@ -664,6 +685,18 @@ fn sync_single_file(
                 log::warn!("[SESSION-SYNC] 插入失败 ({}): {e}", msg.message_id);
                 skipped += 1;
             }
+        }
+    }
+
+    for msg in messages.values() {
+        if let Some(scope) = scopes.get(&msg.message_id) {
+            let request = format!("session:{}", msg.message_id);
+            varyai_backend::services::usage_stats::record_native_usage_scope(
+                &tx,
+                &request,
+                &native_dedup_key(msg),
+                scope,
+            )?;
         }
     }
 
@@ -793,6 +826,34 @@ pub fn update_sync_state_on_conn(
     Ok(())
 }
 
+fn native_subagent_path(path: &Path) -> Option<(String, String)> {
+    let folder = path
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "subagents"))?;
+    let parent = folder.parent()?.file_name()?.to_str()?;
+    let agent = path.file_stem()?.to_str()?.strip_prefix("agent-")?;
+    if parent.is_empty() || agent.is_empty() {
+        return None;
+    }
+    Some((parent.into(), agent.into()))
+}
+
+fn native_dedup_key(msg: &ParsedAssistantUsage) -> DedupKey<'_> {
+    DedupKey {
+        app_type: "claude",
+        model: &msg.model,
+        input_tokens: msg.input_tokens,
+        output_tokens: msg.output_tokens,
+        cache_read_tokens: msg.cache_read_tokens,
+        cache_creation_tokens: msg.cache_creation_tokens,
+        created_at: msg
+            .timestamp
+            .as_deref()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map_or(0, |at| at.timestamp()),
+    }
+}
+
 /// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)。
 ///
 /// 调用方持有连接锁（通常在事务内）。
@@ -852,6 +913,9 @@ fn insert_session_log_entry_on_conn(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
+    if let Some(session) = msg.session_id.as_deref() {
+        reconcile_proxy_session(conn, &dedup_key, session)?;
+    }
     if previous.is_some() && has_matching_proxy_usage_log(conn, &dedup_key)? {
         conn.execute(
             "DELETE FROM proxy_request_logs WHERE request_id=?1 AND data_source='session_log'
@@ -961,6 +1025,33 @@ fn find_model_pricing_for_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_subagent_usage_keeps_parent_and_scope_with_and_without_proxy() {
+        for proxied in [false, true] {
+            let db = Database::memory().unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let folder = temp.path().join("parent-session/subagents");
+            fs::create_dir_all(&folder).unwrap();
+            let path = folder.join("agent-child.jsonl");
+            let row = serde_json::json!({"type":"assistant","sessionId":"parent-session","agentId":"child","isSidechain":true,"timestamp":"2026-12-15T00:00:00Z","message":{"id":"child-message","model":"fixture-model","usage":{"input_tokens":59676,"output_tokens":1020,"cache_read_input_tokens":10240}}});
+            fs::write(&path, format!("{row}\n")).unwrap();
+            if proxied {
+                db.conn.lock().unwrap().execute_batch("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,total_cost_usd,latency_ms,status_code,created_at,data_source) VALUES('proxy-child','fixture','claude','fixture-model',59676,1020,10240,0,'0.130576',0,200,1797292800,'proxy');").unwrap();
+            }
+            sync_single_file(&db, &path, None).unwrap();
+            let conn = db.conn.lock().unwrap();
+            let (parent,kind,child):(String,String,String)=conn.query_row("SELECT l.session_id,s.kind,s.subagent_id FROM proxy_request_logs l JOIN usage_request_scopes s ON s.request_id=l.request_id AND s.app_type=l.app_type",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+            assert_eq!(
+                (parent.as_str(), kind.as_str(), child.as_str()),
+                ("parent-session", "subagent", "child")
+            );
+            let count: u32 = conn
+                .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+    }
 
     #[test]
     fn sync_result_notification_is_coalesced_to_one_call() {
@@ -1113,6 +1204,12 @@ mod tests {
             row.get(0)
         })?;
         assert_eq!(count, 1);
+
+        let session: Option<String> =
+            conn.query_row("SELECT session_id FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(session.as_deref(), Some("session-1"));
 
         Ok(())
     }

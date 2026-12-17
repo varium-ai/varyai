@@ -346,6 +346,7 @@ pub async fn handle_custom(
         bytes.to_vec()
     };
     let job = is_model.then(|| Job {
+        scope: crate::services::usage_scope::UsageScope::request("qoder", &parts.headers, &payload),
         app_type: "qoder".into(),
         db: state.db.clone(),
         provider_id: id,
@@ -478,6 +479,7 @@ pub async fn handle_official(
         http::HeaderValue::from_static("identity"),
     );
     let job = Job {
+        scope: crate::services::usage_scope::UsageScope::request("qoder", &parts.headers, &payload),
         app_type: "qoder".into(),
         db: state.db,
         provider_id: "qoder-official".into(),

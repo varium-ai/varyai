@@ -180,7 +180,34 @@ async fn routed_chat_streams_account_for_usage_without_exposing_unrequested_fram
             _ => assert_eq!(body.get("stream_options"), options.as_ref()),
         }
     }
-    let expected = agents.len() + 2;
+    for &app in &agents {
+        let parent = format!("synthetic-{app}-auxiliary");
+        let response = client.post(format!("http://127.0.0.1:{}/connections/{app}/v1/chat/completions",endpoint.port))
+            .bearer_auth(format!("synthetic-local-{app}"))
+            .header("x-session-id", &parent)
+            .header("x-openai-subagent", "thread_title")
+            .json(&json!({"model":alias,"stream":true,"messages":[{"role":"user","content":"Synthetic auxiliary request"}]}))
+            .send().await?;
+        assert_eq!(response.status(), StatusCode::OK, "{app}");
+        assert_eq!(response.text().await?, format!("{TEXT}{DONE}"), "{app}");
+        let body = received
+            .recv()
+            .await
+            .ok_or("fixture auxiliary request missing")?;
+        assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+    for app in ["claude", "claude-desktop"] {
+        let response = client.post(format!("http://127.0.0.1:{}/connections/{app}/v1/chat/completions",endpoint.port))
+            .bearer_auth(format!("synthetic-local-{app}"))
+            .header("x-session-id",format!("synthetic-{app}-child"))
+            .header("x-claude-code-agent-id","synthetic-child")
+            .json(&json!({"model":alias,"stream":true,"messages":[{"role":"user","content":"Synthetic child request"}]}))
+            .send().await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await?, format!("{TEXT}{DONE}"));
+        received.recv().await.ok_or("fixture child missing")?;
+    }
+    let expected = agents.len() * 2 + 4;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let count = db.conn.lock().map_err(|_| "usage database locked")?.query_row(
@@ -190,6 +217,20 @@ async fn routed_chat_streams_account_for_usage_without_exposing_unrequested_fram
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await??;
+    {
+        let conn = db.conn.lock().map_err(|_| "usage database locked")?;
+        for app in &agents {
+            let kind:String=conn.query_row("SELECT s.kind FROM usage_request_scopes s JOIN proxy_request_logs l ON l.request_id=s.request_id AND l.app_type=s.app_type WHERE l.app_type=?1 AND l.session_id=?2",rusqlite::params![app,format!("history v1:{}",runtime.traces.history_match_key(app,&format!("synthetic-{app}-auxiliary")))],|r|r.get(0))?;
+            assert_eq!(kind, "auxiliary", "{app}");
+        }
+        for app in ["claude", "claude-desktop"] {
+            let (kind,child):(String,String)=conn.query_row("SELECT s.kind,s.subagent_id FROM usage_request_scopes s JOIN proxy_request_logs l ON l.request_id=s.request_id AND l.app_type=s.app_type WHERE l.app_type=?1 AND l.session_id=?2",rusqlite::params![app,format!("history v1:{}",runtime.traces.history_match_key(app,&format!("synthetic-{app}-child")))],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            assert_eq!(
+                (kind.as_str(), child.as_str()),
+                ("subagent", "synthetic-child")
+            );
+        }
+    }
     let rows = runtime.traces.history_observations()?;
     let history_key = runtime
         .traces

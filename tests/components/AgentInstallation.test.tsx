@@ -557,7 +557,6 @@ describe("Agent installation shortcuts", () => {
         "grokbuild",
         "opencode",
         "openclaw",
-        "hermes",
         "pi",
         "qwen",
       ].includes(app);

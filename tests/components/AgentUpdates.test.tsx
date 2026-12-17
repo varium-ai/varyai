@@ -168,6 +168,31 @@ beforeEach(() => {
   vi.mocked(settingsApi.installDesktopAgent).mockResolvedValue();
 });
 describe("Agent versions and updates", () => {
+  it("keeps the existing Hermes display when Desktop is discovered", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      hermes: true,
+    });
+    vi.mocked(settingsApi.getAgentVersions).mockResolvedValue({
+      hermes: {
+        supported: true,
+        installed: true,
+        version: "0.27.1",
+        latest_version: null,
+        source: "desktop",
+      },
+    });
+    mount();
+    const row = await screen.findByRole("article", { name: "apps.hermes" });
+    await waitFor(() =>
+      expect(settingsApi.getAgentVersions).toHaveBeenCalled(),
+    );
+    expect(within(row).queryByText("App 0.27.1")).not.toBeInTheDocument();
+    expect(within(row).queryByText("0.27.1")).not.toBeInTheDocument();
+    expect(
+      within(row).queryByRole("button", { name: "agentUpdates.update" }),
+    ).not.toBeInTheDocument();
+    expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+  });
   it.each<AppId>(["claude-desktop", "trae"])(
     "offers and verifies desktop updates for %s",
     async (app) => {
@@ -1514,74 +1539,101 @@ describe("Agent versions and updates", () => {
     expect(screen.queryByText("agentInstall.missingNode")).toBeNull();
   });
 
-  it("finishes Hermes installation with a local version even if the directory refresh stalls", async () => {
-    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
-      hermes: false,
-      claude: true,
-    });
-    vi.mocked(settingsApi.runToolLifecycleAction).mockImplementation(
-      async () => {
-        vi.mocked(proxyApi.getAgentInstallations).mockReturnValue(
-          new Promise(() => {}),
-        );
-        vi.mocked(settingsApi.getToolVersions).mockImplementation(
-          async (_, __, localOnly) =>
-            localOnly ? versions("hermes") : new Promise(() => {}),
-        );
-      },
-    );
-    mount();
-    const tab = await screen.findByRole("tab", {
-      name: /agentConnections\.directory\.notInstalled/,
-    });
-    fireEvent.mouseDown(tab);
-    fireEvent.click(tab);
-    const row = await screen.findByRole("group", { name: "apps.hermes" });
-    fireEvent.click(
-      within(row).getByRole("button", { name: "agentInstall.install" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "agentInstall.confirm" }),
-    );
-    await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith("agentInstall.installed"),
-    );
-  });
-
-  it("clears the Hermes install state and reports an installer timeout", async () => {
-    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
-      claude: true,
-      hermes: false,
-    });
-    vi.mocked(settingsApi.runToolLifecycleAction).mockRejectedValue(
-      "tool_lifecycle_timeout",
-    );
-    mount();
-    const tab = await screen.findByRole("tab", {
-      name: /agentConnections\.directory\.notInstalled/,
-    });
-    fireEvent.mouseDown(tab);
-    fireEvent.click(tab);
-    const row = await screen.findByRole("group", { name: "apps.hermes" });
-    fireEvent.click(
-      within(row).getByRole("button", { name: "agentInstall.install" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "agentInstall.confirm" }),
-    );
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
-        "agentInstall.timedOut",
+  it.each(
+    (["macos", "windows", "wsl"] as const).flatMap((envType) =>
+      [false, true].map((compact) => ({ envType, compact })),
+    ),
+  )(
+    "opens the Hermes website instead of installing on $envType, compact=$compact",
+    async ({ envType, compact }) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        hermes: false,
+        claude: true,
+      });
+      vi.mocked(settingsApi.getToolVersions).mockImplementation(async (tools) =>
+        versions(tools![0]).map((entry) => ({ ...entry, env_type: envType })),
       );
-      expect(
+      vi.mocked(settingsApi.openExternal).mockResolvedValue(undefined);
+      mount(undefined, undefined, compact);
+      if (compact) {
+        fireEvent.click(await screen.findByText("agentConnections.moreTools"));
+      } else {
+        const tab = await screen.findByRole("tab", {
+          name: /agentConnections\.directory\.notInstalled/,
+        });
+        fireEvent.mouseDown(tab);
+        fireEvent.click(tab);
+      }
+      const row = await screen.findByRole("group", { name: "apps.hermes" });
+      fireEvent.click(
         within(row).getByRole("button", { name: "agentInstall.install" }),
-      ).toBeEnabled();
-    });
-    expect(settingsApi.runToolLifecycleAction).toHaveBeenCalledWith(
-      ["hermes"],
-      "install",
-    );
-  });
+      );
+      const dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).getByText("agentInstall.websiteHint"),
+      ).toBeInTheDocument();
+      expect(
+        within(dialog).queryByText("agentInstall.consent"),
+      ).not.toBeInTheDocument();
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name: "agentInstall.openWebsite",
+        }),
+      );
+      await waitFor(() =>
+        expect(settingsApi.openExternal).toHaveBeenCalledWith(
+          "https://hermesagent.com/",
+        ),
+      );
+      await waitFor(() =>
+        expect(toast.info).toHaveBeenCalledWith("agentInstall.websiteOpened"),
+      );
+      expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+      expect(settingsApi.installDesktopAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["cancel", "failure"] as const)(
+    "handles Hermes website %s without installing",
+    async (outcome) => {
+      vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+        hermes: false,
+        claude: true,
+      });
+      vi.mocked(settingsApi.openExternal).mockRejectedValue(
+        "synthetic-open-failure",
+      );
+      mount();
+      const tab = await screen.findByRole("tab", {
+        name: /agentConnections\.directory\.notInstalled/,
+      });
+      fireEvent.mouseDown(tab);
+      fireEvent.click(tab);
+      const row = await screen.findByRole("group", { name: "apps.hermes" });
+      fireEvent.click(
+        within(row).getByRole("button", { name: "agentInstall.install" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", {
+          name:
+            outcome === "cancel" ? "common.cancel" : "agentInstall.openWebsite",
+        }),
+      );
+      if (outcome === "cancel")
+        expect(settingsApi.openExternal).not.toHaveBeenCalled();
+      else
+        await waitFor(() =>
+          expect(toast.error).toHaveBeenCalledWith("agentInstall.failed"),
+        );
+      await waitFor(() =>
+        expect(
+          within(row).getByRole("button", { name: "agentInstall.install" }),
+        ).toBeEnabled(),
+      );
+      expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+    },
+  );
 
   it("stops a running CLI installation and reports the stop", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({

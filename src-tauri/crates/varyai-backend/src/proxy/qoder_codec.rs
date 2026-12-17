@@ -18,39 +18,44 @@ fn unavailable() -> ProxyError {
     ProxyError::ConfigError("Qoder CN codec is unavailable or this client version is unsupported; the request was not forwarded".into())
 }
 static LIMIT: OnceLock<Semaphore> = OnceLock::new();
+
+async fn run_codec(binary: PathBuf, worker: PathBuf, input: Value) -> Result<Value, ProxyError> {
+    let _permit = LIMIT
+        .get_or_init(|| Semaphore::new(4))
+        .acquire()
+        .await
+        .map_err(|_| unavailable())?;
+    let mut child = tokio::process::Command::new(binary)
+        .args(["-e", include_str!("qoder_codec.cjs")])
+        .env_clear()
+        .env("ELECTRON_RUN_AS_NODE", "1")
+        .env("VARYAI_QODER_WORKER", worker)
+        .env("NODE_NO_WARNINGS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| unavailable())?;
+    let data = serde_json::to_vec(&input).map_err(|_| unavailable())?;
+    let mut stdin = child.stdin.take().ok_or_else(unavailable)?;
+    stdin.write_all(&data).await.map_err(|_| unavailable())?;
+    drop(stdin);
+    let output = child.wait_with_output().await.map_err(|_| unavailable())?;
+    if !output.status.success() {
+        return Err(unavailable());
+    }
+    let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| unavailable())?;
+    if value.get("error").is_some() {
+        return Err(unavailable());
+    }
+    Ok(value)
+}
+
 pub async fn call(input: Value) -> Result<Value, ProxyError> {
     let operation = async {
-        let _permit = LIMIT
-            .get_or_init(|| Semaphore::new(4))
-            .acquire()
-            .await
-            .map_err(|_| unavailable())?;
         let (binary, worker) = installation()?;
-        let mut child = tokio::process::Command::new(binary)
-            .args(["-e", include_str!("qoder_codec.cjs")])
-            .env_clear()
-            .env("ELECTRON_RUN_AS_NODE", "1")
-            .env("VARYAI_QODER_WORKER", worker)
-            .env("NODE_NO_WARNINGS", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| unavailable())?;
-        let data = serde_json::to_vec(&input).map_err(|_| unavailable())?;
-        let mut stdin = child.stdin.take().ok_or_else(unavailable)?;
-        stdin.write_all(&data).await.map_err(|_| unavailable())?;
-        drop(stdin);
-        let output = child.wait_with_output().await.map_err(|_| unavailable())?;
-        if !output.status.success() {
-            return Err(unavailable());
-        }
-        let value: Value = serde_json::from_slice(&output.stdout).map_err(|_| unavailable())?;
-        if value.get("error").is_some() {
-            return Err(unavailable());
-        }
-        Ok(value)
+        run_codec(binary, worker, input).await
     };
     tokio::time::timeout(Duration::from_secs(20), operation)
         .await
@@ -60,14 +65,32 @@ pub async fn check() -> Result<(), ProxyError> {
     call(json!({"operation":"check"})).await.map(|_| ())
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
     #[tokio::test]
+    async fn missing_binary_fails_closed_with_sanitized_error() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing_bin = temp.path().join("missing-qoder-binary");
+        let missing_worker = temp.path().join("missing-worker.mjs");
+        let err = run_codec(
+            missing_bin.clone(),
+            missing_worker,
+            json!({"operation": "check"}),
+        )
+        .await
+        .expect_err("missing binary must fail closed");
+        let message = err.to_string();
+        assert!(message.contains("Qoder CN codec is unavailable"));
+        assert!(!message.contains(&missing_bin.to_string_lossy().to_string()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "opt-in: requires a locally installed Qoder CN app on macOS"]
     async fn qoder_runtime_does_not_trust_an_uninstalled_synthetic_root() {
-        if installation().is_err() {
-            return;
-        }
+        installation().expect("installed Qoder CN.app");
         let temp = tempfile::tempdir().expect("directory");
         let certificate = crate::services::qoder_certificate::create_at(temp.path().join("cert"))
             .expect("synthetic certificate");
@@ -76,11 +99,12 @@ mod tests {
             .expect("runtime trust probe");
         assert_eq!(result, json!({"trusted": false}));
     }
+
+    #[cfg(target_os = "macos")]
     #[tokio::test]
+    #[ignore = "opt-in: requires a supported locally installed Qoder CN SDK on macOS"]
     async fn qoder_installed_runtime_decodes_redacts_and_resigns_large_native_payload() {
-        if installation().is_err() {
-            return;
-        }
+        installation().expect("installed Qoder CN.app");
         check().await.expect("supported installed SDK");
         let headers = json!({"authorization":format!("Bearer test.{}.test",base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD,br#"{"info":"synthetic-user-info"}"#)),"cosy-machineid":"synthetic-machine","cosy-version":"test","cosy-user":"synthetic-user","cosy-key":"synthetic-key"});
         let text = format!(

@@ -13,8 +13,7 @@ pub(super) fn account_owner(home: &Dir, file: &FileEntry) -> Result<String> {
         return Err(STALE);
     }
     let mut budget = MAX_DISCOVERY_BYTES;
-    catalog::read(home, Path::new(name), &mut budget)?
-        .and_then(|catalog| catalog.owner)
+    catalog::owner(home, Path::new(name), &mut budget)?
         .filter(|owner| !owner.is_empty())
         .ok_or("sessionHistory.doubaoAccountUnavailable")
 }

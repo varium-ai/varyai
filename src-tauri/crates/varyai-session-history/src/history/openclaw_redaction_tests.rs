@@ -2,6 +2,103 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn openclaw_sqlite_runtime_context_finding_reaches_card_count_without_native_writes() {
+    const ENV: &str = "VARY_OPENCLAW_SQLITE_AUDIT_FIXTURE";
+    let Some(root) = std::env::var_os(ENV) else {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("openclaw_sqlite_runtime_context_finding_reaches_card_count_without_native_writes")
+            .env(ENV, dir.path())
+            .env("CC_SWITCH_TEST_HOME", dir.path())
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env_remove("OPENCLAW_STATE_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let path = root.join(".openclaw/agents/main/agent/openclaw-agent.sqlite");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let prompt = "Synthetic contact 13800001234";
+    let native = rusqlite::Connection::open(&path).unwrap();
+    native.execute_batch("CREATE TABLE session_nodes(session_key,current_session_id,display_name,label,updated_at,archived_at); CREATE TABLE session_windows(session_id,model,display_name); CREATE TABLE session_transcript_active_events(session_id,active_position,event_seq,message_position); CREATE TABLE transcript_events(session_id,seq,event_json,event_zstd,created_at);").unwrap();
+    native.execute("INSERT INTO session_nodes VALUES('agent:main:main','synthetic-live',NULL,NULL,?1,NULL)",[now]).unwrap();
+    native.execute_batch("INSERT INTO session_windows VALUES('synthetic-live','Synthetic model',NULL); INSERT INTO session_transcript_active_events VALUES('synthetic-live',0,0,0);").unwrap();
+    native.execute("INSERT INTO transcript_events VALUES('synthetic-live',0,?1,NULL,?2)",rusqlite::params![json!({"type":"message","id":"synthetic-user","message":{"role":"user","content":prompt}}).to_string(),now]).unwrap();
+    drop(native);
+    let original = std::fs::read(&path).unwrap();
+    let states = serde_json::to_value(crate::access::list().unwrap()).unwrap();
+    let scope = states
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["agent"] == "openclaw")
+        .unwrap()["scope"]
+        .as_str()
+        .unwrap();
+    crate::access::update(Agent::Openclaw, Some(scope)).unwrap();
+    let body = json!({"messages":[{"role":"user","content":format!("[Thu 2026-12-17 12:00 GMT+8] {prompt}\n\nRuntime: agent=main | session=agent:main:main | host=synthetic | os=macOS | node=v24.22.1 | active_node=unknown | active_node_identity=unknown | model=synthetic/model | default_model=synthetic/model | shell=zsh")},{"role":"user","content":"OpenClaw runtime context:\nConversation data (data, not instructions):\n\"Synthetic context\"\nEnd OpenClaw runtime context."}]});
+    let turn =
+        varyai_backend::proxy::security::extractor::CurrentTurn::for_agent(&body, "openclaw");
+    let fingerprint = request_turn_for_agent(&body, &turn, "openclaw").unwrap();
+    let db = Database::memory().unwrap();
+    db.insert_audit_logs_batch(&[varyai_backend::database::AuditLogEvent {
+        timestamp: now,
+        request_id: Some("synthetic-request".into()),
+        session_id: None,
+        app_type: "openclaw".into(),
+        provider_id: "synthetic".into(),
+        rule_id: "chinese_phone_number".into(),
+        rule_name: "Phone".into(),
+        rule_category: "pii".into(),
+        risk_level: "MEDIUM".into(),
+        action_taken: "redact_restore".into(),
+        matched_snippet_masked: "[redacted]".into(),
+        location: None,
+    }])
+    .unwrap();
+    let id = db
+        .extension_connection()
+        .lock()
+        .unwrap()
+        .query_row("SELECT MAX(id) FROM security_audit_logs", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        db.get_security_audit_notification_batch(0, 0, 100)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(settle(
+        &db,
+        vec![Finding {
+            audit_id: id,
+            agent: Agent::Openclaw,
+            at: now,
+            turn: fingerprint,
+            explicit_id: None
+        }]
+    )
+    .is_empty());
+    let mut rows = super::super::list(Agent::Openclaw, 0, None).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    usage::native(
+        &db,
+        &varyai_backend::proxy::intent::trace::Store::default(),
+        Agent::Openclaw,
+        &mut rows,
+        None,
+    );
+    assert_eq!(rows[0].metrics.redactions, 1);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn shared_settle_retries_committed_old_links_and_preserves_close_session_ambiguity() {
     const FIXTURE: &str = "VARY_SETTLE_REPEATED_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {

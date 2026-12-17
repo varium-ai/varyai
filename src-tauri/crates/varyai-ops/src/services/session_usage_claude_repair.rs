@@ -44,6 +44,36 @@ mod tests {
     }
 
     #[test]
+    fn retained_attribution_repairs_previously_skipped_proxy_without_reimporting() {
+        let db = Database::memory().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session.jsonl");
+        let cursor = fixture(&db, &path);
+        let bytes = fs::read(&path).unwrap();
+        db.conn.lock().unwrap().execute_batch("DELETE FROM proxy_request_logs;
+            INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,total_cost_usd,latency_ms,status_code,created_at,data_source)
+            VALUES('unassigned','fixture','claude','fixture-model',16,18,12800,0,'0.5',19,200,1797292800,'proxy');").unwrap();
+        assert_eq!(repair_file(&db, &path, &cursor).unwrap().0, 1);
+        assert_eq!(repair_file(&db, &path, &cursor).unwrap(), (0, 0));
+        let row: (u32, String, String, i64) = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*),session_id,total_cost_usd,latency_ms FROM proxy_request_logs",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (1, "fixture-session".into(), "0.5".into(), 19));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            load_sync_cursors(&db).unwrap()[path.to_string_lossy().as_ref()].last_byte_offset,
+            cursor.last_byte_offset
+        );
+    }
+
+    #[test]
     fn retained_detail_repair_never_recreates_pruned_or_unproven_rows() {
         for mutation in [
             "DELETE FROM proxy_request_logs",
@@ -174,7 +204,7 @@ mod tests {
         let cursor = fixture(&db, &path);
         db.conn.lock().unwrap().execute_batch("INSERT INTO proxy_request_logs(request_id,provider_id,app_type,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,total_cost_usd,latency_ms,status_code,created_at,data_source) VALUES('gateway','fixture','claude','fixture-model',16,18,12800,0,'0.5',0,200,1797292800,'proxy');
             CREATE TRIGGER no_delete BEFORE DELETE ON proxy_request_logs BEGIN SELECT RAISE(ABORT,'fixture delete'); END;").unwrap();
-        assert_eq!(repair_file(&db, &path, &cursor).unwrap(), (0, 1));
+        assert_eq!(repair_file(&db, &path, &cursor).unwrap(), (1, 1));
         let rows: (u32,u32,String) = db.conn.lock().unwrap().query_row("SELECT COUNT(*),SUM(cache_read_tokens),MAX(total_cost_usd) FROM proxy_request_logs", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
         assert_eq!(rows, (2, 12800, "0.5".into()));
     }
@@ -405,7 +435,7 @@ pub(super) fn repair_file(
         return Ok((0, 1));
     }
     let marker = format!(
-        "claude_usage_snapshot_repair_v1:{:x}",
+        "claude_usage_snapshot_repair_v3:{:x}",
         Sha256::digest(path.to_string_lossy().as_bytes())
     );
     if db.get_setting(&marker)?.is_some() {
@@ -432,6 +462,8 @@ pub(super) fn repair_file(
         return Ok((0, 1));
     }
     let mut snapshots: HashMap<String, Vec<ParsedAssistantUsage>> = HashMap::new();
+    let mut scopes = HashMap::new();
+    let nested = native_subagent_path(path);
     for (index, line) in data.split(|byte| *byte == b'\n').enumerate() {
         if index >= 50_000 {
             return Ok((0, 1));
@@ -449,9 +481,18 @@ pub(super) fn repair_file(
         if !message["usage"].is_object() {
             continue;
         }
-        let Some(parsed) = parse_snapshot(&value) else {
+        let Some(mut parsed) = parse_snapshot(&value) else {
             return Ok((0, 1));
         };
+        if let Some((parent, _)) = &nested {
+            parsed.session_id = Some(parent.clone());
+        }
+        if let Some(scope) = varyai_backend::services::usage_scope::UsageScope::native_claude(
+            &value,
+            nested.as_ref().map(|(_, id)| id.as_str()),
+        ) {
+            scopes.insert(parsed.message_id.clone(), scope);
+        }
         snapshots
             .entry(parsed.message_id.clone())
             .or_default()
@@ -471,6 +512,41 @@ pub(super) fn repair_file(
     let mut updated = 0;
     let mut skipped = 0;
     for (message_id, rows) in snapshots {
+        // Only retained journals with verified cursors may repair skipped imports.
+        // Prefer the final cumulative snapshot; never synthesize a new ledger row.
+        if let Some(best) = rows.last().filter(|best| {
+            rows.iter().all(|row| {
+                row.model == best.model
+                    && row.session_id == best.session_id
+                    && counters(row)
+                        .iter()
+                        .zip(counters(best))
+                        .all(|(old, new)| *old <= new)
+            })
+        }) {
+            if let (Some(session), Some(timestamp)) =
+                (best.session_id.as_deref(), snapshot_timestamp(best))
+            {
+                let key = DedupKey {
+                    app_type: "claude",
+                    model: &best.model,
+                    input_tokens: best.input_tokens,
+                    output_tokens: best.output_tokens,
+                    cache_read_tokens: best.cache_read_tokens,
+                    cache_creation_tokens: best.cache_creation_tokens,
+                    created_at: timestamp,
+                };
+                updated += u32::from(reconcile_proxy_session(&tx, &key, session)?);
+                if let Some(scope) = scopes.get(&message_id) {
+                    varyai_backend::services::usage_stats::record_native_usage_scope(
+                        &tx,
+                        &format!("session:{message_id}"),
+                        &key,
+                        scope,
+                    )?;
+                }
+            }
+        }
         let request_id = format!(
             "{}{}",
             varyai_backend::proxy::usage::parser::SESSION_REQUEST_ID_PREFIX,

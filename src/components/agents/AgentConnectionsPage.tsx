@@ -170,7 +170,7 @@ const hasDirectoryRewards = (app: AppId) =>
 const modelControlApps = ["workbuddy", "workbuddy-ai", "qoder"] as const;
 const needsModelControl = (app: AppId | null) =>
   modelControlApps.some((known) => known === app);
-const hybridDesktopApps = new Set<AppId>(["codex", "kimi"]);
+const hybridDesktopApps = new Set<AppId>(["codex", "kimi", "hermes"]);
 const isTrae = (app: AppId | null) => app === "trae" || app === "trae-intl";
 const websites: Record<AppId, string | null> = {
   t3code: "https://t3.codes/",
@@ -185,7 +185,7 @@ const websites: Record<AppId, string | null> = {
   gemini: "https://geminicli.com/",
   grokbuild: "https://grok.com/",
   openclaw: "https://openclaw.ai/",
-  hermes: "https://github.com/NousResearch/hermes-agent",
+  hermes: "https://hermesagent.com/",
   qoder: "https://qoder.cn/",
   doubaowork: "https://www.doubao.com/work",
   trae: "https://www.trae.cn/",
