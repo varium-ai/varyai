@@ -6627,6 +6627,7 @@ dependencies = [
  "varyai-backend",
  "varyai-dlp-core",
  "varyai-dlp-payload",
+ "varyai-dlp-restoration",
  "varyai-ops",
  "varyai-protocol-transforms",
  "varyai-proxy-core",
@@ -6766,6 +6767,7 @@ dependencies = [
  "varyai-agent-spec",
  "varyai-dlp-core",
  "varyai-dlp-payload",
+ "varyai-dlp-restoration",
  "varyai-protocol-bridge",
  "varyai-protocol-transforms",
  "varyai-proxy-core",
@@ -6800,6 +6802,27 @@ dependencies = [
  "serde_json",
  "varyai-dlp-core",
  "varyai-protocol-transforms",
+]
+
+[[package]]
+name = "varyai-dlp-restoration"
+version = "0.5.0"
+dependencies = [
+ "async-stream",
+ "bytes",
+ "futures",
+ "getrandom 0.2.17",
+ "hmac",
+ "http",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "varyai-dlp-core",
+ "varyai-dlp-payload",
+ "varyai-protocol-bridge",
 ]
 
 [[package]]

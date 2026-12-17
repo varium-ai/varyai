@@ -8,6 +8,7 @@ members = [
     "crates/varyai-protocol-transforms",
     "crates/varyai-dlp-core",
     "crates/varyai-dlp-payload",
+    "crates/varyai-dlp-restoration",
     "crates/varyai-protocol-bridge",
     "crates/varyai-proxy-core",
     "crates/varyai-usage-script",
@@ -25,6 +26,7 @@ default-members = [
     "crates/varyai-protocol-transforms",
     "crates/varyai-dlp-core",
     "crates/varyai-dlp-payload",
+    "crates/varyai-dlp-restoration",
     "crates/varyai-protocol-bridge",
     "crates/varyai-proxy-core",
     "crates/varyai-usage-script",
@@ -250,6 +252,7 @@ opt-level = 2
 [dev-dependencies]
 varyai-dlp-core = { path = "crates/varyai-dlp-core", features = ["test-support"] }
 varyai-dlp-payload = { path = "crates/varyai-dlp-payload", features = ["test-support"] }
+varyai-dlp-restoration = { path = "crates/varyai-dlp-restoration", features = ["test-support"] }
 varyai-protocol-transforms = { path = "crates/varyai-protocol-transforms" }
 varyai-proxy-core = { path = "crates/varyai-proxy-core", features = ["test-support"] }
 varyai-backend = { path = "crates/varyai-backend", features = ["test-support"] }

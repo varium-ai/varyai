@@ -1,0 +1,41 @@
+[package]
+name = "varyai-dlp-restoration"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+default = []
+slim-macos-pr-tests = []
+test-support = [
+    "dep:tempfile",
+    "varyai-dlp-core/test-support",
+    "varyai-dlp-payload/test-support",
+]
+
+[dependencies]
+varyai-dlp-core = { path = "../varyai-dlp-core" }
+varyai-dlp-payload = { path = "../varyai-dlp-payload" }
+varyai-protocol-bridge = { path = "../varyai-protocol-bridge" }
+async-stream = "0.3"
+bytes = "1.5"
+futures = "0.3"
+getrandom = "0.2"
+hmac = "0.12"
+http = "1"
+log = { version = "0.4", features = ["std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+varyai-dlp-core = { path = "../varyai-dlp-core", features = ["test-support"] }
+varyai-dlp-payload = { path = "../varyai-dlp-payload", features = ["test-support"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+tempfile = "3"

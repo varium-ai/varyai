@@ -37,19 +37,7 @@ use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
 
-/// Forwarder-issued routing facts, separate from exact actual-send authority.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum DlpResponsesOperation {
-    Responses,
-    Compact,
-}
-
-pub struct DlpOperationDescriptor<'a> {
-    pub(super) base_prefix: &'a str,
-    pub(super) query: &'a str,
-    pub(super) route_mode: &'a str,
-    pub(super) operation: DlpResponsesOperation,
-}
+pub use varyai_dlp_restoration::operation::{DlpOperationDescriptor, DlpResponsesOperation};
 
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 const GATEWAY_USER_AGENT: &str = concat!("varyai/", env!("CARGO_PKG_VERSION"));

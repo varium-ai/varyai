@@ -138,7 +138,14 @@ fn parse_risk(value: &str) -> RiskLevel {
 static POLICY_GATE: OnceLock<DlpPolicyGate> = OnceLock::new();
 const DETECTION_CATALOG_REVISION: u64 = 1;
 
+fn history_policy_hook(revision: u64, operation: &mut dyn FnMut()) -> bool {
+    policy_gate()
+        .with_history_revision(revision, operation)
+        .is_some()
+}
+
 fn policy_gate() -> &'static DlpPolicyGate {
+    varyai_dlp_restoration::host::register_history_policy_hook(history_policy_hook);
     POLICY_GATE.get_or_init(DlpPolicyGate::new)
 }
 

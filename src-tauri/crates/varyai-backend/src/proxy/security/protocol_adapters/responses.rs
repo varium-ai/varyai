@@ -7,12 +7,14 @@ pub(in crate::proxy::security) use crate::proxy::security::request_preparation::
     prepare_codex_request_with_history as prepare_request_with_history,
     RequestHistoryClassification,
 };
+#[allow(unused_imports)]
 pub(in crate::proxy::security) use crate::proxy::security::response_restoration::{
     failed_sse_frame_at, stage_json_response_bound, ArgumentNormalizationMode,
     OriginalXaiArguments, ResponsesJsonInspection, ResponsesSseInspection, RestoreError,
     SseRestorationState,
 };
 #[cfg(test)]
+#[allow(unused_imports)]
 pub(in crate::proxy::security) use crate::proxy::security::response_restoration::{
     prepare_text_projection, serialize_json_with_budget, stage_json_response, RestoredJsonResponse,
     TextProjectionStream,
