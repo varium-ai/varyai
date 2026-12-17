@@ -347,7 +347,7 @@ pub(super) fn install(
         return Err("alreadyInstalled".to_owned());
     }
     let (expected_id, expected_team) = expected_macos_identity(app)?;
-    let client = crate::proxy::http_client::get();
+    let client = varyai_backend::proxy::http_client::get();
     let resolved = runtime.block_on(async {
         tokio::select! {
             biased;
@@ -437,7 +437,7 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
     let version =
         agent_versions::version_number(&bundle_field(&target, "CFBundleShortVersionString")?)
             .ok_or_else(|| "identity".to_owned())?;
-    let client = crate::proxy::http_client::get();
+    let client = varyai_backend::proxy::http_client::get();
     let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {

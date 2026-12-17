@@ -39,13 +39,11 @@ chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 tauri = { version = "2.8.2", features = ["macos-private-api", "tray-icon", "protocol-asset", "image-png"] }
 tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
 tauri-plugin-store = "2"
 dirs = "6.0"
 toml = "0.8"
 toml_edit = "0.22"
 reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
-arboard = { version = "3.6", default-features = false }
 flate2 = "1"
 brotli = "8"
 zstd = "0.13"
@@ -95,7 +93,6 @@ sys-locale = "0.3"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-roxmltree = "0.20"
 winreg = "0.52"
 windows-sys = { version = "0.61", features = [
     "Wdk_System_Threading",
@@ -139,7 +136,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-roxmltree = "0.20"
 varyai-dlp-core = { path = "../varyai-dlp-core", features = ["test-support"] }
 varyai-dlp-payload = { path = "../varyai-dlp-payload", features = ["test-support"] }
 varyai-proxy-core = { path = "../varyai-proxy-core", features = ["test-support"] }

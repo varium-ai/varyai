@@ -861,6 +861,10 @@ pub fn run() {
     panic_hook::setup_panic_hook();
     // Register vertical Agent plugins for Strangler Fig dispatch.
     varyai_agents::ensure_installed();
+    // Register runtime Qwen version detector from varyai-ops.
+    varyai_backend::services::agent_clients::register_qwen_version_detector(
+        varyai_ops::misc_commands::detect_qwen_version,
+    );
 
     let mut builder = tauri::Builder::default();
 

@@ -73,6 +73,11 @@ pub fn detect_qwen_version() -> Option<String> {
     version
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub fn detect_qwen_version() -> Option<String> {
+    None
+}
+
 const AGENTS: &[&str] = &[
     "hermes",
     "claude-desktop",
@@ -258,7 +263,7 @@ pub(super) async fn get_versions() -> Result<HashMap<String, AgentVersion>, Stri
             })
             .await
             .map_err(|_| "Agent version check failed".to_owned())?;
-            let client = crate::proxy::http_client::get();
+            let client = varyai_backend::proxy::http_client::get();
             if channel_matches {
                 info.latest_version = drop_latest_behind_local(
                     latest_version(&client, app, &info).await,

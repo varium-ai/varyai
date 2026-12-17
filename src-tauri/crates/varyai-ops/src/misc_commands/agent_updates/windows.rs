@@ -327,7 +327,7 @@ where
         .ok_or_else(|| "download".to_owned())?;
     let temp = tempfile::tempdir().map_err(|_| "download".to_owned())?;
     let package = temp.path().join(&resolved.main.filename);
-    let client = crate::proxy::http_client::get();
+    let client = varyai_backend::proxy::http_client::get();
 
     on_progress(DesktopInstallProgress {
         stage: "downloading",
@@ -386,7 +386,7 @@ pub(super) fn install(
     if desktop_apps::windows::detect(app, &snapshot).is_some() {
         return Err("alreadyInstalled".to_owned());
     }
-    let client = crate::proxy::http_client::get();
+    let client = varyai_backend::proxy::http_client::get();
     let resolved = runtime.block_on(async {
         tokio::select! {
             biased;
@@ -409,7 +409,7 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
     let installed =
         desktop_apps::windows::detect(app, &snapshot).ok_or_else(|| "notInstalled".to_owned())?;
     let current_version = installed.version.ok_or_else(|| "identity".to_owned())?;
-    let client = crate::proxy::http_client::get();
+    let client = varyai_backend::proxy::http_client::get();
     let resolved = runtime
         .block_on(agent_packages::resolve_current(&client, app))
         .ok_or_else(|| "unavailable".to_owned())?;

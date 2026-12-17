@@ -1,11 +1,11 @@
 //! Shared desktop presence and version discovery. Never launch an application.
 use super::*;
 
-#[cfg(any(windows, test))]
-pub(super) mod windows;
+#[cfg(any(windows, test, feature = "test-support"))]
+pub mod windows;
 
-pub(super) const UPDATE_STAGE_PREFIX: &str = ".varyai-agent-update-";
-pub(super) const INSTALL_STAGE_PREFIX: &str = ".varyai-agent-install-";
+pub const UPDATE_STAGE_PREFIX: &str = ".varyai-agent-update-";
+pub const INSTALL_STAGE_PREFIX: &str = ".varyai-agent-install-";
 
 pub fn excluded_desktop_bundle_path(path: &Path) -> bool {
     path.components().any(|component| {
@@ -40,7 +40,7 @@ fn ids(app: &str) -> &'static [&'static str] {
     }
 }
 
-pub(super) fn find_in(app: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+pub fn find_in(app: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     if agent_desktop_bundles(app).is_empty() {
         return None;
     }
@@ -106,7 +106,7 @@ fn find_matching(
     None
 }
 
-pub(super) fn bosagent_bundle_id(path: &Path) -> Option<String> {
+pub fn bosagent_bundle_id(path: &Path) -> Option<String> {
     let resolved = path.canonicalize().ok()?;
     if path.is_symlink() || !resolved.is_dir() || excluded_desktop_bundle_path(&resolved) {
         return None;
@@ -130,7 +130,7 @@ fn matches(app: &str, path: &Path, named: bool) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn field(bundle: &Path, key: &str) -> Option<String> {
+pub fn field(bundle: &Path, key: &str) -> Option<String> {
     use objc2_foundation::{
         NSData, NSDictionary, NSPropertyListMutabilityOptions, NSPropertyListSerialization,
         NSString,
@@ -155,7 +155,7 @@ pub(super) fn field(bundle: &Path, key: &str) -> Option<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn field(bundle: &Path, key: &str) -> Option<String> {
+pub fn field(bundle: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
     let pattern = Regex::new(&format!(
         r"<key>{}</key>\s*<string>([^<]+)</string>",
@@ -165,7 +165,7 @@ pub(super) fn field(bundle: &Path, key: &str) -> Option<String> {
     Some(pattern.captures(&text)?.get(1)?.as_str().into())
 }
 
-pub(super) fn find(app: &str) -> Option<PathBuf> {
+pub fn find(app: &str) -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;
     }
@@ -178,7 +178,9 @@ pub(super) fn find(app: &str) -> Option<PathBuf> {
 
 #[cfg(all(target_os = "macos", not(any(test, feature = "test-support"))))]
 fn spotlight(app: &str) -> Option<PathBuf> {
+    use once_cell::sync::Lazy;
     use std::{
+        collections::HashMap,
         process::{Command, Stdio},
         sync::Mutex,
         time::{Duration, Instant},
@@ -266,7 +268,7 @@ fn spotlight(_: &str) -> Option<PathBuf> {
     None
 }
 
-pub(super) fn update_channel_matches(app: &str, bundle: &Path) -> bool {
+pub fn update_channel_matches(app: &str, bundle: &Path) -> bool {
     if app == "deepseek-harness" {
         let Ok(bytes) = std::fs::read(bundle.join("Contents/Resources/app-update.yml")) else {
             return false;

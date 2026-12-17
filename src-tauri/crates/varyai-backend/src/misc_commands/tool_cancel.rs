@@ -10,24 +10,24 @@ use std::sync::Arc;
 
 /// Cross-thread cancel request for one tool's lifecycle command.
 #[derive(Clone, Default)]
-pub(super) struct CancelFlag(Arc<AtomicBool>);
+pub struct CancelFlag(Arc<AtomicBool>);
 
 impl CancelFlag {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(super) fn cancel(&self) {
+    pub fn cancel(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
 
-    pub(super) fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 
     /// True when both handles signal the same run, so a stale guard cannot
     /// unregister a newer attempt for the same tool.
-    pub(super) fn same_request(&self, other: &Self) -> bool {
+    pub fn same_request(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }

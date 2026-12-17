@@ -9,6 +9,7 @@
 
 pub mod codex_history_migration;
 pub mod deeplink;
+pub mod misc_commands;
 pub mod services;
 pub mod telemetry;
 
