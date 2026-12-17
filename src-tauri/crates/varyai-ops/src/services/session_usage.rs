@@ -24,7 +24,8 @@ use varyai_backend::error::AppError;
 use varyai_backend::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use varyai_backend::proxy::usage::parser::TokenUsage;
 use varyai_backend::services::usage_stats::{
-    find_model_pricing, has_matching_proxy_usage_log, should_skip_session_insert, DedupKey,
+    find_model_pricing, has_matching_proxy_usage_log, reconcile_proxy_session,
+    should_skip_session_insert, DedupKey,
 };
 
 #[path = "session_usage_claude_repair.rs"]
@@ -852,6 +853,9 @@ fn insert_session_log_entry_on_conn(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
+    if let Some(session) = msg.session_id.as_deref() {
+        reconcile_proxy_session(conn, &dedup_key, session)?;
+    }
     if previous.is_some() && has_matching_proxy_usage_log(conn, &dedup_key)? {
         conn.execute(
             "DELETE FROM proxy_request_logs WHERE request_id=?1 AND data_source='session_log'
@@ -1113,6 +1117,12 @@ mod tests {
             row.get(0)
         })?;
         assert_eq!(count, 1);
+
+        let session: Option<String> =
+            conn.query_row("SELECT session_id FROM proxy_request_logs", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(session.as_deref(), Some("session-1"));
 
         Ok(())
     }

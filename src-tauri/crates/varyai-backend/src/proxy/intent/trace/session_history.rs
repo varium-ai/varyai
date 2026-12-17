@@ -41,6 +41,16 @@ pub fn checked_client_id<'a>(
     {
         return Err(());
     }
+    checked_accounting_id(agent, headers, body)
+}
+
+// Accounting uses explicit parent identity even for classified side requests.
+// Chat admission and audit identity retain their independent stricter checks.
+fn checked_accounting_id<'a>(
+    agent: &str,
+    headers: &'a HeaderMap,
+    body: &'a Value,
+) -> Result<Option<&'a str>, ()> {
     let specific: &[&str] = match agent {
         "claude" => &["x-claude-code-session-id", "claude-code-session-id"],
         "claude-desktop" => &["x-claude-code-session-id", "thread-id", "thread_id"],
@@ -164,10 +174,7 @@ impl Store {
         headers: &HeaderMap,
         body: &Value,
     ) -> Option<String> {
-        if request_kind(headers, false).is_some() {
-            return None;
-        }
-        let id = client_id(agent, headers, body)?;
+        let id = checked_accounting_id(agent, headers, body).ok().flatten()?;
         Some(format!("history v1:{}", self.history_match_key(agent, id)))
     }
 

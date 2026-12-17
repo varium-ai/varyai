@@ -4,7 +4,40 @@ use http::{HeaderMap, HeaderValue};
 use serde_json::{json, Value};
 
 #[test]
-fn explicit_history_accounting_ids_are_agent_scoped_and_exclude_side_requests() {
+fn accounting_parent_identity_survives_auxiliary_classification() {
+    let store = Store::default();
+    for agent in Agent::ALL {
+        let app = agent.gateway_id();
+        let body = json!({"session_id":"fixture-parent"});
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-openai-subagent",
+            HeaderValue::from_static("thread_title"),
+        );
+        if matches!(agent, Agent::Claude | Agent::ClaudeDesktop) {
+            headers.insert(
+                "x-claude-code-agent-id",
+                HeaderValue::from_static("fixture-subagent"),
+            );
+        }
+        assert_eq!(
+            store.accounting_history_id(app, &headers, &body),
+            Some(format!(
+                "history v1:{}",
+                store.history_match_key(app, "fixture-parent")
+            ))
+        );
+        assert_eq!(
+            store.accounting_history_id(app, &headers, &Value::Null),
+            None
+        );
+        headers.insert("x-session-id", HeaderValue::from_static("conflict"));
+        assert_eq!(store.accounting_history_id(app, &headers, &body), None);
+    }
+}
+
+#[test]
+fn explicit_history_accounting_ids_are_agent_scoped_and_include_side_usage() {
     let store = Store::default();
     for agent in Agent::ALL {
         let app = agent.gateway_id();
@@ -32,7 +65,13 @@ fn explicit_history_accounting_ids_are_agent_scoped_and_exclude_side_requests() 
             "x-openai-subagent",
             HeaderValue::from_static("thread_title"),
         );
-        assert_eq!(store.accounting_history_id(app, &headers, &body), None);
+        assert_eq!(
+            store.accounting_history_id(app, &headers, &body),
+            Some(format!(
+                "history v1:{}",
+                store.history_match_key(app, "fixture-history")
+            ))
+        );
     }
 }
 

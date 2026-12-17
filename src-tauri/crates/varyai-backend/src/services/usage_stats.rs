@@ -529,8 +529,7 @@ static MATCHING_PROXY_USAGE_LOG_SQL: LazyLock<String> = LazyLock::new(|| {
     let app_type_match = dedup_app_type_match_sql("l.app_type", "?1");
     let opaque_session_model = opaque_routing_model_sql("?2");
     format!(
-        "SELECT EXISTS (
-            SELECT 1
+        "SELECT l.request_id
             FROM proxy_request_logs l
             WHERE {l_data_source} = 'proxy'
               AND {app_type_match}
@@ -557,19 +556,22 @@ static MATCHING_PROXY_USAGE_LOG_SQL: LazyLock<String> = LazyLock::new(|| {
                   OR LOWER(l.model) = 'unknown'
                   OR LOWER(?2) = 'unknown'
                   OR {opaque_session_model}
-              )
-        )"
+              ) LIMIT 2"
     )
 });
 
 pub fn has_matching_proxy_usage_log(conn: &Connection, key: &DedupKey) -> Result<bool, AppError> {
+    Ok(!matching_proxy_usage_logs(conn, key)?.is_empty())
+}
+
+fn matching_proxy_usage_logs(conn: &Connection, key: &DedupKey) -> Result<Vec<String>, AppError> {
     let allow_missing_cache_creation =
         matches!(key.app_type, "codex" | "gemini" | "opencode") && key.cache_creation_tokens == 0;
     let is_cache_inclusive = crate::services::sql_helpers::is_cache_inclusive_app(key.app_type);
 
     conn.prepare_cached(&MATCHING_PROXY_USAGE_LOG_SQL)
         .and_then(|mut stmt| {
-            stmt.query_row(
+            stmt.query_map(
                 params![
                     key.app_type,
                     key.model,
@@ -582,10 +584,40 @@ pub fn has_matching_proxy_usage_log(conn: &Connection, key: &DedupKey) -> Result
                     allow_missing_cache_creation as i64,
                     is_cache_inclusive as i64,
                 ],
-                |row| row.get::<_, bool>(0),
-            )
+                |row| row.get(0),
+            )?
+            .collect()
         })
         .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))
+}
+
+/// Bind only a unique successful proxy witness, without rewriting its bill.
+/// Called by native import workers, never by request forwarding.
+pub fn reconcile_proxy_session(
+    conn: &Connection,
+    key: &DedupKey,
+    session: &str,
+) -> Result<bool, AppError> {
+    if session.trim().is_empty()
+        || session.len() > 256
+        || session.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Ok(false);
+    }
+    let matches = matching_proxy_usage_logs(conn, key)?;
+    let [request] = matches.as_slice() else {
+        return Ok(false);
+    };
+    // A deduplication candidate alone is insufficient for attribution: require
+    // the exact Agent and a concrete matching model, not wildcard fallbacks.
+    conn.execute(
+        "UPDATE proxy_request_logs SET session_id=?1 WHERE request_id=?2
+        AND app_type=?3 AND (LOWER(model)=LOWER(?4) OR LOWER(request_model)=LOWER(?4))
+        AND LOWER(?4)<>'unknown' AND (session_id IS NULL OR session_id='')",
+        params![session, request, key.app_type, key.model],
+    )
+    .map(|updated| updated == 1)
+    .map_err(|_| AppError::Database("Unable to reconcile native usage session".into()))
 }
 
 /// grokbuild 会话导入的接管活动守卫：给定时刻 ±窗口内存在任何 grokbuild

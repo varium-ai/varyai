@@ -180,7 +180,23 @@ async fn routed_chat_streams_account_for_usage_without_exposing_unrequested_fram
             _ => assert_eq!(body.get("stream_options"), options.as_ref()),
         }
     }
-    let expected = agents.len() + 2;
+    for &app in &agents {
+        let parent = format!("synthetic-{app}-auxiliary");
+        let response = client.post(format!("http://127.0.0.1:{}/connections/{app}/v1/chat/completions",endpoint.port))
+            .bearer_auth(format!("synthetic-local-{app}"))
+            .header("x-session-id", &parent)
+            .header("x-openai-subagent", "thread_title")
+            .json(&json!({"model":alias,"stream":true,"messages":[{"role":"user","content":"Synthetic auxiliary request"}]}))
+            .send().await?;
+        assert_eq!(response.status(), StatusCode::OK, "{app}");
+        assert_eq!(response.text().await?, format!("{TEXT}{DONE}"), "{app}");
+        let body = received
+            .recv()
+            .await
+            .ok_or("fixture auxiliary request missing")?;
+        assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+    let expected = agents.len() * 2 + 2;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let count = db.conn.lock().map_err(|_| "usage database locked")?.query_row(
