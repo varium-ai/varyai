@@ -168,6 +168,31 @@ beforeEach(() => {
   vi.mocked(settingsApi.installDesktopAgent).mockResolvedValue();
 });
 describe("Agent versions and updates", () => {
+  it("keeps the existing Hermes display when Desktop is discovered", async () => {
+    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
+      hermes: true,
+    });
+    vi.mocked(settingsApi.getAgentVersions).mockResolvedValue({
+      hermes: {
+        supported: true,
+        installed: true,
+        version: "0.27.1",
+        latest_version: null,
+        source: "desktop",
+      },
+    });
+    mount();
+    const row = await screen.findByRole("article", { name: "apps.hermes" });
+    await waitFor(() =>
+      expect(settingsApi.getAgentVersions).toHaveBeenCalled(),
+    );
+    expect(within(row).queryByText("App 0.27.1")).not.toBeInTheDocument();
+    expect(within(row).queryByText("0.27.1")).not.toBeInTheDocument();
+    expect(
+      within(row).queryByRole("button", { name: "agentUpdates.update" }),
+    ).not.toBeInTheDocument();
+    expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+  });
   it.each<AppId>(["claude-desktop", "trae"])(
     "offers and verifies desktop updates for %s",
     async (app) => {

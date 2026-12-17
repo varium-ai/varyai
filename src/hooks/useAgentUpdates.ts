@@ -233,6 +233,8 @@ export function useAgentUpdates(
   });
   const updatable = installed.filter((app) => {
     const info = desktop.data?.[app];
+    // Bundled Desktop owns its runtime and updater; never update it through PATH CLI.
+    if (app === "hermes" && info?.source === "desktop") return false;
     return cliTools[app]
       ? isUpdateAvailable(cli.get(app)?.version, cli.get(app)?.latest_version)
       : info?.supported &&

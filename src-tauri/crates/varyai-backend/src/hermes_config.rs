@@ -62,8 +62,38 @@ pub fn get_hermes_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
+    if let Some(data) = std::env::var_os("HERMES_DESKTOP_USER_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(data).join("hermes-home");
+    }
+    #[cfg(windows)]
+    if std::env::var_os("CC_SWITCH_TEST_HOME").is_none()
+        && std::env::var_os("HERMES_HOME").is_none()
+    {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment") {
+            if let Ok(value) = key.get_value::<String, _>("HERMES_HOME") {
+                if !value.trim().is_empty() {
+                    return PathBuf::from(value.trim());
+                }
+            }
+        }
+    }
+    let default = default_hermes_dir();
+    let suffix = std::env::var_os("HERMES_DATA_DIR_SUFFIX").filter(|v| !v.is_empty());
+    if let Some(suffix) = suffix {
+        let mut path = default.into_os_string();
+        path.push(suffix);
+        return PathBuf::from(path);
+    }
+    #[cfg(windows)]
+    {
+        let legacy = crate::config::get_home_dir().join(".hermes");
+        if !default.is_dir() && legacy.is_dir() {
+            return legacy;
+        }
+    }
 
-    default_hermes_dir()
+    default
 }
 
 /// 平台默认 Hermes 目录(Windows):对齐 Hermes `_get_platform_default_hermes_home()`——
@@ -1142,6 +1172,29 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use std::sync::{Mutex, OnceLock};
+
+    #[test]
+    #[serial]
+    fn hermes_desktop_isolated_home_and_suffix_match_upstream_precedence() {
+        with_test_home(|| {
+            let names = ["HERMES_DESKTOP_USER_DATA_DIR", "HERMES_DATA_DIR_SUFFIX"];
+            let saved = names.map(std::env::var_os);
+            let root = tempfile::tempdir().unwrap();
+            std::env::set_var(names[0], root.path());
+            std::env::set_var(names[1], "-synthetic");
+            assert_eq!(get_hermes_dir(), root.path().join("hermes-home"));
+            std::env::remove_var(names[0]);
+            let mut expected = default_hermes_dir().into_os_string();
+            expected.push("-synthetic");
+            assert_eq!(get_hermes_dir(), PathBuf::from(expected));
+            for (name, value) in names.into_iter().zip(saved) {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        });
+    }
 
     fn test_guard() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();

@@ -568,20 +568,27 @@ fn hermes_scope_sql(conn: &Connection, single: bool) -> Option<String> {
     {
         return None;
     }
+    // Current Hermes persists the source used by declared_conversation_scope. Legacy
+    // schemas predate created_source and used CLI affinity for the local transport.
+    let source = if columns.contains("created_source") {
+        "s.source"
+    } else {
+        "'cli'"
+    };
     let has_generations = !schema(conn, "conversation_generations")
         .unwrap_or_default()
         .is_empty();
     let (join, generation) = if has_generations {
         (
-            "LEFT JOIN conversation_generations g ON g.source='cli' AND g.session_key=s.session_key",
+            format!("LEFT JOIN conversation_generations g ON g.source={source} AND g.session_key=s.session_key"),
             "COALESCE(g.generation,0)",
         )
     } else {
-        ("", "0")
+        (String::new(), "0")
     };
     let filter = if single { "s.id=?1 AND " } else { "" };
     Some(format!(
-        "SELECT s.id, s.session_key, {generation} FROM sessions s
+        "SELECT s.id, s.session_key, {generation}, {source} FROM sessions s
          {join}
          WHERE {filter}s.source='local' AND s.parent_session_id IS NULL AND s.chat_id=s.id
            AND length(s.session_key)<=1024 AND s.session_key LIKE 'agent:%'
@@ -590,13 +597,13 @@ fn hermes_scope_sql(conn: &Connection, single: bool) -> Option<String> {
     ))
 }
 
-fn hermes_scope_id(key: &str, generation: i64) -> String {
+fn hermes_scope_id(source: &str, key: &str, generation: i64) -> String {
     let boundary = if generation > 0 {
         generation.to_string()
     } else {
         String::new()
     };
-    let hash = digest(format!("cli|{key}|{boundary}").as_bytes());
+    let hash = digest(format!("{source}|{key}|{boundary}").as_bytes());
     format!("hermes_gwk_{}", &hash[..24])
 }
 
@@ -613,14 +620,15 @@ pub(in crate::history) fn hermes_audit_scopes(root: &Path, home: &Dir) -> HashMa
     let mut scopes = HashMap::new();
     if let Ok(mut rows) = stmt.query([]) {
         while let Ok(Some(row)) = rows.next() {
-            let (Ok(id), Ok(key), Ok(generation)) = (
+            let (Ok(id), Ok(key), Ok(generation), Ok(source)) = (
                 row.get::<_, String>(0),
                 row.get::<_, String>(1),
                 row.get::<_, i64>(2),
+                row.get::<_, String>(3),
             ) else {
                 continue;
             };
-            scopes.insert(id, hermes_scope_id(&key, generation));
+            scopes.insert(id, hermes_scope_id(&source, &key, generation));
         }
     }
     scopes
@@ -724,7 +732,7 @@ pub(in crate::history) fn hermes_metadata<'a>(
                  FROM main HAVING COUNT(*)<=?2)
          )"
     ).ok();
-    // Hermes maps the local DM transport to the CLI cache scope. Only use a route owned by this
+    // Match the persisted source and conversation boundary. Only use a route owned by this
     // physical session. A fork or a shared chat key cannot identify a unique conversation.
     let mut scope = hermes_scope_sql(&db.conn, true).and_then(|q| db.conn.prepare(&q).ok());
     for row in rows {
@@ -733,7 +741,8 @@ pub(in crate::history) fn hermes_metadata<'a>(
                 .query_row([&row.native_id], |r| {
                     let key: String = r.get(1)?;
                     let generation: i64 = r.get(2)?;
-                    Ok(hermes_scope_id(&key, generation))
+                    let source: String = r.get(3)?;
+                    Ok(hermes_scope_id(&source, &key, generation))
                 })
                 .ok();
         }

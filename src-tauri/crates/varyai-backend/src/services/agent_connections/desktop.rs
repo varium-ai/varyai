@@ -114,6 +114,7 @@ pub fn supports_restart(app: &str) -> bool {
             | "deepseek-harness"
             | "t3code"
             | "bosagent"
+            | "hermes"
     )
 }
 
@@ -136,6 +137,7 @@ fn bundle_ids(app: &str) -> &'static [&'static str] {
         "workbuddy" => &["com.tencent.workbuddy.mac"],
         "workbuddy-ai" => &["com.workbuddy.workbuddy-ai"],
         "codex" => &["com.openai.codex"],
+        "hermes" => &["com.nousresearch.hermes-bundled", "com.nousresearch.hermes"],
         "qoder" => &["com.qodercn.app"],
         "trae" => &["cn.trae.app"],
         "trae-intl" => &["com.trae.app"],
@@ -151,6 +153,14 @@ fn bundle_ids(app: &str) -> &'static [&'static str] {
 
 #[cfg(target_os = "macos")]
 fn selected_bundle_ids(app: &str) -> Result<&'static [&'static str], String> {
+    if app == "hermes" && std::env::var_os("CC_SWITCH_TEST_HOME").is_none() {
+        let Some(identity) = crate::commands::installed_hermes_desktop_identity() else {
+            return Ok(bundle_ids(app));
+        };
+        let ids = bundle_ids(app);
+        let index = ids.iter().position(|id| *id == identity).ok_or(FAILED)?;
+        return Ok(&ids[index..index + 1]);
+    }
     if app == "bosagent" && std::env::var_os("CC_SWITCH_TEST_HOME").is_none() {
         let identity = crate::commands::installed_bosagent_identity().ok_or(FAILED)?;
         let ids = bundle_ids(app);
@@ -1314,6 +1324,11 @@ mod tests {
         assert!(supports_restart("deepseek-harness"));
         assert!(supports_restart("t3code"));
         assert!(supports_restart("bosagent"));
+        assert!(supports_restart("hermes"));
+        assert_eq!(
+            bundle_ids("hermes"),
+            &["com.nousresearch.hermes-bundled", "com.nousresearch.hermes"]
+        );
         assert_eq!(bundle_ids("workbuddy"), &["com.tencent.workbuddy.mac"]);
         assert_eq!(bundle_ids("workbuddy-ai"), &["com.workbuddy.workbuddy-ai"]);
         assert_eq!(
@@ -1745,7 +1760,6 @@ mod tests {
             "grokbuild",
             "opencode",
             "openclaw",
-            "hermes",
             "pi",
             "qwen",
             "glm",

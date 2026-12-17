@@ -38,6 +38,7 @@ fn process_names(app: &str) -> &'static [&'static str] {
         "workbuddy" => &["WorkBuddy.exe", "WorkBuddy-app.exe"],
         "workbuddy-ai" => &["WorkBuddyAI.exe", "WorkBuddyAI-app.exe", "WorkBuddy.exe"],
         "codex" => &["ChatGPT.exe", "Codex.exe"],
+        "hermes" => &["Hermes.exe", "Hermes Agent.exe"],
         "qoder" => &["Qoder CN.exe", "QoderCN.exe"],
         "trae" => &["Trae CN.exe"],
         "trae-intl" => &["Trae.exe"],
@@ -121,6 +122,11 @@ fn app_layouts(app: &str) -> &'static [(&'static str, &'static str)] {
     match app {
         "claude-desktop" => &[("Claude", "Claude.exe")],
         "codex" => &[("Codex", "Codex.exe")],
+        "hermes" => &[
+            ("Hermes Agent", "Hermes Agent.exe"),
+            ("Hermes", "Hermes.exe"),
+            ("hermes-desktop", "Hermes.exe"),
+        ],
         "workbuddy" => &[("WorkBuddy", "WorkBuddy.exe")],
         "workbuddy-ai" => &[
             ("WorkBuddyAI", "WorkBuddyAI.exe"),
@@ -210,6 +216,9 @@ fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {
 
 fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
     let image = normalize(image);
+    if app == "hermes" && hermes_package_image(&image, programs) {
+        return true;
+    }
     if installed_images(app, local, programs)
         .iter()
         .any(|path| normalize(path) == image)
@@ -251,6 +260,40 @@ fn matches_image(app: &str, image: &str, local: &str, programs: &str) -> bool {
     (pieces.len() == 2 || (pieces.len() == 3 && pieces[1] == "app"))
         && (pieces[0].starts_with("claude_") || pieces[0].starts_with("anthropicpbc.claude_"))
         && pieces.last() == Some(&"claude.exe")
+}
+
+fn hermes_package_image(image: &str, programs: &str) -> bool {
+    let programs = normalize(programs);
+    if programs.is_empty() {
+        return false;
+    }
+    let prefix = format!("{programs}\\windowsapps\\");
+    let image = normalize(image);
+    let Some(relative) = image.strip_prefix(&prefix) else {
+        return false;
+    };
+    let Some((package, executable)) = relative.split_once('\\') else {
+        return false;
+    };
+    let parts = package.split('_').collect::<Vec<_>>();
+    if parts.len() != 5 || !parts[3].is_empty() || !matches!(parts[2], "x64" | "arm64" | "x86") {
+        return false;
+    }
+    let version = parts[1].split('.').collect::<Vec<_>>();
+    if version.len() != 4
+        || version
+            .iter()
+            .any(|v| v.is_empty() || v.parse::<u16>().is_err())
+    {
+        return false;
+    }
+    let expected = match (parts[0], parts[4]) {
+        ("nousresearch.hermesbundled", "e60prshbsznhj")
+        | ("nousresearchinc.hermesagent", "sznbd6dv1j3v4") => "hermes agent.exe",
+        ("nousresearch.hermes", "e60prshbsznhj") => "hermes.exe",
+        _ => return false,
+    };
+    executable == expected || executable == format!("app\\{expected}")
 }
 
 fn versioned_workbuddy_executable(app: &str) -> &'static str {
@@ -380,6 +423,20 @@ fn cold_launch_aumid(
 ) -> Result<Option<&'static str>, String> {
     let entries: &[(&str, &str)] = match app {
         "codex" => &[(CODEX_PACKAGE_FAMILY, CODEX_AUMID)],
+        "hermes" => &[
+            (
+                "NousResearch.HermesBundled_e60prshbsznhj",
+                "NousResearch.HermesBundled_e60prshbsznhj!HermesBundled",
+            ),
+            (
+                "NousResearch.Hermes_e60prshbsznhj",
+                "NousResearch.Hermes_e60prshbsznhj!Hermes",
+            ),
+            (
+                "NousResearchInc.HermesAgent_sznbd6dv1j3v4",
+                "NousResearchInc.HermesAgent_sznbd6dv1j3v4!HermesBundled",
+            ),
+        ],
         "claude-desktop" => &[
             ("Claude_pzs8sxrjxfjjc", "Claude_pzs8sxrjxfjjc!Claude"),
             (
@@ -973,6 +1030,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hermes_desktop_process_selection_rejects_cli_downloads_and_foreign_packages() {
+        let local = r"C:\Users\synthetic\AppData\Local";
+        let programs = r"C:\Program Files";
+        assert!(supported("hermes"));
+        for image in installed_images("hermes", local, programs) {
+            assert!(matches_image("hermes", &image, local, programs));
+        }
+        for image in [
+            r"C:\Program Files\WindowsApps\NousResearch.HermesBundled_0.27.1.2_x64__e60prshbsznhj\app\Hermes Agent.exe",
+            r"C:\Program Files\WindowsApps\NousResearchInc.HermesAgent_0.27.1.2_arm64__sznbd6dv1j3v4\Hermes Agent.exe",
+        ] {
+            assert!(matches_image("hermes", image, local, programs));
+        }
+        for image in [
+            r"C:\Downloads\Hermes.exe",
+            r"C:\Users\synthetic\AppData\Local\hermes\bin\hermes.exe",
+            r"C:\Program Files\WindowsApps\NousResearch.HermesBundled_0.27.1.2_x64__wrong\app\Hermes Agent.exe",
+        ] {
+            assert!(!matches_image("hermes", image, local, programs));
+        }
+        assert_eq!(
+            cold_launch_aumid("hermes", |family| Ok(
+                family == "NousResearch.HermesBundled_e60prshbsznhj"
+            )),
+            Ok(Some(
+                "NousResearch.HermesBundled_e60prshbsznhj!HermesBundled"
+            ))
+        );
+        let runtime = Fake::for_app("hermes", vec![vec![]], Closed::Exited);
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(*runtime.events.borrow(), ["open_installed"]);
+        let running = Process {
+            image: r"C:\Program Files\Hermes Agent\Hermes Agent.exe".into(),
+            args: vec!["Hermes Agent.exe".into()],
+            ..process()
+        };
+        let runtime = Fake::for_app(
+            "hermes",
+            vec![vec![running.clone()], vec![running], vec![]],
+            Closed::Exited,
+        );
+        assert_eq!(restart_manual_with(&runtime), Ok(()));
+        assert_eq!(
+            *runtime.events.borrow(),
+            ["close", "wait_closed", "launch", "wait_back"]
+        );
+    }
+
+    #[test]
     fn image_query_recovers_primary_error_31_without_accepting_unverified_names() {
         for app in crate::app_config::AppType::all().filter(|app| supported(app.as_str())) {
             let app = app.as_str();
@@ -1291,7 +1397,6 @@ mod tests {
             "grokbuild",
             "opencode",
             "openclaw",
-            "hermes",
             "pi",
             "qwen",
             "glm",

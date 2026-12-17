@@ -4545,6 +4545,7 @@ fn agent_desktop_bundles(app: &str) -> &'static [&'static str] {
     match app {
         "claude-desktop" => &["Claude.app"],
         "codex" => &["Codex.app", "ChatGPT.app"],
+        "hermes" => &["Hermes Agent.app", "Hermes.app", "HermesBundled.app"],
         "workbuddy" => &["WorkBuddy.app"],
         "workbuddy-ai" => &["WorkBuddy AI.app"],
         "qoder" => &["Qoder CN.app"],
@@ -4605,6 +4606,12 @@ fn agent_installed_in(app: &str, desktop_roots: &[PathBuf], cli_dirs: &[PathBuf]
 #[cfg(target_os = "macos")]
 pub fn find_agent_desktop_bundle(app: &str) -> Option<PathBuf> {
     desktop_apps::find(app)
+}
+
+#[cfg(target_os = "macos")]
+pub fn installed_hermes_desktop_identity() -> Option<String> {
+    let bundle = desktop_apps::find("hermes")?;
+    desktop_apps::field(&bundle, "CFBundleIdentifier")
 }
 
 #[cfg(target_os = "macos")]
@@ -4765,13 +4772,9 @@ fn cli_config_installed_with_env(
             paths
         }
         "openclaw" => vec![home.join(".openclaw/openclaw.json")],
-        "hermes" => {
-            let mut paths = vec![home.join(".hermes/config.yaml")];
-            if let Some(dir) = env_dir("HERMES_HOME") {
-                paths.insert(0, dir.join("config.yaml"));
-            }
-            paths
-        }
+        // Hermes Desktop preserves its CLI-compatible data when uninstalled.
+        // Presence must come from the Desktop or a remaining standalone CLI.
+        "hermes" => return false,
         "kimi" => {
             let mut paths = Vec::new();
             if let Some(dir) = env_dir("KIMI_CODE_HOME") {
@@ -4885,6 +4888,46 @@ pub async fn get_agent_versions() -> Result<HashMap<String, AgentVersion>, Strin
 #[cfg(test)]
 mod agent_installation_tests {
     use super::*;
+
+    #[test]
+    fn hermes_uninstall_preserves_data_without_reporting_an_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let custom = home.join("custom-hermes-home");
+        for dir in [home.join(".hermes"), custom.clone()] {
+            std::fs::create_dir_all(dir.join("installs/desktop-runtime")).unwrap();
+            std::fs::write(dir.join("config.yaml"), "model: synthetic\n").unwrap();
+            std::fs::write(dir.join("state.db"), []).unwrap();
+        }
+        let env = |name: &str| (name == "HERMES_HOME").then(|| custom.clone().into_os_string());
+        assert!(!cli_config_installed_with_env("hermes", home, &env));
+        let bin = home.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        assert!(!agent_installed_in(
+            "hermes",
+            &[],
+            std::slice::from_ref(&bin)
+        ));
+        let command = bin.join(if cfg!(windows) {
+            "hermes.exe"
+        } else {
+            "hermes"
+        });
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("removed-desktop/hermes"), &command).unwrap();
+            assert!(!agent_installed_in(
+                "hermes",
+                &[],
+                std::slice::from_ref(&bin)
+            ));
+            std::fs::remove_file(&command).unwrap();
+        }
+        std::fs::write(&command, "synthetic standalone CLI").unwrap();
+        assert!(agent_installed_in("hermes", &[], &[bin]));
+        assert!(home.join(".hermes/config.yaml").is_file());
+        assert!(custom.join("state.db").is_file());
+    }
 
     #[test]
     fn history_presence_requires_an_installed_omp_executable() {
@@ -5116,7 +5159,6 @@ mod agent_installation_tests {
             ("opencode", ".config/opencode/opencode.jsonc"),
             ("pi", ".pi/agent/settings.json"),
             ("openclaw", ".openclaw/openclaw.json"),
-            ("hermes", ".hermes/config.yaml"),
             ("kimi", ".kimi/config.toml"),
             ("kimi", ".kimi-code/config.toml"),
             ("qwen", ".qwen/settings.json"),

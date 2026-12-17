@@ -108,6 +108,11 @@ fn layouts(app: &str) -> &'static [(&'static str, &'static str)] {
     match app {
         "claude-desktop" => &[("Claude", "Claude.exe")],
         "codex" => &[("Codex", "Codex.exe")],
+        "hermes" => &[
+            ("Hermes Agent", "Hermes Agent.exe"),
+            ("Hermes", "Hermes.exe"),
+            ("hermes-desktop", "Hermes.exe"),
+        ],
         "workbuddy" => &[("WorkBuddy", "WorkBuddy.exe")],
         "workbuddy-ai" => &[
             // The international NSIS installer uses WorkBuddyAI.exe; keep
@@ -226,6 +231,13 @@ fn registration_matches(app: &str, name: &str) -> bool {
             layouts(app)
                 .iter()
                 .any(|(folder, _)| product.eq_ignore_ascii_case(folder))
+        }
+        "hermes" => {
+            let product = name
+                .rsplit_once(' ')
+                .filter(|(_, v)| is_versioned_product_suffix(v))
+                .map_or(name, |(p, _)| p);
+            matches!(product, "hermes" | "hermes agent")
         }
         "t3code" => {
             // NSIS uses a display name of the form "<product name> <version>".
@@ -419,6 +431,12 @@ fn store_version(app: &str, package: &str) -> Option<Vec<u32>> {
     }
     let identity = match app {
         "codex" => parts[0] == "OpenAI.Codex" && parts[4] == "2p2nqsd0c76g0",
+        "hermes" => matches!(
+            (parts[0], parts[4]),
+            ("NousResearch.HermesBundled", "e60prshbsznhj")
+                | ("NousResearch.Hermes", "e60prshbsznhj")
+                | ("NousResearchInc.HermesAgent", "sznbd6dv1j3v4")
+        ),
         "claude-desktop" => {
             matches!(parts[0], "Claude" | "AnthropicPBC.Claude") && !parts[4].is_empty()
         }

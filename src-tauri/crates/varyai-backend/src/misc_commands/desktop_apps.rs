@@ -24,6 +24,7 @@ fn ids(app: &str) -> &'static [&'static str] {
         "workbuddy-ai" => &["com.workbuddy.workbuddy-ai"],
         "claude-desktop" => &["com.anthropic.claudefordesktop"],
         "codex" => &["com.openai.codex"],
+        "hermes" => &["com.nousresearch.hermes-bundled", "com.nousresearch.hermes"],
         "trae" => &["cn.trae.app"],
         "trae-intl" => &["com.trae.app"],
         "qoder" => &["com.qodercn.app"],
@@ -290,6 +291,28 @@ pub(super) fn update_channel_matches(app: &str, bundle: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hermes_desktop_uses_official_identity_without_cli_or_config_evidence() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, id) in [
+            ("Hermes Agent.app", "com.nousresearch.hermes-bundled"),
+            ("Renamed.app", "com.nousresearch.hermes"),
+        ] {
+            let path = bundle(root.path(), name, id);
+            assert_eq!(find_in("hermes", &[root.path().into()]), Some(path.clone()));
+            std::fs::remove_dir_all(path).unwrap();
+        }
+        for id in [
+            "com.nousresearch.hermes-light",
+            "com.nousresearch.hermes-bundled-canary",
+            "synthetic.other",
+        ] {
+            let path = bundle(root.path(), "Hermes.app", id);
+            assert!(find_in("hermes", &[root.path().into()]).is_none());
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
 
     #[test]
     fn deepseek_updates_require_the_installed_public_channel() {

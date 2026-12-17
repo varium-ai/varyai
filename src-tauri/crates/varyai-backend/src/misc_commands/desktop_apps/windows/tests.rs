@@ -1,5 +1,67 @@
 use super::*;
 
+#[test]
+fn hermes_desktop_classic_and_registered_msix_are_distinct_from_cli_and_light() {
+    let root = tempfile::tempdir().unwrap();
+    for (folder, exe) in [
+        ("Hermes", "Hermes.exe"),
+        ("Hermes Agent", "Hermes Agent.exe"),
+    ] {
+        let binary = root.path().join(folder).join(exe);
+        file(&binary);
+        let snapshot = Snapshot {
+            roots: vec![root.path().into()],
+            ..Default::default()
+        };
+        assert!(detect("hermes", &snapshot).is_some());
+        std::fs::remove_file(binary).unwrap();
+    }
+    for package in [
+        "NousResearch.HermesBundled_0.27.1.2_x64__e60prshbsznhj",
+        "NousResearchInc.HermesAgent_0.27.1.2_arm64__sznbd6dv1j3v4",
+    ] {
+        let snapshot = Snapshot {
+            packages: vec![package.into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            detect("hermes", &snapshot).unwrap().version.as_deref(),
+            Some("0.27.1.2")
+        );
+    }
+    for package in [
+        "NousResearch.HermesBundled_0.27.1.2_x64__wrong",
+        "NousResearch.HermesLight_0.27.1.2_x64__e60prshbsznhj",
+        "NousResearch.HermesBundledCanary_0.27.1.2_x64__e60prshbsznhj",
+    ] {
+        assert!(detect(
+            "hermes",
+            &Snapshot {
+                packages: vec![package.into()],
+                ..Default::default()
+            }
+        )
+        .is_none());
+    }
+    let custom = root.path().join("custom");
+    file(&custom.join("Hermes Agent.exe"));
+    let mut snapshot = Snapshot {
+        registrations: vec![Registration {
+            name: "Hermes Agent 0.27.1".into(),
+            location: custom.to_string_lossy().into(),
+            version: "0.27.1".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        registered_executables("hermes", &snapshot),
+        vec![custom.join("Hermes Agent.exe")]
+    );
+    snapshot.registrations[0].name = "Hermes Light".into();
+    assert!(detect("hermes", &snapshot).is_none());
+}
+
 fn file(path: &Path) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, "synthetic presence fixture; never execute").unwrap();
@@ -324,13 +386,13 @@ fn squirrel_claude_is_found_without_its_launcher_and_never_confused_with_cli() {
     };
     file(&root.path().join("AnthropicClaude/app-1.2.3/claude.exe"));
     assert!(detect("claude-desktop", &snapshot).is_some());
+    assert!(detect("hermes", &snapshot).is_none());
     for app in [
         "claude",
         "gemini",
         "grokbuild",
         "opencode",
         "openclaw",
-        "hermes",
         "pi",
         "unknown",
     ] {

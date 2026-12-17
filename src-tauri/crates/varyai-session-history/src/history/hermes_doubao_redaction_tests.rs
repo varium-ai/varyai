@@ -168,6 +168,91 @@ fn hermes_active_state_db_session_started_earlier_still_correlates_headerless() 
 }
 
 #[test]
+fn hermes_desktop_local_scope_counts_only_owned_source_and_generation() {
+    for generation in [None, Some(3)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let db = rusqlite::Connection::open(root.join("state.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions(id TEXT PRIMARY KEY,source TEXT,created_source TEXT,session_key TEXT,chat_id TEXT,parent_session_id TEXT,runtime_generation INTEGER);
+             INSERT INTO sessions VALUES
+             ('desktop-1','local','desktop','agent:main:local:dm:desktop-1','desktop-1',NULL,2),
+             ('adjacent','local','desktop','agent:main:local:dm:adjacent','adjacent',NULL,2),
+             ('fork','local','desktop','agent:main:local:dm:fork','fork','desktop-1',2),
+             ('shared','local','desktop','agent:main:local:dm:shared','shared',NULL,2),
+             ('sibling','local','desktop','agent:main:local:dm:shared','sibling',NULL,2);",
+        )
+        .unwrap();
+        if let Some(generation) = generation {
+            db.execute_batch(&format!(
+                "CREATE TABLE conversation_generations(source TEXT,session_key TEXT,generation INTEGER,PRIMARY KEY(source,session_key));
+                 INSERT INTO conversation_generations VALUES
+                 ('local','agent:main:local:dm:desktop-1',{generation}),
+                 ('cli','agent:main:local:dm:desktop-1',9);"
+            ))
+            .unwrap();
+        }
+        let mut page = list_page(
+            Agent::Hermes,
+            0,
+            &[(&root, store(&root).unwrap())],
+            &Default::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            page.rows.len(),
+            5,
+            "All synthetic Desktop session cards must be exercised"
+        );
+        let scope = |source: &str, id: &str, boundary: &str| {
+            format!(
+                "hermes_gwk_{}",
+                &digest(format!("{source}|agent:main:local:dm:{id}|{boundary}").as_bytes())[..24]
+            )
+        };
+        let boundary = generation.map(|g| g.to_string()).unwrap_or_default();
+        let audit = varyai_backend::database::Database::memory().unwrap();
+        for (index, session) in [
+            scope("local", "desktop-1", &boundary),
+            scope("cli", "desktop-1", "9"),
+            scope("cli", "desktop-1", &boundary),
+            scope("local", "desktop-1", "2"),
+            scope("local", "fork", ""),
+            scope("local", "shared", ""),
+        ]
+        .iter()
+        .enumerate()
+        {
+            audit.extension_connection().lock().unwrap().execute(
+                "INSERT INTO security_audit_logs(id,timestamp,request_id,app_type,provider_id,rule_id,rule_name,rule_category,risk_level,action_taken,session_id,matched_snippet_masked,trigger_count)
+                 VALUES (?1,1,'req','hermes','fixture','chinese_phone_number','Phone','pii','HIGH','redact_restore',?2,'[masked]',2)",
+                rusqlite::params![index + 1, session],
+            ).unwrap();
+        }
+        let trace = varyai_backend::proxy::intent::trace::Store::default();
+        usage::native(&audit, &trace, Agent::Hermes, &mut page.rows, None);
+        for row in &page.rows {
+            assert_eq!(
+                serde_json::to_value(&row.metrics).unwrap()["redactions"],
+                usize::from(row.native_id == "desktop-1"),
+                "Only the owned local conversation boundary counts; runtime generation, CLI source, adjacent sessions, forks and shared keys stay isolated: {}",
+                row.native_id
+            );
+        }
+        let scopes =
+            crate::history::sources::readonly::hermes_audit_scopes(&root, &store(&root).unwrap());
+        assert_eq!(
+            scopes.get("desktop-1"),
+            Some(&scope("local", "desktop-1", &boundary))
+        );
+        assert!(!scopes.contains_key("fork"));
+        assert!(!scopes.contains_key("shared"));
+        assert!(!scopes.contains_key("sibling"));
+    }
+}
+
+#[test]
 fn hermes_local_scope_without_generations_table_counts_redactions() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
