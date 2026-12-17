@@ -612,7 +612,11 @@ impl FileEdit {
     ) -> Result<Self, String> {
         Self::prepare_document(path, false, update)
     }
-    fn prepare_document(
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn prepare_document(
         path: PathBuf,
         allow_array: bool,
         update: impl FnOnce(&mut Value) -> Result<(), String>,
@@ -836,7 +840,7 @@ pub struct Manager {
     pub root: PathBuf,
 }
 
-fn same_native_path(left: &Path, right: &Path) -> bool {
+pub fn same_native_path(left: &Path, right: &Path) -> bool {
     let resolve = |path: &Path| {
         path.canonicalize().unwrap_or_else(|_| {
             path.parent()
@@ -873,7 +877,12 @@ impl Manager {
         origin: &str,
         selected: &str,
     ) -> Result<Receipt, String> {
-        if let Some(path) = workbuddy_connection_path(app)? {
+        if let Some(adapter) = crate::agent_plugin::global_registry()
+            .and_then(|registry| registry.get_by_str(app))
+            .and_then(|plugin| plugin.integration())
+        {
+            adapter.validate_before_build(self)?;
+        } else if let Some(path) = workbuddy_connection_path(app)? {
             let other = if app == "workbuddy" {
                 "workbuddy-ai"
             } else {

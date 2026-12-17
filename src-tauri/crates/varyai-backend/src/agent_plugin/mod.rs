@@ -5,12 +5,13 @@
 //! implementations (which live in `varyai-agents`).
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use varyai_agent_spec::{AgentId, AgentSpec, IntegrationKind, ModelControlMode};
 
 use crate::proxy::intent::Menu;
-use crate::services::agent_connections::{Model, Receipt};
+use crate::services::agent_connections::{Manager, Model, Receipt, Status};
 
 /// Mutable context supplied to [`ClientIntegrationAdapter::project`].
 pub struct ProjectionContext<'a> {
@@ -27,8 +28,31 @@ pub struct ProjectionContext<'a> {
 pub trait ClientIntegrationAdapter: Send + Sync {
     fn kind(&self) -> IntegrationKind;
 
+    /// Validate cross-edition or pre-build invariants before constructing a receipt.
+    fn validate_before_build(&self, _manager: &Manager) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Populate `ctx.receipt` with field-owned configuration edits for this Agent.
     fn project(&self, ctx: &mut ProjectionContext<'_>) -> Result<(), String>;
+
+    /// Observe live connection status through the Agent's backing mechanism
+    /// (receipt files for projection clients, outbox bridge for managed bridges).
+    fn status(&self, manager: &Manager, app: &str) -> Result<Status, String> {
+        manager.status(app)
+    }
+
+    /// Whether catalog delivery is handled asynchronously by a managed bridge worker.
+    fn uses_async_bridge_delivery(&self) -> bool {
+        self.kind() == IntegrationKind::ManagedBridge
+    }
+}
+
+/// Metadata for desktop clients whose default model requires a consented loopback helper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopHelperSpec {
+    pub adapter_revision: u32,
+    pub profile_root: Option<PathBuf>,
 }
 
 /// Capability 2: New-session default model observation and native selection paths.
@@ -40,6 +64,11 @@ pub trait DefaultModelAdapter: Send + Sync {
 
     /// Strictly read-only observation of the client's current starting model.
     fn observe_native_model(&self) -> Result<Option<String>, String>;
+
+    /// Desktop helper configuration for [`ModelControlMode::DesktopHelper`] Agents.
+    fn desktop_helper(&self) -> Option<DesktopHelperSpec> {
+        None
+    }
 }
 
 /// Capability 5 (scaffold): Static, lock-free security audit metadata.

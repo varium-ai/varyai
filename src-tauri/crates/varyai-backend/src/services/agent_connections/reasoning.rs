@@ -6,7 +6,7 @@ fn enabled(model: &Model) -> bool {
     model.reasoning || model.reasoning_levels.iter().any(|level| level != "none")
 }
 
-pub(super) fn workbuddy(row: &mut Value, model: &Model) {
+pub fn workbuddy(row: &mut Value, model: &Model) {
     if let Some(tokens) = super::output_limit(model) {
         row["maxOutputTokens"] = json!(tokens);
     }

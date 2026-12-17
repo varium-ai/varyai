@@ -255,13 +255,27 @@ pub(crate) async fn get_agent_connection(
             configuration_issue: None,
         });
     }
-    if Edition::parse(&app).is_none() && !agent_connections::APPS.contains(&app.as_str()) {
+    let plugin_integration = varyai_backend::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(&app))
+        .and_then(|plugin| plugin.integration());
+    if plugin_integration.is_none()
+        && Edition::parse(&app).is_none()
+        && !agent_connections::APPS.contains(&app.as_str())
+    {
         return Err(FAILED.into());
     }
+    let async_bridge = plugin_integration
+        .map(|adapter| adapter.uses_async_bridge_delivery())
+        .unwrap_or_else(|| Edition::parse(&app).is_some());
     let manager = state.proxy_service.agent_connections.clone();
     let app_id = app.clone();
     let mut status = tokio::task::spawn_blocking(move || {
-        if let Some(edition) = Edition::parse(&app_id) {
+        if let Some(adapter) = varyai_backend::agent_plugin::global_registry()
+            .and_then(|registry| registry.get_by_str(&app_id))
+            .and_then(|plugin| plugin.integration())
+        {
+            adapter.status(&manager, &app_id)
+        } else if let Some(edition) = Edition::parse(&app_id) {
             manager.bridge_for(edition).bridge_status()
         } else {
             manager.status(&app_id)
@@ -269,7 +283,7 @@ pub(crate) async fn get_agent_connection(
     })
     .await
     .map_err(|_| FAILED)??;
-    if Edition::parse(&app).is_some() {
+    if async_bridge {
         // The background worker delivers the catalog. Status polling only reads its result.
         return Ok(with_trae_route(
             status,

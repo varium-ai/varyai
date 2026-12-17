@@ -21,7 +21,7 @@ pub fn named_catalog(
     catalog_names(catalog, selected, model_map, PickerIds::Retained)
 }
 
-pub(super) fn current_catalog(
+pub fn current_catalog(
     catalog: &[Model],
     selected: &str,
     model_map: &mut BTreeMap<String, String>,

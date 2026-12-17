@@ -147,6 +147,12 @@ fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
                     "default_model mode mismatch for {}",
                     spec.id
                 );
+                if expected_mode == ModelControlMode::DesktopHelper {
+                    let helper = adapter.desktop_helper().unwrap_or_else(|| {
+                        panic!("{} DesktopHelper must return Some(desktop_helper)", spec.id)
+                    });
+                    assert!(helper.adapter_revision > 0);
+                }
             }
         }
 
@@ -263,4 +269,118 @@ fn pilot_kimi_strangler_fig_round_trip_preserves_user_config() {
     let restored = std::fs::read_to_string(&config_path).expect("read restored kimi config");
     assert_eq!(restored, original);
     assert!(!restored.contains(&token));
+}
+
+#[test]
+#[serial]
+fn pilot_workbuddy_dual_edition_round_trip_stays_isolated() {
+    let _lock = super::support::test_mutex()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    super::support::reset_test_fs();
+
+    let installed = varyai_agents::ensure_installed();
+    assert!(installed.get_by_str("workbuddy").is_some());
+    assert!(installed.get_by_str("workbuddy-ai").is_some());
+
+    let cn_path = varyai_backend::workbuddy_config::get_workbuddy_config_path();
+    let ai_path = varyai_backend::workbuddy_config::get_workbuddy_ai_config_path();
+    std::fs::create_dir_all(cn_path.parent().expect("cn parent")).expect("create cn dir");
+    std::fs::create_dir_all(ai_path.parent().expect("ai parent")).expect("create ai dir");
+
+    let cn_original = r#"{"models":[{"id":"user-cn","name":"User CN"}]}"#;
+    let ai_original = r#"{"models":[{"id":"user-ai","name":"User AI"}]}"#;
+    std::fs::write(&cn_path, cn_original).expect("write cn baseline");
+    std::fs::write(&ai_path, ai_original).expect("write ai baseline");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+    let menu = synthetic_menu();
+    let alias = menu.default_model.clone().expect("default model");
+    let origin = "http://127.0.0.1:9";
+
+    let cn_receipt = manager
+        .build("workbuddy", &menu, origin, &alias)
+        .expect("build workbuddy via plugin");
+    let cn_token = cn_receipt.token.clone();
+    manager.install(cn_receipt).expect("install workbuddy");
+
+    // Sibling edition remains untouched until explicitly connected.
+    assert_eq!(
+        std::fs::read_to_string(&ai_path).expect("read ai untouched"),
+        ai_original
+    );
+
+    let ai_receipt = manager
+        .build("workbuddy-ai", &menu, origin, &alias)
+        .expect("build workbuddy-ai via plugin");
+    let ai_token = ai_receipt.token.clone();
+    manager.install(ai_receipt).expect("install workbuddy-ai");
+
+    assert!(manager.status("workbuddy").expect("cn status").configured);
+    assert!(
+        manager
+            .status("workbuddy-ai")
+            .expect("ai status")
+            .configured
+    );
+
+    let cn_live = std::fs::read_to_string(&cn_path).expect("read cn live");
+    let ai_live = std::fs::read_to_string(&ai_path).expect("read ai live");
+    assert!(cn_live.contains("user-cn") && cn_live.contains(&cn_token));
+    assert!(!cn_live.contains(&ai_token));
+    assert!(ai_live.contains("user-ai") && ai_live.contains(&ai_token));
+    assert!(!ai_live.contains(&cn_token));
+
+    // Disconnecting China edition restores CN baseline without disturbing International edition.
+    manager.disconnect("workbuddy").expect("disconnect cn");
+    assert_eq!(
+        std::fs::read_to_string(&cn_path).expect("read cn restored"),
+        cn_original
+    );
+    assert!(
+        manager
+            .status("workbuddy-ai")
+            .expect("ai still configured")
+            .configured
+    );
+
+    manager.disconnect("workbuddy-ai").expect("disconnect ai");
+    assert_eq!(
+        std::fs::read_to_string(&ai_path).expect("read ai restored"),
+        ai_original
+    );
+}
+
+#[test]
+#[serial]
+fn pilot_trae_dual_edition_bridge_status_stays_isolated() {
+    let _lock = super::support::test_mutex()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    super::support::ensure_test_home();
+
+    let registry = varyai_agents::ensure_installed();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+
+    for (app, expected_prefix) in [("trae", "trae_cn_"), ("trae-intl", "trae_")] {
+        let plugin = registry
+            .get_by_str(app)
+            .unwrap_or_else(|| panic!("missing plugin for {app}"));
+        let adapter = plugin.integration().expect("trae integration");
+        assert!(adapter.uses_async_bridge_delivery());
+        assert_eq!(
+            plugin.security_audit().session_label_prefix,
+            Some(expected_prefix)
+        );
+        let status = adapter.status(&manager, app).expect("trae bridge status");
+        assert_eq!(status.app, app);
+        assert!(!status.enabled);
+        assert!(!status.configured);
+    }
 }
