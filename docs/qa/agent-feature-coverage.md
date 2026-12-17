@@ -1,5 +1,36 @@
 # Agent feature coverage
 
+## WorkBuddy completed conversation deletion (2026-12-17)
+
+Pre-implementation inventory checked against frontend APP_IDS, backend connection APPS and native history identities. No native conversation is deleted during diagnosis.
+
+| Agent | Entry and adapters | Runtime/UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| claude-desktop | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| codex | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| gemini | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| grokbuild | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| opencode | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| openclaw | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| hermes | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| pi | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| omp | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| workbuddy | Edition-bound desktop lifecycle bridge; local CLI/Desktop history; shared macOS/Windows JavaScript | Accept valid idle completed conversations for probe/archive/restore/delete; preserve account, profile, identity, activity and deletion acknowledgment checks | 16 bridge tests and 12 Rust WorkBuddy tests passed on macOS; China 5.12.3 read-only probe confirmed completed/idle with matched identity; real purge and other edition/platform acceptance pending |
+| workbuddy-ai | Edition-bound desktop lifecycle bridge; local CLI/Desktop history; shared macOS/Windows JavaScript | Accept valid idle completed conversations for probe/archive/restore/delete; preserve account, profile, identity, activity and deletion acknowledgment checks | 16 bridge tests and 12 Rust WorkBuddy tests passed on macOS; China 5.12.3 read-only probe confirmed completed/idle with matched identity; real purge and other edition/platform acceptance pending |
+| qoder | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| doubaowork | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| trae | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| trae-intl | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| kimi | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| qwen | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| zcode | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| deepseek-harness | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| glm | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| t3code | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+| bosagent | Existing supported native/protocol/edition adapters | Independent deletion behavior and UI unchanged | Inventory assessed; no new native acceptance |
+
+
 ## Conversation history list performance and fingerprint caching (2026-12-17)
 
 Pre-implementation inventory checked against `APP_IDS`, backend connection registries, and all 22 `varyai_session_history::access::Agent::ALL` identities across macOS and Windows. See [verification record](2026-12-15-history-time.md#codex-and-cross-agent-history-list-performance-follow-up-2026-12-17).

@@ -78,6 +78,34 @@ for (const edition of ["workbuddy", "workbuddy-ai"]) {
       ],
     );
   });
+  test(`${edition}: completed idle conversations support the native lifecycle`, async () => {
+    for (const root of [
+      `/synthetic/.${edition}`,
+      `C:/Users/synthetic/.${edition}`,
+    ]) {
+      const f = fixture({ root });
+      const invoke = f.context.__wbInvoke;
+      f.context.__wbInvoke = async (...args) => {
+        const value = await invoke(...args);
+        return args[0] === "wb:conversations:listByIds"
+          ? value.map((row) => ({
+              ...row,
+              lifecycle:
+                row.lifecycle === "active" ? "completed" : row.lifecycle,
+            }))
+          : value;
+      };
+      for (const operation of ["probe", "archive", "restore", "delete"]) {
+        f.input.operation = operation;
+        assert.equal((await f.run()).outcome, "ok", `${root}: ${operation}`);
+      }
+      assert.equal(
+        f.calls.filter(([c]) => c === "wb:conversations:delete").length,
+        1,
+      );
+    }
+  });
+
   test(`${edition}: canonical Windows grants match only the same local profile`, async () => {
     const profile = fixture({
       root: `\\\\?\\C:\\Users\\synthetic\\.${edition}`,
@@ -95,6 +123,36 @@ for (const edition of ["workbuddy", "workbuddy-ai"]) {
     for (const operation of ["probe", "archive", "restore", "delete"]) {
       profile.input.operation = operation;
       assert.equal((await profile.run()).outcome, "ok");
+    }
+  });
+  test(`${edition}: completed lifecycle retains activity and identity guards`, async () => {
+    for (const change of ["running", "owner", "created", "cwd", "transport"]) {
+      const f = fixture({ operation: "delete" });
+      const invoke = f.context.__wbInvoke;
+      if (change === "owner") f.account("synthetic-other-owner");
+      f.context.__wbInvoke = async (...args) => {
+        const value = await invoke(...args);
+        return args[0] === "wb:conversations:listByIds"
+          ? value.map((row) => ({
+              ...row,
+              lifecycle: "completed",
+              ...(change === "running" ? { state: "running" } : {}),
+              ...(change === "created" ? { createdAt: 2000 } : {}),
+              ...(change === "cwd"
+                ? { space: { cwd: "/synthetic/other" } }
+                : {}),
+              ...(change === "transport" ? { transport: "cloud" } : {}),
+            }))
+          : value;
+      };
+      assert.equal(
+        (await f.run()).outcome,
+        change === "running" ? "active" : "unavailable",
+      );
+      assert.equal(
+        f.calls.some(([c]) => c === "wb:conversations:delete"),
+        false,
+      );
     }
   });
   test(`${edition}: wrong profile, account and native cancellation never succeed`, async () => {

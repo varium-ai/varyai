@@ -66,7 +66,7 @@ async function workbuddyHistory(input) {
         created !== input.created ||
         normalize(row.space?.cwd) !== normalize(input.cwd) ||
         row.transport !== "local" ||
-        !["active", "archived"].includes(row.lifecycle) ||
+        !["active", "completed", "archived"].includes(row.lifecycle) ||
         typeof row.state !== "string"
       )
         throw Error("Native identity changed");
