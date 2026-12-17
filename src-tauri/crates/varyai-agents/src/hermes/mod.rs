@@ -8,7 +8,8 @@ use varyai_backend::agent_plugin::{
 };
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
-use varyai_backend::services::agent_connections::{hermes, projections};
+use varyai_backend::services::agent_connections::hermes;
+use crate::shared::projections;
 
 use crate::shared::read_config_object;
 

@@ -21,21 +21,6 @@ const ENVIRONMENT: &str = "BOSAGENT_OMP_CUSTOM_239D6B6F_8855_4C41_AC49_89AF51D98
 const CREDENTIAL: &str = "custom.bosagent-custom-239d6b6f-8855-4c41-ac49-89af51d98683";
 const API: &str = "openai-completions";
 
-pub const MACOS_BUNDLE_IDS: &[&str] = &[
-    "dev.bosagent.app.cn",
-    "dev.bosagent.app.global",
-    "dev.bosagent.app",
-];
-
-#[cfg(any(windows, test))]
-pub const WINDOWS_LAYOUTS: &[(&str, &str)] = &[
-    ("bosagent-cn", "BosAgentCN.exe"),
-    ("BosAgent-AI智能助手", "BosAgentCN.exe"),
-    ("bosagent-global", "BosAgentGlobal.exe"),
-    ("BosAgent", "BosAgentGlobal.exe"),
-    ("BosAgent", "BosAgent.exe"),
-];
-
 #[cfg(any(target_os = "macos", windows, test))]
 pub fn profile_directory(identity: &str) -> Option<&'static str> {
     match identity.to_ascii_lowercase().as_str() {

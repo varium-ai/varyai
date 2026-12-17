@@ -31,7 +31,10 @@ fn ids(app: &str) -> &'static [&'static str] {
         "doubaowork" => &["com.work.pc.doubao"],
         "qwen" => &["com.alibaba.qwen-code"],
         "deepseek-harness" => &["com.deepseek.dsh"],
-        "bosagent" => crate::services::agent_connections::bosagent::MACOS_BUNDLE_IDS,
+        "bosagent" => varyai_agent_spec::AgentId::BosAgent
+            .spec()
+            .desktop
+            .map_or(&[], |desktop| desktop.macos_bundle_ids),
         "t3code" => &["com.t3tools.t3code"],
         _ => &[],
     }

@@ -1,5 +1,7 @@
 //! Claude Code (CLI) vertical plugin (Wave 3C).
 
+pub mod policy;
+
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
@@ -9,8 +11,7 @@ use varyai_backend::config;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
 use varyai_backend::services::agent_connections::{
-    claude_policy, project_claude_window, projections, put, reasoning, working_window, FileEdit,
-    EMPTY, FAILED,
+    project_claude_window, projections, put, reasoning, working_window, FileEdit, EMPTY, FAILED,
 };
 
 use crate::shared::{object_field, read_config_object};
@@ -39,7 +40,7 @@ impl ClientIntegrationAdapter for ClaudePlugin {
     }
 
     fn project(&self, ctx: &mut ProjectionContext<'_>) -> Result<(), String> {
-        claude_policy::check()?;
+        policy::check()?;
         let (catalog, selected) =
             projections::named_catalog(ctx.catalog, ctx.selected, &mut ctx.receipt.model_map);
         let selected_label = catalog
@@ -80,7 +81,7 @@ impl ClientIntegrationAdapter for ClaudePlugin {
                     Some(json!(selected_label)),
                 )?;
             }
-            for &key in claude_policy::CLOUD_SWITCHES {
+            for &key in policy::CLOUD_SWITCHES {
                 put(value, &["env".into(), key.into()], Some(json!("0")))?;
             }
             put(value, &["env".into(), "ANTHROPIC_MODEL".into()], None)?;

@@ -31,7 +31,7 @@ pub fn workbuddy(row: &mut Value, model: &Model) {
     }
 }
 
-pub(super) fn qoder(row: &mut Value, model: &Model) {
+pub fn qoder(row: &mut Value, model: &Model) {
     let levels = model
         .reasoning_levels
         .iter()
@@ -69,7 +69,7 @@ pub fn kimi(row: &mut Value, model: &Model) {
     }
 }
 
-pub(super) fn zcode(row: &mut Value, model: &Model) {
+pub fn zcode(row: &mut Value, model: &Model) {
     if !model.reasoning_levels.is_empty() {
         row["optionSpecs"]["reasoningLevel"] = json!({"values":model.reasoning_levels.iter().map(|level| if level == "none" { "disabled" } else { level.as_str() }).collect::<Vec<_>>()});
     }

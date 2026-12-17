@@ -110,7 +110,7 @@ fn references_local_gateway(profile: &Path) -> Result<bool, String> {
     Ok(found)
 }
 
-pub(super) fn prepare(profile: &Path, token: &str) -> Result<FileEdit, String> {
+pub fn prepare(profile: &Path, token: &str) -> Result<FileEdit, String> {
     let mut file = FileEdit::prepare_format(path(profile)?, Format::HarnessCredentials, |value| {
         if value["refs"]
             .get(KEY)
@@ -145,7 +145,7 @@ pub(super) fn encode(source: Option<&str>, next: &Value) -> Result<String, Strin
     Ok(text)
 }
 
-pub(super) fn protect_profile(file: &mut FileEdit) -> Result<(), String> {
+pub fn protect_profile(file: &mut FileEdit) -> Result<(), String> {
     for (id, entry) in file.installed["providers"].as_object().ok_or(FAILED)? {
         for (route, profile) in entry["config"]["providers"].as_object().ok_or(FAILED)? {
             if profile["apiKeyEnv"] == KEY {

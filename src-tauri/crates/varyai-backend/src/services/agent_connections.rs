@@ -6,7 +6,7 @@ mod deepseek_recovery_tests;
 pub mod desktop;
 pub mod desktop_config;
 pub mod document;
-mod harness_credentials;
+pub mod harness_credentials;
 pub mod hermes;
 
 pub fn hermes_history_home() -> Result<PathBuf, String> {
@@ -29,7 +29,7 @@ pub mod bosagent;
 #[cfg(test)]
 mod readable_tests;
 pub mod reasoning;
-mod selection;
+pub mod selection;
 #[cfg(test)]
 mod source_label_tests;
 mod startup;
@@ -261,7 +261,7 @@ pub fn project_claude_window(
     Ok(())
 }
 
-fn output_limit(model: &Model) -> Option<u64> {
+pub fn output_limit(model: &Model) -> Option<u64> {
     model.output_tokens.map(|tokens| {
         model
             .context_window
@@ -393,13 +393,13 @@ pub struct Receipt {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct FileEdit {
     #[serde(default)]
-    format: Format,
-    path: PathBuf,
-    original: Option<String>,
-    installed: Value,
+    pub format: Format,
+    pub path: PathBuf,
+    pub original: Option<String>,
+    pub installed: Value,
     #[serde(default)]
-    previous: Option<Value>,
-    fields: Vec<Vec<String>>,
+    pub previous: Option<Value>,
+    pub fields: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     desktop: Option<desktop_config::Kind>,
     #[serde(default)]
@@ -545,7 +545,7 @@ fn parse(text: Option<&str>) -> Result<Value, String> {
     }
     Ok(value)
 }
-fn at<'a>(value: &'a Value, parts: &[String]) -> Option<&'a Value> {
+pub fn at<'a>(value: &'a Value, parts: &[String]) -> Option<&'a Value> {
     parts.iter().try_fold(value, |node, part| node.get(part))
 }
 pub fn put(value: &mut Value, parts: &[String], next: Option<Value>) -> Result<(), String> {
@@ -674,7 +674,7 @@ impl FileEdit {
         self.fields.dedup();
         self
     }
-    fn intact(&self) -> Result<bool, String> {
+    pub fn intact(&self) -> Result<bool, String> {
         let live = self.format.parse(read(&self.path)?.as_deref())?;
         if let Some(kind) = self.desktop {
             return desktop_config::intact(self, &live, kind);
@@ -713,7 +713,7 @@ impl FileEdit {
                 .as_deref()
                 .is_some_and(|text| jsonc::parse(text).is_err())
     }
-    fn write(&self) -> Result<(), String> {
+    pub fn write(&self) -> Result<(), String> {
         self.write_document()?;
         if matches!(self.format, Format::HarnessCredentials) {
             harness_credentials::secure(&self.path)?;
@@ -740,7 +740,7 @@ impl FileEdit {
             ),
         )
     }
-    fn restore(&self) -> Result<(), String> {
+    pub fn restore(&self) -> Result<(), String> {
         self.restore_fields(false)
     }
     fn restore_fields(&self, keep_changed: bool) -> Result<(), String> {

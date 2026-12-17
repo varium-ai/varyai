@@ -156,7 +156,10 @@ fn layouts(app: &str) -> &'static [(&'static str, &'static str)] {
             ("ZCode", "Z-Code.exe"),
         ],
         "deepseek-harness" => &[("DeepSeek Harness", "DeepSeek Harness.exe")],
-        "bosagent" => crate::services::agent_connections::bosagent::WINDOWS_LAYOUTS,
+        "bosagent" => varyai_agent_spec::AgentId::BosAgent
+            .spec()
+            .desktop
+            .map_or(&[], |desktop| desktop.windows_layouts),
         "t3code" => T3CODE_WINDOWS_LAYOUTS,
         _ => &[],
     }

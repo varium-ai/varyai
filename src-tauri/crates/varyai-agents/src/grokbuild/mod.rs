@@ -7,7 +7,7 @@ use varyai_backend::agent_plugin::{
 use varyai_backend::grok_config;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
-use varyai_backend::services::agent_connections::projections;
+use crate::shared::projections;
 
 use crate::shared::{object_field, read_config_object};
 

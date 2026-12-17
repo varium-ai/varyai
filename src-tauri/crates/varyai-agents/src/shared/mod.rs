@@ -1,5 +1,7 @@
 //! Reusable composition primitives for standard file-based Agent plugins.
 
+pub mod projections;
+
 use std::path::Path;
 
 use serde_json::Value;

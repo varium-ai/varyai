@@ -261,7 +261,7 @@ fn renamed_choice(
     }
 }
 
-pub(super) fn preserve(old: &Receipt, next: &mut Receipt) -> Result<(), String> {
+pub fn preserve(old: &Receipt, next: &mut Receipt) -> Result<(), String> {
     if paths(&old.app).is_empty() {
         return Ok(());
     }

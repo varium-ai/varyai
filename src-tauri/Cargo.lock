@@ -6649,7 +6649,13 @@ dependencies = [
 name = "varyai-agents"
 version = "0.5.0"
 dependencies = [
+ "chrono",
+ "deunicode",
+ "json5",
+ "regex",
  "serde_json",
+ "serde_yaml",
+ "serial_test",
  "tempfile",
  "toml 0.8.23",
  "varyai-agent-spec",

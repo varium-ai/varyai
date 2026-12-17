@@ -10,6 +10,8 @@ publish = false
 doctest = false
 
 [dependencies]
+deunicode = "1"
+regex = "1.10"
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 toml = "0.8"
 varyai-agent-spec = { path = "../varyai-agent-spec" }
@@ -17,4 +19,9 @@ varyai-backend = { path = "../varyai-backend" }
 varyai-session-history = { path = "../varyai-session-history" }
 
 [dev-dependencies]
+chrono = "0.4"
+json5 = "0.4"
+serde_yaml = "0.9"
+serial_test = "3"
 tempfile = "3"
+varyai-backend = { path = "../varyai-backend", features = ["test-support"] }
