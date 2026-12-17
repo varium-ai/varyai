@@ -75,7 +75,7 @@ pub(super) fn zcode(row: &mut Value, model: &Model) {
     }
 }
 
-pub(super) fn claude_capabilities(models: &[Model]) -> String {
+pub fn claude_capabilities(models: &[Model]) -> String {
     let mut result = String::new();
     for model in models {
         if model

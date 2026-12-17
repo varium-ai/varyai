@@ -1,17 +1,25 @@
 //! Vertical per-Agent plugins and global [`AgentRegistry`] assembly.
 //!
-//! Each Agent lives in its own isolated submodule implementing only the
-//! capability traits it supports from `varyai-backend::agent_plugin`.
+//! Every [`varyai_agent_spec::AgentId`] is registered here in its own isolated
+//! submodule (or parameterized family module), implementing only the capability
+//! traits it supports from `varyai-backend::agent_plugin`.
 
 mod bosagent;
+mod claude;
+mod claude_desktop;
+mod codex;
 mod deepseek_harness;
+mod doubaowork;
 mod gemini;
+mod glm;
 mod grokbuild;
 mod hermes;
 mod kimi;
+mod omp;
 mod openclaw;
 mod opencode;
 mod pi;
+mod qoder;
 mod qwen;
 mod shared;
 mod t3code;
@@ -24,13 +32,17 @@ use std::sync::Arc;
 use varyai_backend::agent_plugin::{install_global_registry, AgentPlugin, AgentRegistry};
 use varyai_backend::services::trae_bridge::shared::Edition as TraeEdition;
 
-/// Build the registry containing all migrated Agent plugins.
-///
-/// Unmigrated Agents fall back seamlessly to legacy handlers via the Strangler
-/// Fig dispatcher in `varyai-backend`.
+/// Build the complete registry covering all 23 canonical Agent identities.
 pub fn build_registry() -> AgentRegistry {
     let mut registry = AgentRegistry::new();
-    let plugins: [Arc<dyn AgentPlugin>; 16] = [
+    let plugins: [Arc<dyn AgentPlugin>; 23] = [
+        // Wave 3C: core local-proxy / managed-bridge clients
+        Arc::new(claude::ClaudePlugin),
+        Arc::new(codex::CodexPlugin),
+        // Wave 3B: desktop, helper, and audit-only clients
+        Arc::new(claude_desktop::ClaudeDesktopPlugin),
+        Arc::new(qoder::QoderPlugin),
+        Arc::new(doubaowork::DoubaoWorkPlugin),
         // Pilot A: standard CLI / file-projection plugins
         Arc::new(bosagent::BosAgentPlugin),
         Arc::new(kimi::KimiPlugin),
@@ -55,6 +67,9 @@ pub fn build_registry() -> AgentRegistry {
         Arc::new(zcode::ZCodePlugin),
         Arc::new(deepseek_harness::DeepSeekHarnessPlugin),
         Arc::new(t3code::T3CodePlugin),
+        // Non-active identities retained explicitly for history and legacy accounting
+        Arc::new(omp::OmpPlugin),
+        Arc::new(glm::GlmPlugin),
     ];
     for plugin in plugins {
         // Static built-in registrations are verified by unit and conformance tests.
@@ -70,132 +85,59 @@ pub fn ensure_installed() -> &'static AgentRegistry {
 
 #[cfg(test)]
 mod tests {
-    use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
+    use varyai_agent_spec::{AgentId, AgentLifecycle, IntegrationKind, ModelControlMode};
 
     use super::build_registry;
 
     #[test]
-    fn registry_contains_m2_pilots_and_wave_3a_plugins_without_conflicts() {
+    fn registry_covers_all_23_canonical_agent_ids_without_conflicts() {
         let registry = build_registry();
-        assert_eq!(registry.len(), 16);
+        assert_eq!(registry.len(), AgentId::ALL.len());
 
-        for (id, expected_kind, expected_model_mode) in [
-            (
-                AgentId::BosAgent,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::Kimi,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::WorkBuddy,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::DesktopHelper,
-            ),
-            (
-                AgentId::WorkBuddyAi,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::DesktopHelper,
-            ),
-            (
-                AgentId::Trae,
-                IntegrationKind::ManagedBridge,
-                ModelControlMode::BridgeCatalog,
-            ),
-            (
-                AgentId::TraeIntl,
-                IntegrationKind::ManagedBridge,
-                ModelControlMode::BridgeCatalog,
-            ),
-            (
-                AgentId::OpenCode,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::OpenClaw,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::Hermes,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::Pi,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::Gemini,
-                IntegrationKind::LocalProxySwitch,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::GrokBuild,
-                IntegrationKind::LocalProxySwitch,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::Qwen,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::ZCode,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::DeepSeekHarness,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-            (
-                AgentId::T3Code,
-                IntegrationKind::ConfigProjection,
-                ModelControlMode::ConfigField,
-            ),
-        ] {
-            let plugin = registry.get(id).unwrap_or_else(|| panic!("missing {id}"));
-            assert_eq!(
-                plugin.integration().expect("integration").kind(),
-                expected_kind
-            );
-            assert_eq!(
-                plugin.default_model().expect("default_model").mode(),
-                expected_model_mode
-            );
+        for &id in &AgentId::ALL {
+            let plugin = registry
+                .get(id)
+                .unwrap_or_else(|| panic!("missing plugin registration for {id}"));
+            let spec = id.spec();
+            assert_eq!(plugin.id(), id);
+            assert_eq!(plugin.spec().id, id);
+
+            match spec.capabilities.integration {
+                IntegrationKind::None => assert!(plugin.integration().is_none(), "{id}"),
+                kind => assert_eq!(plugin.integration().expect("integration").kind(), kind),
+            }
+
+            match spec.capabilities.default_model {
+                ModelControlMode::Unsupported => {
+                    assert!(plugin.default_model().is_none(), "{id}")
+                }
+                mode => assert_eq!(plugin.default_model().expect("default_model").mode(), mode),
+            }
         }
 
-        // Verify OpenClaw's extended headerless skew tolerance and Hermes/Pi private headers.
         assert_eq!(
-            registry
-                .get(AgentId::OpenClaw)
-                .unwrap()
-                .security_audit()
-                .headerless_skew_ms,
-            10_000
+            registry.get(AgentId::Omp).unwrap().spec().lifecycle,
+            AgentLifecycle::HistoryOnly
+        );
+        assert_eq!(
+            registry.get(AgentId::Glm).unwrap().spec().lifecycle,
+            AgentLifecycle::LegacyReadOnly
         );
         assert_eq!(
             registry
-                .get(AgentId::Hermes)
+                .get(AgentId::DoubaoWork)
                 .unwrap()
                 .security_audit()
-                .private_headers_to_strip,
-            &["x-vary-hermes-session-id"]
+                .session_label_prefix,
+            Some("doubaowork_")
         );
         assert_eq!(
             registry
-                .get(AgentId::Pi)
+                .get(AgentId::Codex)
                 .unwrap()
                 .security_audit()
-                .private_headers_to_strip,
-            &["x-vary-pi-session-id"]
+                .session_label_prefix,
+            Some("codex_")
         );
     }
 }

@@ -95,7 +95,7 @@ fn selection(app: &str) -> Result<Option<String>, String> {
     read_selection(app, &path)
 }
 
-fn desktop_selection(library: &Path) -> Result<Option<String>, String> {
+pub fn desktop_selection(library: &Path) -> Result<Option<String>, String> {
     let meta = Format::Json.parse(read(&library.join("_meta.json"))?.as_deref())?;
     let Some(id) = meta.get("appliedId").filter(|value| !value.is_null()) else {
         return Ok(None);

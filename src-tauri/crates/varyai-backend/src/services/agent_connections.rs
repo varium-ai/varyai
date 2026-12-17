@@ -1,6 +1,6 @@
 //! Agents consume a shared catalog. Receipts own only explicitly changed fields.
 mod bridge;
-mod claude_policy;
+pub mod claude_policy;
 #[cfg(test)]
 mod deepseek_recovery_tests;
 pub mod desktop;
@@ -235,13 +235,13 @@ pub fn models(menu: &Menu) -> Vec<Model> {
     models
 }
 
-fn working_window(model: &Model) -> Option<u64> {
+pub fn working_window(model: &Model) -> Option<u64> {
     model
         .context_window
         .map(|window| model.compact_at.map_or(window, |at| at.min(window)))
 }
 
-fn project_claude_window(
+pub fn project_claude_window(
     value: &mut Value,
     window: Option<u64>,
     previous: Option<&FileEdit>,
@@ -1791,6 +1791,7 @@ fn build_with_token(
             base_url: &base,
             token: &token,
             selected,
+            visibility,
             receipt: &mut receipt,
             previous,
         };

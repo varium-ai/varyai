@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use varyai_agent_spec::{AgentId, AgentSpec, IntegrationKind, ModelControlMode};
 
 use crate::proxy::intent::Menu;
-use crate::services::agent_connections::{Manager, Model, Receipt, Status};
+use crate::services::agent_connections::{Manager, Model, ModelVisibility, Receipt, Status};
 
 /// Mutable context supplied to [`ClientIntegrationAdapter::project`].
 pub struct ProjectionContext<'a> {
@@ -20,6 +20,7 @@ pub struct ProjectionContext<'a> {
     pub base_url: &'a str,
     pub token: &'a str,
     pub selected: &'a str,
+    pub visibility: &'a ModelVisibility,
     pub receipt: &'a mut Receipt,
     pub previous: Option<&'a Receipt>,
 }

@@ -97,7 +97,11 @@ fn synthetic_menu() -> Menu {
 #[test]
 fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
     let registry = varyai_agents::build_registry();
-    assert!(!registry.is_empty(), "pilot registry must not be empty");
+    assert_eq!(
+        registry.len(),
+        varyai_agent_spec::AgentId::ALL.len(),
+        "every canonical AgentId must have a registered plugin"
+    );
 
     for plugin in registry.all() {
         let spec = plugin.spec();
@@ -476,4 +480,84 @@ fn wave_3a_standard_cli_plugins_round_trip_and_restore_cleanly() {
         assert!(!disconnected.enabled, "{app} should be disabled");
         assert!(!disconnected.configured, "{app} should be unconfigured");
     }
+}
+
+#[test]
+#[serial]
+fn wave_3b_and_3c_plugins_round_trip_and_observe_native_models() {
+    let _lock = super::support::test_mutex()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    super::support::reset_test_fs();
+
+    let registry = varyai_agents::ensure_installed();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let manager = Manager {
+        root: dir.path().join("receipts"),
+    };
+    let menu = synthetic_menu();
+    let alias = menu.default_model.clone().expect("default model");
+    let origin = "http://127.0.0.1:9";
+
+    // Claude Code: observe native model -> install via ClaudePlugin -> refresh -> restore.
+    let claude_path = varyai_backend::config::get_claude_settings_path();
+    std::fs::create_dir_all(claude_path.parent().expect("claude dir")).expect("create claude dir");
+    let claude_baseline = r#"{"model":"claude-sonnet-4-5","theme":"dark"}"#;
+    std::fs::write(&claude_path, claude_baseline).expect("write claude baseline");
+    assert_eq!(
+        native::starting_model("claude").expect("observe claude native model"),
+        Some("claude-sonnet-4-5".to_owned())
+    );
+    let claude_receipt = manager
+        .build("claude", &menu, origin, &alias)
+        .expect("build claude via ClaudePlugin");
+    let claude_token = claude_receipt.token.clone();
+    manager.install(claude_receipt).expect("install claude");
+    let claude_status = manager.status("claude").expect("claude status");
+    assert!(claude_status.enabled && claude_status.configured);
+    assert_eq!(claude_status.model.as_deref(), Some(alias.as_str()));
+    manager.disconnect("claude").expect("disconnect claude");
+    let claude_restored = std::fs::read_to_string(&claude_path).expect("read restored claude");
+    assert!(!claude_restored.contains(&claude_token));
+    assert_eq!(
+        native::starting_model("claude").expect("observe restored claude model"),
+        Some("claude-sonnet-4-5".to_owned())
+    );
+
+    // Qoder CN: install via QoderPlugin -> verify status -> restore.
+    let qoder_receipt = manager
+        .build("qoder", &menu, origin, &alias)
+        .expect("build qoder via QoderPlugin");
+    manager.install(qoder_receipt).expect("install qoder");
+    let qoder_status = manager.status("qoder").expect("qoder status");
+    assert!(qoder_status.enabled && qoder_status.configured);
+    manager.disconnect("qoder").expect("disconnect qoder");
+    assert!(!manager.status("qoder").expect("qoder disconnected").enabled);
+
+    // Codex: profile-aware TOML native starting-model observation via CodexPlugin.
+    let codex_path = varyai_backend::codex_config::get_codex_config_path();
+    std::fs::create_dir_all(codex_path.parent().expect("codex dir")).expect("create codex dir");
+    std::fs::write(
+        &codex_path,
+        "profile = \"work\"\nmodel = \"top-level\"\n[profiles.work]\nmodel = \"profile-codex\"\n",
+    )
+    .expect("write codex config");
+    assert_eq!(
+        native::starting_model("codex").expect("observe codex profile model"),
+        Some("profile-codex".to_owned())
+    );
+
+    // Doubao Work (AuditOnly), OMP (HistoryOnly), GLM (LegacyReadOnly).
+    let doubao = registry.get_by_str("doubaowork").expect("doubaowork");
+    assert_eq!(
+        doubao.integration().expect("doubao integration").kind(),
+        IntegrationKind::AuditOnly
+    );
+    assert!(doubao.default_model().is_none());
+
+    let omp = registry.get_by_str("omp").expect("omp");
+    assert!(omp.integration().is_none() && omp.default_model().is_none());
+
+    let glm = registry.get_by_str("glm").expect("glm");
+    assert!(glm.integration().is_none() && glm.default_model().is_none());
 }

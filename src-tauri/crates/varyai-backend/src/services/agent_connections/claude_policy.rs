@@ -2,7 +2,7 @@
 use super::{read, Format, CONFLICT};
 use std::path::Path;
 
-pub(super) const CLOUD_SWITCHES: &[&str] = &[
+pub const CLOUD_SWITCHES: &[&str] = &[
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
@@ -30,7 +30,7 @@ fn check_at(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub(super) fn check() -> Result<(), String> {
+pub fn check() -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     let path = crate::config::get_home_dir().join(".claude/managed-settings.json");
     #[cfg(all(not(any(test, feature = "test-support")), target_os = "macos"))]
