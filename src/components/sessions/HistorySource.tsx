@@ -1,7 +1,14 @@
 import { historyModel } from "./historyDisplay";
 import { HistoryCostBreakdown } from "./HistoryCostBreakdown";
 import { HistoryTokenUsage, recordedTokenMetrics } from "./HistoryTokenUsage";
-import { Terminal, Zap } from "lucide-react";
+import { CircleHelp, Terminal, Zap } from "lucide-react";
+import { Portal as TooltipPortal } from "@radix-ui/react-tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useTranslation } from "react-i18next";
 import type { HistoryRoute, HistoryRow } from "@/lib/api/sessions";
 
@@ -68,13 +75,33 @@ export function HistorySource({
             modelCosts={modelCosts}
             costCredits={row?.costCredits}
           />
+          {row && (
+            <TooltipProvider delayDuration={150}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t("sessionHistory.scopeHelp")}
+                    className="history-scope-help"
+                  >
+                    <CircleHelp size={14} aria-hidden />
+                  </button>
+                </TooltipTrigger>
+                <TooltipPortal>
+                  <TooltipContent
+                    side="bottom"
+                    align="end"
+                    collisionPadding={12}
+                    className="space-y-2 py-3 leading-5"
+                  >
+                    <p>{t("sessionHistory.transcriptScopeHelp")}</p>
+                    <p>{t("sessionHistory.accountingScopeHelp")}</p>
+                  </TooltipContent>
+                </TooltipPortal>
+              </Tooltip>
+            </TooltipProvider>
+          )}
         </div>
-        {row && (
-          <div className="text-xs leading-5 text-muted-foreground">
-            <p>{t("sessionHistory.transcriptScopeHelp")}</p>
-            <p>{t("sessionHistory.accountingScopeHelp")}</p>
-          </div>
-        )}
       </div>
     </div>
   );

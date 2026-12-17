@@ -1,5 +1,34 @@
 # Agent feature coverage
 
+## History scope help tooltip (2026-12-17)
+
+Pre-implementation assessment uses APP_IDS, backend connection APPS and native
+omp. The complete per-Agent matrix in the mixed recycle-bin section below also
+defines this shared-renderer inventory: every native CLI/Desktop/edition entry
+uses HistorySource and receives the same question-mark scope tooltip on macOS
+and Windows. GLM gateway-only rows retain their existing token tooltip; native
+scope help is inapplicable without a transcript row. Native adapters, messages,
+metrics and permission behavior are unchanged. Verification covers every native
+history identity, cost-only/no-token history, all four locales, hidden-by-default
+help, keyboard focus and tooltip dismissal. Synthetic and native UI acceptance
+remain separate. Verification on macOS arm64, Rust 1.98.1, Node 24.11.0 and pnpm
+10.12.3 over e9a80487 plus existing unrelated work: the before-change regression
+failed for all 22 native identities because help was always visible. After the
+change, all 760 focused history/model/locale/inventory tests and all 5,165 frontend
+tests passed. Four locale cases verify keyboard focus, hidden-by-default help,
+decorative icon accessibility and Escape dismissal, including absent metrics.
+Typecheck, renderer build, frontend format, production audit and diff whitespace
+checks passed. No backend behavior changed; native macOS/Windows UI acceptance
+and remote CI remain pending. Logs: /tmp/varyai-scope-tooltip-*.log.
+
+The isolated submission tree in /tmp/varyai-scope-submit-tree excludes unrelated
+Hermes edits. On that exact source tree, all 5,163 frontend tests passed, together
+with typecheck, renderer build, formatting, production audit and every documented
+helper suite. Logs: /tmp/scope-submit-*-results.json. Only documentation changed
+after verification. Backend tests were not repeated for this presentation-only
+change; the immediately preceding isolated tree passed workspace Rust tests,
+check, formatting and strict Clippy. Remote CI remains pending.
+
 ## Mixed recycle-bin confirmation wording (2026-12-17)
 
 Pre-implementation inventory: frontend APP_IDS, backend connection APPS and

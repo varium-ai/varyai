@@ -60,7 +60,7 @@ describe("history token presentation", () => {
   );
 
   it.each([...APP_IDS.filter((agent) => agent !== "glm"), "omp"])(
-    "discloses transcript versus accounting scope for %s even with cost-only history",
+    "keeps scope help behind a question-mark tooltip for %s with cost-only history",
     async (agent) => {
       const { i18n } = await mount();
       render(
@@ -76,11 +76,57 @@ describe("history token presentation", () => {
         </I18nextProvider>,
       );
       expect(
-        screen.getByText(i18n.t("sessionHistory.transcriptScopeHelp")),
-      ).toBeVisible();
+        screen.queryByText(i18n.t("sessionHistory.transcriptScopeHelp")),
+      ).toBeNull();
       expect(
-        screen.getByText(i18n.t("sessionHistory.accountingScopeHelp")),
-      ).toBeVisible();
+        screen.queryByText(i18n.t("sessionHistory.accountingScopeHelp")),
+      ).toBeNull();
+      fireEvent.focus(
+        screen.getByRole("button", {
+          name: i18n.t("sessionHistory.scopeHelp"),
+        }),
+      );
+      const tooltip = await screen.findByRole("tooltip");
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.transcriptScopeHelp"),
+      );
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.accountingScopeHelp"),
+      );
+    },
+  );
+  it.each(Object.keys(resources))(
+    "opens and dismisses the scope help on keyboard focus in %s",
+    async (language) => {
+      const { i18n } = await mount(undefined, language);
+      render(
+        <I18nextProvider i18n={i18n}>
+          <HistorySource
+            row={
+              { reference: { agent: "codex", key: "fixture" } } as HistoryRow
+            }
+          />
+        </I18nextProvider>,
+      );
+      const trigger = screen.getByRole("button", {
+        name: i18n.t("sessionHistory.scopeHelp"),
+      });
+      expect(trigger).toHaveAttribute("type", "button");
+      expect(trigger.querySelector("svg")).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      fireEvent.focus(trigger);
+      const tooltip = await screen.findByRole("tooltip");
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.transcriptScopeHelp"),
+      );
+      expect(tooltip).toHaveTextContent(
+        i18n.t("sessionHistory.accountingScopeHelp"),
+      );
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(screen.queryByRole("tooltip")).toBeNull();
     },
   );
   it("shows source-independent scope totals and partial costs without guessing unknown usage", async () => {
