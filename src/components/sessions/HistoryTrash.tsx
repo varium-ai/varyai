@@ -502,9 +502,6 @@ export function HistoryTrashView({
                 : "sessionHistory.cleanup.clearVaryConfirm",
               { count: nativePurgeCount || selection.length },
             ),
-            nativePurgeCount > 0
-              ? t("sessionHistory.cleanup.newSessionHint")
-              : "",
             varyOnly
               ? t("sessionHistory.cleanup.varyOnlyPurge", { count: varyOnly })
               : "",
@@ -512,6 +509,9 @@ export function HistoryTrashView({
               ? t("sessionHistory.cleanup.gatewaySelection", {
                   count: gatewayOnly,
                 })
+              : "",
+            nativePurgeCount > 0
+              ? t("sessionHistory.cleanup.newSessionHint")
               : "",
           ]
             .filter(Boolean)

@@ -55,6 +55,7 @@ it.each(
       }),
     );
     const dialog = await screen.findByRole("dialog");
+    expect(dialog).not.toHaveTextContent(/其中/);
     expect(dialog).not.toHaveTextContent(
       i18n.t("sessionHistory.cleanup.purgeConfirm", { count: 1 }),
     );
@@ -95,7 +96,7 @@ it.each([
       },
       {
         kind: "native" as const,
-        reference: { agent: "openclaw" as const, key: "retained" },
+        reference: { agent: "zcode" as const, key: "retained" },
         title: "Synthetic retained",
         project: null,
         deletedAt: 2,
@@ -107,6 +108,20 @@ it.each([
         deletedAt: 3,
       },
     ];
+    entries.push(
+      {
+        ...entries[0],
+        reference: { agent: "pi", key: "recycled-two" },
+      } as (typeof entries)[number],
+      {
+        ...entries[1],
+        reference: { agent: "zcode", key: "retained-two" },
+      } as (typeof entries)[number],
+      {
+        ...entries[1],
+        reference: { agent: "zcode", key: "retained-three" },
+      } as (typeof entries)[number],
+    );
     const onPurge = vi.fn();
     render(
       <I18nextProvider i18n={i18n}>
@@ -128,14 +143,15 @@ it.each([
       }),
     );
     const dialog = await screen.findByRole("dialog");
+    expect(dialog).not.toHaveTextContent(/其中/);
     expect(dialog).toHaveTextContent(
-      i18n.t("sessionHistory.cleanup.purgeConfirm", { count: 1 }),
+      i18n.t("sessionHistory.cleanup.purgeConfirm", { count: 2 }),
     );
     expect(dialog).not.toHaveTextContent(
-      i18n.t("sessionHistory.cleanup.purgeConfirm", { count: 3 }),
+      i18n.t("sessionHistory.cleanup.purgeConfirm", { count: 6 }),
     );
     expect(dialog).toHaveTextContent(
-      i18n.t("sessionHistory.cleanup.varyOnlyPurge", { count: 1 }),
+      i18n.t("sessionHistory.cleanup.varyOnlyPurge", { count: 3 }),
     );
     expect(dialog).toHaveTextContent(
       i18n.t("sessionHistory.cleanup.gatewaySelection", { count: 1 }),

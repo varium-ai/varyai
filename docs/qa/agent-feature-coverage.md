@@ -1,5 +1,45 @@
 # Agent feature coverage
 
+## Mixed recycle-bin confirmation wording (2026-12-17)
+
+Pre-implementation inventory: frontend APP_IDS, backend connection APPS and
+native-only omp. The shared macOS/Windows dialog uses each entry's cleanupEffect;
+this copy change does not change adapters, selected references or deletion scope.
+
+| Agent | Entry / native and protocol adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| claude | CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| claude-desktop | Desktop Code/Cowork history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| codex | CLI/Desktop history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| gemini | CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| grokbuild | CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| opencode | CLI/Desktop file/database history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| openclaw | File/database history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| hermes | CLI/Desktop history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| pi | CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| omp | oh-my-pi CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| workbuddy | China Desktop/CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| workbuddy-ai | International Desktop/CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| qoder | Desktop/CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| doubaowork | Desktop history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| trae | China Desktop history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| trae-intl | International Desktop history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| kimi | CLI/Desktop history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| qwen | CLI history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| zcode | Desktop/companion CLI history | Local-only and gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| deepseek-harness | Native history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| glm | Gateway history | Gateway scope statement | Four-locale synthetic tests planned; native UI pending |
+| t3code | Desktop history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+| bosagent | Native history | Shared native/local/gateway scope statements | Four-locale synthetic tests planned; native UI pending |
+
+All rows above use the same renderer statement selection and locale keys. Final
+synthetic coverage passed across the native history inventory, including legacy
+receipts and mixed scopes; the locale/concurrency/inventory subset passed 148
+tests and all 5,161 frontend tests passed. Typecheck, renderer build, formatting,
+production audit and relevant renderer helpers passed on macOS. See the
+[wording verification record](2026-12-14-trash-confirmation-scope.md#parallel-scope-statements-2026-12-17).
+Native macOS/Windows UI and remote CI remain pending; native adapters are unchanged.
+
 ## ZCode local record cleanup (2026-12-17)
 
 Pre-implementation inventory checked against frontend APP_IDS, backend connection

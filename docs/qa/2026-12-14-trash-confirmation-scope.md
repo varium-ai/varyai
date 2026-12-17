@@ -1,5 +1,47 @@
 # Recycle-bin confirmation scope: P1 items 13 and 12
 
+## Parallel scope statements (2026-12-17)
+
+The Simplified and Traditional Chinese local-cleanup sentence used a subset
+connector even though the native count already excluded local-only entries.
+The four locales now name native conversations, VaryAI-only records and gateway
+records separately, each with its own count and effect. Native deletion is
+irreversible and clears its matching bin entries. Local cleanup retains native
+history and keeps conversations hidden in VaryAI. Gateway cleanup also preserves
+native conversations. The open-session reminder follows these scope statements.
+
+The four-locale fixture selects two native conversations, three local-only records
+and one gateway record, verifies the independent counts, rejects the Chinese
+subset connector, and preserves the exact confirmed references. Local-only and
+gateway-only confirmations retain their own operation labels. Backend cleanup
+semantics and native capabilities are unchanged.
+
+Checked working tree over 92c82adc, macOS arm64, Node 24.11.0 and pnpm 10.12.3.
+Test-first run reproduced six Chinese/Traditional Chinese failures. Final focused
+UI, concurrency, inventory and locale suite passed 148 tests. The first full run
+identified 23 existing all-Agent assertions tied to the replaced English wording;
+after updating those assertions, all 5,161 frontend tests in 233 files passed.
+Typecheck, renderer build, frontend format check, changed-test formatting,
+production dependency audit, development-runner helpers, CI-policy helpers and
+git diff --check passed. Logs: /tmp/varyai-trash-wording-*.log. The per-Agent matrix
+above the ZCode section of agent-feature-coverage.md records the inventory.
+No backend changes were added for this wording task, so backend checks were not
+repeated; earlier ZCode verification remains separate. Native desktop UI, Windows
+and remote CI acceptance were not performed. No real recycle-bin operation ran.
+
+Submission checks for this fix use the isolated staged tree over a45f5d43
+recorded in /tmp/varyai-wording-submit-tree and exported to
+/tmp/varyai-wording-submit. Typecheck, renderer build, all 5,159 frontend tests,
+frontend formatting, production dependency audit and all documented helper
+checks passed, including Qoder codec after the independently pushed Qoder fix.
+Workspace Rust formatting, cargo check and workspace strict Clippy passed.
+Full Rust results are tracked in /tmp/wording-current-backend-results.json.
+The original ZCode-only push 637d6bb4 had its CI cancelled by the separate
+Qoder push a45f5d43; its CI Required result was failure due to cancellation.
+It is not a successful CI acceptance. Final branch CI must validate the combined
+revision before merging. No native desktop or cross-platform acceptance is
+inferred from these local macOS checks.
+
 The current shared branch reproduced a confirmation-copy conflict for item 13.
 A Vary-only record showed “Clear VaryAI record” in its button and dialog title,
 while its confirmation body still said “Permanently delete the selected entries”.

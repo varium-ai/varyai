@@ -432,7 +432,7 @@ it("keeps legacy Vary-only trash receipts explicit when emptying mixed trash", a
   fireEvent.click(btn("Empty trash"));
   const dialog = await screen.findByRole("dialog");
   expect(
-    within(dialog).getByText(/native Agent history will remain/),
+    within(dialog).getByText(/Native Agent history stays unchanged/),
   ).toBeVisible();
   expect(within(dialog).getByText(/VaryAI gateway record/)).toBeVisible();
   expect(purge).not.toHaveBeenCalled();
@@ -476,7 +476,7 @@ it.each(inventory)(
     fireEvent.click(btn("Clear VaryAI record"));
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).getByText(/native Agent history will remain/),
+      within(dialog).getByText(/Native Agent history stays unchanged/),
     ).toBeVisible();
     expect(onPurge).not.toHaveBeenCalled();
     fireEvent.click(
