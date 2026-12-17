@@ -9310,3 +9310,34 @@ Pre-implementation inventory: frontend APP_IDS, backend connection APPS and hist
 | `bosagent` | Existing native/CLI/desktop and supported edition/platform entry points; shared detail/list metadata | Persistent transcript versus accounting scope note, token and cost explanations; preserve category totals | Agent-parametrized shared UI and four-language regressions passed; 5,137 frontend tests passed; native acceptance not claimed |
 
 The backend-only legacy omp alias retains the Pi/OMP history adapter. Native acceptance is unverified. Separate adapters are assessed explicitly, not accepted through Claude protocol compatibility.
+
+## BosAgent native runtime metadata stability (2026-12-17)
+
+Pre-implementation inventory: frontend APP_IDS and backend connection APPS including desktop/CLI and domestic/international editions. BosAgent status, passive catalog refresh and disconnect share the native runtime adapter on macOS and Windows. Only validated native reasoning/thinking augmentation may be normalized; routing endpoint, credential, protocol, model identity and unsupported metadata remain ownership conflicts. Other Agent adapters remain unchanged. See [verification](2026-12-17-bosagent-runtime-stability.md).
+
+| Agent ID | Entry points / native adapters | Runtime behavior / UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `claude-desktop` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `codex` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `gemini` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `grokbuild` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `opencode` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `openclaw` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `hermes` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `pi` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `workbuddy` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `workbuddy-ai` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `qoder` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `doubaowork` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `trae` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `trae-intl` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `kimi` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `qwen` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `zcode` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `deepseek-harness` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `glm` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `t3code` | Existing supported CLI/desktop, edition and platform adapters | Existing connection projection and status retained | Inventory reviewed; no new native acceptance claimed |
+| `bosagent` | Legacy/CN/global native runtime model catalogs; macOS and Windows shared adapter | Planned: tolerate validated native reasoning metadata across status/refresh/disconnect while retaining ownership checks | Test-first regression pending for each profile; native live acceptance pending |
+
+The backend-only legacy omp alias retains the Pi/OMP history adapter. Native acceptance is unverified. Separate adapters are assessed explicitly, not accepted through Claude protocol compatibility.
