@@ -91,6 +91,7 @@ impl Collector {
     }
 }
 pub struct Job {
+    pub scope: Option<crate::services::usage_scope::UsageScope>,
     pub app_type: &'static str,
     pub db: Arc<Database>,
     pub request_id: String,
@@ -127,7 +128,9 @@ fn start_worker() -> Option<tokio::sync::mpsc::Sender<Job>> {
         .name("pi-usage".into())
         .spawn(move || {
             while let Some(job) = rx.blocking_recv() {
-                let logger = UsageLogger::new(&job.db).with_classification(job.classification);
+                let logger = UsageLogger::new(&job.db)
+                    .with_classification(job.classification)
+                    .with_scope(job.scope);
                 let model = job
                     .usage
                     .model
@@ -207,6 +210,7 @@ mod tests {
         drop(runtime);
         sender
             .try_send(Job {
+                scope: None,
                 classification: None,
                 app_type: "intent_classifier",
                 db: db.clone(),
@@ -226,6 +230,7 @@ mod tests {
             })
             .map_err(|_| "pi usage worker stopped with its creator runtime")?;
         emit(Job {
+            scope: None,
             classification: None,
             app_type: "intent_classifier",
             db: db.clone(),

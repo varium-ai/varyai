@@ -4993,6 +4993,11 @@
     "templateMemberSelected": "選択済み"
   },
   "sessionHistory": {
+    "scopeMain": "メイン会話",
+    "scopeSubagent": "サブエージェント",
+    "scopeAuxiliary": "補助リクエスト",
+    "scopeUnclassified": "未分類",
+    "scopeCostUnknown": "料金不明",
     "compactInput": "入力 {{amount}}",
     "compactCache": "キャッシュ {{amount}}",
     "compactTotal": "合計 {{amount}} トークン",

@@ -600,6 +600,7 @@ pub fn create_usage_collector(
     let stream_parser = parser_config.stream_parser;
     let model_extractor = parser_config.model_extractor;
     let session_id = ctx.usage_session_id();
+    let usage_scope = ctx.usage_scope.clone();
 
     Some(SseUsageCollector::new(
         start_time,
@@ -614,6 +615,7 @@ pub fn create_usage_collector(
                 let session_id = session_id.clone();
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
+                let usage_scope = usage_scope.clone();
 
                 tokio::spawn(async move {
                     log_usage_internal(
@@ -629,6 +631,7 @@ pub fn create_usage_collector(
                         true, // is_streaming
                         status_code,
                         Some(session_id),
+                        usage_scope,
                     )
                     .await;
                 });
@@ -640,6 +643,7 @@ pub fn create_usage_collector(
                 let session_id = session_id.clone();
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
+                let usage_scope = usage_scope.clone();
 
                 tokio::spawn(async move {
                     log_usage_internal(
@@ -655,6 +659,7 @@ pub fn create_usage_collector(
                         true, // is_streaming
                         status_code,
                         Some(session_id),
+                        usage_scope,
                     )
                     .await;
                 });
@@ -693,6 +698,7 @@ fn spawn_log_usage(
         .unwrap_or_else(|| ctx.request_model.clone());
     let latency_ms = ctx.latency_ms();
     let session_id = ctx.usage_session_id();
+    let usage_scope = ctx.usage_scope.clone();
 
     tokio::spawn(async move {
         log_usage_internal(
@@ -708,6 +714,7 @@ fn spawn_log_usage(
             is_streaming,
             status_code,
             Some(session_id),
+            usage_scope,
         )
         .await;
     });
@@ -741,10 +748,11 @@ async fn log_usage_internal(
     is_streaming: bool,
     status_code: u16,
     session_id: Option<String>,
+    usage_scope: Option<crate::services::usage_scope::UsageScope>,
 ) {
     use super::usage::logger::UsageLogger;
 
-    let logger = UsageLogger::new(&state.db);
+    let logger = UsageLogger::new(&state.db).with_scope(usage_scope);
     let (multiplier, pricing_model_source) =
         logger.resolve_pricing_config(provider_id, app_type).await;
     let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
@@ -1357,6 +1365,7 @@ mod tests {
             false,
             200,
             None,
+            None,
         )
         .await;
 
@@ -1426,6 +1435,7 @@ mod tests {
             None,
             false,
             200,
+            None,
             None,
         )
         .await;
@@ -1506,6 +1516,7 @@ mod tests {
             None,
             false,
             200,
+            None,
             None,
         )
         .await;

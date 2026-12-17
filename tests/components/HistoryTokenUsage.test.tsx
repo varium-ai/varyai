@@ -42,6 +42,47 @@ async function mount(metrics?: HistoryMetrics, language = "en") {
 }
 
 describe("history token presentation", () => {
+  it("shows source-independent scope totals and partial costs without guessing unknown usage", async () => {
+    await mount({
+      ...example,
+      usageBreakdown: [
+        {
+          kind: "main",
+          inputTokens: 16,
+          outputTokens: 18,
+          cacheReadTokens: 12800,
+          cacheCreationTokens: 0,
+          costUsd: "0.1",
+          requests: 1,
+        },
+        {
+          kind: "subagent",
+          inputTokens: 59676,
+          outputTokens: 1020,
+          cacheReadTokens: 10240,
+          cacheCreationTokens: 0,
+          costUsd: "0.130576",
+          requests: 4,
+        },
+        {
+          kind: "unclassified",
+          inputTokens: 10,
+          outputTokens: 2,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          costUsd: null,
+          requests: 1,
+        },
+      ],
+    });
+    fireEvent.focus(screen.getByRole("button", { name: "Token usage" }));
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("Main conversation");
+    expect(tip).toHaveTextContent("Subagents");
+    expect(tip).toHaveTextContent("Unclassified");
+    expect(tip).toHaveTextContent("70,936");
+    expect(tip).toHaveTextContent("0.130576");
+  });
   it("shows total tokens before input, output and cache", async () => {
     await mount(
       {

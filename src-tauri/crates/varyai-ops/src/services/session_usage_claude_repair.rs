@@ -435,7 +435,7 @@ pub(super) fn repair_file(
         return Ok((0, 1));
     }
     let marker = format!(
-        "claude_usage_snapshot_repair_v2:{:x}",
+        "claude_usage_snapshot_repair_v3:{:x}",
         Sha256::digest(path.to_string_lossy().as_bytes())
     );
     if db.get_setting(&marker)?.is_some() {
@@ -462,6 +462,8 @@ pub(super) fn repair_file(
         return Ok((0, 1));
     }
     let mut snapshots: HashMap<String, Vec<ParsedAssistantUsage>> = HashMap::new();
+    let mut scopes = HashMap::new();
+    let nested = native_subagent_path(path);
     for (index, line) in data.split(|byte| *byte == b'\n').enumerate() {
         if index >= 50_000 {
             return Ok((0, 1));
@@ -479,9 +481,18 @@ pub(super) fn repair_file(
         if !message["usage"].is_object() {
             continue;
         }
-        let Some(parsed) = parse_snapshot(&value) else {
+        let Some(mut parsed) = parse_snapshot(&value) else {
             return Ok((0, 1));
         };
+        if let Some((parent, _)) = &nested {
+            parsed.session_id = Some(parent.clone());
+        }
+        if let Some(scope) = varyai_backend::services::usage_scope::UsageScope::native_claude(
+            &value,
+            nested.as_ref().map(|(_, id)| id.as_str()),
+        ) {
+            scopes.insert(parsed.message_id.clone(), scope);
+        }
         snapshots
             .entry(parsed.message_id.clone())
             .or_default()
@@ -526,6 +537,14 @@ pub(super) fn repair_file(
                     created_at: timestamp,
                 };
                 updated += u32::from(reconcile_proxy_session(&tx, &key, session)?);
+                if let Some(scope) = scopes.get(&message_id) {
+                    varyai_backend::services::usage_stats::record_native_usage_scope(
+                        &tx,
+                        &format!("session:{message_id}"),
+                        &key,
+                        scope,
+                    )?;
+                }
             }
         }
         let request_id = format!(

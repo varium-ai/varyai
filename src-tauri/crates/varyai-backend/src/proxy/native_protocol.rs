@@ -195,6 +195,11 @@ pub(super) async fn handle(
         .traces
         .observe_direct_history(app_type.as_str(), &parts.headers, &payload);
     let job = Job {
+        scope: crate::services::usage_scope::UsageScope::request(
+            app_type.as_str(),
+            &parts.headers,
+            &payload,
+        ),
         app_type: app_type.as_str().into(),
         db: state.db.clone(),
         provider_id: provider.id.clone(),

@@ -28,6 +28,13 @@ impl Database {
     }
 
     pub(super) fn ensure_usage_classification_columns(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS usage_request_scopes(
+            request_id TEXT NOT NULL,app_type TEXT NOT NULL,kind TEXT NOT NULL,
+            subagent_id TEXT,PRIMARY KEY(request_id,app_type));
+            CREATE TRIGGER IF NOT EXISTS usage_scopes_delete AFTER DELETE ON proxy_request_logs
+            BEGIN DELETE FROM usage_request_scopes WHERE request_id=OLD.request_id AND app_type=OLD.app_type; END;",
+        )?;
         for column in ["classification_outcome", "classification_result"] {
             Self::add_column_if_missing(conn, "proxy_request_logs", column, "TEXT")?;
         }

@@ -221,7 +221,7 @@ impl Database {
             .map_err(|_| invalid())?;
         if !Self::is_native_connection(&extension)?
             || extension_identity != (id.clone(), "varyai".into(), "extension".into())
-            || !matches!(main_version, 24 | NATIVE_MAIN_SCHEMA_VERSION)
+            || !matches!(main_version, 24 | 25 | NATIVE_MAIN_SCHEMA_VERSION)
             || !matches!(
                 Self::get_user_version(&extension)?,
                 6 | 7 | 8 | 9 | 10 | NATIVE_EXTENSION_SCHEMA_VERSION
@@ -237,7 +237,7 @@ impl Database {
             return Err(invalid());
         }
         Self::validate_shared_columns(&conn)?;
-        if main_version == NATIVE_MAIN_SCHEMA_VERSION
+        if main_version >= 25
             && !(Self::has_column(&conn, "proxy_request_logs", "classification_outcome")?
                 && Self::has_column(&conn, "proxy_request_logs", "classification_result")?)
         {

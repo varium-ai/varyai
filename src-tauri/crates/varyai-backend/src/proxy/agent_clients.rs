@@ -243,6 +243,11 @@ pub async fn handle(
     );
     parts.headers = headers;
     let job = is_model.then(|| Job {
+        scope: crate::services::usage_scope::UsageScope::request(
+            app_type.as_str(),
+            &parts.headers,
+            &payload,
+        ),
         app_type: app.clone(),
         db: state.db.clone(),
         provider_id: route.provider_id.clone(),

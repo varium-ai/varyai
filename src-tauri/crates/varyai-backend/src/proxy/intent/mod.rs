@@ -1746,6 +1746,7 @@ pub fn emit_failed_usage_log(
     streaming: bool,
 ) {
     super::pi::usage::emit(super::pi::usage::Job {
+        scope: None,
         classification: None,
         app_type,
         db,
@@ -3413,6 +3414,10 @@ async fn execute(
                                     || result.outcome == "request_failed")
                                     .then(|| format!("classification_{}", result.outcome));
                                 super::pi::usage::emit(super::pi::usage::Job {
+                                    scope: Some(crate::services::usage_scope::UsageScope {
+                                        kind: "auxiliary",
+                                        subagent: None,
+                                    }),
                                     classification: Some(super::usage::logger::Classification {
                                         outcome: result.outcome,
                                         difficulty,
@@ -5928,6 +5933,11 @@ async fn execute(
             Protocol::Gemini => crate::services::pi_routing::catalog::Protocol::Gemini,
         });
         let job = super::pi::usage::Job {
+            scope: crate::services::usage_scope::UsageScope::request(
+                agent,
+                &parts.headers,
+                &original,
+            ),
             classification: None,
             app_type: if external {
                 "external"

@@ -282,12 +282,15 @@ pub async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
         .traces
         .observe_direct_history("pi", &parts.headers, &original);
     let session_id = super::security::audit_session_id(&AppType::Pi, &parts.headers, &original);
+    let usage_scope =
+        crate::services::usage_scope::UsageScope::request("pi", &parts.headers, &original);
     let gateway_accounting = scope.is_none();
     let emit_pi_error = |status_code: u16, code: &str| {
         if !gateway_accounting {
             return;
         }
         usage::emit(usage::Job {
+            scope: usage_scope.clone(),
             classification: None,
             app_type: "pi",
             db: state.db.clone(),
@@ -642,6 +645,7 @@ pub async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
     strip_hop_headers(&mut response_headers);
     response_headers.remove("set-cookie");
     let job = usage::Job {
+        scope: usage_scope.clone(),
         classification: None,
         app_type: "pi",
         db: state.db.clone(),

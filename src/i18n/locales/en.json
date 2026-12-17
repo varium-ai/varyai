@@ -5068,6 +5068,11 @@
     "templateMemberSelected": "Selected"
   },
   "sessionHistory": {
+    "scopeMain": "Main conversation",
+    "scopeSubagent": "Subagents",
+    "scopeAuxiliary": "Auxiliary requests",
+    "scopeUnclassified": "Unclassified",
+    "scopeCostUnknown": "Cost unavailable",
     "compactInput": "Input {{amount}}",
     "compactCache": "Cache {{amount}}",
     "compactTotal": "Total {{amount}} tokens",

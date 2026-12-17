@@ -4994,6 +4994,11 @@
     "templateMemberSelected": "已選"
   },
   "sessionHistory": {
+    "scopeMain": "主對話",
+    "scopeSubagent": "子代理",
+    "scopeAuxiliary": "輔助請求",
+    "scopeUnclassified": "未分類",
+    "scopeCostUnknown": "費用無法取得",
     "compactInput": "輸入 {{amount}}",
     "compactCache": "快取 {{amount}}",
     "compactTotal": "總 Token {{amount}}",

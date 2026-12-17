@@ -5067,6 +5067,11 @@
     "templateMemberSelected": "已选"
   },
   "sessionHistory": {
+    "scopeMain": "主对话",
+    "scopeSubagent": "子代理",
+    "scopeAuxiliary": "辅助请求",
+    "scopeUnclassified": "未分类",
+    "scopeCostUnknown": "费用不可用",
     "compactInput": "输入 {{amount}}",
     "compactCache": "缓存 {{amount}}",
     "compactTotal": "总 Token {{amount}}",

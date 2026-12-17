@@ -20,7 +20,7 @@ A data-directory override relocates data assets, not device files. A new pointer
 
 Historical files named `cc-switch.db` and `vary-ai.db` may already exist in VaryAI's own default `~/.varyai` directory. Their presence does not block startup or trigger conversion. VaryAI creates/opens its separate native filenames and leaves the historical files untouched. This exception requires the actual product-owned default directory; a symlink or junction from that directory into a CC Switch source remains rejected.
 
-Native main version 25 adds nullable classification outcome and difficulty fields to individual usage records. Native version 24 upgrades after backup. Both fields contain fixed classification codes.
+Native main version 25 adds nullable classification outcome and difficulty fields to individual usage records. Both fields contain fixed classification codes. Version 26 adds the local usage_request_scopes table for main/subagent/auxiliary evidence keyed by Agent and request ID. Native versions 24 and 25 upgrade after backup; existing usage amounts are unchanged and historical scopes remain unknown until verified. Request deletion/pruning removes scope rows. These local identities are excluded from WebDAV export and preserved during synchronization.
 
 Native extension version 7 introduces independent global providers in
 `routing_upstreams`. Provider imports create private copies with stable identities

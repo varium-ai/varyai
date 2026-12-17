@@ -85,6 +85,7 @@ fn import_authorizer(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hoo
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
 const SYNC_SKIP_TABLES: &[&str] = &[
+    "usage_request_scopes",
     // Retired development import receipts remain local when present.
     "varyai_import_origins",
     "varyai_import_operations",
@@ -106,6 +107,7 @@ const SYNC_SKIP_TABLES: &[&str] = &[
 /// Tables whose local data is preserved from the live database during WebDAV import.
 /// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
 const SYNC_PRESERVE_TABLES: &[&str] = &[
+    "usage_request_scopes",
     // Preserve optional receipts from development databases during synchronization.
     "varyai_import_origins",
     "varyai_import_operations",

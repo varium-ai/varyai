@@ -162,6 +162,42 @@ export function HistoryTokenUsage({ metrics }: { metrics?: HistoryMetrics }) {
                   </>
                 )}
               </ul>
+              {metrics?.usageBreakdown?.length ? (
+                <ul className="space-y-1 border-t border-border pt-2">
+                  {metrics.usageBreakdown.map((part) => {
+                    const values = [
+                      part.inputTokens,
+                      part.outputTokens,
+                      part.cacheReadTokens,
+                      part.cacheCreationTokens,
+                    ];
+                    const total = values.reduce((sum, value) => sum + value, 0);
+                    if (
+                      !values.every(
+                        (value) => Number.isSafeInteger(value) && value >= 0,
+                      ) ||
+                      !Number.isSafeInteger(total)
+                    )
+                      return null;
+                    const labels = {
+                      main: "scopeMain",
+                      subagent: "scopeSubagent",
+                      auxiliary: "scopeAuxiliary",
+                      unclassified: "scopeUnclassified",
+                    } as const;
+                    if (!(part.kind in labels)) return null;
+                    return (
+                      <li key={part.kind}>
+                        {t("sessionHistory." + labels[part.kind])}:{" "}
+                        {format(total)}
+                        {part.costUsd && /^\d+(?:\.\d+)?$/.test(part.costUsd)
+                          ? " · $" + part.costUsd
+                          : " · " + t("sessionHistory.scopeCostUnknown")}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
               <p className="border-t border-border pt-2 text-muted-foreground">
                 {t("sessionHistory.inputTokenFormula")}
               </p>

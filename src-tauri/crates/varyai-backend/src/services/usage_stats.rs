@@ -620,6 +620,25 @@ pub fn reconcile_proxy_session(
     .map_err(|_| AppError::Database("Unable to reconcile native usage session".into()))
 }
 
+pub fn record_native_usage_scope(
+    conn: &Connection,
+    request: &str,
+    key: &DedupKey,
+    scope: &crate::services::usage_scope::UsageScope,
+) -> Result<(), AppError> {
+    let matches = matching_proxy_usage_logs(conn, key)?;
+    if let [proxy] = matches.as_slice() {
+        let exact: bool = conn.query_row("SELECT app_type=?2 AND (LOWER(model)=LOWER(?3) OR LOWER(request_model)=LOWER(?3)) AND LOWER(?3)<>'unknown' FROM proxy_request_logs WHERE request_id=?1",params![proxy,key.app_type,key.model],|r|r.get(0))?;
+        if exact {
+            crate::services::usage_scope::record(conn, proxy, key.app_type, scope)?;
+        }
+    }
+    if proxy_request_id_exists(conn, request)? {
+        crate::services::usage_scope::record(conn, request, key.app_type, scope)?;
+    }
+    Ok(())
+}
+
 /// grokbuild 会话导入的接管活动守卫：给定时刻 ±窗口内存在任何 grokbuild
 /// 代理直录行，即认为当时处于代理接管态，会话事件应整体跳过——同一请求
 /// 已由代理逐请求记账，会话侧再入账必双算。

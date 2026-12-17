@@ -96,7 +96,7 @@ pub const SCHEMA_VERSION: i32 = 24;
 /// Released CC Switch v4.0.21 schema; never follow unreleased main migrations.
 pub const SHARED_SCHEMA_VERSION: i32 = 23;
 pub const EXTENSION_SCHEMA_VERSION: i32 = 11;
-pub const NATIVE_MAIN_SCHEMA_VERSION: i32 = 25;
+pub const NATIVE_MAIN_SCHEMA_VERSION: i32 = 26;
 pub const NATIVE_EXTENSION_SCHEMA_VERSION: i32 = 11;
 
 /// 安全地序列化 JSON，避免 unwrap panic
