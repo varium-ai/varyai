@@ -5,7 +5,7 @@ use crate::access::is_local_absolute;
 use serde_json::Value;
 use std::io::{ErrorKind, Read};
 use std::path::Component;
-use varyai_backend::session_manager::providers::{deepseek_harness, trae};
+use crate::session_manager::providers::{deepseek_harness, trae};
 
 mod deepseek_usage;
 mod desktop_index;

@@ -54,7 +54,7 @@ pub(super) fn open(id: &str) -> Result<()> {
     }
     let url = format!("codex://threads/{id}");
     #[cfg(target_os = "macos")]
-    let opened = varyai_backend::session_manager::terminal::dispatch::status(
+    let opened = crate::session_manager::terminal::dispatch::status(
         std::process::Command::new("/usr/bin/open").args(["-b", "com.openai.codex", &url]),
     )
     .is_ok_and(|s| s.success());

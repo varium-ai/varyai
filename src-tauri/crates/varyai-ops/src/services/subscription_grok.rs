@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::services::subscription::{
+use varyai_backend::services::subscription::{
     CredentialStatus, QuotaTier, SubscriptionQuota, TIER_CREDITS, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
 };
 
@@ -37,7 +37,7 @@ type GrokCredentials = (Option<String>, CredentialStatus, Option<String>);
 
 /// 读取 Grok CLI 的 OAuth 凭据（~/.grok/auth.json，目录可被设置覆盖）
 fn read_grok_credentials() -> GrokCredentials {
-    let auth_path = crate::grok_config::get_grok_config_dir().join("auth.json");
+    let auth_path = varyai_backend::grok_config::get_grok_config_dir().join("auth.json");
 
     if !auth_path.exists() {
         return (None, CredentialStatus::NotFound, None);
@@ -554,7 +554,7 @@ pub async fn query_grok_quota(
     tool_label: &str,
     relogin_hint: &str,
 ) -> Result<SubscriptionQuota, String> {
-    let client = crate::proxy::http_client::get();
+    let client = varyai_backend::proxy::http_client::get();
 
     // 空 gRPC-web 帧：1 字节 flags + 4 字节大端长度 0
     let resp = client

@@ -4,7 +4,7 @@ use native::field;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::Component;
-use varyai_backend::session_manager::providers::pi::is_valid_tree_id;
+use crate::session_manager::providers::pi::is_valid_tree_id;
 
 pub(in crate::history) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
     meta.modified()

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::session_manager::{SessionMessage, SessionMeta};
+use varyai_backend::session_manager::{SessionMessage, SessionMeta};
 
-use super::utils::{extract_text, parse_timestamp_to_ms, truncate_summary, TITLE_MAX_CHARS};
+use varyai_backend::session_manager::providers::utils::{extract_text, parse_timestamp_to_ms, truncate_summary, TITLE_MAX_CHARS};
 
 #[derive(Debug, Deserialize)]
 struct GrokSessionInfo {
@@ -32,7 +32,7 @@ struct GrokSessionSummary {
 }
 
 pub fn session_roots() -> Vec<PathBuf> {
-    let config_dir = crate::grok_config::get_grok_config_dir();
+    let config_dir = varyai_backend::grok_config::get_grok_config_dir();
     vec![
         config_dir.join("sessions"),
         config_dir.join("archived_sessions"),

@@ -32,7 +32,6 @@ pub mod skill;
 pub mod sql_helpers;
 pub mod stream_check;
 pub mod subscription;
-pub mod subscription_grok;
 pub use varyai_proxy_core::subscription_plan;
 pub mod subscription_provider;
 pub mod sync_hooks;

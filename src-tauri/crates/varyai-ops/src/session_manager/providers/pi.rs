@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::session_manager::{SessionMessage, SessionMeta};
+use varyai_backend::session_manager::{SessionMessage, SessionMeta};
 
-use super::utils::{
+use varyai_backend::session_manager::providers::utils::{
     extract_text, parse_timestamp_to_ms, path_basename, truncate_summary, TITLE_MAX_CHARS,
 };
 
@@ -120,7 +120,7 @@ pub fn session_discovery() -> PiSessionDiscovery {
 }
 
 fn resolve_session_root() -> SessionRootResolution {
-    let home = crate::config::get_home_dir();
+    let home = varyai_backend::config::get_home_dir();
     if let Some(raw) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR") {
         if !raw.is_empty() {
             return classify_configured_session_dir(
@@ -131,7 +131,7 @@ fn resolve_session_root() -> SessionRootResolution {
         }
     }
 
-    match crate::pi_config::read_pi_native_defaults() {
+    match varyai_backend::pi_config::read_pi_native_defaults() {
         Ok(defaults) => {
             if let Some(value) = defaults.session_dir.filter(|value| !value.is_empty()) {
                 return classify_configured_session_dir(&value, &home, "settings");
@@ -144,7 +144,7 @@ fn resolve_session_root() -> SessionRootResolution {
         }
     }
 
-    match crate::pi_config::get_pi_agent_dir() {
+    match varyai_backend::pi_config::get_pi_agent_dir() {
         Ok(agent_dir) => SessionRootResolution::Available {
             root: agent_dir.join("sessions"),
             layout: SessionLayout::ProjectDirectories,

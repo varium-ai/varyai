@@ -10,9 +10,9 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::codex_config::{get_codex_config_dir, read_codex_config_text};
-use crate::codex_state_db::codex_state_db_paths;
-use crate::session_manager::{SessionMessage, SessionMeta};
+use varyai_backend::codex_config::{get_codex_config_dir, read_codex_config_text};
+use varyai_backend::codex_state_db::codex_state_db_paths;
+use varyai_backend::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
     extract_text, parse_timestamp_to_ms, path_basename, read_head_tail_lines, truncate_summary,
@@ -525,7 +525,7 @@ fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
-    use crate::codex_state_db::CODEX_STATE_DB_FILENAME;
+    use varyai_backend::codex_state_db::CODEX_STATE_DB_FILENAME;
     use tempfile::tempdir;
 
     fn write_codex_session(path: &Path, session_id: &str, message: &str) {

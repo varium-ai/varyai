@@ -4,7 +4,7 @@ use super::{native::field, Agent, Turn};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
-use varyai_backend::session_manager::terminal::shell_escape;
+use crate::session_manager::terminal::shell_escape;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct Record {

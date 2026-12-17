@@ -4199,7 +4199,7 @@ fn applescript_exec_launcher_command(script_file: &std::path::Path) -> String {
 
 #[cfg(target_os = "macos")]
 fn build_macos_terminal_applescript(script_file: &std::path::Path) -> String {
-    varyai_backend::session_manager::terminal::macos_terminal_script(&build_macos_dash_c_command(
+    crate::session_manager::terminal::macos_terminal_script(&build_macos_dash_c_command(
         script_file,
     ))
 }
@@ -7668,7 +7668,7 @@ mod tests {
         let script = build_macos_terminal_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
         assert_eq!(
             script,
-            varyai_backend::session_manager::terminal::macos_terminal_script(
+            crate::session_manager::terminal::macos_terminal_script(
                 "exec sh '/tmp/cc_switch_launcher.sh'"
             )
         );

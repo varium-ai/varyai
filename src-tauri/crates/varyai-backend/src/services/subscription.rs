@@ -1525,7 +1525,7 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 /// 瞬时传输失败以 `Err` 传播（前端 reject → retry + 保留上次成功值）。Expired
 /// 分支的"过期也试一把"重试同样用 `?` 传播瞬时错误——不能折叠成"已过期"，
 /// 否则一次网络抖动会被误报成确定性的凭据过期。
-pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, String> {
+pub async fn get_subscription_quota_builtin(tool: &str) -> Result<SubscriptionQuota, String> {
     match tool {
         "claude" => {
             let (token, status, message) = read_claude_credentials();
@@ -1638,7 +1638,6 @@ pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, Str
                 }
             }
         }
-        "grokbuild" => crate::services::subscription_grok::get_grok_subscription_quota().await,
         _ => Ok(SubscriptionQuota::not_found(tool)),
     }
 }

@@ -348,7 +348,7 @@ fn resume_line(
             Ok(format!("'{}'", s.replace('\'', "''")))
         }
         #[cfg(not(windows))]
-        Ok(varyai_backend::session_manager::terminal::shell_escape(s))
+        Ok(crate::session_manager::terminal::shell_escape(s))
     };
     let cwd = quote(cwd)?;
     let exe = quote(exe.to_str().ok_or(FAILED)?)?;
@@ -465,7 +465,7 @@ fn launch(cmd: &str, terminal: &str) -> bool {
         } else {
             terminal
         };
-        varyai_backend::session_manager::terminal::launch_terminal(target, cmd, None, None).is_ok()
+        crate::session_manager::terminal::launch_terminal(target, cmd, None, None).is_ok()
     }
     #[cfg(windows)]
     {

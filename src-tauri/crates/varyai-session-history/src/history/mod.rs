@@ -45,7 +45,7 @@ use std::{
 };
 use uuid::Uuid;
 #[allow(unused_imports)]
-use varyai_backend::session_manager::{providers, terminal};
+use crate::session_manager::{providers, terminal};
 
 pub type Result<T, E = &'static str> = std::result::Result<T, E>;
 const FAILED: &str = "sessionHistory.readFailed";

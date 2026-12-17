@@ -11,6 +11,7 @@ pub mod codex_history_migration;
 pub mod deeplink;
 pub mod misc_commands;
 pub mod services;
+pub mod session_manager;
 pub mod telemetry;
 
 pub use deeplink::{import_provider_from_deeplink, parse_deeplink_url, DeepLinkImportRequest};

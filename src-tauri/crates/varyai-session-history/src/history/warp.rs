@@ -32,7 +32,7 @@ fn tab_config(path: &Path, command: &str) -> io::Result<String> {
     let path = path.to_str().ok_or(io::ErrorKind::InvalidData)?;
     #[cfg(unix)]
     let (shell, startup) = {
-        let path = varyai_backend::session_manager::terminal::shell_escape(path);
+        let path = crate::session_manager::terminal::shell_escape(path);
         let script = format!("/bin/rm {path} && {command}");
         let data = STANDARD.encode(script);
         (
@@ -100,7 +100,7 @@ pub(super) fn launch(command: &str) -> bool {
         command,
         |url| {
             #[cfg(target_os = "macos")]
-            return varyai_backend::session_manager::terminal::dispatch::status(
+            return crate::session_manager::terminal::dispatch::status(
                 std::process::Command::new("/usr/bin/open").args([
                     "-b",
                     "dev.warp.Warp-Stable",

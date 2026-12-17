@@ -93,7 +93,7 @@ impl Location {
             }
             Target::Opencode => {
                 let p =
-                    varyai_backend::session_manager::providers::opencode::get_opencode_base_dir();
+                    crate::session_manager::providers::opencode::get_opencode_base_dir();
                 env.push(("XDG_DATA_HOME", local_dir(p.parent().ok_or(STALE)?)?));
                 env.push(("OPENCODE_DB", p.join(opencode::database(&p)?)));
                 (p.clone(), p)

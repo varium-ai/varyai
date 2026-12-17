@@ -18,7 +18,7 @@ pub(super) fn command(cwd: &str, pair: &shell::Completed<'_>) -> String {
     if pair.workdir.is_empty() || pair.workdir == cwd {
         pair.command.into()
     } else {
-        let dir = varyai_backend::session_manager::terminal::shell_escape(pair.workdir);
+        let dir = crate::session_manager::terminal::shell_escape(pair.workdir);
         format!("cd {dir} && {}", pair.command)
     }
 }

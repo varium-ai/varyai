@@ -1,6 +1,8 @@
 pub mod agent_rewards;
 pub mod balance;
 pub mod checkin_history;
+pub mod codex_proxy_diagnostic;
+pub mod coding_plan;
 pub mod diagnostics;
 pub mod doubao_checkin;
 pub mod doubao_work;
@@ -21,6 +23,8 @@ pub mod session_usage_opencode;
 pub mod session_usage_pi;
 pub mod skill;
 pub mod speedtest;
+pub mod subscription;
+pub mod subscription_grok;
 pub mod sync_protocol;
 pub mod webdav;
 pub mod webdav_auto_sync;

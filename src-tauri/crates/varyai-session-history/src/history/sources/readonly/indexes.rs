@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::io::{Seek, SeekFrom};
-use varyai_backend::session_manager::providers::{workbuddy, zcode};
+use crate::session_manager::providers::{workbuddy, zcode};
 
 mod zcode_transcript;
 
