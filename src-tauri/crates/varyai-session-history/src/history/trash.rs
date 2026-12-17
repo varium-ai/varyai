@@ -63,9 +63,9 @@ pub struct TrashEntry {
     pub(super) cleanup_effect: Effect,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum Effect {
+pub enum Effect {
     NativeRecycle,
     NativeArchive,
     WorkbuddyDeferred,
@@ -73,7 +73,30 @@ pub(super) enum Effect {
     Unsupported,
 }
 
+pub(crate) fn classify_claude_desktop_path(root: &Path, rel_path: &Path) -> Effect {
+    let probe = FileEntry {
+        codex_pages: vec![],
+        id: String::new(),
+        path: rel_path.to_path_buf(),
+        key: String::new(),
+        modified: 0,
+        model: None,
+        archived: false,
+        summary: None,
+    };
+    match store(root).and_then(|home| claude_desktop::artifacts(&home, &probe)) {
+        Ok((_, Some(_))) => Effect::NativeArchive,
+        Ok((_, None)) => Effect::NativeRecycle,
+        Err(_) => Effect::VaryOnly,
+    }
+}
+
 pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
+    if let Some(plugin) = crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin.session_trash().classify_effect(root, &file.path);
+    }
     if !native_eligible(agent, file) {
         return Effect::VaryOnly;
     }
@@ -124,6 +147,11 @@ pub(super) fn eligible(_agent: Agent, _file: &FileEntry) -> bool {
 }
 
 fn native_eligible(agent: Agent, file: &FileEntry) -> bool {
+    if let Some(plugin) = crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin.session_trash().is_native_eligible(&file.path);
+    }
     match agent {
         agent if vary_only(agent) => true,
         Agent::Claude
@@ -149,8 +177,12 @@ pub(super) fn index_path(agent: Agent, scope: &str) -> PathBuf {
 }
 
 fn grant_index_path(grant: &Grant) -> PathBuf {
+    let use_root_digest = crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(grant.agent))
+        .map(|plugin| plugin.session_trash().uses_root_digest_index_scope())
+        .unwrap_or(grant.agent == Agent::Zcode);
     // ZCode's trash belongs to its original task index across transcript permission upgrades.
-    if grant.agent == Agent::Zcode {
+    if use_root_digest {
         return index_path(
             grant.agent,
             &digest(grant.root.to_string_lossy().as_bytes()),

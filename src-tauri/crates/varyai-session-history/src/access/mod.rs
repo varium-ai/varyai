@@ -20,6 +20,11 @@ pub(crate) trait AgentAccessExt {
 
 impl AgentAccessExt for Agent {
     fn home(self) -> Option<PathBuf> {
+        if let Some(plugin) = crate::plugin::global_history_registry()
+            .and_then(|registry| registry.get_for_agent(self))
+        {
+            return plugin.history_read().resolve_home();
+        }
         let (override_dir, variable, default) = match self {
             Self::Codex => (
                 varyai_backend::settings::get_codex_override_dir(),

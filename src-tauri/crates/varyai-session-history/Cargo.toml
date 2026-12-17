@@ -13,6 +13,7 @@ default = []
 test-support = ["varyai-backend/test-support"]
 
 [dependencies]
+varyai-agent-spec = { path = "../varyai-agent-spec" }
 varyai-backend = { path = "../varyai-backend" }
 varyai-ops = { path = "../varyai-ops" }
 base64 = "0.22"

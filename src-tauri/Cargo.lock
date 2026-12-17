@@ -6650,9 +6650,11 @@ name = "varyai-agents"
 version = "0.5.0"
 dependencies = [
  "serde_json",
+ "tempfile",
  "toml 0.8.23",
  "varyai-agent-spec",
  "varyai-backend",
+ "varyai-session-history",
 ]
 
 [[package]]
@@ -6912,6 +6914,7 @@ dependencies = [
  "url",
  "uuid",
  "v8_valueserializer",
+ "varyai-agent-spec",
  "varyai-backend",
  "varyai-ops",
  "windows-sys 0.61.2",
@@ -6941,6 +6944,7 @@ dependencies = [
  "varyai-agent-spec",
  "varyai-agents",
  "varyai-backend",
+ "varyai-session-history",
  "wry",
 ]
 

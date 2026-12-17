@@ -148,15 +148,24 @@ fn scan(
         .saturating_sub(TURN_WINDOW_MS + 1000)
         / 1000;
     let since = earliest.max(0) as u64;
-    let (entries, partial) = match agent {
-        Agent::Claude
-        | Agent::Codex
-        | Agent::Pi
-        | Agent::Omp
-        | Agent::Bosagent
-        | Agent::Grok
-        | Agent::Opencode => walk(dir, agent, root)?,
-        _ => super::sources::readonly::recent_entries(agent, root, dir, since)?,
+    let strategy = crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(agent))
+        .map(|plugin| plugin.history_read().redaction_scan_strategy());
+    let (entries, partial) = match strategy {
+        Some(crate::plugin::HistoryScanStrategy::WalkNativeRoots) => walk(dir, agent, root)?,
+        Some(crate::plugin::HistoryScanStrategy::ReadonlyRecentEntries) => {
+            super::sources::readonly::recent_entries(agent, root, dir, since)?
+        }
+        None => match agent {
+            Agent::Claude
+            | Agent::Codex
+            | Agent::Pi
+            | Agent::Omp
+            | Agent::Bosagent
+            | Agent::Grok
+            | Agent::Opencode => walk(dir, agent, root)?,
+            _ => super::sources::readonly::recent_entries(agent, root, dir, since)?,
+        },
     };
     if partial && entries.is_empty() {
         log::info!(

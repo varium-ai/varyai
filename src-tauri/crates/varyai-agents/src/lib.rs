@@ -14,6 +14,7 @@ mod gemini;
 mod glm;
 mod grokbuild;
 mod hermes;
+pub mod history;
 mod kimi;
 mod omp;
 mod openclaw;
@@ -78,8 +79,11 @@ pub fn build_registry() -> AgentRegistry {
     registry
 }
 
-/// Install the process-wide [`AgentRegistry`] once at startup (or in tests).
+pub use history::{build_history_registry, ensure_history_installed};
+
+/// Install the process-wide [`AgentRegistry`] and [`HistoryPluginRegistry`] once at startup.
 pub fn ensure_installed() -> &'static AgentRegistry {
+    let _ = ensure_history_installed();
     install_global_registry(build_registry())
 }
 

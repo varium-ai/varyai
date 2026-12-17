@@ -200,6 +200,14 @@ pub(super) fn source_home(agent: Agent) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn sources_recycle_eligible(agent: Agent, path: &Path) -> bool {
+    sources::readonly::recycle_eligible(agent, path)
+}
+
+pub(crate) fn is_packed_path(path: &Path) -> bool {
+    compression::packed(path)
+}
+
 pub(super) fn open_code_database(root: &Path) -> Result<PathBuf> {
     Ok(root.join(handoff::opencode::database(root)?))
 }

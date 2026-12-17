@@ -16,6 +16,7 @@ varyai = { path = "../.." }
 varyai-agent-spec = { path = "../varyai-agent-spec" }
 varyai-agents = { path = "../varyai-agents" }
 varyai-backend = { path = "../varyai-backend", features = ["test-support"] }
+varyai-session-history = { path = "../varyai-session-history" }
 dirs = "6.0"
 futures = "0.3"
 reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }

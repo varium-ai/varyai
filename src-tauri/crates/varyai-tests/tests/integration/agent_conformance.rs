@@ -561,3 +561,76 @@ fn wave_3b_and_3c_plugins_round_trip_and_observe_native_models() {
     let glm = registry.get_by_str("glm").expect("glm");
     assert!(glm.integration().is_none() && glm.default_model().is_none());
 }
+
+#[test]
+fn history_registry_installed_with_22_agent_parity_and_dual_delete_contracts() {
+    varyai_agents::ensure_installed();
+    let history = varyai_session_history::plugin::global_history_registry()
+        .expect("ensure_installed must also install global HistoryPluginRegistry");
+
+    assert_eq!(
+        history.len(),
+        varyai_session_history::access::Agent::ALL.len(),
+        "every history-capable Agent must have a registered HistoryAgentPlugin"
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    for agent in varyai_session_history::access::Agent::ALL {
+        let plugin = history
+            .get_for_agent(agent)
+            .unwrap_or_else(|| panic!("missing HistoryAgentPlugin for {:?}", agent));
+        let spec_id = agent.agent_id();
+        assert_eq!(plugin.id(), spec_id);
+        assert!(spec_id.spec().capabilities.history_read);
+
+        if spec_id.spec().capabilities.trash_default == varyai_agent_spec::TrashEffectKind::VaryOnly
+        {
+            assert_eq!(
+                plugin
+                    .session_trash()
+                    .classify_effect(temp.path(), std::path::Path::new("session.jsonl")),
+                varyai_session_history::plugin::TrashEffect::VaryOnly,
+                "{} declares VaryOnly trash_default but did not classify generic path as VaryOnly",
+                spec_id
+            );
+        }
+    }
+
+    assert_eq!(
+        history
+            .get(varyai_agent_spec::AgentId::OpenCode)
+            .expect("opencode")
+            .session_trash()
+            .classify_effect(
+                temp.path(),
+                std::path::Path::new("storage/session/item.json")
+            ),
+        varyai_session_history::plugin::TrashEffect::NativeRecycle
+    );
+    assert!(history
+        .get(varyai_agent_spec::AgentId::ZCode)
+        .expect("zcode")
+        .session_trash()
+        .uses_root_digest_index_scope());
+    assert_eq!(
+        history
+            .get(varyai_agent_spec::AgentId::WorkBuddy)
+            .expect("workbuddy")
+            .session_trash()
+            .classify_effect(temp.path(), std::path::Path::new("workbuddy.db")),
+        varyai_session_history::plugin::TrashEffect::WorkbuddyDeferred
+    );
+    assert_eq!(
+        history
+            .get(varyai_agent_spec::AgentId::WorkBuddy)
+            .expect("workbuddy")
+            .session_trash()
+            .classify_effect(temp.path(), std::path::Path::new("unrelated.jsonl")),
+        varyai_session_history::plugin::TrashEffect::VaryOnly
+    );
+
+    assert!(
+        history.get(varyai_agent_spec::AgentId::Glm).is_none(),
+        "LegacyReadOnly Glm must not be registered in HistoryPluginRegistry"
+    );
+}

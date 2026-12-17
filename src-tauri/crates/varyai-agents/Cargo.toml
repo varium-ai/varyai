@@ -14,3 +14,7 @@ serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 toml = "0.8"
 varyai-agent-spec = { path = "../varyai-agent-spec" }
 varyai-backend = { path = "../varyai-backend" }
+varyai-session-history = { path = "../varyai-session-history" }
+
+[dev-dependencies]
+tempfile = "3"
