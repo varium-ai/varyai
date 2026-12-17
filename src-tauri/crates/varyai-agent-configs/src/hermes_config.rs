@@ -30,9 +30,10 @@
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::fs_io::atomic_write;
+use crate::host::app_config_dir as get_app_config_dir;
 use crate::error::AppError;
-use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
+use crate::host::{backup_retain_count as effective_backup_retain_count, hermes_override_dir as get_hermes_override_dir};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -87,7 +88,7 @@ pub fn get_hermes_dir() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        let legacy = crate::config::get_home_dir().join(".hermes");
+        let legacy = crate::fs_io::get_home_dir().join(".hermes");
         if !default.is_dir() && legacy.is_dir() {
             return legacy;
         }
@@ -102,14 +103,14 @@ pub fn get_hermes_dir() -> PathBuf {
 fn default_hermes_dir() -> PathBuf {
     windows_local_hermes_dir(
         std::env::var_os("LOCALAPPDATA").as_deref(),
-        &crate::config::get_home_dir(),
+        &crate::fs_io::get_home_dir(),
     )
 }
 
 /// 平台默认 Hermes 目录(Mac/Linux):`~/.hermes`。
 #[cfg(not(target_os = "windows"))]
 fn default_hermes_dir() -> PathBuf {
-    crate::config::get_home_dir().join(".hermes")
+    crate::fs_io::get_home_dir().join(".hermes")
 }
 
 /// Windows `%LOCALAPPDATA%\hermes` 路径计算(纯函数,便于跨平台单测)。
@@ -2307,26 +2308,23 @@ user_profile_enabled: false
     #[serial]
     fn hermes_home_env_takes_precedence_over_platform_default() {
         with_test_home(|| {
-            // Clear any settings override so resolution reaches the HERMES_HOME branch.
-            let mut s = crate::settings::get_settings();
-            s.hermes_config_dir = None;
-            crate::settings::update_settings(s).unwrap();
+            crate::host::with_test_hermes_override(None, || {
+                let old = std::env::var_os("HERMES_HOME");
+                let custom = std::env::temp_dir().join("ccs-hermes-home-precedence");
+                std::env::set_var("HERMES_HOME", &custom);
 
-            let old = std::env::var_os("HERMES_HOME");
-            let custom = std::env::temp_dir().join("ccs-hermes-home-precedence");
-            std::env::set_var("HERMES_HOME", &custom);
+                let dir = get_hermes_dir();
 
-            let dir = get_hermes_dir();
+                match old {
+                    Some(v) => std::env::set_var("HERMES_HOME", v),
+                    None => std::env::remove_var("HERMES_HOME"),
+                }
 
-            match old {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
-
-            assert_eq!(
-                dir, custom,
-                "HERMES_HOME should take precedence over the platform default, got {dir:?}"
-            );
+                assert_eq!(
+                    dir, custom,
+                    "HERMES_HOME should take precedence over the platform default, got {dir:?}"
+                );
+            });
         });
     }
 
@@ -2337,27 +2335,22 @@ user_profile_enabled: false
             let custom = tempfile::tempdir().unwrap();
             let custom_path = custom.path().to_path_buf();
 
-            let mut s = crate::settings::get_settings();
-            s.hermes_config_dir = Some(custom_path.to_string_lossy().to_string());
-            crate::settings::update_settings(s).unwrap();
+            crate::host::with_test_hermes_override(Some(custom_path.clone()), || {
+                let old = std::env::var_os("HERMES_HOME");
+                std::env::set_var("HERMES_HOME", "/tmp/should-be-ignored");
 
-            let old = std::env::var_os("HERMES_HOME");
-            std::env::set_var("HERMES_HOME", "/tmp/should-be-ignored");
+                let dir = get_hermes_dir();
 
-            let dir = get_hermes_dir();
+                match old {
+                    Some(v) => std::env::set_var("HERMES_HOME", v),
+                    None => std::env::remove_var("HERMES_HOME"),
+                }
 
-            match old {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
-            let mut s = crate::settings::get_settings();
-            s.hermes_config_dir = None;
-            crate::settings::update_settings(s).unwrap();
-
-            assert_eq!(
-                dir, custom_path,
-                "settings override should win over HERMES_HOME, got {dir:?}"
-            );
+                assert_eq!(
+                    dir, custom_path,
+                    "settings override should win over HERMES_HOME, got {dir:?}"
+                );
+            });
         });
     }
 
@@ -2365,24 +2358,22 @@ user_profile_enabled: false
     #[serial]
     fn blank_hermes_home_falls_through_to_platform_default() {
         with_test_home(|| {
-            let mut s = crate::settings::get_settings();
-            s.hermes_config_dir = None;
-            crate::settings::update_settings(s).unwrap();
+            crate::host::with_test_hermes_override(None, || {
+                let old = std::env::var_os("HERMES_HOME");
+                std::env::set_var("HERMES_HOME", "   ");
 
-            let old = std::env::var_os("HERMES_HOME");
-            std::env::set_var("HERMES_HOME", "   ");
+                let dir = get_hermes_dir();
 
-            let dir = get_hermes_dir();
+                match old {
+                    Some(v) => std::env::set_var("HERMES_HOME", v),
+                    None => std::env::remove_var("HERMES_HOME"),
+                }
 
-            match old {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
-
-            // Blank HERMES_HOME is ignored (matches Hermes' `.strip()` non-empty check),
-            // so resolution must reach the platform default, never the literal blank path.
-            assert_ne!(dir, PathBuf::from("   "));
-            assert_eq!(dir, default_hermes_dir());
+                // Blank HERMES_HOME is ignored (matches Hermes' `.strip()` non-empty check),
+                // so resolution must reach the platform default, never the literal blank path.
+                assert_ne!(dir, PathBuf::from("   "));
+                assert_eq!(dir, default_hermes_dir());
+            });
         });
     }
 
@@ -2390,14 +2381,11 @@ user_profile_enabled: false
     #[serial]
     fn default_hermes_dir_without_override_is_platform_correct() {
         with_test_home(|| {
-            let mut s = crate::settings::get_settings();
-            s.hermes_config_dir = None;
-            crate::settings::update_settings(s).unwrap();
+            crate::host::with_test_hermes_override(None, || {
+                let old = std::env::var_os("HERMES_HOME");
+                std::env::remove_var("HERMES_HOME");
 
-            let old = std::env::var_os("HERMES_HOME");
-            std::env::remove_var("HERMES_HOME");
-
-            let dir = get_hermes_dir();
+                let dir = get_hermes_dir();
 
             if let Some(v) = old {
                 std::env::set_var("HERMES_HOME", v);
@@ -2408,11 +2396,12 @@ user_profile_enabled: false
                 dir.ends_with("hermes") && dir.to_string_lossy().to_lowercase().contains("local"),
                 "Windows default should be %LOCALAPPDATA%\\hermes, got {dir:?}"
             );
-            #[cfg(not(target_os = "windows"))]
-            assert!(
-                dir.ends_with(".hermes"),
-                "Unix default should be ~/.hermes, got {dir:?}"
-            );
+                #[cfg(not(target_os = "windows"))]
+                assert!(
+                    dir.ends_with(".hermes"),
+                    "Unix default should be ~/.hermes, got {dir:?}"
+                );
+            });
         });
     }
 

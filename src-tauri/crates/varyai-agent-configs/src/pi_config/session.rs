@@ -5,7 +5,7 @@ const SOURCE: &str = include_str!("../../../../resources/pi-session-id.mjs");
 
 pub fn ensure_installed() {
     // Tests may install only into an explicitly isolated Pi directory.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if !super::TEST_AGENT_DIR
         .lock()
         .is_ok_and(|directory| directory.is_some())
@@ -42,7 +42,7 @@ fn install_at(directory: &Path) -> Result<(), ()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(()),
     }
-    crate::config::atomic_write_private(&path, SOURCE.as_bytes()).map_err(|_| ())
+    crate::fs_io::atomic_write_private(&path, SOURCE.as_bytes()).map_err(|_| ())
 }
 
 #[cfg(test)]

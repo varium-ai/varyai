@@ -17,6 +17,7 @@ default = []
 slim-macos-pr-tests = []
 test-hooks = []
 test-support = [
+    "varyai-agent-configs/test-support",
     "varyai-dlp-core/test-support",
     "varyai-dlp-payload/test-support",
     "varyai-proxy-core/test-support",
@@ -25,6 +26,7 @@ test-support = [
 
 [dependencies]
 varyai-agent-spec = { path = "../varyai-agent-spec" }
+varyai-agent-configs = { path = "../varyai-agent-configs" }
 varyai-tool-risk-core = { path = "../varyai-tool-risk-core" }
 varyai-protocol-transforms = { path = "../varyai-protocol-transforms" }
 varyai-dlp-core = { path = "../varyai-dlp-core" }
@@ -136,6 +138,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+varyai-agent-configs = { path = "../varyai-agent-configs", features = ["test-support"] }
 varyai-dlp-core = { path = "../varyai-dlp-core", features = ["test-support"] }
 varyai-dlp-payload = { path = "../varyai-dlp-payload", features = ["test-support"] }
 varyai-proxy-core = { path = "../varyai-proxy-core", features = ["test-support"] }

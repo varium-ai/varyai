@@ -1,6 +1,6 @@
 //! Native Qoder CN providers. Authentication remains owned by Qoder.
 
-use crate::{config::atomic_write_private, error::AppError};
+use crate::{error::AppError, fs_io::atomic_write_private};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -25,7 +25,7 @@ pub fn directory() -> PathBuf {
     if let Some(dir) = TEST_DIR.with(|s| s.borrow().clone()) {
         return dir;
     }
-    crate::config::get_home_dir().join(".qoder-cn")
+    crate::fs_io::get_home_dir().join(".qoder-cn")
 }
 pub fn path() -> PathBuf {
     directory().join("settings.json")

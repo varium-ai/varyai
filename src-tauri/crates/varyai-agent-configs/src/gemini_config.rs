@@ -1,4 +1,4 @@
-use crate::config::{get_home_dir, write_text_file};
+use crate::fs_io::{get_home_dir, write_text_file};
 use crate::error::AppError;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 /// 获取 Gemini 配置目录路径（支持设置覆盖）
 pub fn get_gemini_dir() -> PathBuf {
-    if let Some(custom) = crate::settings::get_gemini_override_dir() {
+    if let Some(custom) = crate::host::gemini_override_dir() {
         return custom;
     }
 
@@ -391,7 +391,7 @@ fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
     }
 
     // 写入文件
-    crate::config::write_json_file(&settings_path, &settings_content)?;
+    crate::fs_io::write_json_file(&settings_path, &settings_content)?;
 
     Ok(())
 }

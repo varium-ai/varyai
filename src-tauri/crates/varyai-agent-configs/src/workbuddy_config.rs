@@ -1,4 +1,4 @@
-use crate::config::{atomic_write, atomic_write_private, write_json_file_with_contents};
+use crate::fs_io::{atomic_write, atomic_write_private, write_json_file_with_contents};
 use crate::error::AppError;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -27,14 +27,14 @@ pub fn get_workbuddy_dir() -> PathBuf {
     if let Some(dir) = TEST_DIR.with(|slot| slot.borrow().clone()) {
         return dir;
     }
-    if let Some(dir) = crate::settings::get_workbuddy_override_dir() {
+    if let Some(dir) = crate::host::workbuddy_override_dir() {
         return dir;
     }
     get_workbuddy_default_dir()
 }
 
 pub fn get_workbuddy_default_dir() -> PathBuf {
-    detect_dir(&crate::config::get_home_dir())
+    detect_dir(&crate::fs_io::get_home_dir())
 }
 
 fn detect_dir(home: &Path) -> PathBuf {
@@ -55,7 +55,7 @@ fn detect_dir(home: &Path) -> PathBuf {
 }
 
 pub fn get_workbuddy_ai_config_path() -> PathBuf {
-    crate::config::get_home_dir().join(".workbuddy-ai/models.json")
+    crate::fs_io::get_home_dir().join(".workbuddy-ai/models.json")
 }
 
 pub fn get_workbuddy_config_path() -> PathBuf {
@@ -158,7 +158,7 @@ pub fn validate_model(model: &Value) -> Result<(), AppError> {
     let url = model
         .get("url")
         .and_then(Value::as_str)
-        .and_then(|value| reqwest::Url::parse(value).ok())
+        .and_then(|value| url::Url::parse(value).ok())
         .ok_or_else(|| config_error("invalid_model"))?;
     if !matches!(url.scheme(), "http" | "https") || !url.path().ends_with("/chat/completions") {
         return Err(config_error("invalid_model"));

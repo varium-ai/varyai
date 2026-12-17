@@ -1,0 +1,44 @@
+[package]
+name = "varyai-agent-configs"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+default = []
+slim-macos-pr-tests = []
+test-support = ["dep:tempfile"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6.0"
+http = "1"
+indexmap = { version = "2", features = ["serde"] }
+json-five = "0.3.1"
+json5 = "0.4"
+log = { version = "0.4", features = ["std"] }
+rusqlite = { version = "0.31", features = ["bundled", "backup", "hooks"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+serde_yaml = "0.9"
+sha2 = "0.10"
+tempfile = { version = "3", optional = true }
+thiserror = "2.0"
+toml = "0.8"
+url = "2.5"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.52"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+serial_test = "3"
+tempfile = "3"

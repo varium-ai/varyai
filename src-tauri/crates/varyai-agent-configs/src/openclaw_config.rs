@@ -3,9 +3,10 @@
 //! 处理 `~/.openclaw/openclaw.json` 配置文件的读写操作（JSON5 格式）。
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::fs_io::atomic_write;
+use crate::host::app_config_dir as get_app_config_dir;
 use crate::error::AppError;
-use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
+use crate::host::{backup_retain_count as effective_backup_retain_count, openclaw_override_dir as get_openclaw_override_dir};
 use chrono::Local;
 use indexmap::IndexMap;
 use json_five::rt::parser::{
@@ -37,7 +38,7 @@ pub fn get_openclaw_dir() -> PathBuf {
         return override_dir;
     }
 
-    crate::config::get_home_dir().join(".openclaw")
+    crate::fs_io::get_home_dir().join(".openclaw")
 }
 
 /// 获取 OpenClaw 配置文件路径

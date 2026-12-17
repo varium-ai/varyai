@@ -95,6 +95,7 @@ jobs:
               - "src-tauri/src/services/*_files.rs"
               - "src-tauri/src/services/webdav*.rs"
               - "src-tauri/src/services/webdav_sync/**"
+              - "src-tauri/crates/varyai-agent-configs/**"
               - "src-tauri/crates/varyai-backend/src/config.rs"
               - "src-tauri/crates/varyai-backend/src/settings.rs"
               - "src-tauri/crates/varyai-backend/src/*_config.rs"

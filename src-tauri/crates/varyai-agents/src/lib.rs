@@ -81,8 +81,9 @@ pub fn build_registry() -> AgentRegistry {
 
 pub use history::{build_history_registry, ensure_history_installed};
 
-/// Install the process-wide [`AgentRegistry`] and [`HistoryPluginRegistry`] once at startup.
+/// Install the process-wide [`AgentRegistry`], [`HistoryPluginRegistry`], and config host once at startup.
 pub fn ensure_installed() -> &'static AgentRegistry {
+    varyai_backend::settings::ensure_config_host();
     let _ = ensure_history_installed();
     install_global_registry(build_registry())
 }

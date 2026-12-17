@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/varyai-agent-spec",
+    "crates/varyai-agent-configs",
     "crates/varyai-agents",
     "crates/varyai-tool-risk-core",
     "crates/varyai-protocol-transforms",
@@ -18,6 +19,7 @@ members = [
 default-members = [
     ".",
     "crates/varyai-agent-spec",
+    "crates/varyai-agent-configs",
     "crates/varyai-agents",
     "crates/varyai-tool-risk-core",
     "crates/varyai-protocol-transforms",

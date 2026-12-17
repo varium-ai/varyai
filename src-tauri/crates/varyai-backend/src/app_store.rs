@@ -16,6 +16,7 @@ fn override_cache() -> &'static RwLock<Option<PathBuf>> {
 }
 
 fn update_cached_override(value: Option<PathBuf>) {
+    crate::settings::ensure_config_host();
     if let Ok(mut guard) = override_cache().write() {
         *guard = value;
     }

@@ -4,7 +4,7 @@
 //! Vary AI only manages explicit provider entries in `models.json`.
 pub mod session;
 
-use crate::config::{atomic_write_private, get_home_dir};
+use crate::fs_io::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 const MAX_PI_FILE_BYTES: u64 = 1024 * 1024;
 const MISSING_MODELS_REVISION: &str = "missing";
 static MODELS_FILE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_AGENT_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -33,7 +33,7 @@ pub struct PiNativeDefaults {
 }
 
 pub fn get_pi_agent_dir() -> Result<PathBuf, AppError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(path) = TEST_AGENT_DIR
         .lock()
         .expect("lock Pi test directory")
@@ -43,7 +43,7 @@ pub fn get_pi_agent_dir() -> Result<PathBuf, AppError> {
     }
 
     resolve_pi_agent_dir(
-        crate::settings::get_pi_override_dir(),
+        crate::host::pi_override_dir(),
         std::env::var_os("PI_CODING_AGENT_DIR"),
         get_home_dir().join(".pi").join("agent"),
     )
@@ -58,7 +58,7 @@ fn resolve_pi_agent_dir(
         Some(path) => (path, "Pi settings override"),
         None => match env_override {
             Some(value) if !value.is_empty() => (
-                crate::settings::resolve_override_path(value.to_string_lossy().as_ref()),
+                crate::fs_io::resolve_override_path(value.to_string_lossy().as_ref()),
                 "PI_CODING_AGENT_DIR",
             ),
             _ => (default_path, "Pi default"),
@@ -498,7 +498,7 @@ fn nonempty_string(value: Option<&Value>) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use std::path::{Path, PathBuf};
 
