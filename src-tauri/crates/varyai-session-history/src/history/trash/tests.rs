@@ -862,6 +862,9 @@ fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
                 fs::rename(&native, root.join("unavailable.sqlite")).unwrap();
                 assert_eq!(read().cleanup_effect, Effect::VaryOnly);
             }
+            // cap-std directory handles deny deletion on Windows. Release the
+            // fixture's setup handle before the public cleanup action removes it.
+            drop(bin);
             let receipt = Reference {
                 agent,
                 key: key.clone(),
