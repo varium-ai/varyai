@@ -1307,3 +1307,194 @@ fn gemini_large_journal_recycle_card_keeps_the_list_prompt_title() {
     assert_eq!(card.title.as_deref(), Some("Synthetic visible question"));
     assert_eq!(recycled.title, card.title);
 }
+
+#[test]
+fn gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts() {
+    const FIXTURE: &str = "VARY_GEMINI_GROK_NATIVE_PURGE_FIXTURE";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!(
+                    "{}::gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts",
+                    module_path!().split_once("::").unwrap().1
+                ),
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .env("GEMINI_CLI_HOME", root.join(".gemini-home"))
+            .env("GROK_HOME", root.join(".grok"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(path);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+
+    // 1. Gemini: fresh session rejects move with nativeActive; pre-existing manifest-less receipt shows NativeRecycle and purges natively.
+    {
+        let agent = Agent::Gemini;
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&fixture));
+        let target = root.join("tmp/project/chats/session-2026-12-18T02-52-3c3ebe1c.jsonl");
+        let neighbor = root.join("tmp/project/chats/session-2026-12-18T02-50-neighbor1.jsonl");
+        let write_gemini = |p: &Path, id: &str| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let lines = format!(
+                "{}\n{}\n",
+                json!({"sessionId":id}),
+                json!({"id":"u1","type":"user","content":"Synthetic prompt"})
+            );
+            fs::write(p, lines).unwrap();
+        };
+        write_gemini(&target, "3c3ebe1c");
+        write_gemini(&neighbor, "neighbor1");
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::super::access::update(agent, Some(&scope)).unwrap();
+        let row = super::super::list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.native_id == "3c3ebe1c")
+            .unwrap();
+        assert_eq!(row.cleanup_effect, Effect::NativeRecycle);
+        // Active (< 60s) session must fail closed rather than silently downgrading to VaryOnly.
+        assert_eq!(
+            move_sessions(agent, vec![row.reference.clone()]),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+
+        // Simulate an existing manifest-less Gemini receipt created by an older build.
+        let grant = Grant::acquire(agent).unwrap();
+        let key = digest(Uuid::new_v4().as_bytes());
+        let mut index = load(&grant).unwrap();
+        index.insert(
+            "3c3ebe1c".into(),
+            Some(Deleted {
+                key: key.clone(),
+                native_key: Some(row.reference.key),
+                deleted_at: 1,
+                root_index: 0,
+                gateway_cutoff: None,
+                manifest: None,
+                phase: Phase::Ready,
+            }),
+        );
+        save_index(&grant, &index).unwrap();
+        let entry = list(agent, str::to_owned).unwrap().entries.pop().unwrap();
+        assert_eq!(entry.cleanup_effect, Effect::NativeRecycle);
+        // Still active (< 60s): purge must fail closed rather than silently dropping only VaryAI record.
+        assert_eq!(
+            purge(entry.reference.clone()),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(target.exists());
+        // Once idle, purge upgrades and deletes the native file while preserving neighbor.
+        age(&root);
+        purge(entry.reference).unwrap();
+        assert!(!target.exists());
+        assert!(neighbor.exists());
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+    }
+
+    // 2. Grok: fresh session rejects move with nativeActive; pre-existing manifest-less receipt shows NativeRecycle and deletes folder + search row.
+    {
+        let agent = Agent::Grok;
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&fixture));
+        let target_id = Uuid::new_v4().to_string();
+        let neighbor_id = Uuid::new_v4().to_string();
+        let write_grok = |id: &str| {
+            let dir = root.join("project").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("summary.json"),
+                json!({"info":{"id":id,"cwd":"/fixture"}}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("updates.jsonl"),
+                json!({"method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Synthetic prompt"}}}}).to_string(),
+            )
+            .unwrap();
+            dir
+        };
+        let target_dir = write_grok(&target_id);
+        let neighbor_dir = write_grok(&neighbor_id);
+        let db = Connection::open(root.join("session_search.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE session_docs(session_id TEXT PRIMARY KEY)")
+            .unwrap();
+        db.execute("INSERT INTO session_docs VALUES (?1)", [&target_id])
+            .unwrap();
+        db.execute("INSERT INTO session_docs VALUES (?1)", [&neighbor_id])
+            .unwrap();
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::super::access::update(agent, Some(&scope)).unwrap();
+        let row = super::super::list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.native_id == target_id)
+            .unwrap();
+        assert_eq!(row.cleanup_effect, Effect::NativeRecycle);
+        assert_eq!(
+            move_sessions(agent, vec![row.reference.clone()]),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+
+        // Simulate an existing manifest-less Grok receipt created by an older build.
+        let grant = Grant::acquire(agent).unwrap();
+        let key = digest(Uuid::new_v4().as_bytes());
+        let mut index = load(&grant).unwrap();
+        index.insert(
+            target_id.clone(),
+            Some(Deleted {
+                key: key.clone(),
+                native_key: Some(row.reference.key),
+                deleted_at: 1,
+                root_index: 0,
+                gateway_cutoff: None,
+                manifest: None,
+                phase: Phase::Ready,
+            }),
+        );
+        save_index(&grant, &index).unwrap();
+        let entry = list(agent, str::to_owned).unwrap().entries.pop().unwrap();
+        assert_eq!(entry.cleanup_effect, Effect::NativeRecycle);
+        assert_eq!(
+            purge(entry.reference.clone()),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(target_dir.exists());
+        age(&root);
+        purge(entry.reference).unwrap();
+        assert!(!target_dir.exists());
+        assert!(neighbor_dir.exists());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM session_docs WHERE session_id=?1",
+                [&target_id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM session_docs WHERE session_id=?1",
+                [&neighbor_id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+    }
+}

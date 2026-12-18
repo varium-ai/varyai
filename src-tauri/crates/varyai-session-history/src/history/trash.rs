@@ -320,9 +320,13 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                 (plan.title, plan.project, effect)
             } else {
                 // A missing or changed source must surface a native deletion error,
-                // never turn an old Codex receipt into a successful local-only purge.
-                let cleanup = if agent == Agent::Codex && deleted.native_key.is_some() {
-                    Effect::NativeRecycle
+                // never turn a native-capable receipt into a successful local-only purge.
+                let cleanup = if !vary_only(agent) && deleted.native_key.is_some() {
+                    if agent == Agent::Kimi {
+                        Effect::NativeArchive
+                    } else {
+                        Effect::NativeRecycle
+                    }
                 } else {
                     Effect::VaryOnly
                 };
@@ -352,6 +356,15 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
             Err(error) => return Err(error),
         };
         let duplicates = duplicate_ids(&files);
+        for file in &files {
+            if let Some(&pos) = active.get(&file.id) {
+                if !duplicates.contains(&file.id)
+                    && matches!(agent, Agent::Kimi | Agent::DeepseekHarness)
+                {
+                    entries[pos].cleanup_effect = effect(agent, &grant.root, file);
+                }
+            }
+        }
         let mut rows: Vec<_> = files
             .iter()
             .filter(|f| active.contains_key(&f.id) && !duplicates.contains(&f.id))
@@ -420,13 +433,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                 Effect::Unsupported => None,
                 Effect::VaryOnly => None,
                 Effect::NativeRecycle | Effect::NativeArchive | Effect::WorkbuddyDeferred => {
-                    // Planning only validates/captures; it has not mutated native data.
-                    // An unavailable adapter must not prevent a local recycle receipt.
-                    if agent == Agent::Codex {
-                        Some(files::plan(&home, root, agent, file, row)?)
-                    } else {
-                        files::plan(&home, root, agent, file, row).ok()
-                    }
+                    Some(files::plan(&home, root, agent, file, row)?)
                 }
             };
             let mut manifest = None;
@@ -490,6 +497,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                                 index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
                             receipt.manifest = None;
                             receipt.gateway_cutoff = None;
+                            receipt.native_key = None;
                             save_index(&grant, &index)?;
                             drop(bin);
                             files::remove_bin(&home, &key)?;
@@ -618,12 +626,12 @@ fn finish_at(
             hash = None;
         }
         if purge
-            && grant.agent == Agent::Codex
+            && !vary_only(grant.agent)
             && hash.is_none()
             && phase == Phase::Ready
             && deleted.native_key.is_some()
         {
-            stage.set("codex_legacy_upgrade");
+            stage.set("native_legacy_upgrade");
             let original = Reference {
                 agent: grant.agent,
                 key: deleted.native_key.clone().ok_or(STALE)?,
@@ -632,6 +640,9 @@ fn finish_at(
             if file.id != id {
                 return Err(STALE);
             }
+            if !native_eligible(grant.agent, &file) {
+                return Err(UNSUPPORTED);
+            }
             let mut row = display_row(
                 grant.agent,
                 root,
@@ -639,7 +650,9 @@ fn finish_at(
                 &file,
                 &mut title_budget(grant.agent),
             )?;
-            titles::codex(&home, root, std::iter::once(&mut row));
+            if grant.agent == Agent::Codex {
+                titles::codex(&home, root, std::iter::once(&mut row));
+            }
             let plan = files::plan(&home, root, grant.agent, &file, row)?;
             // Upgrade the durable receipt before detaching any native artifact.
             // An interrupted upgrade can resume through the normal staged path.
@@ -662,13 +675,17 @@ fn finish_at(
                 let plan = files::read(&bin, &hash)?;
                 stage.set("native");
                 if purge {
-                    if grant.agent == Agent::Codex && phase == Phase::CodexStaging {
-                        stage.set("codex_stage");
-                        catalog::apply(&plan.catalogs, root, false)?;
-                        files::transfer(&home, &bin, &plan, false).or_else(|error| {
-                            catalog::apply(&plan.catalogs, root, true)?;
-                            Err(error)
-                        })?;
+                    if phase == Phase::CodexStaging {
+                        stage.set("native_stage");
+                        if let Some(card) = &plan.archive {
+                            card.set_archived(&home, &plan.paths[0], true)?;
+                        } else {
+                            catalog::apply(&plan.catalogs, root, false)?;
+                            files::transfer(&home, &bin, &plan, false).or_else(|error| {
+                                catalog::apply(&plan.catalogs, root, true)?;
+                                Err(error)
+                            })?;
+                        }
                         record(&mut index, Phase::Ready)?;
                         phase = Phase::Ready;
                     }
@@ -721,6 +738,9 @@ fn finish_at(
                             Err(e) if e.kind() == ErrorKind::NotFound => (),
                             Err(_) => return Err(FAILED),
                         }
+                    }
+                    if grant.agent == Agent::Kimi {
+                        kimi::mark_purged(&home, &id);
                     }
                     record(&mut index, Phase::Purged)?;
                 } else {

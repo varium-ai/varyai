@@ -176,7 +176,9 @@ impl Archive {
                     "archived",
                     if trash { Some(true) } else { *was_archived },
                     |v| kimi_identity(v, session_id) && v["createdAt"].as_u64() == *created_at,
-                )
+                )?;
+                kimi::mark_dirty(home, session_id);
+                Ok(())
             }
         }
     }
