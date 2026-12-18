@@ -227,10 +227,12 @@ export function AgentUpdatesBar({
   updates,
   name,
   disabled,
+  hideConfirmation = false,
 }: {
   updates: Updates;
   name: (app: AppId) => string;
   disabled: boolean;
+  hideConfirmation?: boolean;
 }) {
   const { t } = useTranslation();
   const { progress, active } = updates;
@@ -338,27 +340,40 @@ export function AgentUpdatesBar({
           )}
         </div>
       )}
-      <AppDialog
-        open={!!updates.pending}
-        onOpenChange={(open) => {
-          if (!open) updates.cancel();
-        }}
-        title={t("agentUpdates.confirmTitle")}
-        description={t("agentUpdates.confirmHint", {
-          names: updates.pending?.ambiguous.map(name).join(", "),
-        })}
-        footer={
-          <>
-            <Button variant="outline" onClick={updates.cancel}>
-              {t("common.cancel")}
-            </Button>
-            <Button onClick={updates.confirm}>
-              {t("agentUpdates.confirm")}
-            </Button>
-          </>
-        }
-      />
+      {!hideConfirmation && (
+        <AgentUpdateConfirmation updates={updates} name={name} />
+      )}
     </>
+  );
+}
+
+export function AgentUpdateConfirmation({
+  updates,
+  name,
+}: {
+  updates: Updates;
+  name: (app: AppId) => string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <AppDialog
+      open={!!updates.pending}
+      onOpenChange={(open) => {
+        if (!open) updates.cancel();
+      }}
+      title={t("agentUpdates.confirmTitle")}
+      description={t("agentUpdates.confirmHint", {
+        names: updates.pending?.ambiguous.map(name).join(", "),
+      })}
+      footer={
+        <>
+          <Button variant="outline" onClick={updates.cancel}>
+            {t("common.cancel")}
+          </Button>
+          <Button onClick={updates.confirm}>{t("agentUpdates.confirm")}</Button>
+        </>
+      }
+    />
   );
 }
 

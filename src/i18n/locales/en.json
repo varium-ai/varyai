@@ -6132,6 +6132,18 @@
     "removeUnlistedModels": "Remove unlisted models"
   },
   "agentUpdates": {
+    "panel": {
+      "title": "Tool updates",
+      "local": "This computer",
+      "trigger": "Tool updates ({{count}} available)",
+      "update": "Update",
+      "open": "Open website",
+      "all": "Update all ({{count}})",
+      "empty": "No tool updates are available.",
+      "checking": "Checking versions…",
+      "checkFailed": "Could not check tool versions. Try again.",
+      "openFailed": "Could not open the update website."
+    },
     "recheck": "Recheck version",
     "waitingForExit": "Waiting to update · quit the app, then retry",
     "update": "Update to {{version}}",

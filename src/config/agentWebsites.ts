@@ -1,0 +1,26 @@
+import type { AppId } from "@/lib/api";
+
+export const AGENT_WEBSITES: Record<AppId, string | null> = {
+  t3code: "https://t3.codes/",
+  bosagent: "https://bosagent.cn/download",
+  "claude-desktop": "https://claude.ai/download",
+  claude: "https://code.claude.com/docs/en/overview",
+  pi: "https://pi.dev/",
+  workbuddy: "https://www.workbuddy.cn/",
+  "workbuddy-ai": "https://www.workbuddy.ai/",
+  codex: "https://openai.com/chatgpt/download",
+  opencode: "https://opencode.ai/",
+  gemini: "https://geminicli.com/",
+  grokbuild: "https://grok.com/",
+  openclaw: "https://openclaw.ai/",
+  hermes: "https://hermesagent.com/",
+  qoder: "https://qoder.cn/",
+  doubaowork: "https://www.doubao.com/work",
+  trae: "https://www.trae.cn/",
+  "trae-intl": "https://www.trae.ai/",
+  kimi: "https://www.kimi.com/code",
+  qwen: "https://qwenlm.github.io/qwen-code-docs/",
+  zcode: "https://zcode.z.ai/",
+  "deepseek-harness": "https://www.deepseek.com/harness/",
+  glm: null,
+};

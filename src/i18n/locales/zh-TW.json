@@ -6049,6 +6049,18 @@
     "removeUnlistedModels": "移除不在清單中的模型"
   },
   "agentUpdates": {
+    "panel": {
+      "title": "工具更新",
+      "local": "此電腦",
+      "trigger": "工具更新（{{count}} 個可用）",
+      "update": "更新",
+      "open": "開啟官網",
+      "all": "全部更新（{{count}}）",
+      "empty": "暫無可用的工具更新",
+      "checking": "正在檢查版本…",
+      "checkFailed": "無法檢查工具版本，請重試。",
+      "openFailed": "無法開啟更新官網，請重試。"
+    },
     "recheck": "重新偵測版本",
     "waitingForExit": "待更新 · 結束應用程式後重試",
     "update": "更新至 {{version}}",

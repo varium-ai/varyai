@@ -89,6 +89,7 @@ import type { AppId } from "@/lib/api";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { SearchEmptyState } from "@/components/ui/search-empty-state";
 import "./agent-directory.css";
+import { AGENT_WEBSITES as websites } from "@/config/agentWebsites";
 
 const installToastKind = {
   installed: "success",
@@ -172,38 +173,17 @@ const needsModelControl = (app: AppId | null) =>
   modelControlApps.some((known) => known === app);
 const hybridDesktopApps = new Set<AppId>(["codex", "kimi", "hermes"]);
 const isTrae = (app: AppId | null) => app === "trae" || app === "trae-intl";
-const websites: Record<AppId, string | null> = {
-  t3code: "https://t3.codes/",
-  bosagent: "https://bosagent.cn/download",
-  "claude-desktop": "https://claude.ai/download",
-  claude: "https://code.claude.com/docs/en/overview",
-  pi: "https://pi.dev/",
-  workbuddy: "https://www.workbuddy.cn/",
-  "workbuddy-ai": "https://www.workbuddy.ai/",
-  codex: "https://openai.com/chatgpt/download",
-  opencode: "https://opencode.ai/",
-  gemini: "https://geminicli.com/",
-  grokbuild: "https://grok.com/",
-  openclaw: "https://openclaw.ai/",
-  hermes: "https://hermesagent.com/",
-  qoder: "https://qoder.cn/",
-  doubaowork: "https://www.doubao.com/work",
-  trae: "https://www.trae.cn/",
-  "trae-intl": "https://www.trae.ai/",
-  kimi: "https://www.kimi.com/code",
-  qwen: "https://qwenlm.github.io/qwen-code-docs/",
-  zcode: "https://zcode.z.ai/",
-  "deepseek-harness": "https://www.deepseek.com/harness/",
-  glm: null,
-};
+
 export function AgentConnectionsPage({
   onAddProvider,
   onEditingChange,
   compact = false,
+  globalUpdates = false,
 }: {
   onAddProvider?: () => void;
   onEditingChange?: (state: EditingState) => void;
   compact?: boolean;
+  globalUpdates?: boolean;
 }) {
   const { t } = useTranslation();
   const pageId = useId();
@@ -2056,6 +2036,7 @@ export function AgentConnectionsPage({
         updates={updates}
         name={name}
         disabled={!!busy || pendingRestarts.length > 0}
+        hideConfirmation={globalUpdates}
       />
       <AgentInstallDialog updates={updates} name={name} />
       {compact ? (

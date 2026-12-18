@@ -1,5 +1,52 @@
 # Agent feature coverage
 
+## Footer Agent update panel (2026-12-18)
+
+Pre-implementation inventory: APP_IDS and backend connection APPS. A persistent
+footer trigger opens an upward update panel. Version observations and execution
+reuse useAgentUpdates and its shared lifecycle store. Single and bulk actions
+retain preflight, ambiguity confirmation, version verification, sanitized outcomes
+and deferred-running-app behavior. Website entries are excluded from bulk updates.
+The shared renderer covers macOS/Windows/Linux; native adapters are unchanged.
+Windows desktop automatic updates retain the existing backend capability limits.
+Unknown or unavailable latest versions never claim an upgrade.
+
+| Agent ID | Entry / native and protocol adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `claude-desktop` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `codex` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `gemini` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `grokbuild` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `opencode` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `openclaw` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `hermes` | Existing desktop/CLI and edition discovery/lifecycle adapters | CLI automatic update; bundled Desktop owns its updater | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `pi` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `workbuddy` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `workbuddy-ai` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `qoder` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `doubaowork` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `trae` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `trae-intl` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `kimi` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `qwen` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `zcode` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `deepseek-harness` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `glm` | Existing desktop/CLI and edition discovery/lifecycle adapters | Legacy gateway identity excluded | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `t3code` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+| `bosagent` | Existing desktop/CLI and edition discovery/lifecycle adapters | Available versions shown; existing automatic capability or official website | Synthetic regressions added, not executed; native macOS/Windows/Linux pending |
+
+Native update/self-test runs remain unverified. Antigravity in the reference is
+outside the current Agent inventory and is not fabricated as an update entry.
+
+Typecheck, renderer production build and frontend formatting passed on macOS
+arm64 (Node 24.11.0, pnpm 10.12.3). Tests were not run, following the user
+instruction. Regression sources cover inventory, platform action selection,
+malformed/unavailable versions, missing installation, single/bulk selection,
+website failure sanitization, disabled policy, detection errors, locale keys
+and keyboard dismissal. Native/platform acceptance and remote CI are unverified.
+See [implementation and verification](2026-12-18-agent-update-panel.md).
+
 ## All-installed directory empty state (2026-12-18)
 
 Pre-implementation inventory: frontend APP_IDS and backend connection APPS.

@@ -6048,6 +6048,18 @@
     "removeUnlistedModels": "一覧外のモデルを除外"
   },
   "agentUpdates": {
+    "panel": {
+      "title": "ツールの更新",
+      "local": "このコンピュータ",
+      "trigger": "ツールの更新（{{count}} 件）",
+      "update": "更新",
+      "open": "公式サイト",
+      "all": "すべて更新（{{count}}）",
+      "empty": "利用可能なツールの更新はありません。",
+      "checking": "バージョンを確認中…",
+      "checkFailed": "バージョンを確認できません。再試行してください。",
+      "openFailed": "更新サイトを開けませんでした。"
+    },
     "recheck": "バージョンを再確認",
     "waitingForExit": "更新待ち · アプリを終了して再試行",
     "update": "{{version}} に更新",
