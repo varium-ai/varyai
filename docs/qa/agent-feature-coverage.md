@@ -1,5 +1,17 @@
 # Agent feature coverage
 
+## Transcript image preview controls (2026-12-18)
+
+The [per-Agent matrix and verification record](2026-12-18-history-image-preview.md)
+assesses every application and history identity before implementation. All native
+history image entry points share the renderer changes on macOS and Windows; native
+extraction acceptance remains separate. The latest layout has a full-window
+transparent image viewport, independent top-right close and a white rounded zoom
+toolbar floating at bottom center. All 659 focused synthetic checks passed;
+native UI acceptance remains pending. The follow-up full frontend suite passed
+5,289 tests; final submission workspace Rust, helper, audit and static checks passed. The linked report records
+the earlier failures, checked revisions and concurrent edits.
+
 ## BosAgent completed-turn projection (2026-12-18)
 
 Image follow-up assessment before implementation: the complete per-Agent matrix

@@ -1,3 +1,4 @@
+import { safeRasterImageUrls, TranscriptImages } from "./TranscriptImages";
 import { CopyButton } from "@/components/ui/copy-button";
 import { HistoryRuntimeEvent } from "./HistoryRuntimeEvent";
 import { HistoryMarkdown } from "./HistoryMarkdown";
@@ -80,6 +81,7 @@ function Turn({
     <>
       {groups.map((g, i) => {
         const m = g[0];
+        const imageUrls = safeRasterImageUrls(m.imageUrls ?? []);
         return m.role === "error" || m.role === "system" ? (
           <HistoryRuntimeEvent
             key={i}
@@ -118,11 +120,11 @@ function Turn({
               className={`history-message ${m.role === "user" ? "history-user" : "history-answer"}`}
             >
               <HistoryMarkdown text={m.text} term={term} />
-              {!!m.imageUrls?.length && <TranscriptImages urls={m.imageUrls} />}
-              {m.images > (m.imageUrls?.length ?? 0) && (
+              {!!imageUrls.length && <TranscriptImages urls={imageUrls} />}
+              {m.images > imageUrls.length && (
                 <small>
                   {t("sessionHistory.imagesUnavailable", {
-                    count: m.images - (m.imageUrls?.length ?? 0),
+                    count: m.images - imageUrls.length,
                   })}
                 </small>
               )}
@@ -130,49 +132,6 @@ function Turn({
           </div>
         );
       })}
-    </>
-  );
-}
-
-function TranscriptImages({ urls }: { urls: string[] }) {
-  const { t } = useTranslation();
-  const [selected, setSelected] = useState<string>();
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    if (selected) dialog.current?.showModal?.();
-    else dialog.current?.close?.();
-  }, [selected]);
-  const safeUrls = urls.filter((url) =>
-    /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url),
-  );
-  return (
-    <>
-      <div className="history-image-grid">
-        {safeUrls.map((url, index) => (
-          <button
-            type="button"
-            key={index}
-            onClick={() => setSelected(url)}
-            aria-label={t("sessionHistory.images", { count: index + 1 })}
-          >
-            <img
-              src={url}
-              alt={t("sessionHistory.images", { count: index + 1 })}
-              loading="lazy"
-            />
-          </button>
-        ))}
-      </div>
-      <dialog
-        ref={dialog}
-        className="history-image-preview"
-        onClose={() => setSelected(undefined)}
-        onClick={() => setSelected(undefined)}
-      >
-        {selected && (
-          <img src={selected} alt={t("sessionHistory.images", { count: 1 })} />
-        )}
-      </dialog>
     </>
   );
 }
