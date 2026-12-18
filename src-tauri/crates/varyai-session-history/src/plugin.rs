@@ -121,7 +121,7 @@ pub fn global_history_registry() -> Option<&'static HistoryPluginRegistry> {
 pub mod helpers {
     use std::path::{Path, PathBuf};
 
-    use super::{HistoryAgent, TrashEffect};
+    use super::HistoryAgent;
 
     /// Resolve a history home using the engine's existing handoff/readonly path resolver.
     pub fn resolve_default_home(agent: HistoryAgent) -> Option<PathBuf> {
@@ -162,10 +162,5 @@ pub mod helpers {
     /// Check whether a relative path refers to a compressed/packed transcript file.
     pub fn is_packed_path(rel_path: &Path) -> bool {
         crate::history::is_packed_path(rel_path)
-    }
-
-    /// Classify Claude Desktop's dynamic archive-vs-recycle trash effect.
-    pub fn classify_claude_desktop_effect(root: &Path, rel_path: &Path) -> TrashEffect {
-        crate::history::trash::classify_claude_desktop_path(root, rel_path)
     }
 }

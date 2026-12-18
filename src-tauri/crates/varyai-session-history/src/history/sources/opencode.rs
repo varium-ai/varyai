@@ -1342,6 +1342,8 @@ fn legacy_load(home: &Dir, file: &FileEntry, s: &mut Snapshot) -> Result<()> {
     Ok(())
 }
 
+// Retained dormant for legacy layout reference while OpenCode cleanup is VaryAI-only.
+#[allow(dead_code)]
 pub(in crate::history) fn recycle_paths(
     root: &Path,
     home: &Dir,

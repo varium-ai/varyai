@@ -151,25 +151,13 @@ pub(super) fn plan(
     f: &FileEntry,
     row: Row,
 ) -> Result<Manifest> {
-    if agent == Agent::Zcode {
+    if super::vary_only(agent) {
         return Err(UNSUPPORTED);
     }
     let mut paths = Vec::new();
     let mut ids = Vec::new();
     let mut archive = None;
-    let mut workbuddy = None;
-    if agent == Agent::Hermes && super::effect(agent, root, f) != super::Effect::NativeRecycle {
-        return Err(STALE);
-    }
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-        workbuddy = Some(super::workbuddy::capture(root, &f.id)?);
-    } else if agent == Agent::Opencode {
-        paths = sources::opencode::recycle_paths(root, home, f)?;
-    } else if agent == Agent::ClaudeDesktop {
-        let (owned, card) = claude_desktop::artifacts(home, f)?;
-        paths = owned;
-        archive = card.map(archive::Archive::Claude);
-    } else if agent == Agent::Kimi {
+    if agent == Agent::Kimi {
         (paths, archive) = archive::Archive::kimi(home, f)?;
     } else {
         let logical = compression::logical(&f.path);
@@ -209,15 +197,7 @@ pub(super) fn plan(
         ids = family.into_iter().map(|(id, _)| id).collect();
         ids.sort();
         ids.dedup();
-        if matches!(
-            agent,
-            Agent::Claude
-                | Agent::Omp
-                | Agent::Qoder
-                | Agent::Workbuddy
-                | Agent::WorkbuddyAi
-                | Agent::Qwen
-        ) {
+        if matches!(agent, Agent::Claude | Agent::Omp | Agent::Qwen) {
             optional.push(logical.with_extension(""));
         }
         if agent == Agent::Claude {
@@ -300,17 +280,10 @@ pub(super) fn plan(
         let (dir, name) = parent(home, path)?;
         check_idle(&dir, Path::new(&name), &mut budget)?;
     }
-    let qoder = if agent == Agent::Qoder {
-        let native = super::qoder::capture(root, &f.id, row.project.as_deref().ok_or(STALE)?)?;
-        native.run("probe", false)?;
-        Some(native)
-    } else {
-        None
-    };
     Ok(Manifest {
         archive,
-        workbuddy,
-        qoder,
+        workbuddy: None,
+        qoder: None,
         task_scope: String::new(),
         catalogs: catalog::capture(agent, root, &ids)?,
         title: row.title,

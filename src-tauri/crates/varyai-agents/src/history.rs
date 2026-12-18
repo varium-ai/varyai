@@ -1,6 +1,5 @@
 //! History-read and session dual-delete (trash) plugins for all 22 history-capable Agents.
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,12 +14,7 @@ use varyai_session_history::plugin::{
 enum TrashPolicy {
     NativeRecycleAlways,
     ReadonlyRecycleOrVaryOnly,
-    NativeArchiveAlways,
     KimiArchiveOrRecycle,
-    WorkbuddyDeferred,
-    ClaudeDesktopDynamic,
-    OpenCodeDynamic,
-    HermesDynamic,
     VaryOnly,
 }
 
@@ -64,21 +58,15 @@ impl HistoryReadAdapter for DeclarativeHistoryPlugin {
 impl SessionTrashAdapter for DeclarativeHistoryPlugin {
     fn is_native_eligible(&self, rel_path: &Path) -> bool {
         match self.trash {
-            TrashPolicy::NativeRecycleAlways
-            | TrashPolicy::NativeArchiveAlways
-            | TrashPolicy::OpenCodeDynamic
-            | TrashPolicy::HermesDynamic
-            | TrashPolicy::VaryOnly => true,
-            TrashPolicy::ReadonlyRecycleOrVaryOnly
-            | TrashPolicy::KimiArchiveOrRecycle
-            | TrashPolicy::WorkbuddyDeferred
-            | TrashPolicy::ClaudeDesktopDynamic => {
+            TrashPolicy::NativeRecycleAlways => true,
+            TrashPolicy::VaryOnly => false,
+            TrashPolicy::ReadonlyRecycleOrVaryOnly | TrashPolicy::KimiArchiveOrRecycle => {
                 helpers::readonly_recycle_eligible(self.agent, rel_path)
             }
         }
     }
 
-    fn classify_effect(&self, root: &Path, rel_path: &Path) -> TrashEffect {
+    fn classify_effect(&self, _root: &Path, rel_path: &Path) -> TrashEffect {
         if !self.is_native_eligible(rel_path) {
             return TrashEffect::VaryOnly;
         }
@@ -86,35 +74,11 @@ impl SessionTrashAdapter for DeclarativeHistoryPlugin {
             TrashPolicy::NativeRecycleAlways | TrashPolicy::ReadonlyRecycleOrVaryOnly => {
                 TrashEffect::NativeRecycle
             }
-            TrashPolicy::NativeArchiveAlways => TrashEffect::NativeArchive,
             TrashPolicy::KimiArchiveOrRecycle => {
                 if !helpers::is_packed_path(rel_path) {
                     TrashEffect::NativeArchive
                 } else {
                     TrashEffect::NativeRecycle
-                }
-            }
-            TrashPolicy::WorkbuddyDeferred => TrashEffect::WorkbuddyDeferred,
-            TrashPolicy::ClaudeDesktopDynamic => {
-                helpers::classify_claude_desktop_effect(root, rel_path)
-            }
-            TrashPolicy::OpenCodeDynamic => {
-                if rel_path.starts_with("storage/session") {
-                    TrashEffect::NativeRecycle
-                } else {
-                    TrashEffect::VaryOnly
-                }
-            }
-            TrashPolicy::HermesDynamic => {
-                if rel_path.starts_with("sessions")
-                    && matches!(
-                        root.join("state.db").symlink_metadata(),
-                        Err(err) if err.kind() == ErrorKind::NotFound
-                    )
-                {
-                    TrashEffect::NativeRecycle
-                } else {
-                    TrashEffect::VaryOnly
                 }
             }
             TrashPolicy::VaryOnly => TrashEffect::VaryOnly,
@@ -134,26 +98,26 @@ pub fn build_history_registry() -> HistoryPluginRegistry {
     let specs = [
         (AgentId::Codex, HistoryAgent::Codex, true, Walk, NativeRecycleAlways, false),
         (AgentId::Claude, HistoryAgent::Claude, true, Walk, NativeRecycleAlways, false),
-        (AgentId::OpenCode, HistoryAgent::Opencode, true, Walk, OpenCodeDynamic, false),
+        (AgentId::OpenCode, HistoryAgent::Opencode, true, Walk, VaryOnly, false),
         (AgentId::GrokBuild, HistoryAgent::Grok, true, Walk, NativeRecycleAlways, false),
         (AgentId::Pi, HistoryAgent::Pi, true, Walk, NativeRecycleAlways, false),
         (AgentId::Omp, HistoryAgent::Omp, true, Walk, NativeRecycleAlways, false),
-        (AgentId::ClaudeDesktop, HistoryAgent::ClaudeDesktop, false, Readonly, ClaudeDesktopDynamic, false),
+        (AgentId::ClaudeDesktop, HistoryAgent::ClaudeDesktop, false, Readonly, VaryOnly, false),
         (AgentId::Gemini, HistoryAgent::Gemini, false, Readonly, NativeRecycleAlways, false),
-        (AgentId::Hermes, HistoryAgent::Hermes, false, Readonly, HermesDynamic, false),
+        (AgentId::Hermes, HistoryAgent::Hermes, false, Readonly, VaryOnly, false),
         (AgentId::OpenClaw, HistoryAgent::Openclaw, false, Readonly, VaryOnly, false),
-        (AgentId::Qoder, HistoryAgent::Qoder, false, Readonly, ReadonlyRecycleOrVaryOnly, false),
-        (AgentId::WorkBuddy, HistoryAgent::Workbuddy, false, Readonly, WorkbuddyDeferred, false),
-        (AgentId::WorkBuddyAi, HistoryAgent::WorkbuddyAi, false, Readonly, WorkbuddyDeferred, false),
+        (AgentId::Qoder, HistoryAgent::Qoder, false, Readonly, VaryOnly, false),
+        (AgentId::WorkBuddy, HistoryAgent::Workbuddy, false, Readonly, VaryOnly, false),
+        (AgentId::WorkBuddyAi, HistoryAgent::WorkbuddyAi, false, Readonly, VaryOnly, false),
         (AgentId::Trae, HistoryAgent::Trae, false, Readonly, VaryOnly, false),
         (AgentId::TraeIntl, HistoryAgent::TraeIntl, false, Readonly, VaryOnly, false),
         (AgentId::DeepSeekHarness, HistoryAgent::DeepseekHarness, false, Readonly, ReadonlyRecycleOrVaryOnly, false),
-        (AgentId::DoubaoWork, HistoryAgent::DoubaoWork, false, Readonly, ReadonlyRecycleOrVaryOnly, false),
+        (AgentId::DoubaoWork, HistoryAgent::DoubaoWork, false, Readonly, VaryOnly, false),
         (AgentId::Kimi, HistoryAgent::Kimi, false, Readonly, KimiArchiveOrRecycle, false),
         (AgentId::Qwen, HistoryAgent::Qwen, false, Readonly, NativeRecycleAlways, false),
-        (AgentId::ZCode, HistoryAgent::Zcode, false, Readonly, NativeArchiveAlways, true),
-        (AgentId::T3Code, HistoryAgent::T3code, false, Readonly, ReadonlyRecycleOrVaryOnly, false),
-        (AgentId::BosAgent, HistoryAgent::Bosagent, false, Walk, ReadonlyRecycleOrVaryOnly, false),
+        (AgentId::ZCode, HistoryAgent::Zcode, false, Readonly, VaryOnly, true),
+        (AgentId::T3Code, HistoryAgent::T3code, false, Readonly, VaryOnly, false),
+        (AgentId::BosAgent, HistoryAgent::Bosagent, false, Walk, VaryOnly, false),
     ];
 
     let mut registry = HistoryPluginRegistry::new();
@@ -185,7 +149,7 @@ mod tests {
     use super::build_history_registry;
 
     #[test]
-    fn history_registry_covers_all_22_history_agents_and_dynamic_trash_policies() {
+    fn history_registry_covers_all_22_history_agents_and_trash_policies() {
         let registry = build_history_registry();
         assert_eq!(registry.len(), HistoryAgent::ALL.len());
 
@@ -199,44 +163,73 @@ mod tests {
 
         let temp = tempfile::tempdir().expect("tempdir");
 
-        // OpenCode: legacy storage/session recycles, SQLite rows stay VaryOnly.
-        let opencode = registry.get(AgentId::OpenCode).unwrap().session_trash();
-        assert_eq!(
-            opencode.classify_effect(temp.path(), Path::new("storage/session/a.json")),
-            TrashEffect::NativeRecycle
-        );
-        assert_eq!(
-            opencode.classify_effect(temp.path(), Path::new("opencode.db/123")),
-            TrashEffect::VaryOnly
-        );
+        // All partial/conditional/format-dependent agents stay VaryOnly across every path.
+        for (id, sample_paths) in [
+            (
+                AgentId::OpenCode,
+                &["storage/session/a.json", "opencode.db/123"][..],
+            ),
+            (AgentId::Hermes, &["sessions/s1.jsonl", "state.db"][..]),
+            (
+                AgentId::ClaudeDesktop,
+                &[
+                    "claude-code-sessions/a/b/local_1.json",
+                    "local-agent-mode-sessions/a/b/local_1.json",
+                ][..],
+            ),
+            (AgentId::WorkBuddy, &["projects/demo/s1.jsonl"][..]),
+            (AgentId::WorkBuddyAi, &["projects/demo/s1.jsonl"][..]),
+            (AgentId::Qoder, &["projects/demo/transcript/s1.jsonl"][..]),
+            (AgentId::ZCode, &["tasks-index.sqlite"][..]),
+            (AgentId::OpenClaw, &["sessions/s1.jsonl"][..]),
+            (AgentId::DoubaoWork, &["threads/s1.json"][..]),
+            (AgentId::Trae, &["sessions/s1.json"][..]),
+            (AgentId::TraeIntl, &["sessions/s1.json"][..]),
+            (AgentId::T3Code, &["sessions/s1.json"][..]),
+            (AgentId::BosAgent, &["sessions/s1.jsonl"][..]),
+        ] {
+            let trash = registry.get(id).unwrap().session_trash();
+            for path in sample_paths {
+                assert_eq!(
+                    trash.classify_effect(temp.path(), Path::new(path)),
+                    TrashEffect::VaryOnly,
+                    "expected VaryOnly for {id:?} path={path}"
+                );
+            }
+        }
 
-        // Hermes: sessions/ recycles when state.db absent, VaryOnly when state.db exists.
-        let hermes = registry.get(AgentId::Hermes).unwrap().session_trash();
-        assert_eq!(
-            hermes.classify_effect(temp.path(), Path::new("sessions/s1.jsonl")),
-            TrashEffect::NativeRecycle
-        );
-        std::fs::write(temp.path().join("state.db"), b"").expect("write state.db");
-        assert_eq!(
-            hermes.classify_effect(temp.path(), Path::new("sessions/s1.jsonl")),
-            TrashEffect::VaryOnly
-        );
+        // Native-supported agents preserve native recycle/archive semantics.
+        for id in [
+            AgentId::Claude,
+            AgentId::Codex,
+            AgentId::Gemini,
+            AgentId::GrokBuild,
+            AgentId::Pi,
+            AgentId::Omp,
+            AgentId::Qwen,
+        ] {
+            assert_eq!(
+                registry
+                    .get(id)
+                    .unwrap()
+                    .session_trash()
+                    .classify_effect(temp.path(), Path::new("sessions/s1.jsonl")),
+                TrashEffect::NativeRecycle,
+                "expected NativeRecycle for {id:?}"
+            );
+        }
 
         // ZCode uses root-digest index scope across transcript permission upgrades.
-        assert!(
-            registry
-                .get(AgentId::ZCode)
-                .unwrap()
-                .session_trash()
-                .uses_root_digest_index_scope()
-        );
-        assert!(
-            !registry
-                .get(AgentId::Claude)
-                .unwrap()
-                .session_trash()
-                .uses_root_digest_index_scope()
-        );
+        assert!(registry
+            .get(AgentId::ZCode)
+            .unwrap()
+            .session_trash()
+            .uses_root_digest_index_scope());
+        assert!(!registry
+            .get(AgentId::Claude)
+            .unwrap()
+            .session_trash()
+            .uses_root_digest_index_scope());
 
         // WalkNativeRoots vs ReadonlyRecentEntries scan strategy parity.
         assert_eq!(

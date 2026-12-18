@@ -73,50 +73,16 @@ pub enum Effect {
     Unsupported,
 }
 
-pub(crate) fn classify_claude_desktop_path(root: &Path, rel_path: &Path) -> Effect {
-    let probe = FileEntry {
-        codex_pages: vec![],
-        id: String::new(),
-        path: rel_path.to_path_buf(),
-        key: String::new(),
-        modified: 0,
-        model: None,
-        archived: false,
-        summary: None,
-    };
-    match store(root).and_then(|home| claude_desktop::artifacts(&home, &probe)) {
-        Ok((_, Some(_))) => Effect::NativeArchive,
-        Ok((_, None)) => Effect::NativeRecycle,
-        Err(_) => Effect::VaryOnly,
-    }
-}
-
 pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
     if let Some(plugin) = crate::plugin::global_history_registry()
         .and_then(|registry| registry.get_for_agent(agent))
     {
         return plugin.session_trash().classify_effect(root, &file.path);
     }
-    if !native_eligible(agent, file) {
+    if vary_only(agent) || !native_eligible(agent, file) {
         return Effect::VaryOnly;
     }
     match agent {
-        Agent::Opencode if file.path.starts_with("storage/session") => Effect::NativeRecycle,
-        Agent::Hermes
-            if file.path.starts_with("sessions")
-                && matches!(root.join("state.db").symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) =>
-        {
-            Effect::NativeRecycle
-        }
-        agent if vary_only(agent) => Effect::VaryOnly,
-        Agent::Workbuddy | Agent::WorkbuddyAi => Effect::WorkbuddyDeferred,
-        Agent::ClaudeDesktop => {
-            match store(root).and_then(|home| claude_desktop::artifacts(&home, file)) {
-                Ok((_, Some(_))) => Effect::NativeArchive,
-                Ok((_, None)) => Effect::NativeRecycle,
-                Err(_) => Effect::VaryOnly,
-            }
-        }
         Agent::Kimi if !compression::packed(&file.path) => Effect::NativeArchive,
         _ => Effect::NativeRecycle,
     }
@@ -130,15 +96,22 @@ pub struct TrashList {
     hidden_through: BTreeMap<String, u64>,
 }
 
-fn vary_only(agent: Agent) -> bool {
+pub(super) fn vary_only(agent: Agent) -> bool {
     matches!(
         agent,
-        Agent::Hermes
+        Agent::ClaudeDesktop
+            | Agent::Opencode
             | Agent::Openclaw
+            | Agent::Hermes
+            | Agent::Workbuddy
+            | Agent::WorkbuddyAi
+            | Agent::Qoder
+            | Agent::DoubaoWork
             | Agent::Trae
             | Agent::TraeIntl
-            | Agent::Opencode
             | Agent::Zcode
+            | Agent::T3code
+            | Agent::Bosagent
     )
 }
 
@@ -152,16 +125,17 @@ fn native_eligible(agent: Agent, file: &FileEntry) -> bool {
     {
         return plugin.session_trash().is_native_eligible(&file.path);
     }
+    if vary_only(agent) {
+        return false;
+    }
     match agent {
-        agent if vary_only(agent) => true,
         Agent::Claude
         | Agent::Codex
         | Agent::Grok
         | Agent::Pi
         | Agent::Omp
         | Agent::Gemini
-        | Agent::Qwen
-        | Agent::Zcode => true,
+        | Agent::Qwen => true,
         _ => sources::readonly::recycle_eligible(agent, &file.path),
     }
 }
@@ -287,13 +261,19 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
             if deleted.phase == Phase::GatewayCutoff {
                 continue;
             }
-            let (title, project, cleanup_effect) = if agent == Agent::Zcode {
-                // Legacy labels are optional: missing manifests must not prevent
-                // clearing a local receipt after an interrupted native deletion.
+            let (title, project, cleanup_effect) = if vary_only(agent) {
+                // Legacy manifests are optional and read-only: missing or corrupt files
+                // must not prevent listing or clearing a VaryAI-only receipt.
                 let plan = deleted.manifest.as_deref().and_then(|hash| {
                     let owner = store(owner_root(&grant, deleted.root_index).ok()?).ok()?;
                     let bin = files::bin(&owner, &deleted.key, false).ok()?;
-                    files::read(&bin, hash).ok()
+                    let mut plan = files::read(&bin, hash).ok()?;
+                    if agent == Agent::Qoder && plan.title.is_none() {
+                        plan.title = plan.paths.first().and_then(|path| {
+                            sources::readonly::staged_journal_title(agent, &bin, path, &id)
+                        });
+                    }
+                    Some(plan)
                 });
                 if let Some(plan) = plan {
                     (plan.title, plan.project, Effect::VaryOnly)
@@ -327,23 +307,12 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                 if agent == Agent::Kimi && plan.title.is_none() {
                     plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
                 }
-                if matches!(agent, Agent::Qoder | Agent::Qwen) && plan.title.is_none() {
+                if agent == Agent::Qwen && plan.title.is_none() {
                     plan.title = plan.paths.first().and_then(|path| {
                         sources::readonly::staged_journal_title(agent, &bin, path, &id)
                     });
                 }
-                let effect = if (agent == Agent::Qoder && plan.qoder.is_none())
-                    || (matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi)
-                        && plan.workbuddy.is_none())
-                {
-                    Effect::Unsupported
-                } else if plan
-                    .workbuddy
-                    .as_ref()
-                    .is_some_and(|native| native.deferred)
-                {
-                    Effect::WorkbuddyDeferred
-                } else if plan.archive.is_some() || plan.workbuddy.is_some() {
+                let effect = if plan.archive.is_some() {
                     Effect::NativeArchive
                 } else {
                     Effect::NativeRecycle
@@ -379,30 +348,10 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
         let home = store(&grant.root)?;
         let (files, _) = match walk(&home, agent, &grant.root) {
             Ok(entries) => entries,
-            Err(_) if agent == Agent::Zcode => (Vec::new(), false),
+            Err(_) if vary_only(agent) => (Vec::new(), false),
             Err(error) => return Err(error),
         };
         let duplicates = duplicate_ids(&files);
-        if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-            for file in &files {
-                let Some(&pos) = active.get(&file.id) else {
-                    continue;
-                };
-                let entry = &mut entries[pos];
-                if duplicates.contains(&file.id)
-                    || !native_eligible(agent, file)
-                    || entry.native_reference.as_ref().map(|r| &r.key) != Some(&file.key)
-                {
-                    continue;
-                }
-                if let Ok(token) = workbuddy::capture(&grant.root, &file.id)
-                    .and_then(|native| native.legacy_token(&entry.reference.key, entry.deleted_at))
-                {
-                    entry.workbuddy_token = Some(token);
-                    entry.cleanup_effect = Effect::WorkbuddyDeferred;
-                }
-            }
-        }
         let mut rows: Vec<_> = files
             .iter()
             .filter(|f| active.contains_key(&f.id) && !duplicates.contains(&f.id))
@@ -567,22 +516,22 @@ fn save_index(grant: &Grant, index: &Index) -> Result<()> {
 }
 
 pub fn restore(reference: Reference) -> Result<()> {
-    finish(reference, false, None)
+    finish(reference, false)
 }
 pub fn purge(reference: Reference) -> Result<()> {
-    finish(reference, true, None)
+    finish(reference, true)
 }
 
-pub fn purge_workbuddy(reference: Reference, token: &str) -> Result<()> {
-    finish(reference, true, Some(token))
+pub fn purge_workbuddy(reference: Reference, _token: &str) -> Result<()> {
+    finish(reference, true)
 }
 
-fn finish(reference: Reference, purge: bool, workbuddy_token: Option<&str>) -> Result<()> {
+fn finish(reference: Reference, purge: bool) -> Result<()> {
     let agent = reference.agent;
     let action = if purge { "purge" } else { "restore" };
     let stage = std::cell::Cell::new("grant");
     log::info!("[HistoryTrash] agent={agent:?} action={action} stage=start");
-    let result = finish_at(reference, purge, workbuddy_token, &stage);
+    let result = finish_at(reference, purge, &stage);
     match result {
         Ok(()) => log::info!("[HistoryTrash] agent={agent:?} action={action} stage=complete"),
         Err(code) => log::warn!(
@@ -596,7 +545,6 @@ fn finish(reference: Reference, purge: bool, workbuddy_token: Option<&str>) -> R
 fn finish_at(
     reference: Reference,
     purge: bool,
-    workbuddy_token: Option<&str>,
     stage: &std::cell::Cell<&'static str>,
 ) -> Result<()> {
     let grant = Grant::acquire(reference.agent)?;
@@ -631,7 +579,7 @@ fn finish_at(
         let mut hash = deleted.manifest.clone();
         let recover_codex =
             !purge && grant.agent == Agent::Codex && phase == Phase::Purging && hash.is_some();
-        if grant.agent != Agent::Zcode
+        if !vary_only(grant.agent)
             && ((purge && phase == Phase::Restored)
                 || (!purge
                     && !recover_codex
@@ -641,9 +589,30 @@ fn finish_at(
         }
         stage.set("store");
         let home = store(root)?;
-        // Old ZCode receipts contain only a manifest; preserve their native archive
-        // state and discard local bookkeeping without invoking a native adapter.
-        if grant.agent == Agent::Zcode && hash.is_some() {
+        // VaryAI-only agents must never invoke native delete hooks or discard staged
+        // native files from pre-upgrade receipts. Return any staged files to their
+        // original native paths before discarding local recycle-bin bookkeeping.
+        if vary_only(grant.agent) && hash.is_some() {
+            if let Some(manifest_hash) = hash.as_deref() {
+                if let Ok(bin) = files::bin(&home, &reference.key, false) {
+                    if let Ok(plan) = files::read(&bin, manifest_hash) {
+                        if !purge {
+                            if let Some(archive::Archive::Claude(card)) = &plan.archive {
+                                if let Some(first) = plan.paths.first() {
+                                    let _ = archive::recover_card(&home, first, |value| {
+                                        card.matches(value) && value["isArchived"] == true
+                                    });
+                                    let _ = card.set_archived(&home, first, false);
+                                }
+                            }
+                        }
+                        if plan.workbuddy.is_none() && !plan.paths.is_empty() {
+                            let _ = files::transfer(&home, &bin, &plan, true);
+                            let _ = catalog::apply(&plan.catalogs, root, true);
+                        }
+                    }
+                }
+            }
             stage.set("remove_bin");
             files::remove_bin(&home, &reference.key)?;
             hash = None;
@@ -685,58 +654,13 @@ fn finish_at(
             hash = Some(saved);
             phase = Phase::CodexStaging;
         }
-        let deleted = index[&id].as_ref().ok_or(STALE)?;
-        if let Some(token) = workbuddy_token {
-            if !matches!(grant.agent, Agent::Workbuddy | Agent::WorkbuddyAi)
-                || hash.is_some()
-                || phase != Phase::Ready
-            {
-                return Err(STALE);
-            }
-            let original = Reference {
-                agent: grant.agent,
-                key: deleted.native_key.clone().ok_or(STALE)?,
-            };
-            let file = locate(&home, root, &original)?;
-            if file.id != id || !native_eligible(grant.agent, &file) {
-                return Err(STALE);
-            }
-            let native = workbuddy::capture(root, &id)?;
-            if native.legacy_token(&reference.key, deleted.deleted_at)? != token {
-                return Err(STALE);
-            }
-            stage.set("native");
-            native.run(grant.agent, root, "delete", false)?;
-            index
-                .get_mut(&id)
-                .and_then(Option::as_mut)
-                .ok_or(STALE)?
-                .gateway_cutoff = Some(chrono::Utc::now().timestamp_millis().max(0) as u64);
-        }
         if let Some(hash) = hash {
             if !matches!(phase, Phase::Restored | Phase::Purged) {
                 stage.set("bin");
                 let bin = files::bin(&home, &reference.key, false)?;
                 stage.set("manifest");
                 let plan = files::read(&bin, &hash)?;
-                if phase == Phase::Ready && grant.agent == Agent::ClaudeDesktop {
-                    if let Some(archive::Archive::Claude(card)) = &plan.archive {
-                        stage.set("claude_card");
-                        archive::recover_card(&home, plan.paths.first().ok_or(STALE)?, |value| {
-                            card.matches(value) && value["isArchived"] == true
-                        })?;
-                    }
-                }
                 stage.set("native");
-                if purge && grant.agent == Agent::Qoder && plan.qoder.is_none() {
-                    return Err("sessionHistory.qoderLegacyTrash");
-                }
-                if purge
-                    && matches!(grant.agent, Agent::Workbuddy | Agent::WorkbuddyAi)
-                    && plan.workbuddy.is_none()
-                {
-                    return Err("sessionHistory.workbuddyLegacyTrash");
-                }
                 if purge {
                     if grant.agent == Agent::Codex && phase == Phase::CodexStaging {
                         stage.set("codex_stage");
@@ -748,13 +672,7 @@ fn finish_at(
                         record(&mut index, Phase::Ready)?;
                         phase = Phase::Ready;
                     }
-                    if let Some(native) = &plan.workbuddy {
-                        if phase == Phase::Ready {
-                            record(&mut index, Phase::NativeDeleting)?;
-                        }
-                        native.run(grant.agent, root, "delete", phase == Phase::Purging)?;
-                        record(&mut index, Phase::Purging)?;
-                    } else if let Some(card) = &plan.archive {
+                    if let Some(card) = &plan.archive {
                         stage.set("archive_verify");
                         if phase == Phase::Ready {
                             card.verify_purge(&home, &bin, &plan.paths)?;
@@ -782,13 +700,6 @@ fn finish_at(
                         }
                     }
                     // Keep the manifest through interrupted purges so the same action can resume.
-                    if grant.agent == Agent::Qoder {
-                        let native = plan
-                            .qoder
-                            .as_ref()
-                            .ok_or("sessionHistory.qoderLegacyTrash")?;
-                        native.run("delete", phase == Phase::Purging)?;
-                    }
                     if grant.agent == Agent::Codex {
                         stage.set("codex_threads");
                         codex::purge(root, &bin, &plan, || {
@@ -818,9 +729,7 @@ fn finish_at(
                         codex::recoverable(root, &bin, &plan)?;
                         record(&mut index, Phase::Ready)?;
                     }
-                    if let Some(native) = &plan.workbuddy {
-                        native.restore(grant.agent, root)?;
-                    } else if let Some(card) = &plan.archive {
+                    if let Some(card) = &plan.archive {
                         stage.set("archive_restore");
                         card.set_archived(&home, plan.paths.first().ok_or(STALE)?, false)?;
                     } else {
@@ -851,7 +760,7 @@ fn finish_at(
         }
         if purge {
             let deleted = index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
-            if deleted.gateway_cutoff.is_some() && grant.agent != Agent::Zcode {
+            if deleted.gateway_cutoff.is_some() && !vary_only(grant.agent) {
                 deleted.phase = Phase::GatewayCutoff;
                 deleted.manifest = None;
                 deleted.key.clear();

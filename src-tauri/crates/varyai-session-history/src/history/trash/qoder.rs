@@ -1,4 +1,7 @@
 //! Qoder's native catalog and displayed messages outlive its execution journal.
+//! Native deletion is currently disabled (VaryAI-only cleanup); this module is
+//! retained so legacy recycle-bin manifests continue to deserialize cleanly.
+#![allow(dead_code)]
 use super::*;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};

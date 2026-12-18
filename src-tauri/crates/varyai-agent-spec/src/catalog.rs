@@ -51,7 +51,7 @@ pub const SPECS: &[AgentSpec] = &[
             integration: IntegrationKind::ConfigProjection,
             config_write_mode: ConfigWriteMode::Switch,
             default_model: ModelControlMode::ConfigField,
-            trash_default: TrashEffectKind::NativeArchive,
+            trash_default: TrashEffectKind::VaryOnly,
             local_proxy: false,
             takeover: true,
             routing_switch: true,
@@ -337,7 +337,7 @@ pub const SPECS: &[AgentSpec] = &[
             integration: IntegrationKind::ConfigProjection,
             config_write_mode: ConfigWriteMode::Additive,
             default_model: ModelControlMode::DesktopHelper,
-            trash_default: TrashEffectKind::DeferredBridge,
+            trash_default: TrashEffectKind::VaryOnly,
             local_proxy: false,
             takeover: true,
             routing_switch: true,
@@ -371,7 +371,7 @@ pub const SPECS: &[AgentSpec] = &[
             integration: IntegrationKind::ConfigProjection,
             config_write_mode: ConfigWriteMode::Additive,
             default_model: ModelControlMode::DesktopHelper,
-            trash_default: TrashEffectKind::DeferredBridge,
+            trash_default: TrashEffectKind::VaryOnly,
             local_proxy: false,
             takeover: true,
             routing_switch: true,
@@ -412,7 +412,7 @@ pub const SPECS: &[AgentSpec] = &[
             integration: IntegrationKind::ConfigProjection,
             config_write_mode: ConfigWriteMode::Additive,
             default_model: ModelControlMode::DesktopHelper,
-            trash_default: TrashEffectKind::NativeRecycle,
+            trash_default: TrashEffectKind::VaryOnly,
             local_proxy: false,
             takeover: true,
             routing_switch: true,
@@ -629,7 +629,7 @@ pub const SPECS: &[AgentSpec] = &[
             integration: IntegrationKind::ConfigProjection,
             config_write_mode: ConfigWriteMode::Additive,
             default_model: ModelControlMode::ConfigField,
-            trash_default: TrashEffectKind::NativeArchive,
+            trash_default: TrashEffectKind::VaryOnly,
             local_proxy: false,
             takeover: true,
             routing_switch: true,
@@ -971,5 +971,63 @@ mod tests {
         assert_eq!(err.i18n_key(), "agentConnections.conflict");
         assert!(!err.kind.is_retryable());
         assert!(PluginErrorKind::BridgePending.is_retryable());
+    }
+
+    #[test]
+    fn trash_default_partitions_native_and_vary_only_agents() {
+        use crate::TrashEffectKind;
+
+        let native_recycle = [
+            AgentId::Claude,
+            AgentId::Codex,
+            AgentId::Gemini,
+            AgentId::GrokBuild,
+            AgentId::Pi,
+            AgentId::Omp,
+            AgentId::Qwen,
+            AgentId::DeepSeekHarness,
+        ];
+        let native_archive = [AgentId::Kimi];
+        let vary_only = [
+            AgentId::ClaudeDesktop,
+            AgentId::OpenCode,
+            AgentId::OpenClaw,
+            AgentId::Hermes,
+            AgentId::WorkBuddy,
+            AgentId::WorkBuddyAi,
+            AgentId::Qoder,
+            AgentId::DoubaoWork,
+            AgentId::Trae,
+            AgentId::TraeIntl,
+            AgentId::ZCode,
+            AgentId::T3Code,
+            AgentId::BosAgent,
+        ];
+
+        for id in native_recycle {
+            assert_eq!(
+                spec_by_id(id).capabilities.trash_default,
+                TrashEffectKind::NativeRecycle,
+                "{id} should default to NativeRecycle"
+            );
+        }
+        for id in native_archive {
+            assert_eq!(
+                spec_by_id(id).capabilities.trash_default,
+                TrashEffectKind::NativeArchive,
+                "{id} should default to NativeArchive"
+            );
+        }
+        for id in vary_only {
+            assert_eq!(
+                spec_by_id(id).capabilities.trash_default,
+                TrashEffectKind::VaryOnly,
+                "{id} should default to VaryOnly"
+            );
+        }
+        assert_eq!(
+            spec_by_id(AgentId::Glm).capabilities.trash_default,
+            TrashEffectKind::Unsupported
+        );
     }
 }

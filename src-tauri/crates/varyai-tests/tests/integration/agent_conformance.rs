@@ -596,38 +596,47 @@ fn history_registry_installed_with_22_agent_parity_and_dual_delete_contracts() {
         }
     }
 
-    assert_eq!(
-        history
-            .get(varyai_agent_spec::AgentId::OpenCode)
-            .expect("opencode")
-            .session_trash()
-            .classify_effect(
-                temp.path(),
-                std::path::Path::new("storage/session/item.json")
-            ),
-        varyai_session_history::plugin::TrashEffect::NativeRecycle
-    );
+    for (id, sample_path) in [
+        (
+            varyai_agent_spec::AgentId::OpenCode,
+            "storage/session/item.json",
+        ),
+        (
+            varyai_agent_spec::AgentId::Hermes,
+            "sessions/session_demo.json",
+        ),
+        (
+            varyai_agent_spec::AgentId::ClaudeDesktop,
+            "claude-code-sessions/acct/org/local_demo.json",
+        ),
+        (varyai_agent_spec::AgentId::WorkBuddy, "workbuddy.db"),
+        (
+            varyai_agent_spec::AgentId::WorkBuddy,
+            "projects/p/id.jsonl",
+        ),
+        (varyai_agent_spec::AgentId::WorkBuddyAi, "workbuddy.db"),
+        (
+            varyai_agent_spec::AgentId::Qoder,
+            "projects/p/transcript/id.jsonl",
+        ),
+        (varyai_agent_spec::AgentId::ZCode, "tasks-index.sqlite"),
+    ] {
+        let trash = history
+            .get(id)
+            .unwrap_or_else(|| panic!("missing history plugin for {id}"))
+            .session_trash();
+        assert!(!trash.is_native_eligible(std::path::Path::new(sample_path)));
+        assert_eq!(
+            trash.classify_effect(temp.path(), std::path::Path::new(sample_path)),
+            varyai_session_history::plugin::TrashEffect::VaryOnly,
+            "{id} ({sample_path}) must classify as VaryOnly"
+        );
+    }
     assert!(history
         .get(varyai_agent_spec::AgentId::ZCode)
         .expect("zcode")
         .session_trash()
         .uses_root_digest_index_scope());
-    assert_eq!(
-        history
-            .get(varyai_agent_spec::AgentId::WorkBuddy)
-            .expect("workbuddy")
-            .session_trash()
-            .classify_effect(temp.path(), std::path::Path::new("workbuddy.db")),
-        varyai_session_history::plugin::TrashEffect::WorkbuddyDeferred
-    );
-    assert_eq!(
-        history
-            .get(varyai_agent_spec::AgentId::WorkBuddy)
-            .expect("workbuddy")
-            .session_trash()
-            .classify_effect(temp.path(), std::path::Path::new("unrelated.jsonl")),
-        varyai_session_history::plugin::TrashEffect::VaryOnly
-    );
 
     assert!(
         history.get(varyai_agent_spec::AgentId::Glm).is_none(),

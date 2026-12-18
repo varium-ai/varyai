@@ -84,12 +84,10 @@ pub(crate) async fn native_history_trash_purge(
     reference: history::Reference,
     workbuddy_token: Option<String>,
 ) -> history::Result<()> {
-    tauri::async_runtime::spawn_blocking(move || match workbuddy_token {
-        Some(token) => history::trash::purge_workbuddy(reference, &token),
-        None => history::trash::purge(reference),
-    })
-    .await
-    .map_err(|_| "sessionHistory.readFailed")?
+    let _ = workbuddy_token;
+    tauri::async_runtime::spawn_blocking(move || history::trash::purge(reference))
+        .await
+        .map_err(|_| "sessionHistory.readFailed")?
 }
 
 #[tauri::command]

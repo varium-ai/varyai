@@ -28,7 +28,7 @@ fn kimi_trash_titles_survive_new_legacy_reload_and_restore() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_manager::history::trash::kimi_tests::kimi_trash_titles_survive_new_legacy_reload_and_restore",
+                "history::trash::kimi_tests::kimi_trash_titles_survive_new_legacy_reload_and_restore",
                 "--nocapture",
             ])
             .env(FIXTURE, &root)

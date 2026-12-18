@@ -46,7 +46,7 @@ fn unsupported_native_deletion_still_supports_recycle_restore_and_local_purge() 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "session_manager::history::trash_tests::unsupported_native_deletion_still_supports_recycle_restore_and_local_purge"])
+            .args(["--exact", "history::trash_tests::unsupported_native_deletion_still_supports_recycle_restore_and_local_purge"])
             .env(FIXTURE, &root).env("HOME", &root).env("CC_SWITCH_TEST_HOME", &root)
             .env("XDG_DATA_HOME", root.join("data")).env("APPDATA", root.join("AppData/Roaming"))
             .env("LOCALAPPDATA", root.join("AppData/Local")).status().unwrap();
@@ -140,7 +140,7 @@ fn recycle_bin_with_disposable_grants() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_manager::history::trash_tests::recycle_bin_with_disposable_grants",
+                "history::trash_tests::recycle_bin_with_disposable_grants",
                 "--nocapture",
             ])
             .env(FIXTURE, &root)
@@ -574,7 +574,7 @@ fn grok_recycle_after_search_write_failure() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_manager::history::trash_tests::grok_recycle_after_search_write_failure",
+                "history::trash_tests::grok_recycle_after_search_write_failure",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
@@ -666,7 +666,7 @@ fn desktop_cleanup_across_granted_profiles() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_manager::history::trash_tests::desktop_cleanup_across_granted_profiles",
+                "history::trash_tests::desktop_cleanup_across_granted_profiles",
             ])
             .env(FIXTURE, &root)
             .env("HOME", &root)
@@ -731,6 +731,7 @@ fn desktop_cleanup_across_granted_profiles() {
         .into_iter()
         .map(|r| {
             assert!(r.trashable);
+            assert_eq!(r.cleanup_effect, trash::Effect::VaryOnly);
             r.reference
         })
         .collect();
@@ -747,15 +748,15 @@ fn desktop_cleanup_across_granted_profiles() {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap()
                 ["isArchived"],
-            true
+            false
         );
     }
     let recycled = || trash::list(agent, str::to_owned).unwrap().entries;
     let entries = recycled();
     assert_eq!(entries.len(), 2);
-    for (_, path) in &cards {
-        compression::pack_fixture(path);
-    }
+    assert!(entries
+        .iter()
+        .all(|e| e.cleanup_effect == trash::Effect::VaryOnly));
     for e in entries {
         trash::restore(e.reference).unwrap();
     }
@@ -771,12 +772,13 @@ fn desktop_cleanup_across_granted_profiles() {
         assert_eq!(native["isArchived"], false);
         assert_eq!(native["cliSessionId"], id);
         assert_eq!(native["initialMessage"], "Original message");
-        idle(&path);
         trash::move_sessions(agent, vec![r.reference.clone()]).unwrap();
-        let compressed = compression::pack_fixture(&path);
-        trash::purge(recycled().pop().unwrap().reference).unwrap();
-        assert!(!compressed.exists());
-        assert!(!path.exists());
+        let entry = recycled().pop().unwrap();
+        assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
+        trash::purge(entry.reference).unwrap();
+        assert!(path.exists());
+        let after: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after, native);
     }
     assert!(recycled().is_empty() && list(agent, 0, None).unwrap().rows.is_empty());
 }
@@ -787,7 +789,7 @@ fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts
     let Some(root) = std::env::var_os(FIXTURE) else {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap()).args(["--exact", "session_manager::history::trash_tests::workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts"])
+        let status = Command::new(std::env::current_exe().unwrap()).args(["--exact", "history::trash_tests::workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts"])
             .env(FIXTURE,&root).env("CC_SWITCH_TEST_HOME",&root).status().unwrap();
         assert!(status.success());
         return;
@@ -806,113 +808,74 @@ fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts
         idle(&journal);
         let original = fs::read(&journal).unwrap();
         crate::access::list().unwrap();
-        let reference = list(agent, 0, None)
+        let row = list(agent, 0, None)
             .unwrap()
             .rows
             .into_iter()
             .find(|r| r.native_id == "fixture")
-            .unwrap()
-            .reference;
+            .unwrap();
+        assert_eq!(row.cleanup_effect, trash::Effect::VaryOnly);
+        let reference = row.reference;
         let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let recorded = calls.clone();
-        let fake_root = root.clone();
-        let reject = std::rc::Rc::new(std::cell::Cell::new(false));
-        let rejected = reject.clone();
         trash::workbuddy::with_native(
             move |input| {
-                assert_eq!(input["edition"], agent.gateway_id());
-                assert_eq!(input["root"], serde_json::json!(fake_root));
-                let operation = input["operation"].as_str().unwrap();
+                let operation = input["operation"].as_str().unwrap_or("unknown");
                 recorded.borrow_mut().push(operation.to_owned());
-                if rejected.get() && operation == "delete" {
-                    return Err("sessionHistory.workbuddyNativeUnavailable");
-                }
-                let db = rusqlite::Connection::open(fake_root.join("workbuddy.db")).unwrap();
-                match operation {
-                    "archive" => {
-                        db.execute(
-                            "UPDATE sessions SET status='archived' WHERE id='fixture'",
-                            [],
-                        )
-                        .unwrap();
-                    }
-                    "restore" => {
-                        db.execute("UPDATE sessions SET status='active' WHERE id='fixture'", [])
-                            .unwrap();
-                    }
-                    "delete" => {
-                        db.execute(
-                            "UPDATE sessions SET deleted_at=100000 WHERE id='fixture'",
-                            [],
-                        )
-                        .unwrap();
-                    }
-                    "probe" => {}
-                    _ => panic!("unexpected native operation"),
-                }
-                Ok(serde_json::json!({"outcome":"ok"}))
+                panic!("WorkBuddy native delete hook must not be called in VaryOnly mode");
             },
             || {
                 trash::move_sessions(agent, vec![reference.clone()]).unwrap();
                 assert_eq!(fs::read(&journal).unwrap(), original);
                 let entries = || trash::list(agent, str::to_owned).unwrap().entries;
                 let entry = entries().pop().unwrap();
-                assert!(calls.borrow().is_empty(), "move and list must work offline");
-                assert_eq!(entry.cleanup_effect, trash::Effect::WorkbuddyDeferred);
-                trash::restore(entry.reference).unwrap();
-                assert!(calls.borrow().is_empty(), "local restore must work offline");
-                // Simulate a visibility-only receipt written while the desktop was offline.
-                db.execute(
-                    "UPDATE sessions SET transport='cloud' WHERE id='fixture'",
-                    [],
-                )
-                .unwrap();
-                trash::move_sessions(agent, vec![reference.clone()]).unwrap();
-                let retained = entries().pop().unwrap();
-                assert_eq!(retained.cleanup_effect, trash::Effect::VaryOnly);
-                assert!(retained.workbuddy_token.is_none());
-                db.execute(
-                    "UPDATE sessions SET transport='local' WHERE id='fixture'",
-                    [],
-                )
-                .unwrap();
-                let legacy = entries().pop().unwrap();
-                assert_eq!(legacy.cleanup_effect, trash::Effect::WorkbuddyDeferred);
-                let token = legacy.workbuddy_token.unwrap();
-                db.execute("UPDATE sessions SET user_id='other' WHERE id='fixture'", [])
-                    .unwrap();
-                assert_eq!(
-                    trash::purge_workbuddy(legacy.reference.clone(), &token),
-                    Err(STALE)
-                );
                 assert!(calls.borrow().is_empty());
-                db.execute("UPDATE sessions SET user_id='owner' WHERE id='fixture'", [])
-                    .unwrap();
-                reject.set(true);
-                assert!(trash::purge_workbuddy(legacy.reference.clone(), &token).is_err());
-                assert_eq!(entries().len(), 1);
-                reject.set(false);
-                trash::purge_workbuddy(legacy.reference, &token).unwrap();
-                assert!(entries().is_empty());
-                db.execute("UPDATE sessions SET deleted_at=NULL WHERE id='fixture'", [])
-                    .unwrap();
-                assert_eq!(
-                    db.query_row("SELECT status FROM sessions WHERE id='fixture'", [], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .unwrap(),
-                    "active"
-                );
+                assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
+                assert!(entry.workbuddy_token.is_none());
+                trash::restore(entry.reference).unwrap();
+                assert!(calls.borrow().is_empty());
+                // Even if purge_workbuddy is called with a stale token, cleanup stays VaryAI-only.
                 trash::move_sessions(agent, vec![reference.clone()]).unwrap();
-                reject.set(true);
                 let entry = entries().pop().unwrap();
-                assert!(trash::purge(entry.reference).is_err());
-                assert_eq!(entries().len(), 1);
-                reject.set(false);
-                trash::purge(entries().pop().unwrap().reference).unwrap();
+                assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
+                assert!(entry.workbuddy_token.is_none());
+                trash::purge_workbuddy(entry.reference, "stale-token").unwrap();
                 assert!(entries().is_empty());
-                assert_eq!(db.query_row("SELECT count(*) FROM sessions WHERE id='neighbor' AND status='active' AND deleted_at IS NULL",[],|r|r.get::<_,i64>(0)).unwrap(),1);
-                assert!(calls.borrow().iter().any(|c| c == "delete"));
+                assert!(calls.borrow().is_empty());
+                assert_eq!(fs::read(&journal).unwrap(), original);
+                assert_eq!(
+                    db.query_row(
+                        "SELECT count(*) FROM sessions WHERE id IN ('fixture','neighbor') AND status='active' AND deleted_at IS NULL",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap(),
+                    2
+                );
+                // Re-show by removing the hidden record, then verify normal purge stays VaryAI-only.
+                let grant = Grant::acquire(agent).unwrap();
+                let mut index = trash::load(&grant).unwrap();
+                index.remove("fixture");
+                varyai_backend::config::atomic_write_private(
+                    &trash::index_path(agent, &grant.scope),
+                    &serde_json::to_vec(&index).unwrap(),
+                )
+                .unwrap();
+                trash::move_sessions(agent, vec![reference.clone()]).unwrap();
+                let entry = entries().pop().unwrap();
+                assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
+                trash::purge(entry.reference).unwrap();
+                assert!(entries().is_empty());
+                assert!(calls.borrow().is_empty());
+                assert_eq!(
+                    db.query_row(
+                        "SELECT count(*) FROM sessions WHERE id IN ('fixture','neighbor') AND status='active' AND deleted_at IS NULL",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap(),
+                    2
+                );
                 crate::access::update_global(crate::access::GlobalMode::Off).unwrap();
                 assert!(trash::move_sessions(agent, vec![reference]).is_err());
                 crate::access::update_global(crate::access::GlobalMode::On).unwrap();
@@ -930,7 +893,7 @@ fn trae_and_trae_intl_hide_restore_and_purge_without_touching_logs() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_manager::history::trash_tests::trae_and_trae_intl_hide_restore_and_purge_without_touching_logs",
+                "history::trash_tests::trae_and_trae_intl_hide_restore_and_purge_without_touching_logs",
             ])
             .env(FIXTURE, &root)
             .env("HOME", &root)
@@ -1024,7 +987,7 @@ fn trae_editions_select_confirmed_native_short_sessions_with_disposable_grants()
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_manager::history::trash_tests::trae_editions_select_confirmed_native_short_sessions_with_disposable_grants",
+                "history::trash_tests::trae_editions_select_confirmed_native_short_sessions_with_disposable_grants",
             ])
             .env(FIXTURE, &root)
             .env("HOME", &root)
@@ -1170,7 +1133,7 @@ fn hermes_and_openclaw_cleanup_preserves_effects() {
         }
         let status = child.args([
                 "--exact",
-                "session_manager::history::trash_tests::hermes_and_openclaw_cleanup_preserves_effects",
+                "history::trash_tests::hermes_and_openclaw_cleanup_preserves_effects",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
@@ -1246,6 +1209,9 @@ fn hermes_and_openclaw_cleanup_preserves_effects() {
         assert_eq!(visible[0].native_id, "long");
         let mut bin = trash::list(agent, str::to_owned).unwrap().entries;
         assert_eq!(bin.len(), 3);
+        assert!(bin
+            .iter()
+            .all(|entry| entry.cleanup_effect == trash::Effect::VaryOnly));
         trash::restore(bin.pop().unwrap().reference).unwrap();
         assert_eq!(rows().len(), 2);
         for entry in bin {
@@ -1256,21 +1222,9 @@ fn hermes_and_openclaw_cleanup_preserves_effects() {
             .entries
             .is_empty());
         assert_eq!(rows().len(), 2);
-        let visible_ids = rows()
-            .into_iter()
-            .map(|r| r.native_id)
-            .collect::<HashSet<_>>();
         for (file, data) in originals {
-            let should_exist = agent != Agent::Hermes
-                || visible_ids.contains(
-                    serde_json::from_str::<serde_json::Value>(&data).unwrap()["session_id"]
-                        .as_str()
-                        .unwrap(),
-                );
-            assert_eq!(file.exists(), should_exist);
-            if should_exist {
-                assert_eq!(fs::read_to_string(file).unwrap(), data);
-            }
+            assert!(file.exists(), "{agent:?} must retain native session files");
+            assert_eq!(fs::read_to_string(file).unwrap(), data);
         }
     }
 }
@@ -1297,7 +1251,7 @@ fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "session_manager::history::trash_tests::opencode_cleanup_distinguishes_legacy_files_and_databases"])
+            .args(["--exact", "history::trash_tests::opencode_cleanup_distinguishes_legacy_files_and_databases"])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("XDG_DATA_HOME", root.join("data"))
@@ -1423,12 +1377,9 @@ fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
         let listed = rows();
         assert_eq!(listed.len(), 3);
         assert!(listed.iter().all(|row| row.trashable));
-        assert!(listed.iter().all(|row| row.cleanup_effect
-            == if layout == "legacy" {
-                trash::Effect::NativeRecycle
-            } else {
-                trash::Effect::VaryOnly
-            }));
+        assert!(listed
+            .iter()
+            .all(|row| row.cleanup_effect == trash::Effect::VaryOnly));
         let refs = listed
             .iter()
             .map(|row| row.reference.clone())
@@ -1458,14 +1409,7 @@ fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
             .entries
             .pop()
             .unwrap();
-        assert_eq!(
-            entry.cleanup_effect,
-            if layout == "legacy" {
-                trash::Effect::NativeRecycle
-            } else {
-                trash::Effect::VaryOnly
-            }
-        );
+        assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
         trash::restore(entry.reference).unwrap();
         assert_eq!(rows().len(), 3);
         age_tree(&home);
@@ -1475,25 +1419,14 @@ fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
             .entries
             .pop()
             .unwrap();
+        assert_eq!(entry.cleanup_effect, trash::Effect::VaryOnly);
         trash::purge(entry.reference).unwrap();
         assert_eq!(rows().len(), 2);
         assert!(trash::list(Agent::Opencode, str::to_owned)
             .unwrap()
             .entries
             .is_empty());
-        if layout == "legacy" {
-            assert!(!home.join("storage/session/project/ses_short.json").exists());
-            assert!(home.join("storage/session/project/ses_long.json").exists());
-            assert!(!home.join("storage/message/ses_short").exists());
-            assert!(!home.join("storage/part/msg_ses_short_0").exists());
-            for (path, bytes) in &before {
-                if !path.to_string_lossy().contains("ses_short") {
-                    assert_eq!(fs::read(home.join(path)).unwrap(), *bytes);
-                }
-            }
-        } else {
-            assert!(snapshot() == before);
-        }
+        assert_eq!(snapshot(), before);
         fs::remove_file(trash::index_path(Agent::Opencode, &scope)).unwrap();
     }
 }
