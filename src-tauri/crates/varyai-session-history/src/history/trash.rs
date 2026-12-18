@@ -239,8 +239,7 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
             }
             let trash_adapter = adapter(agent);
             let (title, project, cleanup_effect) = if trash_adapter.is_vary_only() {
-                // Legacy manifests are optional and read-only: missing or corrupt files
-                // must not prevent listing or clearing a VaryAI-only receipt.
+                // Keep recovery available in the list even when a legacy manifest is damaged.
                 let plan = deleted.manifest.as_deref().and_then(|hash| {
                     let root = owner_root(&grant, deleted.root_index).ok()?;
                     let owner = store(root).ok()?;
@@ -539,6 +538,51 @@ fn finish(reference: Reference, purge: bool) -> Result<()> {
     result
 }
 
+// An interrupted move can leave some files at their original paths. Replaying
+// the transfer checks every slot and preserves any replacement files.
+fn recover_legacy(
+    home: &Dir,
+    root: &Path,
+    bin: &Dir,
+    hash: &str,
+    purge: bool,
+    stage: &std::cell::Cell<&'static str>,
+) -> Result<()> {
+    stage.set("manifest");
+    let plan = files::read(bin, hash)?;
+    let card = match (&plan.archive, purge) {
+        (Some(archive::Archive::Claude(card)), false) => {
+            let path = plan.paths.first().ok_or(STALE)?;
+            // A staged card must move back before its archive flag can be restored.
+            if !files::exists(bin, Path::new("item-0"))? {
+                stage.set("archive_restore");
+                archive::recover_card(home, path, |value| {
+                    card.matches(value) && value["isArchived"] == true
+                })?;
+            }
+            Some((card, path))
+        }
+        _ => None,
+    };
+    if plan.workbuddy.is_none() {
+        stage.set("restore_files");
+        files::transfer(home, bin, &plan, true, |_| false)?;
+        stage.set("restore_catalog");
+        catalog::apply(&plan.catalogs, root, true)?;
+    }
+    if let Some((card, path)) = card {
+        stage.set("archive_restore");
+        card.set_archived(home, path, false)?;
+    }
+    stage.set("staged_files");
+    for entry in bin.entries().map_err(|_| FAILED)? {
+        if entry.map_err(|_| FAILED)?.file_name() != "manifest.json" {
+            return Err(STALE);
+        }
+    }
+    Ok(())
+}
+
 fn finish_at(
     reference: Reference,
     purge: bool,
@@ -589,42 +633,28 @@ fn finish_at(
         }
         stage.set("store");
         let home = store(root)?;
-        // VaryAI-only agents must never invoke native delete hooks or discard staged
-        // native files from pre-upgrade receipts. Return any staged files to their
-        // original native paths before discarding local recycle-bin bookkeeping.
-        if trash_adapter.is_vary_only() && hash.is_some() {
-            if let Some(manifest_hash) = hash.as_deref() {
-                if let Ok(bin) = files::bin(&home, &reference.key, false) {
-                    if let Ok(plan) = files::read(&bin, manifest_hash) {
-                        if !purge {
-                            if let Some(archive::Archive::Claude(card)) = &plan.archive {
-                                if let Some(first) = plan.paths.first() {
-                                    let _ = archive::recover_card(&home, first, |value| {
-                                        card.matches(value) && value["isArchived"] == true
-                                    });
-                                    let _ = card.set_archived(&home, first, false);
-                                }
-                            }
-                        }
-                        if plan.workbuddy.is_none() && !plan.paths.is_empty() {
-                            let _ = files::transfer(&home, &bin, &plan, true, |p| {
-                                trash_adapter.allow_recreated_identical_file_on_restore(p)
-                            });
-                            let _ = catalog::apply(&plan.catalogs, root, true);
-                        }
+        if trash_adapter.is_vary_only() {
+            if let Some(manifest_hash) = hash.take() {
+                stage.set("bin");
+                let allow_empty = matches!(phase, Phase::Restored | Phase::Purged)
+                    || trash_adapter.allows_empty_legacy_bin();
+                if let Some(bin) = files::legacy_bin(&home, &reference.key)? {
+                    if files::exists(&bin, Path::new("manifest.json"))? {
+                        recover_legacy(&home, root, &bin, &manifest_hash, purge, stage)?;
+                        stage.set("save_recovery");
+                        record(&mut index, Phase::Restored)?;
+                        stage.set("remove_manifest");
+                        bin.remove_file("manifest.json").map_err(|_| FAILED)?;
+                    } else if !allow_empty {
+                        return Err(STALE);
                     }
+                    stage.set("remove_bin");
+                    bin.remove_open_dir().map_err(|_| FAILED)?;
+                } else if !allow_empty {
+                    return Err(STALE);
                 }
             }
-            stage.set("remove_bin");
-            files::remove_bin(&home, &reference.key)?;
-            hash = None;
-        }
-        if purge
-            && !trash_adapter.is_vary_only()
-            && hash.is_none()
-            && phase == Phase::Ready
-            && deleted.native_key.is_some()
-        {
+        } else if purge && hash.is_none() && phase == Phase::Ready && deleted.native_key.is_some() {
             stage.set("native_legacy_upgrade");
             let original = Reference {
                 agent: grant.agent,

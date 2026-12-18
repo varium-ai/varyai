@@ -9826,3 +9826,34 @@ On macOS and Windows, each supported entry point uses its existing protocol adap
 | `glm` | GLM legacy records | Render supplied traces only | Synthetic renderer passed, native unverified |
 | `t3code` | T3 Code Responses | Shared dispatch and route card | Synthetic renderer passed, native unverified |
 | `bosagent` | BosAgent legacy, domestic and global | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+
+## Legacy recycle bin recovery after a policy change
+
+Restore and permanent deletion use the same history engine on macOS and Windows. For local-only adapters, check the legacy manifest, return staged files and restore catalog rows before clearing the receipt. A failure leaves the entry available for retry. The tests cover staged file conflicts and retries across local-only policies, Qoder receipt persistence, Claude Desktop card recovery and Z Code metadata-only cleanup. The Pi history alias OMP uses its native adapter. Native client verification is pending for every edition.
+
+Local verification on macOS 15.3.1 arm64, Rust 1.98.1, Node 24.11.0 and pnpm 10.12.3 passed for the final recovery changes. Commands included typecheck, renderer build, formatting, 5,289 frontend tests, helper suites, production dependency audit, workspace Clippy, cargo check, library tests and full workspace tests. The 24 session-trash integration tests passed. Native smoke tests retain their opt-in status. Windows, Linux and macOS CI results must be checked for the pushed revision.
+
+| Agent ID | Entry and adapter | Runtime and UI | Verification |
+|---|---|---|---|
+| `claude` | Native history adapter | Existing native lifecycle | Existing suite |
+| `claude-desktop` | Desktop card and profile roots | Recover before clearing the entry | Shared synthetic recovery passed |
+| `codex` | Native history adapter | Existing native lifecycle | Existing suite |
+| `gemini` | Native history adapter | Existing native lifecycle | Existing suite |
+| `grokbuild` | Native history adapter | Existing native lifecycle | Existing suite |
+| `opencode` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+| `openclaw` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+| `hermes` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+| `pi` | Native history adapter | Existing native lifecycle | Existing suite |
+| `workbuddy` | Edition-specific WorkBuddy receipt | Recover before clearing the entry | Shared synthetic recovery passed |
+| `workbuddy-ai` | Edition-specific WorkBuddy receipt | Recover before clearing the entry | Shared synthetic recovery passed |
+| `qoder` | Qoder staged journal | Recover before clearing the entry | Shared synthetic recovery passed |
+| `doubaowork` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+| `trae` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+| `trae-intl` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+| `kimi` | Native history adapter | Existing native lifecycle | Existing suite |
+| `qwen` | Native history adapter | Existing native lifecycle | Existing suite |
+| `zcode` | Task receipts scoped by root | Recover before clearing the entry | Shared synthetic recovery passed |
+| `deepseek-harness` | Native history adapter | Existing native lifecycle | Existing suite |
+| `glm` | Legacy ID, outside history registry | No history entry point | Inventory only |
+| `t3code` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |
+| `bosagent` | Local-only history adapter | Recover before clearing the entry | Shared synthetic recovery passed |

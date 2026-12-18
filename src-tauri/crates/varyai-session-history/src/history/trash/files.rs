@@ -76,6 +76,26 @@ pub(super) fn bin(home: &Dir, key: &str, create: bool) -> Result<Dir> {
     directory(&parent, Path::new(key), create)
 }
 
+// A completed recovery may have removed its directory before the final index write.
+// Check both storage locations and propagate access errors or ambiguous ownership.
+pub(super) fn legacy_bin(home: &Dir, key: &str) -> Result<Option<Dir>> {
+    let device = store(&varyai_backend::config::get_device_config_dir())?;
+    let mut found = None;
+    for (base, name) in [(&device, "session-history-trash"), (home, DIRECTORY)] {
+        if !exists(base, Path::new(name))? {
+            continue;
+        }
+        let parent = directory(base, Path::new(name), false)?;
+        if exists(&parent, Path::new(key))? {
+            if found.is_some() {
+                return Err(STALE);
+            }
+            found = Some(directory(&parent, Path::new(key), false)?);
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn remove_bin(home: &Dir, key: &str) -> Result<()> {
     let device = store(&varyai_backend::config::get_device_config_dir())?;
     for (base, name) in [(&device, "session-history-trash"), (home, DIRECTORY)] {

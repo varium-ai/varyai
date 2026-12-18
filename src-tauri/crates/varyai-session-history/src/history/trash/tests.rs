@@ -156,6 +156,35 @@ pub fn cleanup_effects_distinguish_native_files_from_shared_stores() {
         assert!(eligible(agent, &file));
         if adapter(agent).is_vary_only() {
             assert_eq!(actual, Effect::VaryOnly, "{agent:?}");
+            let staging = tempfile::tempdir().unwrap();
+            let bin = store(staging.path()).unwrap();
+            let home = store(&root).unwrap();
+            let path = PathBuf::from("synthetic-session");
+            let plan = files::Manifest {
+                task_scope: String::new(),
+                archive: None,
+                workbuddy: None,
+                qoder: None,
+                title: None,
+                project: None,
+                paths: vec![path.clone()],
+                catalogs: Vec::new(),
+            };
+            let hash = files::save(&bin, &plan).unwrap();
+            let stage = std::cell::Cell::new("test");
+            for purge in [false, true] {
+                bin.write("item-0", b"staged").unwrap();
+                home.write(&path, b"replacement").unwrap();
+                let recover = || recover_legacy(&home, &root, &bin, &hash, purge, &stage);
+                assert_eq!(recover(), Err(STALE), "{agent:?}");
+                assert_eq!(bin.read("item-0").unwrap(), b"staged");
+                assert_eq!(home.read(&path).unwrap(), b"replacement");
+                home.remove_file(&path).unwrap();
+                recover().unwrap();
+                recover().unwrap();
+                assert_eq!(home.read(&path).unwrap(), b"staged");
+                home.remove_file(&path).unwrap();
+            }
         }
     }
 }
@@ -967,6 +996,26 @@ pub fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
                 b"original"
             );
         }
+        let staging = tempfile::tempdir().unwrap();
+        let bin = store(staging.path()).unwrap();
+        let plan: files::Manifest = serde_json::from_value(json!({
+            "paths": [&card],
+            "desktop_card": {"local_id":local,"native_id":cli,"created_at":1000,"was_archived":false}
+        })).unwrap();
+        let hash = files::save(&bin, &plan).unwrap();
+        let stage = std::cell::Cell::new("test");
+        let mut archived = original.clone();
+        archived["isArchived"] = json!(true);
+        bin.write("item-0", serde_json::to_vec(&archived).unwrap())
+            .unwrap();
+        assert_eq!(
+            recover_legacy(&home, &root, &bin, &hash, false, &stage),
+            Err(STALE)
+        );
+        assert!(bin.read("item-0").is_ok());
+        home.remove_file(&card).unwrap();
+        recover_legacy(&home, &root, &bin, &hash, false, &stage).unwrap();
+        assert_eq!(archive::document(&home, &card).unwrap().1, original);
     }
 }
 
@@ -1039,12 +1088,81 @@ pub fn vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native
     assert_eq!(entry.cleanup_effect, Effect::VaryOnly);
     assert_eq!(entry.title.as_deref(), Some("Legacy staged prompt"));
     assert!(!root.join(&rel).exists());
+    let receipt = fs::read(grant_index_path(&grant)).unwrap();
+    let bin = || files::bin(&home, &key, false).unwrap();
+    let manifest = bin().read("manifest.json").unwrap();
+    let check_pending = || {
+        assert_eq!(bin().read("item-0").unwrap(), body.as_bytes());
+        assert_eq!(fs::read(grant_index_path(&grant)).unwrap(), receipt);
+        assert_eq!(list(agent, str::to_owned).unwrap().entries.len(), 1);
+    };
+    for action in [restore, purge] {
+        fs::write(root.join(&rel), b"new native file").unwrap();
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        assert_eq!(fs::read(root.join(&rel)).unwrap(), b"new native file");
+        check_pending();
+        fs::remove_file(root.join(&rel)).unwrap();
+
+        bin().write("manifest.json", b"damaged").unwrap();
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        check_pending();
+        bin().remove_file("manifest.json").unwrap();
+        assert!(action(entry.reference.clone()).is_err());
+        check_pending();
+        bin().remove_file("item-0").unwrap();
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        assert_eq!(fs::read(grant_index_path(&grant)).unwrap(), receipt);
+        bin().write("item-0", body.as_bytes()).unwrap();
+        bin().write("manifest.json", &manifest).unwrap();
+    }
+    bin().write("item-9", b"unlisted").unwrap();
+    assert_eq!(purge(entry.reference.clone()), Err(STALE));
+    assert_eq!(bin().read("item-9").unwrap(), b"unlisted");
+    assert_eq!(bin().read("manifest.json").unwrap(), manifest);
+    bin().remove_file("item-9").unwrap();
+    // An interruption after moving the file can leave the native catalog unavailable.
+    let db_path = root.join("session_search.sqlite");
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_docs(session_id TEXT PRIMARY KEY, content TEXT);
+        INSERT INTO session_docs VALUES ('legacy', 'original');",
+    )
+    .unwrap();
+    let mut plan = plan;
+    plan.catalogs = catalog::capture(Agent::Grok, &root, &["legacy".into()]).unwrap();
+    db.execute_batch("UPDATE session_docs SET content='replacement'")
+        .unwrap();
+    bin().remove_file("manifest.json").unwrap();
+    let hash = files::save(&bin(), &plan).unwrap();
+    index.get_mut("legacy").unwrap().as_mut().unwrap().manifest = Some(hash.clone());
+    save_index(&grant, &index).unwrap();
+    for action in [restore, purge] {
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        assert!(files::read(&bin(), &hash).is_ok());
+        assert_eq!(fs::read_to_string(root.join(&rel)).unwrap(), body);
+        assert_eq!(
+            load(&grant).unwrap()["legacy"]
+                .as_ref()
+                .unwrap()
+                .manifest
+                .as_ref(),
+            Some(&hash)
+        );
+    }
+    db.execute_batch("DELETE FROM session_docs").unwrap();
     // Purging a VaryAI-only entry must return the staged native file back to disk rather than deleting it.
-    purge(entry.reference).unwrap();
+    purge(entry.reference.clone()).unwrap();
+    assert!(plan.catalogs[0].original(&root));
     assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
     assert_eq!(fs::read_to_string(root.join(&rel)).unwrap(), body);
     assert!(hides_native(&load(&grant).unwrap(), "legacy"));
     assert!(files::bin(&home, &key, false).is_err());
+    // Simulate a crash after removing the empty directory but before saving the final index.
+    index.get_mut("legacy").unwrap().as_mut().unwrap().phase = Phase::Restored;
+    save_index(&grant, &index).unwrap();
+    restore(entry.reference).unwrap();
+    assert!(!hides_native(&load(&grant).unwrap(), "legacy"));
+    assert_eq!(fs::read_to_string(root.join(&rel)).unwrap(), body);
 }
 
 #[cfg(feature = "test-support")]

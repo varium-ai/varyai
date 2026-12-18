@@ -15,7 +15,7 @@ use crate::{claude, codex, deepseek_harness, gemini, grokbuild, kimi, omp, pi, q
 
 /// Shared VaryAI-only trash adapter for Agents that never delete native session files.
 struct VaryOnlyTrashAdapter {
-    root_digest_index_scope: bool,
+    zcode_legacy_tasks: bool,
 }
 
 impl SessionTrashAdapter for VaryOnlyTrashAdapter {
@@ -32,7 +32,11 @@ impl SessionTrashAdapter for VaryOnlyTrashAdapter {
     }
 
     fn uses_root_digest_index_scope(&self) -> bool {
-        self.root_digest_index_scope
+        self.zcode_legacy_tasks
+    }
+
+    fn allows_empty_legacy_bin(&self) -> bool {
+        self.zcode_legacy_tasks
     }
 }
 
@@ -167,10 +171,8 @@ impl HistoryReadAdapter for AgentHistoryPlugin {
     }
 }
 
-fn vary_only(root_digest_index_scope: bool) -> Box<dyn SessionTrashAdapter> {
-    Box::new(VaryOnlyTrashAdapter {
-        root_digest_index_scope,
-    })
+fn vary_only(zcode_legacy_tasks: bool) -> Box<dyn SessionTrashAdapter> {
+    Box::new(VaryOnlyTrashAdapter { zcode_legacy_tasks })
 }
 
 type HistoryPluginSpec = (

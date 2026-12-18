@@ -567,6 +567,11 @@ pub trait SessionTrashAdapter: Send + Sync {
         false
     }
 
+    /// Legacy receipts for this adapter only tracked visibility and never staged files.
+    fn allows_empty_legacy_bin(&self) -> bool {
+        false
+    }
+
     /// Byte budget for fallback title scanning during list/move operations.
     fn title_budget(&self) -> usize {
         0
