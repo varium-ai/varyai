@@ -130,12 +130,12 @@ fn initialize_key(directory: &Path) -> Result<[u8; 32], String> {
 #[cfg(windows)]
 fn secure_windows(directory: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let user = std::env::var("USERNAME").map_err(|_| super::PERMISSION_DENIED)?;
+    let user = std::env::var("USERNAME").map_err(|_| PERMISSION_DENIED)?;
     let domain = std::env::var("USERDOMAIN").unwrap_or_default();
     let windows = std::env::var_os("WINDIR")
-        .map(PathBuf::from)
+        .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
-        .ok_or(super::PERMISSION_DENIED)?;
+        .ok_or(PERMISSION_DENIED)?;
     let identity = if domain.is_empty() {
         user
     } else {
@@ -150,12 +150,12 @@ fn secure_windows(directory: &Path) -> Result<(), String> {
         ])
         .creation_flags(0x0800_0000)
         .output()
-        .map_err(|_| super::PERMISSION_DENIED)?;
+        .map_err(|_| PERMISSION_DENIED)?;
     result
         .status
         .success()
         .then_some(())
-        .ok_or_else(|| super::PERMISSION_DENIED.into())
+        .ok_or_else(|| PERMISSION_DENIED.into())
 }
 
 fn credential_record(key: &[u8; 32], token: &str, revision: u64) -> Result<Value, String> {

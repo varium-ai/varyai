@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 const PROVIDER: &str = "bosagent-custom-239d6b6f-8855-4c41-ac49-89af51d98683";
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
 pub fn profile_directory(identity: &str) -> Option<&'static str> {
     match identity.to_ascii_lowercase().as_str() {
         "dev.bosagent.app.cn" | "bosagentcn.exe" => Some("BosAgent-cn"),
