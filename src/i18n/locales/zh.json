@@ -5563,6 +5563,8 @@
       "installed": "已安装",
       "notInstalled": "未安装",
       "allInstalled": "支持的工具均已安装",
+      "allInstalledHint": "已检测到全部 {{count}} 个工具，可前往已安装列表管理接入。",
+      "viewInstalled": "查看已安装工具",
       "connection": "连接",
       "noMatches": "没有匹配的工具",
       "noMatchesHint": "试试更短的关键词，或检查工具名称的拼写。"

@@ -5571,6 +5571,8 @@
       "installed": "Installed",
       "notInstalled": "Not installed",
       "allInstalled": "All supported tools are installed",
+      "allInstalledHint": "All {{count}} supported tools are installed. View your installed tools to manage their Vary connections.",
+      "viewInstalled": "View installed tools",
       "connection": "Connection",
       "noMatches": "No matching tools",
       "noMatchesHint": "Try a shorter keyword or check the spelling of the tool name."

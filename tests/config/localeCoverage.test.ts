@@ -56,6 +56,18 @@ const optionalBuiltinRuleIds = Object.keys(
 ).filter((key) => key.startsWith("catalog_"));
 
 describe("locale coverage", () => {
+  it.each([["en", en], ...locales] as const)(
+    "localizes the completed installation state with its count in %s",
+    (_locale, tree) => {
+      const directory = tree.agentConnections.directory;
+      expect(directory.allInstalled).toBeTruthy();
+      expect(directory.viewInstalled).toBeTruthy();
+      expect(interpolationVariables(directory.allInstalledHint)).toEqual([
+        "count",
+      ]);
+    },
+  );
+
   it.each([
     ["en", en, "Enable"],
     ["zh", zh, "启用"],

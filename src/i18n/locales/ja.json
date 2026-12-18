@@ -5489,6 +5489,8 @@
       "installed": "インストール済み",
       "notInstalled": "未インストール",
       "allInstalled": "対応ツールはすべてインストール済みです",
+      "allInstalledHint": "対応する {{count}} 個のツールはすべてインストール済みです。一覧で Vary への接続を管理できます。",
+      "viewInstalled": "インストール済みツールを表示",
       "connection": "接続",
       "noMatches": "一致するツールがありません",
       "noMatchesHint": "短いキーワードで検索するか、ツール名の入力を確認してください。"

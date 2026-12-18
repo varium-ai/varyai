@@ -1152,6 +1152,19 @@ describe("tool discovery empty state", () => {
     expect(
       screen.queryByText("agentConnections.emptyTitle"),
     ).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("tab", {
+        name: /^agentConnections.directory.notInstalled/,
+      }),
+    );
+    expect(
+      screen.queryByText("agentConnections.directory.allInstalled"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "agentConnections.directory.viewInstalled",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("does not show the empty state when installation detection fails", async () => {
@@ -1160,6 +1173,14 @@ describe("tool discovery empty state", () => {
     );
     mount();
     await screen.findByRole("alert");
+    await userEvent.click(
+      screen.getByRole("tab", {
+        name: /^agentConnections.directory.notInstalled/,
+      }),
+    );
+    expect(
+      screen.queryByText("agentConnections.directory.allInstalled"),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByText("agentConnections.empty"),
     ).not.toBeInTheDocument();
@@ -4971,22 +4992,83 @@ describe("Agent connections", () => {
     },
   );
 
-  it("shows all installed feedback in the empty Not installed tab", async () => {
-    vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue(
-      Object.fromEntries(MANAGED_APP_IDS.map((app) => [app, true])),
-    );
-    mount();
-    await screen.findByRole("article", { name: "apps.claude" });
-    await userEvent.click(
-      screen.getByRole("tab", {
-        name: /^agentConnections.directory.notInstalled/,
-      }),
-    );
-    expect(
-      screen.getByText("agentConnections.directory.allInstalled"),
-    ).toBeVisible();
-    expect(screen.queryByRole("article")).not.toBeInTheDocument();
-  });
+  it.each([
+    ["Macintosh", false],
+    ["Macintosh", true],
+    ["Windows NT 10.0", false],
+    ["Windows NT 10.0", true],
+  ] as const)(
+    "returns from the complete installation state on %s (connected: %s)",
+    async (platform, enabled) => {
+      const userAgent = vi
+        .spyOn(navigator, "userAgent", "get")
+        .mockReturnValue(platform);
+      try {
+        vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue(
+          Object.fromEntries(MANAGED_APP_IDS.map((app) => [app, true])),
+        );
+        vi.mocked(agentConnectionsApi.list).mockResolvedValue(
+          MANAGED_APP_IDS.map((app) => ({
+            app,
+            enabled,
+            configured: enabled,
+            model: null,
+            recoveryPending: false,
+            restartRequired: false,
+          })),
+        );
+        mount();
+        await screen.findByRole("article", { name: "apps.claude" });
+        await userEvent.click(
+          screen.getByRole("tab", {
+            name: /^agentConnections.directory.notInstalled/,
+          }),
+        );
+        expect(
+          screen.getByText("agentConnections.directory.allInstalled"),
+        ).toBeVisible();
+        const status = screen.getByRole("status");
+        expect(status).toHaveTextContent(
+          "agentConnections.directory.allInstalledHint",
+        );
+        expect(status.querySelector("svg")).toHaveAttribute(
+          "aria-hidden",
+          "true",
+        );
+        expect(screen.queryByRole("article")).not.toBeInTheDocument();
+        await userEvent.type(
+          screen.getByRole("searchbox"),
+          "no-such-synthetic-agent",
+        );
+        const viewInstalled = screen.getByRole("button", {
+          name: "agentConnections.directory.viewInstalled",
+        });
+        viewInstalled.focus();
+        await userEvent.keyboard("{Enter}");
+        expect(screen.getByRole("searchbox")).toHaveValue("");
+        expect(
+          screen.getByRole("tab", {
+            name: /^agentConnections.directory.installed/,
+          }),
+        ).toHaveFocus();
+        for (const app of MANAGED_APP_IDS) {
+          const row = await screen.findByRole("article", {
+            name: `apps.${app}`,
+          });
+          expect(within(row).getByRole("switch")).toHaveAttribute(
+            "aria-checked",
+            String(enabled),
+          );
+        }
+        expect(
+          screen.queryByRole("article", { name: "apps.glm" }),
+        ).not.toBeInTheDocument();
+        expect(agentConnectionsApi.set).not.toHaveBeenCalled();
+      } finally {
+        userAgent.mockRestore();
+      }
+    },
+  );
   describe.each(["workbuddy", "trae"] as const)("%s shared catalog", (app) => {
     it.each([false, true])(
       "browses and searches models without changing the connection when enabled is %s",

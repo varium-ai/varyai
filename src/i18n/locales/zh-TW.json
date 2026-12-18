@@ -5490,6 +5490,8 @@
       "installed": "已安裝",
       "notInstalled": "未安裝",
       "allInstalled": "支援的工具均已安裝",
+      "allInstalledHint": "已偵測到全部 {{count}} 個工具，可前往已安裝清單管理接入。",
+      "viewInstalled": "查看已安裝工具",
       "connection": "連線",
       "noMatches": "沒有符合條件的工具",
       "noMatchesHint": "試試更短的關鍵字，或檢查工具名稱的拼寫。"

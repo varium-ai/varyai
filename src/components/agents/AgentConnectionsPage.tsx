@@ -209,6 +209,7 @@ export function AgentConnectionsPage({
   const pageId = useId();
   const [search, setSearch] = useState("");
   const missingTab = useRef<HTMLButtonElement>(null);
+  const installedTab = useRef<HTMLButtonElement>(null);
   const [installationTab, setInstallationTab] = useState("installed");
   const name = (app: AppId) => getWorkspaceAgentLabel(t, app);
   const client = useQueryClient();
@@ -2090,7 +2091,7 @@ export function AgentConnectionsPage({
               aria-label={t("agentConnections.directory.tabs")}
               slidingIndicator={false}
             >
-              <TabsTrigger value="installed">
+              <TabsTrigger value="installed" ref={installedTab}>
                 <PackageCheck size={16} aria-hidden="true" />
                 {t("agentConnections.directory.installed")}
                 <span className="agent-directory-count">{shown.length}</span>
@@ -2133,12 +2134,52 @@ export function AgentConnectionsPage({
                 noMatches
               )
             ) : installations.data && !installations.isError ? (
-              <div className="mp-agent-empty">
-                <div className="mp-agent-empty-copy">
-                  <h2 role="status">
-                    {t("agentConnections.directory.allInstalled")}
-                  </h2>
+              <div className="agent-directory-complete">
+                <div role="status" className="agent-directory-complete-status">
+                  <span className="agent-directory-complete-icon">
+                    <svg
+                      aria-hidden="true"
+                      width="28"
+                      height="28"
+                      viewBox="0 0 28 28"
+                      fill="none"
+                    >
+                      <rect
+                        x="4"
+                        y="4"
+                        width="20"
+                        height="20"
+                        rx="6"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                      />
+                      <path
+                        d="m9.5 14 3 3 6-6"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </span>
+                  <h2>{t("agentConnections.directory.allInstalled")}</h2>
+                  <p>
+                    {t("agentConnections.directory.allInstalledHint", {
+                      count: shown.length,
+                    })}
+                  </p>
                 </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSearch("");
+                    setInstallationTab("installed");
+                    installedTab.current?.focus();
+                  }}
+                >
+                  {t("agentConnections.directory.viewInstalled")}
+                </Button>
               </div>
             ) : null}
           </TabsContent>

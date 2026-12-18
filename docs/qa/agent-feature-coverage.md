@@ -1,5 +1,55 @@
 # Agent feature coverage
 
+## All-installed directory empty state (2026-12-18)
+
+Pre-implementation inventory: frontend APP_IDS and backend connection APPS.
+The empty Not installed tab gains a completion symbol, explanatory copy and an
+action that clears search, selects Installed and focuses its tab. The toolbar,
+tray, detection, connection policies and native/protocol adapters keep their
+existing behavior. Installation does not imply connection or verification.
+The shared renderer applies on macOS, Windows and Linux without platform branches.
+
+| Agent ID | Entry points / native and protocol adapters | Runtime / UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `claude-desktop` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `codex` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `gemini` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `grokbuild` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `opencode` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `openclaw` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `hermes` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `pi` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `workbuddy` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `workbuddy-ai` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `qoder` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `doubaowork` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `trae` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `trae-intl` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `kimi` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `qwen` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `zcode` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `deepseek-harness` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `glm` | Existing gateway-only identity; no directory entry | Excluded from installation counts and rows | Inventory/exclusion regressions passed; native acceptance not applicable to this UI |
+| `t3code` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+| `bosagent` | Existing desktop/CLI and edition adapters; shared directory entry | Included in completion count and returned Installed list; connection state preserved | Synthetic macOS/Windows renderer regressions passed; native UI acceptance pending |
+
+Synthetic checks and native acceptance are recorded separately. No native
+application is launched, installed or replaced for this presentation change.
+
+Verification: 576 focused tests passed, including every managed Agent with enabled
+and disabled connections under synthetic macOS/Windows user agents, search reset,
+keyboard focus, pending/failed detection and four-locale interpolation. Typecheck,
+renderer build, frontend format, production dependency audit, all documented helper
+suites, cargo check and strict workspace Clippy passed. Full frontend suite: 5,197
+passed and one existing updateDistribution assertion failed because it reads the
+old backend misc_commands path after commands moved to varyai-ops. Rust library
+and workspace test commands both stopped with 184 passed and six connection-command
+failures; workspace formatting also reports existing files outside this UI change.
+See [verification details](2026-12-18-agent-directory-empty-state.md). Native visual
+acceptance on macOS/Windows/Linux, dark/narrow visual inspection and remote CI were
+not performed; synthetic results do not establish native acceptance.
+
 ## Hermes Desktop macOS and Windows (2026-12-17)
 
 Pre-implementation inventory from APP_IDS and backend connection registries. Official upstream source inspected at 07ff4c21706bff404d6de7fc4d7b8bdd932e4e21. All applicable native paths must be implemented; synthetic fixtures and native acceptance remain separate. CLI compatibility, remote/Light and named profile gaps must stay explicit.
