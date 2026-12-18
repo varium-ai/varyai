@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use super::*;
 use crate::access::AgentAccessExt;
 use serde_json::json;
@@ -18,8 +19,8 @@ fn age(root: &Path) {
     super::super::trash_tests::idle(root);
 }
 
-#[test]
-fn kimi_trash_titles_survive_new_legacy_reload_and_restore() {
+#[cfg(feature = "test-support")]
+pub fn kimi_trash_titles_survive_new_legacy_reload_and_restore() {
     const FIXTURE: &str = "VARY_KIMI_TRASH_TITLE_FIXTURE";
     let Some(fixture) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
@@ -28,7 +29,7 @@ fn kimi_trash_titles_survive_new_legacy_reload_and_restore() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "history::trash::kimi_tests::kimi_trash_titles_survive_new_legacy_reload_and_restore",
+                "kimi_trash_titles_survive_new_legacy_reload_and_restore",
                 "--nocapture",
             ])
             .env(FIXTURE, &root)
@@ -195,8 +196,8 @@ fn kimi_trash_titles_survive_new_legacy_reload_and_restore() {
     }
 }
 
-#[test]
-fn kimi_purge_updates_session_index_and_dirty_markers_and_upgrades_legacy_receipts() {
+#[cfg(feature = "test-support")]
+pub fn kimi_purge_updates_session_index_and_dirty_markers_and_upgrades_legacy_receipts() {
     const FIXTURE: &str = "VARY_KIMI_PURGE_SYNC_FIXTURE";
     let Some(fixture) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
@@ -204,7 +205,7 @@ fn kimi_purge_updates_session_index_and_dirty_markers_and_upgrades_legacy_receip
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "history::trash::kimi_tests::kimi_purge_updates_session_index_and_dirty_markers_and_upgrades_legacy_receipts",
+                "kimi_purge_updates_session_index_and_dirty_markers_and_upgrades_legacy_receipts",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)

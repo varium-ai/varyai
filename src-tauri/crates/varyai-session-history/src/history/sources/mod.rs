@@ -3,8 +3,8 @@ use super::*;
 pub(in crate::history) mod bosagent;
 mod grok;
 pub(super) mod opencode;
-pub(super) mod pi;
-pub(super) mod readonly;
+pub(crate) mod pi;
+pub(crate) mod readonly;
 
 fn entry(agent: Agent, root: &Path, id: String, path: PathBuf, modified: u64) -> FileEntry {
     let key = digest(format!("{agent:?}\0{}\0{}\0{id}", root.display(), path.display()).as_bytes());

@@ -14,7 +14,7 @@ pub(in crate::history) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
 }
 
 // Each session component is opened relative to its already opened parent.
-pub(in crate::history) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
+pub(crate) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
     if name.file_name() != Some(name.as_os_str())
         || !parent.symlink_metadata(name).is_ok_and(|m| m.is_dir())
     {

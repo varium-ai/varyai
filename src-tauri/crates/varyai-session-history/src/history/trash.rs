@@ -1,21 +1,51 @@
 //! Native session trash and legacy device-local visibility records.
-mod archive;
-mod catalog;
+pub(crate) mod archive;
+pub(crate) mod catalog;
 mod claude_desktop;
-mod codex;
+pub(crate) mod codex;
+#[cfg(any(test, feature = "test-support"))]
+pub mod codex_pages_tests;
 #[cfg(test)]
-mod codex_pages_tests;
-mod family;
-pub(super) mod files;
-mod kimi;
-#[cfg(test)]
-mod kimi_tests;
+mod engine_tests;
+pub(crate) mod family;
+pub(crate) mod files;
+pub(crate) mod kimi;
+#[cfg(any(test, feature = "test-support"))]
+pub mod kimi_tests;
 mod qoder;
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests;
 pub(super) mod workbuddy;
 use super::*;
+use crate::plugin::{
+    SessionTrashAdapter, TrashHookContext, TrashListContext, TrashPurgeContext, TrashTitleContext,
+};
 use std::{collections::BTreeMap, fs, io::ErrorKind};
+
+struct UnregisteredVaryOnlyAdapter;
+
+impl SessionTrashAdapter for UnregisteredVaryOnlyAdapter {
+    fn is_vary_only(&self) -> bool {
+        true
+    }
+
+    fn is_native_eligible(&self, _rel_path: &Path) -> bool {
+        false
+    }
+
+    fn classify_effect(&self, _root: &Path, _rel_path: &Path) -> Effect {
+        Effect::VaryOnly
+    }
+}
+
+static UNREGISTERED_FALLBACK: UnregisteredVaryOnlyAdapter = UnregisteredVaryOnlyAdapter;
+
+pub(super) fn adapter(agent: Agent) -> &'static dyn SessionTrashAdapter {
+    crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(agent))
+        .map(|plugin| plugin.session_trash())
+        .unwrap_or(&UNREGISTERED_FALLBACK)
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 enum Phase {
@@ -74,18 +104,7 @@ pub enum Effect {
 }
 
 pub(super) fn effect(agent: Agent, root: &Path, file: &FileEntry) -> Effect {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
-    {
-        return plugin.session_trash().classify_effect(root, &file.path);
-    }
-    if vary_only(agent) || !native_eligible(agent, file) {
-        return Effect::VaryOnly;
-    }
-    match agent {
-        Agent::Kimi if !compression::packed(&file.path) => Effect::NativeArchive,
-        _ => Effect::NativeRecycle,
-    }
+    adapter(agent).classify_effect(root, &file.path)
 }
 
 #[derive(Serialize)]
@@ -96,48 +115,12 @@ pub struct TrashList {
     hidden_through: BTreeMap<String, u64>,
 }
 
-pub(super) fn vary_only(agent: Agent) -> bool {
-    matches!(
-        agent,
-        Agent::ClaudeDesktop
-            | Agent::Opencode
-            | Agent::Openclaw
-            | Agent::Hermes
-            | Agent::Workbuddy
-            | Agent::WorkbuddyAi
-            | Agent::Qoder
-            | Agent::DoubaoWork
-            | Agent::Trae
-            | Agent::TraeIntl
-            | Agent::Zcode
-            | Agent::T3code
-            | Agent::Bosagent
-    )
-}
-
 pub(super) fn eligible(_agent: Agent, _file: &FileEntry) -> bool {
     true
 }
 
 fn native_eligible(agent: Agent, file: &FileEntry) -> bool {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
-    {
-        return plugin.session_trash().is_native_eligible(&file.path);
-    }
-    if vary_only(agent) {
-        return false;
-    }
-    match agent {
-        Agent::Claude
-        | Agent::Codex
-        | Agent::Grok
-        | Agent::Pi
-        | Agent::Omp
-        | Agent::Gemini
-        | Agent::Qwen => true,
-        _ => sources::readonly::recycle_eligible(agent, &file.path),
-    }
+    adapter(agent).is_native_eligible(&file.path)
 }
 
 fn now() -> u64 {
@@ -151,12 +134,7 @@ pub(super) fn index_path(agent: Agent, scope: &str) -> PathBuf {
 }
 
 fn grant_index_path(grant: &Grant) -> PathBuf {
-    let use_root_digest = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(grant.agent))
-        .map(|plugin| plugin.session_trash().uses_root_digest_index_scope())
-        .unwrap_or(grant.agent == Agent::Zcode);
-    // ZCode's trash belongs to its original task index across transcript permission upgrades.
-    if use_root_digest {
+    if adapter(grant.agent).uses_root_digest_index_scope() {
         return index_path(
             grant.agent,
             &digest(grant.root.to_string_lossy().as_bytes()),
@@ -261,17 +239,25 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
             if deleted.phase == Phase::GatewayCutoff {
                 continue;
             }
-            let (title, project, cleanup_effect) = if vary_only(agent) {
+            let trash_adapter = adapter(agent);
+            let (title, project, cleanup_effect) = if trash_adapter.is_vary_only() {
                 // Legacy manifests are optional and read-only: missing or corrupt files
                 // must not prevent listing or clearing a VaryAI-only receipt.
                 let plan = deleted.manifest.as_deref().and_then(|hash| {
-                    let owner = store(owner_root(&grant, deleted.root_index).ok()?).ok()?;
+                    let root = owner_root(&grant, deleted.root_index).ok()?;
+                    let owner = store(root).ok()?;
                     let bin = files::bin(&owner, &deleted.key, false).ok()?;
                     let mut plan = files::read(&bin, hash).ok()?;
-                    if agent == Agent::Qoder && plan.title.is_none() {
-                        plan.title = plan.paths.first().and_then(|path| {
-                            sources::readonly::staged_journal_title(agent, &bin, path, &id)
-                        });
+                    if plan.title.is_none() {
+                        let ctx = TrashListContext {
+                            agent,
+                            root,
+                            home: &owner,
+                            bin: &bin,
+                            plan: &plan,
+                            session_id: &id,
+                        };
+                        plan.title = trash_adapter.resolve_legacy_title(&ctx);
                     }
                     Some(plan)
                 });
@@ -292,25 +278,20 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                     },
                 )
             } else if let Some(hash) = &deleted.manifest {
-                let owner = store(owner_root(&grant, deleted.root_index)?)?;
+                let root = owner_root(&grant, deleted.root_index)?;
+                let owner = store(root)?;
                 let bin = files::bin(&owner, &deleted.key, false)?;
                 let mut plan = files::read(&bin, hash)?;
-                if agent == Agent::Codex && plan.title.is_none() {
-                    plan.title = codex::legacy_title(
-                        owner_root(&grant, deleted.root_index)?,
-                        &owner,
-                        &bin,
-                        &plan,
-                        &id,
-                    );
-                }
-                if agent == Agent::Kimi && plan.title.is_none() {
-                    plan.title = kimi::legacy_title(&owner, &bin, &plan, &id);
-                }
-                if agent == Agent::Qwen && plan.title.is_none() {
-                    plan.title = plan.paths.first().and_then(|path| {
-                        sources::readonly::staged_journal_title(agent, &bin, path, &id)
-                    });
+                if plan.title.is_none() {
+                    let ctx = TrashListContext {
+                        agent,
+                        root,
+                        home: &owner,
+                        bin: &bin,
+                        plan: &plan,
+                        session_id: &id,
+                    };
+                    plan.title = trash_adapter.resolve_legacy_title(&ctx);
                 }
                 let effect = if plan.archive.is_some() {
                     Effect::NativeArchive
@@ -321,12 +302,8 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
             } else {
                 // A missing or changed source must surface a native deletion error,
                 // never turn a native-capable receipt into a successful local-only purge.
-                let cleanup = if !vary_only(agent) && deleted.native_key.is_some() {
-                    if agent == Agent::Kimi {
-                        Effect::NativeArchive
-                    } else {
-                        Effect::NativeRecycle
-                    }
+                let cleanup = if !trash_adapter.is_vary_only() && deleted.native_key.is_some() {
+                    trash_adapter.default_native_effect()
                 } else {
                     Effect::VaryOnly
                 };
@@ -349,19 +326,20 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
     }
     // Labels are optional if the original file is gone or ambiguous. The index remains restorable.
     if !active.is_empty() {
+        let trash_adapter = adapter(agent);
         let home = store(&grant.root)?;
         let (files, _) = match walk(&home, agent, &grant.root) {
             Ok(entries) => entries,
-            Err(_) if vary_only(agent) => (Vec::new(), false),
+            Err(_) if trash_adapter.is_vary_only() => (Vec::new(), false),
             Err(error) => return Err(error),
         };
         let duplicates = duplicate_ids(&files);
-        for file in &files {
-            if let Some(&pos) = active.get(&file.id) {
-                if !duplicates.contains(&file.id)
-                    && matches!(agent, Agent::Kimi | Agent::DeepseekHarness)
-                {
-                    entries[pos].cleanup_effect = effect(agent, &grant.root, file);
+        if trash_adapter.refines_legacy_effect_from_live_file() {
+            for file in &files {
+                if let Some(&pos) = active.get(&file.id) {
+                    if !duplicates.contains(&file.id) {
+                        entries[pos].cleanup_effect = effect(agent, &grant.root, file);
+                    }
                 }
             }
         }
@@ -372,8 +350,13 @@ fn list_entries(agent: Agent, match_key: impl Fn(&str) -> String) -> Result<Tras
                 display_row(agent, &grant.root, &home, f, &mut title_budget(agent)).ok()
             })
             .collect();
-        if agent == Agent::Codex && !rows.is_empty() {
-            titles::codex(&home, &grant.root, &mut rows);
+        if !rows.is_empty() {
+            let mut ctx = TrashTitleContext {
+                home: &home,
+                root: &grant.root,
+                rows: &mut rows,
+            };
+            trash_adapter.enrich_titles(&mut ctx);
         }
         for row in rows {
             let entry = &mut entries[active[&row.native_id]];
@@ -398,16 +381,13 @@ pub fn move_sessions(agent: Agent, references: Vec<Reference>) -> Result<()> {
 }
 
 fn title_budget(agent: Agent) -> usize {
-    if matches!(agent, Agent::Kimi | Agent::Qoder | Agent::Qwen) {
-        MAX_BYTES
-    } else {
-        0
-    }
+    adapter(agent).title_budget()
 }
 
 pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64) -> Result<()> {
     let grant = Grant::acquire(agent)?;
     let files = Selection::read(&grant, &references)?;
+    let trash_adapter = adapter(agent);
     let mut selected = BTreeMap::new();
     for reference in references {
         let (root_index, file) = files.get(&reference)?;
@@ -425,8 +405,14 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                 return Err(STALE);
             }
             let mut row = display_row(agent, root, &home, file, &mut title_budget(agent))?;
-            if agent == Agent::Codex {
-                titles::codex(&home, root, std::iter::once(&mut row));
+            {
+                let rows = std::slice::from_mut(&mut row);
+                let mut ctx = TrashTitleContext {
+                    home: &home,
+                    root,
+                    rows,
+                };
+                trash_adapter.enrich_titles(&mut ctx);
             }
             let key = digest(Uuid::new_v4().as_bytes());
             let plan = match effect(agent, root, file) {
@@ -475,7 +461,14 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                     continue;
                 }
                 let result = if let Some(card) = &plan.archive {
-                    card.set_archived(&home, &plan.paths[0], true)
+                    card.set_archived(&home, &plan.paths[0], true).map(|()| {
+                        let hook_ctx = TrashHookContext {
+                            home: &home,
+                            root,
+                            session_id: &id,
+                        };
+                        trash_adapter.after_archive_toggle(&hook_ctx);
+                    })
                 } else {
                     catalog::apply(&plan.catalogs, &grant.root, false).and_then(|()| {
                         files::transfer(&home, &bin, &plan, false).or_else(|e| {
@@ -490,9 +483,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                         && plan.catalogs.iter().all(|c| c.original(&grant.root))
                         && files::all_at_source(&home, &plan)
                     {
-                        // Grok can keep a readable journal open without allowing a directory move.
-                        // Downgrade only a fully rolled-back I/O failure to a visibility receipt.
-                        if agent == Agent::Grok && error == FAILED {
+                        if trash_adapter.downgrade_on_move_io_error() && error == FAILED {
                             let receipt =
                                 index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
                             receipt.manifest = None;
@@ -585,12 +576,13 @@ fn finish_at(
         let root = owner_root(&grant, deleted.root_index)?;
         stage.set("phase");
         let mut hash = deleted.manifest.clone();
-        let recover_codex =
-            !purge && grant.agent == Agent::Codex && phase == Phase::Purging && hash.is_some();
-        if !vary_only(grant.agent)
+        let trash_adapter = adapter(grant.agent);
+        let recover_purging =
+            !purge && trash_adapter.supports_purging_recovery() && phase == Phase::Purging && hash.is_some();
+        if !trash_adapter.is_vary_only()
             && ((purge && phase == Phase::Restored)
                 || (!purge
-                    && !recover_codex
+                    && !recover_purging
                     && matches!(phase, Phase::StagingPurge | Phase::Purging | Phase::Purged)))
         {
             return Err(STALE);
@@ -600,7 +592,7 @@ fn finish_at(
         // VaryAI-only agents must never invoke native delete hooks or discard staged
         // native files from pre-upgrade receipts. Return any staged files to their
         // original native paths before discarding local recycle-bin bookkeeping.
-        if vary_only(grant.agent) && hash.is_some() {
+        if trash_adapter.is_vary_only() && hash.is_some() {
             if let Some(manifest_hash) = hash.as_deref() {
                 if let Ok(bin) = files::bin(&home, &reference.key, false) {
                     if let Ok(plan) = files::read(&bin, manifest_hash) {
@@ -626,7 +618,7 @@ fn finish_at(
             hash = None;
         }
         if purge
-            && !vary_only(grant.agent)
+            && !trash_adapter.is_vary_only()
             && hash.is_none()
             && phase == Phase::Ready
             && deleted.native_key.is_some()
@@ -650,8 +642,14 @@ fn finish_at(
                 &file,
                 &mut title_budget(grant.agent),
             )?;
-            if grant.agent == Agent::Codex {
-                titles::codex(&home, root, std::iter::once(&mut row));
+            {
+                let rows = std::slice::from_mut(&mut row);
+                let mut ctx = TrashTitleContext {
+                    home: &home,
+                    root,
+                    rows,
+                };
+                trash_adapter.enrich_titles(&mut ctx);
             }
             let plan = files::plan(&home, root, grant.agent, &file, row)?;
             // Upgrade the durable receipt before detaching any native artifact.
@@ -679,6 +677,12 @@ fn finish_at(
                         stage.set("native_stage");
                         if let Some(card) = &plan.archive {
                             card.set_archived(&home, &plan.paths[0], true)?;
+                            let hook_ctx = TrashHookContext {
+                                home: &home,
+                                root,
+                                session_id: &id,
+                            };
+                            trash_adapter.after_archive_toggle(&hook_ctx);
                         } else {
                             catalog::apply(&plan.catalogs, root, false)?;
                             files::transfer(&home, &bin, &plan, false).or_else(|error| {
@@ -712,22 +716,27 @@ fn finish_at(
                     } else if phase == Phase::Ready {
                         stage.set("staged_files");
                         files::require_staged(&bin, &plan)?;
-                        if grant.agent != Agent::Codex {
+                        if !trash_adapter.defer_purging_phase_to_hook() {
                             record(&mut index, Phase::Purging)?;
                         }
                     }
                     // Keep the manifest through interrupted purges so the same action can resume.
-                    if grant.agent == Agent::Codex {
-                        stage.set("codex_threads");
-                        codex::purge(root, &bin, &plan, || {
+                    {
+                        stage.set("native_before_remove");
+                        let mut mark_purging = || {
                             if phase == Phase::Ready {
                                 record(&mut index, Phase::Purging)?;
                             }
                             Ok(())
-                        })?;
-                    }
-                    if grant.agent == Agent::DeepseekHarness {
-                        files::purge_recreated_projection_cache(&home, &bin, &plan)?;
+                        };
+                        let mut purge_ctx = TrashPurgeContext {
+                            root,
+                            home: &home,
+                            bin: &bin,
+                            plan: &plan,
+                            on_purging: Some(&mut mark_purging),
+                        };
+                        trash_adapter.before_remove_staged(&mut purge_ctx)?;
                     }
                     stage.set("remove_files");
                     for i in 0..plan.paths.len() {
@@ -739,22 +748,40 @@ fn finish_at(
                             Err(_) => return Err(FAILED),
                         }
                     }
-                    if grant.agent == Agent::Kimi {
-                        kimi::mark_purged(&home, &id);
+                    {
+                        let hook_ctx = TrashHookContext {
+                            home: &home,
+                            root,
+                            session_id: &id,
+                        };
+                        trash_adapter.after_purge(&hook_ctx);
                     }
                     record(&mut index, Phase::Purged)?;
                 } else {
-                    if recover_codex {
-                        stage.set("codex_recovery");
-                        codex::recoverable(root, &bin, &plan)?;
+                    if recover_purging {
+                        stage.set("native_recovery");
+                        let purge_ctx = TrashPurgeContext {
+                            root,
+                            home: &home,
+                            bin: &bin,
+                            plan: &plan,
+                            on_purging: None,
+                        };
+                        trash_adapter.verify_purging_recovery(&purge_ctx)?;
                         record(&mut index, Phase::Ready)?;
                     }
                     if let Some(card) = &plan.archive {
                         stage.set("archive_restore");
                         card.set_archived(&home, plan.paths.first().ok_or(STALE)?, false)?;
+                        let hook_ctx = TrashHookContext {
+                            home: &home,
+                            root,
+                            session_id: &id,
+                        };
+                        trash_adapter.after_archive_toggle(&hook_ctx);
                     } else {
                         stage.set("restore_files");
-                        if matches!(grant.agent, Agent::Claude | Agent::Codex) {
+                        if trash_adapter.check_jsonl_variant_conflicts_on_restore() {
                             for path in &plan.paths {
                                 let logical = compression::logical(path);
                                 if logical.extension().is_some_and(|ext| ext == "jsonl") {
@@ -780,7 +807,7 @@ fn finish_at(
         }
         if purge {
             let deleted = index.get_mut(&id).and_then(Option::as_mut).ok_or(STALE)?;
-            if deleted.gateway_cutoff.is_some() && !vary_only(grant.agent) {
+            if deleted.gateway_cutoff.is_some() && !trash_adapter.is_vary_only() {
                 deleted.phase = Phase::GatewayCutoff;
                 deleted.manifest = None;
                 deleted.key.clear();
@@ -839,7 +866,7 @@ pub async fn short_selection_with_desktop(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn short_sessions(agent: Agent, references: Vec<Reference>) -> Result<Vec<Reference>> {
     short_selection(agent, references).map(|selection| selection.matches)
 }

@@ -8,7 +8,7 @@ use rusqlite::{
 use std::time::Duration;
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Catalog {
+pub(crate) struct Catalog {
     path: PathBuf,
     kind: Kind,
     #[serde(default)]
@@ -127,7 +127,7 @@ fn read(db: &Connection, kind: Kind, ids: &[String]) -> Result<(Vec<String>, Vec
     Ok((columns, rows))
 }
 
-pub(super) fn capture(agent: Agent, root: &Path, ids: &[String]) -> Result<Vec<Catalog>> {
+pub(crate) fn capture(agent: Agent, root: &Path, ids: &[String]) -> Result<Vec<Catalog>> {
     let (kind, paths): (_, &[&str]) = match agent {
         Agent::Codex => (Kind::Codex, &["sqlite/codex.db", "sqlite/codex-dev.db"]),
         Agent::Grok => (Kind::Grok, &["session_search.sqlite"]),

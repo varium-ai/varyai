@@ -5,7 +5,7 @@ use std::io::Read;
 
 const SUFFIXES: [&str; 3] = [".zst", ".zstd", ".gz"];
 
-pub(super) fn logical(path: &Path) -> &Path {
+pub(crate) fn logical(path: &Path) -> &Path {
     let Some(name) = path.to_str() else {
         return path;
     };
@@ -77,7 +77,7 @@ pub(super) fn prefix(file: File, path: &Path, limit: usize) -> Result<(Vec<u8>, 
     Ok((bytes, complete))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn pack_fixture(path: &Path) -> PathBuf {
     let output = variants(path).nth(1).unwrap();
     zstd::stream::copy_encode(

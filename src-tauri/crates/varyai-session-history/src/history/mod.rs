@@ -8,13 +8,13 @@ mod codex_list_tests;
 mod codex_pages;
 #[cfg(test)]
 mod codex_review_tests;
-mod compression;
+pub(crate) mod compression;
 mod desktop;
 pub mod doubao_account;
 pub mod export;
 #[cfg(test)]
 mod export_tests;
-mod handoff;
+pub(crate) mod handoff;
 mod images;
 mod index_cache;
 mod journal;
@@ -23,13 +23,13 @@ mod native;
 mod publish;
 pub mod redactions;
 mod shell;
-mod sources;
+pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
-mod titles;
+pub(crate) mod titles;
 pub mod trash;
-#[cfg(test)]
-mod trash_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod trash_tests;
 pub mod usage;
 mod warp;
 #[allow(unused_imports)]
@@ -48,10 +48,10 @@ use uuid::Uuid;
 use crate::session_manager::{providers, terminal};
 
 pub type Result<T, E = &'static str> = std::result::Result<T, E>;
-const FAILED: &str = "sessionHistory.readFailed";
-const UNSUPPORTED: &str = "sessionHistory.incomplete";
-const STALE: &str = "sessionHistory.changed";
-const MAX_BYTES: usize = 24 * 1024 * 1024;
+pub(crate) const FAILED: &str = "sessionHistory.readFailed";
+pub(crate) const UNSUPPORTED: &str = "sessionHistory.incomplete";
+pub(crate) const STALE: &str = "sessionHistory.changed";
+pub(crate) const MAX_BYTES: usize = 24 * 1024 * 1024;
 const HEAD: usize = 48 * 1024;
 const PAGE: usize = 60;
 #[derive(Clone, Debug, Serialize)]
@@ -180,10 +180,10 @@ pub struct Detail {
     project: Option<String>,
 }
 
-struct FileEntry {
+pub(crate) struct FileEntry {
     codex_pages: Vec<PathBuf>,
-    id: String,
-    path: PathBuf,
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
     key: String,
     modified: u64,
     model: Option<String>,
@@ -342,7 +342,7 @@ fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, 
     compression::prefer_plain(&mut rows, |row| &row.path);
     Ok((rows, partial))
 }
-fn canonical_id(s: &str) -> bool {
+pub(crate) fn canonical_id(s: &str) -> bool {
     Uuid::parse_str(s).is_ok_and(|u| u.to_string() == s)
 }
 fn read(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {

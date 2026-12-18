@@ -10,24 +10,40 @@ use varyai_session_history::plugin::{
     HistoryReadAdapter, HistoryScanStrategy, SessionTrashAdapter, TrashEffect,
 };
 
-#[derive(Clone, Copy)]
-enum TrashPolicy {
-    NativeRecycleAlways,
-    ReadonlyRecycleOrVaryOnly,
-    KimiArchiveOrRecycle,
-    VaryOnly,
+use crate::{claude, codex, deepseek_harness, gemini, grokbuild, kimi, omp, pi, qoder, qwen};
+
+/// Shared VaryAI-only trash adapter for Agents that never delete native session files.
+struct VaryOnlyTrashAdapter {
+    root_digest_index_scope: bool,
 }
 
-struct DeclarativeHistoryPlugin {
+impl SessionTrashAdapter for VaryOnlyTrashAdapter {
+    fn is_vary_only(&self) -> bool {
+        true
+    }
+
+    fn is_native_eligible(&self, _rel_path: &Path) -> bool {
+        false
+    }
+
+    fn classify_effect(&self, _root: &Path, _rel_path: &Path) -> TrashEffect {
+        TrashEffect::VaryOnly
+    }
+
+    fn uses_root_digest_index_scope(&self) -> bool {
+        self.root_digest_index_scope
+    }
+}
+
+struct AgentHistoryPlugin {
     id: AgentId,
     agent: HistoryAgent,
     handoff: bool,
     scan: HistoryScanStrategy,
-    trash: TrashPolicy,
-    root_digest_index_scope: bool,
+    trash: Box<dyn SessionTrashAdapter>,
 }
 
-impl HistoryAgentPlugin for DeclarativeHistoryPlugin {
+impl HistoryAgentPlugin for AgentHistoryPlugin {
     fn id(&self) -> AgentId {
         self.id
     }
@@ -37,11 +53,11 @@ impl HistoryAgentPlugin for DeclarativeHistoryPlugin {
     }
 
     fn session_trash(&self) -> &dyn SessionTrashAdapter {
-        self
+        self.trash.as_ref()
     }
 }
 
-impl HistoryReadAdapter for DeclarativeHistoryPlugin {
+impl HistoryReadAdapter for AgentHistoryPlugin {
     fn resolve_home(&self) -> Option<PathBuf> {
         helpers::resolve_default_home(self.agent)
     }
@@ -55,80 +71,189 @@ impl HistoryReadAdapter for DeclarativeHistoryPlugin {
     }
 }
 
-impl SessionTrashAdapter for DeclarativeHistoryPlugin {
-    fn is_native_eligible(&self, rel_path: &Path) -> bool {
-        match self.trash {
-            TrashPolicy::NativeRecycleAlways => true,
-            TrashPolicy::VaryOnly => false,
-            TrashPolicy::ReadonlyRecycleOrVaryOnly | TrashPolicy::KimiArchiveOrRecycle => {
-                helpers::readonly_recycle_eligible(self.agent, rel_path)
-            }
-        }
-    }
-
-    fn classify_effect(&self, _root: &Path, rel_path: &Path) -> TrashEffect {
-        if !self.is_native_eligible(rel_path) {
-            return TrashEffect::VaryOnly;
-        }
-        match self.trash {
-            TrashPolicy::NativeRecycleAlways | TrashPolicy::ReadonlyRecycleOrVaryOnly => {
-                TrashEffect::NativeRecycle
-            }
-            TrashPolicy::KimiArchiveOrRecycle => {
-                if !helpers::is_packed_path(rel_path) {
-                    TrashEffect::NativeArchive
-                } else {
-                    TrashEffect::NativeRecycle
-                }
-            }
-            TrashPolicy::VaryOnly => TrashEffect::VaryOnly,
-        }
-    }
-
-    fn uses_root_digest_index_scope(&self) -> bool {
-        self.root_digest_index_scope
-    }
+fn vary_only(root_digest_index_scope: bool) -> Box<dyn SessionTrashAdapter> {
+    Box::new(VaryOnlyTrashAdapter {
+        root_digest_index_scope,
+    })
 }
+
+type HistoryPluginSpec = (
+    AgentId,
+    HistoryAgent,
+    bool,
+    HistoryScanStrategy,
+    Box<dyn SessionTrashAdapter>,
+);
 
 /// Build the complete history & dual-delete registry covering all 22 [`HistoryAgent::ALL`] identities.
 pub fn build_history_registry() -> HistoryPluginRegistry {
     use HistoryScanStrategy::{ReadonlyRecentEntries as Readonly, WalkNativeRoots as Walk};
-    use TrashPolicy::*;
 
-    let specs = [
-        (AgentId::Codex, HistoryAgent::Codex, true, Walk, NativeRecycleAlways, false),
-        (AgentId::Claude, HistoryAgent::Claude, true, Walk, NativeRecycleAlways, false),
-        (AgentId::OpenCode, HistoryAgent::Opencode, true, Walk, VaryOnly, false),
-        (AgentId::GrokBuild, HistoryAgent::Grok, true, Walk, NativeRecycleAlways, false),
-        (AgentId::Pi, HistoryAgent::Pi, true, Walk, NativeRecycleAlways, false),
-        (AgentId::Omp, HistoryAgent::Omp, true, Walk, NativeRecycleAlways, false),
-        (AgentId::ClaudeDesktop, HistoryAgent::ClaudeDesktop, false, Readonly, VaryOnly, false),
-        (AgentId::Gemini, HistoryAgent::Gemini, false, Readonly, NativeRecycleAlways, false),
-        (AgentId::Hermes, HistoryAgent::Hermes, false, Readonly, VaryOnly, false),
-        (AgentId::OpenClaw, HistoryAgent::Openclaw, false, Readonly, VaryOnly, false),
-        (AgentId::Qoder, HistoryAgent::Qoder, false, Readonly, VaryOnly, false),
-        (AgentId::WorkBuddy, HistoryAgent::Workbuddy, false, Readonly, VaryOnly, false),
-        (AgentId::WorkBuddyAi, HistoryAgent::WorkbuddyAi, false, Readonly, VaryOnly, false),
-        (AgentId::Trae, HistoryAgent::Trae, false, Readonly, VaryOnly, false),
-        (AgentId::TraeIntl, HistoryAgent::TraeIntl, false, Readonly, VaryOnly, false),
-        (AgentId::DeepSeekHarness, HistoryAgent::DeepseekHarness, false, Readonly, ReadonlyRecycleOrVaryOnly, false),
-        (AgentId::DoubaoWork, HistoryAgent::DoubaoWork, false, Readonly, VaryOnly, false),
-        (AgentId::Kimi, HistoryAgent::Kimi, false, Readonly, KimiArchiveOrRecycle, false),
-        (AgentId::Qwen, HistoryAgent::Qwen, false, Readonly, NativeRecycleAlways, false),
-        (AgentId::ZCode, HistoryAgent::Zcode, false, Readonly, VaryOnly, true),
-        (AgentId::T3Code, HistoryAgent::T3code, false, Readonly, VaryOnly, false),
-        (AgentId::BosAgent, HistoryAgent::Bosagent, false, Walk, VaryOnly, false),
+    let specs: [HistoryPluginSpec; 22] = [
+        (
+            AgentId::Codex,
+            HistoryAgent::Codex,
+            true,
+            Walk,
+            Box::new(codex::trash::CodexTrashAdapter),
+        ),
+        (
+            AgentId::Claude,
+            HistoryAgent::Claude,
+            true,
+            Walk,
+            Box::new(claude::trash::ClaudeTrashAdapter),
+        ),
+        (
+            AgentId::OpenCode,
+            HistoryAgent::Opencode,
+            true,
+            Walk,
+            vary_only(false),
+        ),
+        (
+            AgentId::GrokBuild,
+            HistoryAgent::Grok,
+            true,
+            Walk,
+            Box::new(grokbuild::trash::GrokBuildTrashAdapter),
+        ),
+        (
+            AgentId::Pi,
+            HistoryAgent::Pi,
+            true,
+            Walk,
+            Box::new(pi::trash::PiTrashAdapter),
+        ),
+        (
+            AgentId::Omp,
+            HistoryAgent::Omp,
+            true,
+            Walk,
+            Box::new(omp::trash::OmpTrashAdapter),
+        ),
+        (
+            AgentId::ClaudeDesktop,
+            HistoryAgent::ClaudeDesktop,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::Gemini,
+            HistoryAgent::Gemini,
+            false,
+            Readonly,
+            Box::new(gemini::trash::GeminiTrashAdapter),
+        ),
+        (
+            AgentId::Hermes,
+            HistoryAgent::Hermes,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::OpenClaw,
+            HistoryAgent::Openclaw,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::Qoder,
+            HistoryAgent::Qoder,
+            false,
+            Readonly,
+            Box::new(qoder::trash::QoderTrashAdapter),
+        ),
+        (
+            AgentId::WorkBuddy,
+            HistoryAgent::Workbuddy,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::WorkBuddyAi,
+            HistoryAgent::WorkbuddyAi,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::Trae,
+            HistoryAgent::Trae,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::TraeIntl,
+            HistoryAgent::TraeIntl,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::DeepSeekHarness,
+            HistoryAgent::DeepseekHarness,
+            false,
+            Readonly,
+            Box::new(deepseek_harness::trash::DeepSeekHarnessTrashAdapter),
+        ),
+        (
+            AgentId::DoubaoWork,
+            HistoryAgent::DoubaoWork,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::Kimi,
+            HistoryAgent::Kimi,
+            false,
+            Readonly,
+            Box::new(kimi::trash::KimiTrashAdapter),
+        ),
+        (
+            AgentId::Qwen,
+            HistoryAgent::Qwen,
+            false,
+            Readonly,
+            Box::new(qwen::trash::QwenTrashAdapter),
+        ),
+        (
+            AgentId::ZCode,
+            HistoryAgent::Zcode,
+            false,
+            Readonly,
+            vary_only(true),
+        ),
+        (
+            AgentId::T3Code,
+            HistoryAgent::T3code,
+            false,
+            Readonly,
+            vary_only(false),
+        ),
+        (
+            AgentId::BosAgent,
+            HistoryAgent::Bosagent,
+            false,
+            Walk,
+            vary_only(false),
+        ),
     ];
 
     let mut registry = HistoryPluginRegistry::new();
-    for (id, agent, handoff, scan, trash, root_digest_index_scope) in specs {
-        let _ = registry.register(Arc::new(DeclarativeHistoryPlugin {
+    for (id, agent, handoff, scan, trash) in specs {
+        let _ = registry.register(Arc::new(AgentHistoryPlugin {
             id,
             agent,
             handoff,
             scan,
             trash,
-            root_digest_index_scope,
         }));
     }
     registry
@@ -152,6 +277,7 @@ mod tests {
     fn history_registry_covers_all_22_history_agents_and_trash_policies() {
         let registry = build_history_registry();
         assert_eq!(registry.len(), HistoryAgent::ALL.len());
+        assert!(registry.get(AgentId::Glm).is_none());
 
         for agent in HistoryAgent::ALL {
             let plugin = registry
@@ -159,46 +285,34 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing history plugin for {:?}", agent));
             assert_eq!(plugin.id(), agent.agent_id());
         }
-        assert!(registry.get(AgentId::Glm).is_none());
 
         let temp = tempfile::tempdir().expect("tempdir");
 
-        // All partial/conditional/format-dependent agents stay VaryOnly across every path.
-        for (id, sample_paths) in [
-            (
-                AgentId::OpenCode,
-                &["storage/session/a.json", "opencode.db/123"][..],
-            ),
-            (AgentId::Hermes, &["sessions/s1.jsonl", "state.db"][..]),
-            (
-                AgentId::ClaudeDesktop,
-                &[
-                    "claude-code-sessions/a/b/local_1.json",
-                    "local-agent-mode-sessions/a/b/local_1.json",
-                ][..],
-            ),
-            (AgentId::WorkBuddy, &["projects/demo/s1.jsonl"][..]),
-            (AgentId::WorkBuddyAi, &["projects/demo/s1.jsonl"][..]),
-            (AgentId::Qoder, &["projects/demo/transcript/s1.jsonl"][..]),
-            (AgentId::ZCode, &["tasks-index.sqlite"][..]),
-            (AgentId::OpenClaw, &["sessions/s1.jsonl"][..]),
-            (AgentId::DoubaoWork, &["threads/s1.json"][..]),
-            (AgentId::Trae, &["sessions/s1.json"][..]),
-            (AgentId::TraeIntl, &["sessions/s1.json"][..]),
-            (AgentId::T3Code, &["sessions/s1.json"][..]),
-            (AgentId::BosAgent, &["sessions/s1.jsonl"][..]),
-        ] {
-            let trash = registry.get(id).unwrap().session_trash();
-            for path in sample_paths {
-                assert_eq!(
-                    trash.classify_effect(temp.path(), Path::new(path)),
-                    TrashEffect::VaryOnly,
-                    "expected VaryOnly for {id:?} path={path}"
-                );
-            }
-        }
+        assert!(registry
+            .get(AgentId::Codex)
+            .unwrap()
+            .history_read()
+            .supports_handoff());
+        assert_eq!(
+            registry
+                .get(AgentId::Codex)
+                .unwrap()
+                .history_read()
+                .redaction_scan_strategy(),
+            HistoryScanStrategy::WalkNativeRoots
+        );
+        assert!(registry
+            .get(AgentId::ZCode)
+            .unwrap()
+            .session_trash()
+            .uses_root_digest_index_scope());
+        assert!(!registry
+            .get(AgentId::Codex)
+            .unwrap()
+            .session_trash()
+            .uses_root_digest_index_scope());
 
-        // Native-supported agents preserve native recycle/archive semantics.
+        // Native-supported agents preserve their per-Agent trash adapters.
         for id in [
             AgentId::Claude,
             AgentId::Codex,
@@ -208,45 +322,72 @@ mod tests {
             AgentId::Omp,
             AgentId::Qwen,
         ] {
+            let trash = registry.get(id).unwrap().session_trash();
+            assert!(!trash.is_vary_only(), "{id} should not be VaryOnly");
             assert_eq!(
-                registry
-                    .get(id)
-                    .unwrap()
-                    .session_trash()
-                    .classify_effect(temp.path(), Path::new("sessions/s1.jsonl")),
+                trash.classify_effect(temp.path(), Path::new("session.jsonl")),
                 TrashEffect::NativeRecycle,
-                "expected NativeRecycle for {id:?}"
+                "{id} should classify as NativeRecycle"
             );
         }
-
-        // ZCode uses root-digest index scope across transcript permission upgrades.
-        assert!(registry
-            .get(AgentId::ZCode)
-            .unwrap()
-            .session_trash()
-            .uses_root_digest_index_scope());
-        assert!(!registry
-            .get(AgentId::Claude)
-            .unwrap()
-            .session_trash()
-            .uses_root_digest_index_scope());
-
-        // WalkNativeRoots vs ReadonlyRecentEntries scan strategy parity.
         assert_eq!(
             registry
-                .get(AgentId::BosAgent)
+                .get(AgentId::Kimi)
                 .unwrap()
-                .history_read()
-                .redaction_scan_strategy(),
-            HistoryScanStrategy::WalkNativeRoots
+                .session_trash()
+                .classify_effect(temp.path(), Path::new("sessions/work/s1/state.json")),
+            TrashEffect::NativeArchive
         );
         assert_eq!(
             registry
-                .get(AgentId::OpenClaw)
+                .get(AgentId::Kimi)
                 .unwrap()
-                .history_read()
-                .redaction_scan_strategy(),
-            HistoryScanStrategy::ReadonlyRecentEntries
+                .session_trash()
+                .classify_effect(temp.path(), Path::new("sessions/work/s1/state.json.zst")),
+            TrashEffect::NativeRecycle
         );
+        assert_eq!(
+            registry
+                .get(AgentId::DeepSeekHarness)
+                .unwrap()
+                .session_trash()
+                .classify_effect(
+                    temp.path(),
+                    Path::new("sessions/p/session-1/session.jsonl")
+                ),
+            TrashEffect::NativeRecycle
+        );
+
+        // Partial/conditional and unsupported agents all classify as VaryOnly across every path format.
+        for (id, sample) in [
+            (AgentId::OpenCode, "storage/session/project/ses_demo.json"),
+            (AgentId::OpenCode, "opencode.db/session/ses_demo"),
+            (AgentId::Hermes, "sessions/session_demo.json"),
+            (AgentId::Hermes, "state.db"),
+            (
+                AgentId::ClaudeDesktop,
+                "claude-code-sessions/acct/org/local_demo.json",
+            ),
+            (AgentId::WorkBuddy, "workbuddy.db"),
+            (AgentId::WorkBuddy, "projects/p/id.jsonl"),
+            (AgentId::WorkBuddyAi, "workbuddy.db"),
+            (AgentId::Qoder, "projects/p/transcript/id.jsonl"),
+            (AgentId::ZCode, "tasks-index.sqlite"),
+            (AgentId::OpenClaw, "agents/main/sessions/demo.jsonl"),
+            (AgentId::DoubaoWork, "trajectory.jsonl"),
+            (AgentId::Trae, "logs/demo.log"),
+            (AgentId::TraeIntl, "logs/demo.log"),
+            (AgentId::T3Code, "state.sqlite"),
+            (AgentId::BosAgent, "runtime/sessions/demo.jsonl"),
+        ] {
+            let trash = registry.get(id).unwrap().session_trash();
+            assert!(trash.is_vary_only(), "{id} should be VaryOnly");
+            assert!(!trash.is_native_eligible(Path::new(sample)), "{id}");
+            assert_eq!(
+                trash.classify_effect(temp.path(), Path::new(sample)),
+                TrashEffect::VaryOnly,
+                "{id} ({sample}) must classify as VaryOnly"
+            );
+        }
     }
 }

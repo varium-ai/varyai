@@ -8,7 +8,7 @@ use std::{
 
 pub(super) mod grok;
 pub(super) mod opencode;
-pub(super) mod pi;
+pub(crate) mod pi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

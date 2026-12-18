@@ -33,8 +33,8 @@ struct Transcript {
 }
 
 fn read(agent: Agent, session: Option<&str>) -> Option<Value> {
-    if cfg!(test) {
-        #[cfg(test)]
+    if cfg!(any(test, feature = "test-support")) {
+        #[cfg(any(test, feature = "test-support"))]
         return fixtures::read(agent, session);
     }
     // Runtime callers already hold a history grant.
@@ -43,7 +43,7 @@ fn read(agent: Agent, session: Option<&str>) -> Option<Value> {
         .ok()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::history) mod fixtures {
     use super::*;
     use std::cell::RefCell;

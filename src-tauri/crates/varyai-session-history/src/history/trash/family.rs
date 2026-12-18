@@ -3,7 +3,7 @@ use super::*;
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
 
-pub(super) fn owned(
+pub(crate) fn owned(
     home: &Dir,
     root: &Path,
     agent: Agent,

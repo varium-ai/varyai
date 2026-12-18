@@ -1,5 +1,7 @@
 //! Grok Build vertical plugin (Wave 3A).
 
+pub mod trash;
+
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,

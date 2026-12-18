@@ -5,12 +5,12 @@ use std::path::Component;
 const DIRECTORY: &str = ".varyai-session-trash";
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Manifest {
+pub(crate) struct Manifest {
     #[serde(default)]
     pub task_scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "desktop_card")]
-    pub(super) archive: Option<archive::Archive>,
+    pub(crate) archive: Option<archive::Archive>,
     pub title: Option<String>,
     pub project: Option<String>,
     pub paths: Vec<PathBuf>,
@@ -110,7 +110,18 @@ fn parent_dir(home: &Dir, path: &Path, create: bool) -> Result<(Dir, String)> {
     Ok((dir, name.into()))
 }
 
-pub(in crate::history) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
+pub(crate) fn open_subdir(home: &Dir, rel: &Path) -> Result<Dir> {
+    let mut dir = home.try_clone().map_err(|_| FAILED)?;
+    for c in rel.components() {
+        let Component::Normal(name) = c else {
+            return Err(STALE);
+        };
+        dir = directory(&dir, Path::new(name), false)?;
+    }
+    Ok(dir)
+}
+
+pub(crate) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
     match dir.symlink_metadata(path) {
         Ok(m) if m.is_file() || m.is_dir() => Ok(true),
         Ok(_) => Err(STALE),
@@ -151,144 +162,31 @@ pub(super) fn plan(
     f: &FileEntry,
     row: Row,
 ) -> Result<Manifest> {
-    if super::vary_only(agent) {
+    let adapter = super::adapter(agent);
+    if adapter.is_vary_only() {
         return Err(UNSUPPORTED);
     }
-    let mut paths = Vec::new();
-    let mut ids = Vec::new();
-    let mut archive = None;
-    if agent == Agent::Kimi {
-        (paths, archive) = archive::Archive::kimi(home, f)?;
-    } else {
-        let logical = compression::logical(&f.path);
-        let parent = logical.parent().ok_or(STALE)?;
-        let id = &f.id;
-        if Path::new(id).file_name().and_then(|n| n.to_str()) != Some(id)
-            || id.contains(['/', '\\', ':'])
-        {
-            return Err(STALE);
-        }
-        let family = if agent == Agent::Codex {
-            codex::owned(home, root, f)?
-        } else if matches!(agent, Agent::DeepseekHarness | Agent::Grok) {
-            family::owned(home, root, agent, f)?
-        } else {
-            vec![(id.clone(), f.path.clone())]
-        };
-        let mut optional = Vec::new();
-        for (member, path) in &family {
-            paths.push(path.clone());
-            if agent == Agent::DeepseekHarness {
-                optional.push(
-                    Path::new("storages/session_projcache/sessions").join(format!("{member}.json")),
-                );
-            }
-            if !matches!(agent, Agent::DeepseekHarness | Agent::Grok | Agent::Codex) {
-                for suffix in ["", ".gz", ".zst", ".zstd"] {
-                    let mut name = compression::logical(path).as_os_str().to_owned();
-                    name.push(suffix);
-                    let twin = PathBuf::from(name);
-                    if twin != *path {
-                        optional.push(twin);
-                    }
-                }
-            }
-        }
-        ids = family.into_iter().map(|(id, _)| id).collect();
-        ids.sort();
-        ids.dedup();
-        if matches!(agent, Agent::Claude | Agent::Omp | Agent::Qwen) {
-            optional.push(logical.with_extension(""));
-        }
-        if agent == Agent::Claude {
-            optional.extend([
-                Path::new("file-history").join(id),
-                Path::new("session-env").join(id),
-            ]);
-            if exists(home, Path::new("todos"))? {
-                let todos = directory(home, Path::new("todos"), false)?;
-                for entry in todos.entries().map_err(|_| FAILED)? {
-                    let name = entry.map_err(|_| FAILED)?.file_name();
-                    if name
-                        .to_str()
-                        .is_some_and(|s| s.starts_with(&format!("{id}-")) && s.ends_with(".json"))
-                    {
-                        optional.push(Path::new("todos").join(name));
-                    }
-                }
-            }
-        }
-        if agent == Agent::Qwen {
-            for suffix in ["title.json", "worktree.json", "pr.json", "ledger.jsonl"] {
-                optional.push(parent.join(format!("{id}.{suffix}")));
-            }
-            for suffix in ["lock", "maintenance"] {
-                let name = format!("{id}.jsonl.{suffix}");
-                if exists(home, &parent.join(name))? {
-                    return Err("sessionHistory.nativeActive");
-                }
-            }
-        }
-        if agent == Agent::Gemini {
-            let project = parent.parent().ok_or(STALE)?;
-            optional.push(project.join("logs").join(format!("session-{id}.jsonl")));
-            optional.push(project.join("tool-outputs").join(format!("session-{id}")));
-            if canonical_id(id) {
-                let subdir = parent.join(id);
-                if exists(home, &subdir)? {
-                    let (dir, name) = self::parent(home, &subdir)?;
-                    let children = directory(&dir, Path::new(&name), false)?;
-                    for entry in children.entries().map_err(|_| FAILED)?.take(100_001) {
-                        let entry = entry.map_err(|_| FAILED)?;
-                        let filename = PathBuf::from(entry.file_name());
-                        if entry.file_type().map_err(|_| FAILED)?.is_file()
-                            && matches!(
-                                filename.extension().and_then(|n| n.to_str()),
-                                Some("json" | "jsonl")
-                            )
-                        {
-                            if let Some(child) = filename
-                                .file_stem()
-                                .and_then(|n| n.to_str())
-                                .filter(|s| canonical_id(s))
-                            {
-                                optional.push(
-                                    project.join("logs").join(format!("session-{child}.jsonl")),
-                                );
-                                optional.push(
-                                    project
-                                        .join("tool-outputs")
-                                        .join(format!("session-{child}")),
-                                );
-                                optional.push(project.join(child));
-                            }
-                        }
-                    }
-                    optional.push(subdir);
-                }
-                optional.push(project.join(id));
-            }
-        }
-        for path in optional {
-            if exists(home, &path)? && !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-    }
+    let ctx = crate::plugin::TrashPlanContext {
+        agent,
+        home,
+        root,
+        file: f,
+    };
+    let planned = adapter.plan_artifacts(&ctx)?;
     let mut budget = 100_000;
-    for path in &paths {
+    for path in &planned.paths {
         let (dir, name) = parent(home, path)?;
         check_idle(&dir, Path::new(&name), &mut budget)?;
     }
     Ok(Manifest {
-        archive,
+        archive: planned.archive.map(|a| a.0),
         workbuddy: None,
         qoder: None,
         task_scope: String::new(),
-        catalogs: catalog::capture(agent, root, &ids)?,
+        catalogs: planned.catalogs.into_iter().map(|c| c.0).collect(),
         title: row.title,
         project: row.project,
-        paths,
+        paths: planned.paths,
     })
 }
 
@@ -307,7 +205,7 @@ pub(super) fn require_staged(bin: &Dir, plan: &Manifest) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn purge_recreated_projection_cache(
+pub(crate) fn purge_recreated_projection_cache(
     home: &Dir,
     bin: &Dir,
     plan: &Manifest,

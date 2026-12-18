@@ -1,5 +1,7 @@
 //! Pi vertical plugin (Wave 3A).
 
+pub mod trash;
+
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{

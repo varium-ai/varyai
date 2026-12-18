@@ -1,5 +1,7 @@
 //! Qoder CN vertical plugin (Wave 3B: ConfigProjection + DesktopHelper).
 
+pub mod trash;
+
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, DesktopHelperSpec,

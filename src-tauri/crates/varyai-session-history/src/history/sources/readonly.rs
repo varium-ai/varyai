@@ -16,7 +16,8 @@ pub(in crate::history) fn doubao_account_owner(home: &Dir, file: &FileEntry) -> 
 }
 mod files;
 pub(in crate::history) use deepseek_usage::deepseek_card;
-pub(in crate::history) use files::{prompt_title, staged_journal_title};
+pub(in crate::history) use files::prompt_title;
+pub(crate) use files::staged_journal_title;
 pub(in crate::history) use indexes::{
     bump_hermes_recent_activity, hermes_audit_scopes, hermes_metadata, t3_metadata,
     workbuddy_credits, zcode_usage,
@@ -28,7 +29,8 @@ pub(in crate::history) use openclaw_usage::card as openclaw_card_usage;
 pub(in crate::history) use standard_usage::card_usage as standard_card_usage;
 mod trae_native;
 pub(in crate::history) use trae_native::fill_missing_models;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(unused_imports)]
 pub(in crate::history) use trae_native::fixtures as trae_fixtures;
 mod workbuddy_usage;
 pub(in crate::history) use workbuddy_usage::journal_cost as workbuddy_cost;

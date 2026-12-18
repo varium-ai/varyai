@@ -11,7 +11,7 @@ const UNAVAILABLE: &str = "sessionHistory.qoderNativeUnavailable";
 const SCRIPT: &str = include_str!("../../../../../resources/qoder-history.js");
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Native {
+pub(crate) struct Native {
     id: String,
     cwd: String,
     data_dir: PathBuf,

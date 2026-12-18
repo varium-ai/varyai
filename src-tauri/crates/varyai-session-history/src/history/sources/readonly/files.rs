@@ -962,7 +962,7 @@ pub(super) fn claude_branch(
 }
 
 // Older receipts store the original journal as item-0 without its compression suffix.
-pub(in crate::history) fn staged_journal_title(
+pub(crate) fn staged_journal_title(
     agent: Agent,
     bin: &Dir,
     path: &Path,

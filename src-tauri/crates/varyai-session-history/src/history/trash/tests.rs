@@ -1,20 +1,18 @@
+#![allow(dead_code)]
 use super::*;
 use crate::access::AgentAccessExt;
 use rusqlite::Connection;
 use serde_json::json;
 
-#[test]
-fn journal_trash_titles_match_history() {
+#[cfg(feature = "test-support")]
+pub fn journal_trash_titles_match_history() {
     const NAME: &str = "VARY_JOURNAL_TITLE_FIXTURE";
     let Some(path) = std::env::var_os(NAME) else {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         fs::write(root.join("title.marker"), []).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "history::trash::tests::journal_trash_titles_match_history",
-            ])
+            .args(["--exact", "journal_trash_titles_match_history"])
             .env(NAME, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("HOME", &root)
@@ -111,8 +109,8 @@ fn age(path: &Path) {
     super::super::trash_tests::idle(path);
 }
 
-#[test]
-fn cleanup_effects_distinguish_native_files_from_shared_stores() {
+#[cfg(feature = "test-support")]
+pub fn cleanup_effects_distinguish_native_files_from_shared_stores() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let mut file = FileEntry {
@@ -156,14 +154,14 @@ fn cleanup_effects_distinguish_native_files_from_shared_stores() {
     for agent in Agent::ALL {
         let actual = effect(agent, &root, &file);
         assert!(eligible(agent, &file));
-        if vary_only(agent) {
+        if adapter(agent).is_vary_only() {
             assert_eq!(actual, Effect::VaryOnly, "{agent:?}");
         }
     }
 }
 
-#[test]
-fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
+#[cfg(feature = "test-support")]
+pub fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = store(&root).unwrap();
@@ -213,6 +211,7 @@ fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     let tmp = tempfile::tempdir().unwrap();
@@ -369,6 +368,7 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     assert_eq!(files::read(&bin, &manifest_hash).unwrap().paths, plan.paths);
 }
 
+#[cfg(test)]
 #[test]
 fn codex_purge_resumes_after_staged_rollout_was_removed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -413,6 +413,7 @@ fn codex_purge_resumes_after_staged_rollout_was_removed() {
     );
 }
 
+#[cfg(test)]
 #[test]
 fn deepseek_purge_removes_only_identical_recreated_projection_cache() {
     let tmp = tempfile::tempdir().unwrap();
@@ -449,6 +450,7 @@ fn deepseek_purge_removes_only_identical_recreated_projection_cache() {
     .unwrap();
 }
 
+#[cfg(test)]
 #[test]
 fn identical_deepseek_projection_cache_can_be_restored_after_native_restart() {
     let tmp = tempfile::tempdir().unwrap();
@@ -479,6 +481,7 @@ fn identical_deepseek_projection_cache_can_be_restored_after_native_restart() {
     assert_eq!(fs::read(root.join(cache)).unwrap(), b"{\"version\":2}");
 }
 
+#[cfg(test)]
 #[test]
 fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
     let tmp = tempfile::tempdir().unwrap();
@@ -531,8 +534,8 @@ fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
     assert!(family::owned(&home, &root, Agent::Codex, &file).is_err());
 }
 
-#[test]
-fn native_artifacts_and_catalogs_restore_by_identity() {
+#[cfg(feature = "test-support")]
+pub fn native_artifacts_and_catalogs_restore_by_identity() {
     for agent in [
         Agent::Pi,
         Agent::Omp,
@@ -699,8 +702,8 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
     }
 }
 
-#[test]
-fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
+#[cfg(feature = "test-support")]
+pub fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
     const FIXTURE: &str = "VARY_ZCODE_LOCAL_CLEANUP_FIXTURE";
     let Some(path) = std::env::var_os(FIXTURE) else {
         let dir = tempfile::tempdir().unwrap();
@@ -708,10 +711,7 @@ fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!(
-                    "{}::zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts",
-                    module_path!().split_once("::").unwrap().1
-                ),
+                "zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
@@ -878,6 +878,7 @@ fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
     assert_eq!((fs::read(native).unwrap(), fs::read(body).unwrap()), before);
 }
 
+#[cfg(test)]
 #[test]
 fn codex_catalog_round_trip_preserves_remote_hosts_and_versioned_columns() {
     let dir = tempfile::tempdir().unwrap();
@@ -921,8 +922,8 @@ fn codex_catalog_round_trip_preserves_remote_hosts_and_versioned_columns() {
     );
 }
 
-#[test]
-fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
+#[cfg(feature = "test-support")]
+pub fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = store(&root).unwrap();
@@ -960,8 +961,8 @@ fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
     }
 }
 
-#[test]
-fn vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_data() {
+#[cfg(feature = "test-support")]
+pub fn vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_data() {
     const FIXTURE: &str = "VARY_LEGACY_STAGED_VARY_ONLY_FIXTURE";
     let Some(path) = std::env::var_os(FIXTURE) else {
         let dir = tempfile::tempdir().unwrap();
@@ -969,10 +970,7 @@ fn vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_dat
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!(
-                    "{}::vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_data",
-                    module_path!().split_once("::").unwrap().1
-                ),
+                "vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_data",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
@@ -1040,8 +1038,8 @@ fn vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_dat
     assert!(files::bin(&home, &key, false).is_err());
 }
 
-#[test]
-fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
+#[cfg(feature = "test-support")]
+pub fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let home = store(root).unwrap();
@@ -1121,14 +1119,17 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     assert!(root.join(sibling).is_file());
 }
 
-#[test]
-fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts() {
+#[cfg(feature = "test-support")]
+pub fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts() {
     const FIXTURE: &str = "VARY_CODEX_TRASH_TITLE_FIXTURE";
     let Some(path) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "history::trash::tests::codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts"])
+            .args([
+                "--exact",
+                "codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts",
+            ])
             .env(FIXTURE, &root).env("CC_SWITCH_TEST_HOME", &root)
             .env("HOME", &root).env("CODEX_HOME", root.join("codex"))
             .env_remove("CODEX_SQLITE_HOME").status().unwrap();
@@ -1263,6 +1264,7 @@ fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts()
     }
 }
 
+#[cfg(test)]
 #[test]
 fn gemini_large_journal_recycle_card_keeps_the_list_prompt_title() {
     let temp = tempfile::tempdir().unwrap();
@@ -1308,8 +1310,8 @@ fn gemini_large_journal_recycle_card_keeps_the_list_prompt_title() {
     assert_eq!(recycled.title, card.title);
 }
 
-#[test]
-fn gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts() {
+#[cfg(feature = "test-support")]
+pub fn gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts() {
     const FIXTURE: &str = "VARY_GEMINI_GROK_NATIVE_PURGE_FIXTURE";
     let Some(path) = std::env::var_os(FIXTURE) else {
         let dir = tempfile::tempdir().unwrap();
@@ -1317,10 +1319,7 @@ fn gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts()
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!(
-                    "{}::gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts",
-                    module_path!().split_once("::").unwrap().1
-                ),
+                "gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)

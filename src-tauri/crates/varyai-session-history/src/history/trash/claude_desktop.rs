@@ -4,7 +4,7 @@ use super::*;
 use serde_json::Value;
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Card {
+pub(crate) struct Card {
     local_id: String,
     native_id: String,
     created_at: Option<u64>,

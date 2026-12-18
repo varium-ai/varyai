@@ -36,7 +36,7 @@ pub(super) fn line(bytes: &mut Vec<u8>, value: Value) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::history) fn create_directory(parent: &Dir, name: &Path) -> io::Result<()> {
+pub(crate) fn create_directory(parent: &Dir, name: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use cap_std::fs::{DirBuilder, DirBuilderExt};
@@ -120,7 +120,7 @@ fn protect(file: &File) -> io::Result<()> {
     }
 }
 
-pub(in crate::history) fn new_file(dir: &Dir, name: &str) -> Result<File> {
+pub(crate) fn new_file(dir: &Dir, name: &str) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]

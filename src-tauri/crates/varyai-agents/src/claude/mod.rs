@@ -1,6 +1,7 @@
 //! Claude Code (CLI) vertical plugin (Wave 3C).
 
 pub mod policy;
+pub mod trash;
 
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};

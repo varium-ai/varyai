@@ -110,7 +110,7 @@ pub(super) fn codex_title(home: &Dir, root: &Path, id: &str) -> Option<String> {
         .or_else(|| generated.and_then(|value| label(&value, id)))
 }
 
-pub(super) fn codex<'a>(home: &Dir, root: &Path, rows: impl IntoIterator<Item = &'a mut Row>) {
+pub(crate) fn codex<'a>(home: &Dir, root: &Path, rows: impl IntoIterator<Item = &'a mut Row>) {
     let index = tail(home, Path::new("session_index.jsonl"), 256 * 1024).unwrap_or_default();
     let mut names = std::collections::HashMap::new();
     for line in index.split(|b| *b == b'\n') {

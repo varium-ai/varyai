@@ -11,7 +11,7 @@ const UNAVAILABLE: &str = "sessionHistory.workbuddyNativeUnavailable";
 const SCRIPT: &str = include_str!("../../../../../resources/workbuddy-history.js");
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Native {
+pub(crate) struct Native {
     id: String,
     owner: String,
     created: i64,
@@ -267,10 +267,10 @@ async fn evaluate(endpoint: &str, input: &Value) -> Result<Value> {
     Err(UNAVAILABLE)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! { static TEST_NATIVE: std::cell::RefCell<Option<Box<dyn Fn(&Value) -> Result<Value>>>> = const { std::cell::RefCell::new(None) }; }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::history) fn with_native<T>(
     native: impl Fn(&Value) -> Result<Value> + 'static,
     f: impl FnOnce() -> T,
@@ -341,7 +341,7 @@ impl Native {
         }
         let input = json!({"edition":agent.gateway_id(),"root":root,"id":self.id,"owner":self.owner,
             "created":self.created,"cwd":self.cwd,"operation":operation,"allowMissing":allow_missing});
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(result) = TEST_NATIVE.with(|v| v.borrow().as_ref().map(|f| f(&input))) {
             return result.and_then(|v| {
                 if v["outcome"] == "ok" {

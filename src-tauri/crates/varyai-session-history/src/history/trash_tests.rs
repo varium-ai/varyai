@@ -1,4 +1,5 @@
 //! Run the public history paths with real grants in a process with disposable homes.
+#![allow(dead_code)]
 use super::*;
 use std::{fs, process::Command};
 use varyai_backend::proxy::intent::trace::Store;
@@ -39,14 +40,17 @@ fn write_session(agent: Agent, root: &Path, id: &str, users: usize) -> PathBuf {
     path
 }
 
-#[test]
-fn unsupported_native_deletion_still_supports_recycle_restore_and_local_purge() {
+#[cfg(feature = "test-support")]
+pub fn unsupported_native_deletion_still_supports_recycle_restore_and_local_purge() {
     const FIXTURE: &str = "VARY_VISIBILITY_RECYCLE_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "history::trash_tests::unsupported_native_deletion_still_supports_recycle_restore_and_local_purge"])
+            .args([
+                "--exact",
+                "unsupported_native_deletion_still_supports_recycle_restore_and_local_purge",
+            ])
             .env(FIXTURE, &root).env("HOME", &root).env("CC_SWITCH_TEST_HOME", &root)
             .env("XDG_DATA_HOME", root.join("data")).env("APPDATA", root.join("AppData/Roaming"))
             .env("LOCALAPPDATA", root.join("AppData/Local")).status().unwrap();
@@ -130,8 +134,8 @@ fn unsupported_native_deletion_still_supports_recycle_restore_and_local_purge() 
     }
 }
 
-#[test]
-fn recycle_bin_with_disposable_grants() {
+#[cfg(feature = "test-support")]
+pub fn recycle_bin_with_disposable_grants() {
     const FIXTURE: &str = "VARY_TRASH_TEST_FIXTURE";
     let Some(dir) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
@@ -140,7 +144,7 @@ fn recycle_bin_with_disposable_grants() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "history::trash_tests::recycle_bin_with_disposable_grants",
+                "recycle_bin_with_disposable_grants",
                 "--nocapture",
             ])
             .env(FIXTURE, &root)
@@ -513,6 +517,7 @@ fn verify_pages_and_home_scope(
     std::env::set_var(variable, root);
 }
 
+#[cfg(test)]
 #[test]
 fn compacted_histories_and_unpaired_user_events_do_not_qualify_as_short() {
     use serde_json::json;
@@ -535,6 +540,7 @@ fn compacted_histories_and_unpaired_user_events_do_not_qualify_as_short() {
     assert!(!records(Agent::Claude, &[boundary, summary]).is_short());
 }
 
+#[cfg(test)]
 #[test]
 fn native_recycle_actions_follow_the_source_record() {
     let mut file = FileEntry {
@@ -565,17 +571,14 @@ fn native_recycle_actions_follow_the_source_record() {
 }
 
 /// Exercise the normal grant/list/move/restore/purge paths between real client runs in a disposable home.
-#[test]
-fn grok_recycle_after_search_write_failure() {
+#[cfg(feature = "test-support")]
+pub fn grok_recycle_after_search_write_failure() {
     const FIXTURE: &str = "VARY_GROK_RECYCLE_FIXTURE";
     let Some(dir) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "history::trash_tests::grok_recycle_after_search_write_failure",
-            ])
+            .args(["--exact", "grok_recycle_after_search_write_failure"])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("HOME", &root)
@@ -657,17 +660,14 @@ fn grok_recycle_after_search_write_failure() {
     }
 }
 
-#[test]
-fn desktop_cleanup_across_granted_profiles() {
+#[cfg(feature = "test-support")]
+pub fn desktop_cleanup_across_granted_profiles() {
     const FIXTURE: &str = "VARY_DESKTOP_RECYCLE_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "history::trash_tests::desktop_cleanup_across_granted_profiles",
-            ])
+            .args(["--exact", "desktop_cleanup_across_granted_profiles"])
             .env(FIXTURE, &root)
             .env("HOME", &root)
             .env("CC_SWITCH_TEST_HOME", &root)
@@ -783,13 +783,13 @@ fn desktop_cleanup_across_granted_profiles() {
     assert!(recycled().is_empty() && list(agent, 0, None).unwrap().rows.is_empty());
 }
 
-#[test]
-fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts() {
+#[cfg(feature = "test-support")]
+pub fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts() {
     const FIXTURE: &str = "VARY_WORKBUDDY_NATIVE_TRASH_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap()).args(["--exact", "history::trash_tests::workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts"])
+        let status = Command::new(std::env::current_exe().unwrap()).args(["--exact", "workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts"])
             .env(FIXTURE,&root).env("CC_SWITCH_TEST_HOME",&root).status().unwrap();
         assert!(status.success());
         return;
@@ -884,8 +884,8 @@ fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts
     }
 }
 
-#[test]
-fn trae_and_trae_intl_hide_restore_and_purge_without_touching_logs() {
+#[cfg(feature = "test-support")]
+pub fn trae_and_trae_intl_hide_restore_and_purge_without_touching_logs() {
     const FIXTURE: &str = "VARY_TRAE_RECYCLE_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
@@ -893,7 +893,7 @@ fn trae_and_trae_intl_hide_restore_and_purge_without_touching_logs() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "history::trash_tests::trae_and_trae_intl_hide_restore_and_purge_without_touching_logs",
+                "trae_and_trae_intl_hide_restore_and_purge_without_touching_logs",
             ])
             .env(FIXTURE, &root)
             .env("HOME", &root)
@@ -977,8 +977,8 @@ fn trae_and_trae_intl_hide_restore_and_purge_without_touching_logs() {
     }
 }
 
-#[test]
-fn trae_editions_select_confirmed_native_short_sessions_with_disposable_grants() {
+#[cfg(feature = "test-support")]
+pub fn trae_editions_select_confirmed_native_short_sessions_with_disposable_grants() {
     use serde_json::json;
     const FIXTURE: &str = "VARY_TRAE_SHORT_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
@@ -987,7 +987,7 @@ fn trae_editions_select_confirmed_native_short_sessions_with_disposable_grants()
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "history::trash_tests::trae_editions_select_confirmed_native_short_sessions_with_disposable_grants",
+                "trae_editions_select_confirmed_native_short_sessions_with_disposable_grants",
             ])
             .env(FIXTURE, &root)
             .env("HOME", &root)
@@ -1106,8 +1106,8 @@ fn trae_editions_select_confirmed_native_short_sessions_with_disposable_grants()
     }
 }
 
-#[test]
-fn hermes_and_openclaw_cleanup_preserves_effects() {
+#[cfg(feature = "test-support")]
+pub fn hermes_and_openclaw_cleanup_preserves_effects() {
     const FIXTURE: &str = "VARY_HERMES_OPENCLAW_RECYCLE_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
@@ -1131,10 +1131,8 @@ fn hermes_and_openclaw_cleanup_preserves_effects() {
                 .unwrap(),
             );
         }
-        let status = child.args([
-                "--exact",
-                "history::trash_tests::hermes_and_openclaw_cleanup_preserves_effects",
-            ])
+        let status = child
+            .args(["--exact", "hermes_and_openclaw_cleanup_preserves_effects"])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("HERMES_HOME", root.join("hermes"))
@@ -1229,6 +1227,7 @@ fn hermes_and_openclaw_cleanup_preserves_effects() {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn opencode_cleanup_does_not_depend_on_an_installed_cli() {
     let file = FileEntry {
@@ -1244,14 +1243,17 @@ fn opencode_cleanup_does_not_depend_on_an_installed_cli() {
     assert!(trash::eligible(Agent::Opencode, &file));
 }
 
-#[test]
-fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
+#[cfg(feature = "test-support")]
+pub fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
     const FIXTURE: &str = "VARY_OPENCODE_RECYCLE_FIXTURE";
     let Some(root) = std::env::var_os(FIXTURE) else {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "history::trash_tests::opencode_cleanup_distinguishes_legacy_files_and_databases"])
+            .args([
+                "--exact",
+                "opencode_cleanup_distinguishes_legacy_files_and_databases",
+            ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("XDG_DATA_HOME", root.join("data"))
@@ -1428,5 +1430,116 @@ fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
             .is_empty());
         assert_eq!(snapshot(), before);
         fs::remove_file(trash::index_path(Agent::Opencode, &scope)).unwrap();
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub fn export_command_checks_consent_and_recycle_bin_in_disposable_homes() {
+    const RUN: &str = "VARY_HISTORY_EXPORT_FIXTURE";
+    const ID: &str = "00000000-0000-4000-8000-000000000001";
+    const PROJECT: &str = "/fixture/project";
+    let Some(root) = std::env::var_os(RUN) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join("export-test.marker"), []).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "export_command_checks_consent_and_recycle_bin_in_disposable_homes",
+            ])
+            .env(RUN, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .env_remove("CODEX_SQLITE_HOME")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = PathBuf::from(root);
+    assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    assert!(root.join("export-test.marker").is_file());
+    assert!(varyai_backend::config::get_device_config_dir().starts_with(&root));
+    varyai_backend::proxy::security::runtime::set_security_runtime_for_test(Default::default());
+    for (agent, name) in [(Agent::Codex, "codex"), (Agent::Claude, "claude")] {
+        let home = agent.home().unwrap();
+        assert_eq!(home, root.join(name));
+        let path = match agent {
+            Agent::Codex => home.join(format!("sessions/rollout-{ID}.jsonl")),
+            Agent::Claude => home.join(format!("projects/sample/{ID}.jsonl")),
+            _ => panic!("unexpected native fixture format"),
+        };
+        let bytes = native::encode(
+            agent,
+            ID,
+            PROJECT,
+            "test",
+            &[Turn::text(
+                "user",
+                "visible fixture API_KEY=synthetic-export-value",
+                "",
+            )],
+        )
+        .unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let file = walk(&store(&home).unwrap(), agent, &home)
+            .unwrap()
+            .0
+            .pop()
+            .unwrap();
+        let r = Reference {
+            agent,
+            key: file.key,
+        };
+        let export = || {
+            tauri::async_runtime::block_on(export::native_history_markdown(
+                r.clone(),
+                digest(&bytes),
+                false,
+            ))
+        };
+        let preview = || {
+            tauri::async_runtime::block_on(export::preview_native_history_markdown(
+                r.clone(),
+                digest(&bytes),
+                false,
+            ))
+        };
+        assert_eq!(preview(), Err("sessionHistory.denied"));
+        assert_eq!(export(), Err("sessionHistory.denied"));
+        let scope = digest(home.to_str().unwrap().as_bytes());
+        super::super::access::update(agent, Some(&scope)).unwrap();
+        assert_eq!(preview(), Ok(1));
+        let copied = export().unwrap();
+        assert!(copied.contains("visible fixture") && !copied.contains("synthetic-export-value"));
+        // Active (< 60s) native-capable sessions fail closed rather than downgrading to VaryOnly.
+        assert_eq!(
+            trash::move_sessions(agent, vec![r.clone()]),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(trash::list(agent, |_| String::new())
+            .unwrap()
+            .entries
+            .is_empty());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        idle(&path);
+        trash::move_sessions(agent, vec![r.clone()]).unwrap();
+        assert!(!path.exists());
+        assert_eq!(preview(), Err(STALE));
+        assert_eq!(export(), Err(STALE));
+        let receipt = trash::list(agent, |_| String::new())
+            .unwrap()
+            .entries
+            .remove(0)
+            .reference;
+        trash::restore(receipt).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(preview(), Ok(1));
+        assert!(export().unwrap().contains("visible fixture"));
+        super::super::access::update(agent, None).unwrap();
+        assert_eq!(preview(), Err("sessionHistory.denied"));
+        assert_eq!(export(), Err("sessionHistory.denied"));
     }
 }
