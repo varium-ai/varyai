@@ -14,18 +14,18 @@ use toml_edit::DocumentMut;
 pub mod aliases;
 mod catalog_file;
 mod health;
-mod model_cache;
-mod thread_lifecycle;
-mod threads;
 pub use health::ConfigurationIssue;
+mod model_cache;
+#[cfg(test)]
+mod model_cache_tests;
+mod thread_lifecycle;
+pub use varyai_intent_core::routing::client::threads;
 #[cfg(test)]
 mod alias_tests;
 #[cfg(test)]
 mod catalog_publication_tests;
 #[cfg(test)]
 mod mode_tests;
-#[cfg(test)]
-mod model_cache_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]

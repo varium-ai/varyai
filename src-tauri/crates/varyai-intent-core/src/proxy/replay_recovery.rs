@@ -32,7 +32,7 @@ static FOREIGN_REASONING_REGEX: OnceLock<Result<Regex, regex::Error>> = OnceLock
 /// One request's recovery budget. The caller must invoke recovery only before
 /// releasing a response to the client, then retry the same upstream identity.
 #[derive(Default)]
-pub(super) struct Recovery {
+pub struct Recovery {
     stage: u8,
 }
 
@@ -40,7 +40,7 @@ impl Recovery {
     /// Preserve every untouched JSON value, including its numeric lexemes.
     /// The caller must protect native compaction/checkpoints and retry before
     /// returning any upstream response to the client.
-    pub(super) fn recover_wire(
+    pub fn recover_wire(
         &mut self,
         status: u16,
         error: &[u8],
@@ -73,7 +73,7 @@ impl Recovery {
     /// `allow_compaction` must be false for a native compaction or checkpoint.
     /// Unrelated errors and requests that cannot change consume no retry.
     #[cfg(test)]
-    pub(super) fn recover(
+    pub fn recover(
         &mut self,
         status: u16,
         error: &[u8],
@@ -151,13 +151,13 @@ fn rewrite_wire(payload: &[u8], compaction: bool) -> Option<Vec<u8>> {
 
 /// Strip only opaque encrypted `reasoning` items for a routed compaction summary,
 /// preserving untouched JSON fields, numeric lexemes, and plain visible summaries.
-pub(super) fn strip_encrypted_reasoning_wire(payload: &[u8]) -> Option<Vec<u8>> {
+pub fn strip_encrypted_reasoning_wire(payload: &[u8]) -> Option<Vec<u8>> {
     strip_encrypted_reasoning_wire_if(payload, |_| true)
 }
 
 /// Selectively strip opaque encrypted `reasoning` items for cross-upstream turns
 /// and compaction, preserving untouched JSON fields, numeric lexemes, and plain summaries.
-pub(super) fn strip_encrypted_reasoning_wire_if(
+pub fn strip_encrypted_reasoning_wire_if(
     payload: &[u8],
     mut should_strip: impl FnMut(&Value) -> bool,
 ) -> Option<Vec<u8>> {

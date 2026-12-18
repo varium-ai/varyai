@@ -84,7 +84,7 @@ fn update_batch(
 /// Reuse each database connection and commit bounded groups of quiet threads.
 /// A durable pending journal precedes every transition transaction; a crash
 /// before the completion journal leaves an idempotent recovery record.
-pub(super) fn process(
+pub fn process(
     home: &Path,
     recovery: &Path,
     rows: &[ThreadRow],

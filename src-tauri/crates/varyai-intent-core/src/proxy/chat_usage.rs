@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 
 type Fields<'a> = BTreeMap<String, &'a RawValue>;
 
-pub(super) struct RequestOption {
+pub struct RequestOption {
     added_object: bool,
 }
 
 impl RequestOption {
-    pub(super) fn insert(payload: &[u8]) -> Option<(Vec<u8>, Self)> {
+    pub fn insert(payload: &[u8]) -> Option<(Vec<u8>, Self)> {
         let mut body: Fields<'_> = serde_json::from_slice(payload).ok()?;
         if body.get("stream")?.get() != "true" {
             return None;
@@ -32,7 +32,7 @@ impl RequestOption {
         Some((serde_json::to_vec(&body).ok()?, Self { added_object }))
     }
 
-    pub(super) fn retry(&self, payload: &[u8], status: u16, error: &[u8]) -> Option<Vec<u8>> {
+    pub fn retry(&self, payload: &[u8], status: u16, error: &[u8]) -> Option<Vec<u8>> {
         if !matches!(status, 400 | 422) {
             return None;
         }
@@ -69,14 +69,14 @@ impl RequestOption {
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct ClientStream {
+pub struct ClientStream {
     pending: BytesMut,
     line_start: usize,
     passthrough: bool,
 }
 
 impl ClientStream {
-    pub(super) fn push(&mut self, mut bytes: Bytes) -> Vec<Bytes> {
+    pub fn push(&mut self, mut bytes: Bytes) -> Vec<Bytes> {
         if self.passthrough {
             return vec![bytes];
         }
@@ -112,7 +112,7 @@ impl ClientStream {
         ready
     }
 
-    pub(super) fn finish(&mut self) -> Option<Bytes> {
+    pub fn finish(&mut self) -> Option<Bytes> {
         (!self.pending.is_empty()).then(|| self.pending.split().freeze())
     }
 }

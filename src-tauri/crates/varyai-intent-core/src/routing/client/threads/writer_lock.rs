@@ -25,7 +25,7 @@ const MAX_THREAD_ID_BYTES: usize = 256;
 /// concurrently. Its drop order is deliberate: release the thread lock first,
 /// reacquire coordination when possible, remove the lock file while that lock
 /// is held, then release coordination.
-pub(super) struct Guard {
+pub struct Guard {
     coordination: Option<File>,
     thread: Option<File>,
     thread_path: Option<PathBuf>,
@@ -88,7 +88,7 @@ impl Drop for Guard {
 /// returns a no-op guard. Contention, malformed lock paths, and I/O failures
 /// are represented by stable client errors; no path or thread identifier is
 /// included in the returned error.
-pub(super) fn hold(home: &Path, id: &str) -> Result<Guard, String> {
+pub fn hold(home: &Path, id: &str) -> Result<Guard, String> {
     validate_thread_id(id)?;
     if home.as_os_str().is_empty() {
         return Ok(Guard::noop());

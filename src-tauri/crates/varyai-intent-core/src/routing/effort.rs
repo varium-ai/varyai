@@ -1,4 +1,17 @@
 //! Reasoning capabilities shared by agent catalogs and request forwarding.
+
+/// Abstraction over provider settings JSON so `Capability::for_provider` stays
+/// decoupled from `varyai-backend::provider::Provider`.
+pub trait SettingsProvider {
+    fn settings_config(&self) -> &serde_json::Value;
+}
+
+impl SettingsProvider for serde_json::Value {
+    fn settings_config(&self) -> &serde_json::Value {
+        self
+    }
+}
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -75,7 +88,7 @@ fn replace_effort(raw: &[u8], path: &[&str], value: &str) -> Result<Vec<u8>, &'s
     serde_json::to_vec(&fields).map_err(|_| INVALID)
 }
 
-pub(super) fn valid_levels(levels: &[String]) -> bool {
+pub fn valid_levels(levels: &[String]) -> bool {
     let mut previous = None;
     levels.iter().all(|level| {
         let Some(rank) = LEVELS
@@ -128,7 +141,7 @@ pub struct Capability {
     #[serde(default)]
     pub typed_window: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub service_tiers: Option<Vec<super::speed::Tier>>,
+    pub service_tiers: Option<Vec<varyai_agent_configs::speed::Tier>>,
 }
 impl Capability {
     pub fn has_reasoning_declaration(entry: &Value) -> bool {
@@ -149,9 +162,8 @@ impl Capability {
                     .is_some_and(Value::is_array))
     }
 
-    pub fn for_provider(provider: &crate::provider::Provider, model: &str) -> Self {
-        let mut resolved = provider
-            .settings_config
+    pub fn for_provider(provider: &impl SettingsProvider, model: &str) -> Self {
+        let mut resolved = provider.settings_config()
             .pointer("/modelCatalog/models")
             .and_then(Value::as_array)
             .and_then(|entries| {
@@ -162,14 +174,13 @@ impl Capability {
             .cloned()
             .unwrap_or_else(|| json!({"model":model}));
         for field in ["routingModelCapabilities", "routingPublicCapabilities"] {
-            if let Some(fallback) = provider
-                .settings_config
+            if let Some(fallback) = provider.settings_config()
                 .get(field)
                 .and_then(|map| map.get(model))
             {
                 let declared = Self::has_reasoning_declaration(&resolved);
                 let images_declared = Self::parse(&resolved).images.is_some();
-                let tiers_declared = super::speed::parse(&resolved).is_some();
+                let tiers_declared = varyai_agent_configs::speed::parse(&resolved).is_some();
                 if let (Some(resolved), Some(fallback)) =
                     (resolved.as_object_mut(), fallback.as_object())
                 {
@@ -204,9 +215,9 @@ impl Capability {
         }
         let mut capability = Self::parse(&resolved);
         capability.context =
-            super::context::Metadata::for_provider(&provider.settings_config, model);
+            super::context::Metadata::for_provider(provider.settings_config(), model);
         capability.typed_window =
-            super::context::Metadata::typed_window(&provider.settings_config, model);
+            super::context::Metadata::typed_window(provider.settings_config(), model);
         capability
     }
 
@@ -380,7 +391,7 @@ impl Capability {
             images,
             context: super::context::Metadata::parse(entry),
             typed_window: false,
-            service_tiers: super::speed::parse(entry),
+            service_tiers: varyai_agent_configs::speed::parse(entry),
             free: if listed_free == Some(true) || priced_free == Some(true) {
                 Some(true)
             } else {
@@ -619,16 +630,11 @@ fn patch_effort(
 mod tests {
     #[test]
     fn vendor_declarations_take_precedence_over_public_fallbacks() {
-        let provider = crate::provider::Provider::with_id(
-            "fixture".into(),
-            "Synthetic".into(),
-            serde_json::json!({
+        let provider = serde_json::json!({
                 "modelCatalog":{"models":[{"model":"known"},{"model":"disabled","supportsReasoning":false},{"model":"limited","reasoningLevels":[]}]},
                 "routingModelCapabilities":{"known":{"reasoningLevels":["low","high"]}},
                 "routingPublicCapabilities":{"known":{"reasoningLevels":["medium","max"]},"disabled":{"reasoningLevels":["high"]},"limited":{"reasoningLevels":["high"]}}
-            }),
-            None,
-        );
+            });
         assert_eq!(
             super::Capability::for_provider(&provider, "known").levels,
             ["low", "high"]

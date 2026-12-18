@@ -1,5 +1,22 @@
 //! Reference-style capacity publication; compaction never replaces the actual window.
 use serde::{Deserialize, Serialize};
+
+/// Abstraction over a compiled routing session so `Metadata::for_session` stays
+/// decoupled from `varyai-backend::proxy::intent::Session`.
+pub trait SessionContextSource {
+    fn group_context_window(&self) -> Option<i64>;
+    fn target_contexts(&self) -> Vec<(&Metadata, bool)>;
+}
+
+impl<T: SessionContextSource + ?Sized> SessionContextSource for std::sync::Arc<T> {
+    fn group_context_window(&self) -> Option<i64> {
+        (**self).group_context_window()
+    }
+
+    fn target_contexts(&self) -> Vec<(&Metadata, bool)> {
+        (**self).target_contexts()
+    }
+}
 use serde_json::{json, Value};
 
 const DEFAULT_PERCENT: u64 = 95;
@@ -184,16 +201,16 @@ impl Metadata {
             })
     }
 
-    pub fn session_typed_window(session: &crate::proxy::intent::Session) -> bool {
-        if session.group.context_window.is_some_and(|n| n > 0) {
+    pub fn session_typed_window(session: &impl SessionContextSource) -> bool {
+        if session.group_context_window().is_some_and(|n| n > 0) {
             return true;
         }
         let window = Self::for_session(session).context_window;
         window.is_some()
-            && session.menu_targets().any(|target| {
-                target.effort.context.resolved().context_window == window
-                    && target.effort.typed_window
-            })
+            && session
+                .target_contexts()
+                .into_iter()
+                .any(|(context, typed)| context.resolved().context_window == window && typed)
     }
 
     /// Remove publication-only fields from the frozen transport snapshot, so a
@@ -343,13 +360,14 @@ impl Metadata {
         metadata.write(entry);
     }
 
-    pub fn for_session(session: &crate::proxy::intent::Session) -> Self {
-        let mut metadata = Self::shared(session.menu_targets().map(|t| &t.effort.context));
-        match session.group.context_window {
+    pub fn for_session(session: &impl SessionContextSource) -> Self {
+        let targets = session.target_contexts();
+        let mut metadata = Self::shared(targets.iter().map(|(context, _)| *context));
+        match session.group_context_window() {
             Some(-1) => {
-                metadata.context_window = session
-                    .menu_targets()
-                    .filter_map(|t| t.effort.context.resolved().context_window)
+                metadata.context_window = targets
+                    .iter()
+                    .filter_map(|(context, _)| context.resolved().context_window)
                     .min();
                 metadata.max_context_window = None;
             }

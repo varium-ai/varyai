@@ -22,6 +22,7 @@ test-support = [
     "varyai-dlp-payload/test-support",
     "varyai-dlp-restoration/test-support",
     "varyai-proxy-core/test-support",
+    "varyai-intent-core/test-support",
     "varyai-tool-risk-core/test-support",
 ]
 
@@ -35,6 +36,7 @@ varyai-dlp-payload = { path = "../varyai-dlp-payload" }
 varyai-dlp-restoration = { path = "../varyai-dlp-restoration" }
 varyai-protocol-bridge = { path = "../varyai-protocol-bridge" }
 varyai-proxy-core = { path = "../varyai-proxy-core" }
+varyai-intent-core = { path = "../varyai-intent-core" }
 varyai-usage-script = { path = "../varyai-usage-script" }
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -137,6 +139,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+varyai-intent-core = { path = "../varyai-intent-core", features = ["test-support"] }
 varyai-agent-configs = { path = "../varyai-agent-configs", features = ["test-support"] }
 varyai-dlp-core = { path = "../varyai-dlp-core", features = ["test-support"] }
 varyai-dlp-payload = { path = "../varyai-dlp-payload", features = ["test-support"] }

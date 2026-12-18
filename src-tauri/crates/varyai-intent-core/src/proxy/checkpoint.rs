@@ -38,7 +38,7 @@ pub struct Store {
 
 impl Store {
     /// Ephemeral process-local key used only when persistent storage was not configured.
-    pub(super) fn ephemeral() -> Result<Self, &'static str> {
+    pub fn ephemeral() -> Result<Self, &'static str> {
         let mut key = [0; KEY_BYTES];
         getrandom::getrandom(&mut key).map_err(|_| KEY_ERROR)?;
         Ok(Self {

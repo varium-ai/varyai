@@ -753,8 +753,8 @@ fn collect_rows(home: &Path, from: &str, to: &str) -> (Vec<ThreadRow>, bool) {
 }
 
 fn state_db_paths(home: &Path, config_text: &str) -> Vec<PathBuf> {
-    let mut paths = crate::codex_state_db::codex_state_db_paths(home, config_text);
-    let actual_codex_home = crate::codex_config::get_codex_config_dir();
+    let mut paths = varyai_agent_configs::codex_state_db::codex_state_db_paths(home, config_text);
+    let actual_codex_home = varyai_agent_configs::codex_config::get_codex_config_dir();
     if home == actual_codex_home {
         return paths;
     }
@@ -763,7 +763,7 @@ fn state_db_paths(home: &Path, config_text: &str) -> Vec<PathBuf> {
     // temporary home must not inherit that process-global path, because a
     // test or an isolated account could otherwise rewrite the real database.
     let config_db = configured_sqlite_db(config_text);
-    paths.retain(|path| path == &home.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME));
+    paths.retain(|path| path == &home.join(varyai_agent_configs::codex_state_db::CODEX_STATE_DB_FILENAME));
     if let Some(config_db) = config_db {
         if !paths.contains(&config_db) {
             paths.push(config_db);
@@ -778,7 +778,7 @@ fn configured_sqlite_db(config_text: &str) -> Option<PathBuf> {
     if raw.is_empty() {
         return None;
     }
-    let home = crate::config::get_home_dir();
+    let home = varyai_agent_configs::fs_io::get_home_dir();
     let dir = if raw == "~" {
         home
     } else if let Some(rest) = raw.strip_prefix("~/") {
@@ -788,7 +788,7 @@ fn configured_sqlite_db(config_text: &str) -> Option<PathBuf> {
     } else {
         PathBuf::from(raw)
     };
-    Some(dir.join(crate::codex_state_db::CODEX_STATE_DB_FILENAME))
+    Some(dir.join(varyai_agent_configs::codex_state_db::CODEX_STATE_DB_FILENAME))
 }
 
 fn safe_db_path(home: &Path, raw: &Path) -> Option<PathBuf> {
@@ -1145,7 +1145,7 @@ fn durable_write(path: &Path, replacement: &[u8], expected: Option<&[u8]>) -> Re
         uuid::Uuid::new_v4().simple()
     ));
     let result = (|| {
-        crate::config::atomic_write_private(&staged, replacement).map_err(|_| FAILED)?;
+        varyai_agent_configs::fs_io::atomic_write_private(&staged, replacement).map_err(|_| FAILED)?;
         let staged_file = OpenOptions::new()
             .read(true)
             .write(true)

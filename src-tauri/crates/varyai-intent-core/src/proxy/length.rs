@@ -48,7 +48,7 @@ pub fn visible_reasoning(item: &Value) -> bool {
 }
 
 /// Inline media blocks carry their own payload or URL, not a provider-owned file ID.
-pub(super) fn inline_media_part(part: &Value) -> bool {
+pub fn inline_media_part(part: &Value) -> bool {
     if part.get("file_id").is_some_and(|v| !v.is_null()) {
         return false;
     }
@@ -71,11 +71,11 @@ pub(super) fn inline_media_part(part: &Value) -> bool {
     }
 }
 
-pub(super) fn portable(body: &Value) -> bool {
+pub fn portable(body: &Value) -> bool {
     portable_ignoring(body, |_| false)
 }
 
-pub(super) fn portable_ignoring(body: &Value, ignore: impl Fn(&Value) -> bool) -> bool {
+pub fn portable_ignoring(body: &Value, ignore: impl Fn(&Value) -> bool) -> bool {
     if body["_group_projection_incomplete"] == true
         || body
             .get("previous_response_id")
@@ -109,7 +109,7 @@ pub(super) fn portable_ignoring(body: &Value, ignore: impl Fn(&Value) -> bool) -
     }
 }
 
-pub(in crate::proxy) fn estimate(projection: &Value, body: &Value) -> Option<u64> {
+pub fn estimate(projection: &Value, body: &Value) -> Option<u64> {
     if projection["_group_projection_incomplete"] == true {
         return None;
     }

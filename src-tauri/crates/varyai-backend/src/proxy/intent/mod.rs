@@ -5,20 +5,22 @@ mod capacity_tests;
 mod catalog_continuation_http_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod catalog_continuation_tests;
-mod chat_usage;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod chat_usage_tests;
-pub mod checkpoint;
-mod codex_replay;
-mod compaction;
+mod trae;
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
+mod trae_tests;
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
+mod codex_replay_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod concurrency_tests;
-mod continuation;
 pub(super) mod identity;
 mod legacy_codex;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod legacy_codex_tests;
-pub(super) mod length;
+pub use varyai_intent_core::proxy::{
+    chat_usage, checkpoint, codex_replay, compaction, continuation, length, replay_recovery,
+};
 pub use codex_replay::{is_instruction_message, is_page_context as is_codex_page_context};
 pub use compaction::is_anthropic_compaction;
 pub use length::{empty_reasoning, visible_reasoning};
@@ -31,7 +33,6 @@ mod official_bridge;
 mod parity_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod publication_tests;
-mod replay_recovery;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod replay_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
@@ -42,9 +43,6 @@ mod subscription_budget;
 pub mod trace;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod trace_tests;
-mod trae;
-#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
-mod trae_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod workbuddy_history_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]

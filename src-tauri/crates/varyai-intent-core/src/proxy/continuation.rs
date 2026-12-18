@@ -24,14 +24,14 @@ const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum HeldClassification {
+pub enum HeldClassification {
     Matched,
     Easy,
     Hard,
 }
 
 impl HeldClassification {
-    pub(super) fn from_pair(pair: (&str, Option<&str>)) -> Option<Self> {
+    pub fn from_pair(pair: (&str, Option<&str>)) -> Option<Self> {
         if pair.0 != "matched" {
             return None;
         }
@@ -42,7 +42,7 @@ impl HeldClassification {
         })
     }
 
-    pub(super) fn into_pair(self) -> (&'static str, Option<&'static str>) {
+    pub fn into_pair(self) -> (&'static str, Option<&'static str>) {
         match self {
             Self::Matched => ("matched", None),
             Self::Easy => ("matched", Some("easy")),
@@ -53,7 +53,7 @@ impl HeldClassification {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Snapshot {
+pub struct Snapshot {
     pub targets: Vec<String>,
     pub responses: BTreeMap<String, Option<String>>,
     pub calls: BTreeMap<String, Option<String>>,
@@ -101,7 +101,7 @@ impl Snapshot {
     }
 }
 
-pub(super) fn hash(domain: &str, value: &str) -> String {
+pub fn hash(domain: &str, value: &str) -> String {
     let mut digest = Sha256::new();
     for part in [domain, value] {
         digest.update((part.len() as u64).to_be_bytes());
@@ -112,7 +112,7 @@ pub(super) fn hash(domain: &str, value: &str) -> String {
 
 // Store replay evidence in a separate hash domain within the existing call
 // map. A marker carries no destination and cannot resolve as a live call.
-pub(super) fn archived_call_key(call_key: &str) -> String {
+pub fn archived_call_key(call_key: &str) -> String {
     hash("archived-call", call_key)
 }
 
@@ -217,7 +217,7 @@ impl Inner {
     }
 }
 
-pub(super) struct Store {
+pub struct Store {
     inner: Arc<Inner>,
 }
 

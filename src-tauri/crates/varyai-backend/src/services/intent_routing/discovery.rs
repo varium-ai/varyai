@@ -1,77 +1,9 @@
 //! Vendor spelling normalization for discovery only. Wire model IDs remain exact.
 use super::{valid_target, Member, RoutingGroup, RoutingStrategy};
 use crate::provider::Provider;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-
-pub(super) fn same_model(id: &str) -> String {
-    let lower = id.trim().to_lowercase();
-    let leaf = lower.rsplit('/').next().unwrap_or(&lower);
-    let mut key = leaf
-        .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let bytes = key.as_bytes();
-    let mut normalized = String::with_capacity(key.len());
-    for (i, c) in key.char_indices() {
-        normalized.push(
-            if matches!(c, '.' | 'p')
-                && i > 0
-                && i + 1 < bytes.len()
-                && bytes[i - 1].is_ascii_digit()
-                && bytes[i + 1].is_ascii_digit()
-            {
-                '-'
-            } else {
-                c
-            },
-        );
-    }
-    key = normalized;
-    if let Some((prefix, date)) = key.rsplit_once(['-', '@']) {
-        if snapshot(date) {
-            return prefix.into();
-        }
-    }
-    key
-}
-
-fn snapshot(date: &str) -> bool {
-    if !date.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    if date.len() == 8 && date.starts_with("20") {
-        return true;
-    }
-    date.len() == 6
-        && date[..2]
-            .parse::<u8>()
-            .is_ok_and(|y| (23..=39).contains(&y))
-        && date[2..4]
-            .parse::<u8>()
-            .is_ok_and(|m| (1..=12).contains(&m))
-        && date[4..].parse::<u8>().is_ok_and(|d| (1..=31).contains(&d))
-}
-
-pub fn valid_alias(alias: &str) -> bool {
-    alias.strip_prefix("auto/").is_some_and(|id| {
-        !id.is_empty()
-            && id.len() <= 200
-            && !id.contains("..")
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b':'))
-    })
-}
-
-pub fn legacy_ids(group: &RoutingGroup) -> Vec<String> {
-    group
-        .members
-        .iter()
-        .map(|m| format!("auto-{:x}", Sha256::digest(m.model_id.as_bytes())))
-        .collect()
-}
+use sha2::{Digest, Sha256};
+pub use varyai_intent_core::routing::types::{same_model, snapshot, valid_alias};
 
 pub fn discover_groups(providers: impl IntoIterator<Item = Provider>) -> Vec<RoutingGroup> {
     discover(providers, 2)
