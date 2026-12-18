@@ -20,6 +20,11 @@ pub(crate) trait AgentAccessExt {
 
 impl AgentAccessExt for Agent {
     fn home(self) -> Option<PathBuf> {
+        if let Some(plugin) = crate::plugin::global_history_registry()
+            .and_then(|registry| registry.get_for_agent(self))
+        {
+            return plugin.history_read().resolve_home();
+        }
         let (override_dir, variable, default) = match self {
             Self::Codex => (
                 varyai_backend::settings::get_codex_override_dir(),
@@ -137,6 +142,54 @@ pub(super) fn is_local_absolute(path: &Path) -> bool {
     path.is_absolute()
 }
 
+fn resolve_additional_roots(agent: Agent, primary: &Path) -> Vec<PathBuf> {
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin.history_read().additional_roots(primary);
+    }
+    if agent == Agent::ClaudeDesktop {
+        varyai_backend::claude_desktop_config::history_data_dirs()
+    } else {
+        Vec::new()
+    }
+}
+
+fn resolve_scope_extensions(
+    agent: Agent,
+    primary: &Path,
+) -> Option<crate::plugin::HistoryScopeExtensions> {
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin.history_read().scope_extensions(primary);
+    }
+    let mut ext = crate::plugin::HistoryScopeExtensions::default();
+    match agent {
+        Agent::Bosagent => {
+            let metadata = primary.parent()?.parent()?.join("host/sessions.json");
+            ext.display_paths.push(metadata.clone());
+            ext.legacy_hashed_paths.push(metadata);
+        }
+        Agent::Opencode => {
+            let db = super::history::open_code_database(primary).ok()?;
+            ext.hashed_paths.push(db.clone());
+            if db != primary.join("opencode.db") {
+                ext.display_paths.push(db);
+            }
+        }
+        Agent::Zcode => {
+            if let Some((base, relative)) = super::providers::zcode::transcript_store(primary) {
+                let database = base.join(relative);
+                ext.hashed_paths.push(database.clone());
+                ext.display_paths.push(database);
+            }
+        }
+        _ => {}
+    }
+    Some(ext)
+}
+
 fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
     // Do not enumerate the directory, open history files, or probe UNC/WSL homes.
     let home = is_local_absolute(home)
@@ -146,8 +199,8 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
         .and_then(|path| path.to_str().map(str::to_owned));
     let root = home.as_ref().map(PathBuf::from);
     let mut additional_roots = Vec::new();
-    if agent == Agent::ClaudeDesktop && root.is_some() {
-        for candidate in varyai_backend::claude_desktop_config::history_data_dirs() {
+    if let Some(primary) = root.as_deref() {
+        for candidate in resolve_additional_roots(agent, primary) {
             if !is_local_absolute(&candidate)
                 || !candidate.symlink_metadata().is_ok_and(|m| m.is_dir())
             {
@@ -162,7 +215,7 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
         additional_roots.sort();
         additional_roots.dedup();
     }
-    let mut bosagent_title_scope = None;
+    let mut legacy_accepted_scope = None;
     let (home, scope) = home
         .and_then(|home| {
             let mut identity = Sha256::new();
@@ -174,37 +227,22 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
                 display.push_str(" + ");
                 display.push_str(path.to_str()?);
             }
-            if agent == Agent::Bosagent {
-                let root = Path::new(&home);
-                let metadata = root.parent()?.parent()?.join("host/sessions.json");
+            let extensions = resolve_scope_extensions(agent, Path::new(&home))?;
+            if !extensions.legacy_hashed_paths.is_empty() {
                 let mut expanded = identity.clone();
-                expanded.update([0]);
-                expanded.update(metadata.to_str()?.as_bytes());
-                bosagent_title_scope = Some(format!("{:x}", expanded.finalize()));
-                display.push_str(" + ");
-                display.push_str(metadata.to_str()?);
+                for path in &extensions.legacy_hashed_paths {
+                    expanded.update([0]);
+                    expanded.update(path.to_str()?.as_bytes());
+                }
+                legacy_accepted_scope = Some(format!("{:x}", expanded.finalize()));
             }
-            if agent == Agent::Opencode {
-                let root = Path::new(&home);
-                let db = super::history::open_code_database(root).ok()?;
-                // Bind the database separately, including an explicit external database.
+            for path in &extensions.hashed_paths {
                 identity.update([0]);
-                identity.update(db.to_str()?.as_bytes());
-                if db != root.join("opencode.db") {
-                    display = format!("{} + {}", root.display(), db.display());
-                }
+                identity.update(path.to_str()?.as_bytes());
             }
-            if agent == Agent::Zcode {
-                if let Some((base, relative)) =
-                    super::providers::zcode::transcript_store(Path::new(&home))
-                {
-                    let database = base.join(relative);
-                    let path = database.to_str()?;
-                    identity.update([0]);
-                    identity.update(path.as_bytes());
-                    display.push_str(" + ");
-                    display.push_str(path);
-                }
+            for path in &extensions.display_paths {
+                display.push_str(" + ");
+                display.push_str(path.to_str()?);
             }
             Some((display, format!("{:x}", identity.finalize())))
         })
@@ -219,10 +257,9 @@ fn probe(agent: Agent, home: &Path, settings: &Settings) -> Access {
             && !settings.disabled.contains(&agent)
             && scope.is_some()
             && (scope.as_ref() == previous
-                || (agent == Agent::Bosagent
-                    && bosagent_title_scope
-                        .as_ref()
-                        .is_some_and(|scope| Some(scope) == previous))),
+                || legacy_accepted_scope
+                    .as_ref()
+                    .is_some_and(|legacy| Some(legacy) == previous)),
         has_saved_grant: previous.is_some(),
         home,
         scope,
@@ -262,10 +299,7 @@ fn discover(
     let mut stores = Vec::new();
     for (agent, home) in homes {
         let mut store = probe(agent, &home, settings);
-        if agent == Agent::Bosagent
-            && store.granted
-            && store.scope.as_ref() != settings.grants.get(&agent)
-        {
+        if store.granted && store.scope.as_ref() != settings.grants.get(&agent) {
             if let Some(scope) = &store.scope {
                 settings.grants.insert(agent, scope.clone());
                 changed = true;

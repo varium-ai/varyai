@@ -64,16 +64,25 @@ function getProviderModel(
   const firstModel = models[0];
 
   if (
-    ["qoder", "trae", "kimi", "qwen", "zcode", "deepseek-harness"].includes(
-      appId,
-    ) &&
+    [
+      "qoder",
+      "trae",
+      "trae-intl",
+      "kimi",
+      "qwen",
+      "zcode",
+      "deepseek-harness",
+    ].includes(appId) &&
     models.length > 0
   )
     return models
       .map((model: any) => model.model)
       .filter(Boolean)
       .join(" · ");
-  if (appId === "workbuddy" && models.length > 0) {
+  if (
+    (appId === "workbuddy" || appId === "workbuddy-ai") &&
+    models.length > 0
+  ) {
     return models
       .map((model) => model.id)
       .filter(Boolean)
@@ -83,7 +92,7 @@ function getProviderModel(
   return getFirstString([
     config.model,
     config.modelName,
-    appId === "workbuddy" ? config.id : undefined,
+    appId === "workbuddy" || appId === "workbuddy-ai" ? config.id : undefined,
     config.env?.ANTHROPIC_MODEL,
     config.env?.GEMINI_MODEL,
     typeof firstModel === "string" ? firstModel : firstModel?.id,
@@ -99,7 +108,7 @@ function getProviderEndpoint(
     provider.websiteUrl,
     config.baseUrl,
     config.base_url,
-    appId === "workbuddy" ? config.url : undefined,
+    appId === "workbuddy" || appId === "workbuddy-ai" ? config.url : undefined,
     config.options?.baseURL,
     config.env?.ANTHROPIC_BASE_URL,
     config.env?.GOOGLE_GEMINI_BASE_URL,
@@ -301,8 +310,10 @@ function ProviderIdentity({
   const credentialStatus =
     [
       "workbuddy",
+      "workbuddy-ai",
       "qoder",
       "trae",
+      "trae-intl",
       "kimi",
       "qwen",
       "zcode",

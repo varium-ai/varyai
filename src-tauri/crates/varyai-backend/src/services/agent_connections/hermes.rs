@@ -27,7 +27,7 @@ fn profile_path(root: &Path, selected: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(super) fn config_paths_in(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn config_paths_in(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = vec![root.join("config.yaml")];
     let profiles = root.join("profiles");
     if profiles.is_symlink() {
@@ -72,7 +72,7 @@ pub(super) fn config_paths_in(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
-pub(super) fn config_paths() -> Result<Vec<PathBuf>, String> {
+pub fn config_paths() -> Result<Vec<PathBuf>, String> {
     config_paths_in(&crate::hermes_config::get_hermes_dir())
 }
 
@@ -93,7 +93,7 @@ fn selected_config_in(root: &Path, data: &[PathBuf]) -> Result<PathBuf, String> 
     profile_path(root, &selected)
 }
 
-pub(super) fn selected_config() -> Result<PathBuf, String> {
+pub fn selected_config() -> Result<PathBuf, String> {
     let root = crate::hermes_config::get_hermes_dir();
     // Desktop remembers its launch profile independently of the CLI preference.
     let data = if let Some(path) = std::env::var_os("HERMES_DESKTOP_USER_DATA_DIR") {

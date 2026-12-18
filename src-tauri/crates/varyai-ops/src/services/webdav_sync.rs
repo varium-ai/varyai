@@ -15,8 +15,8 @@ use crate::services::webdav::{
 use varyai_backend::error::AppError;
 use varyai_backend::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
-pub use varyai_backend::services::sync_protocol::run_with_sync_lock;
-use varyai_backend::services::sync_protocol::{
+pub use crate::services::sync_protocol::run_with_sync_lock;
+use crate::services::sync_protocol::{
     apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
     persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
     validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
@@ -26,10 +26,10 @@ use varyai_backend::services::sync_protocol::{
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    varyai_backend::services::sync_protocol::sync_mutex()
+    crate::services::sync_protocol::sync_mutex()
 }
 
-pub use varyai_backend::services::webdav_sync_archive as archive;
+pub use crate::services::webdav_sync_archive as archive;
 
 struct RemoteSnapshot {
     layout: RemoteLayout,

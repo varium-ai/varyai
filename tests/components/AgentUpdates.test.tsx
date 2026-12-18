@@ -168,6 +168,26 @@ beforeEach(() => {
   vi.mocked(settingsApi.installDesktopAgent).mockResolvedValue();
 });
 describe("Agent versions and updates", () => {
+  it("hides the footer update entry and popover while product prompts are disabled", () => {
+    updatePromptState.visible = false;
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <App />
+        </QueryClientProvider>,
+      );
+      expect(
+        screen.queryByRole("button", { name: "agentUpdates.panel.trigger" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "agentUpdates.panel.title" }),
+      ).not.toBeInTheDocument();
+      expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+      expect(settingsApi.updateDesktopAgent).not.toHaveBeenCalled();
+    } finally {
+      updatePromptState.visible = true;
+    }
+  });
   it("keeps the existing Hermes display when Desktop is discovered", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
       hermes: true,
@@ -229,6 +249,7 @@ describe("Agent versions and updates", () => {
       ).toBeInTheDocument();
       expect(settingsApi.updateDesktopAgent).toHaveBeenCalledExactlyOnceWith(
         app,
+        expect.any(Function),
       );
       expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
       expect(settingsApi.probeToolInstallations).not.toHaveBeenCalled();
@@ -281,8 +302,14 @@ describe("Agent versions and updates", () => {
       "update",
     );
     expect(settingsApi.updateDesktopAgent).toHaveBeenCalledTimes(2);
-    expect(settingsApi.updateDesktopAgent).toHaveBeenCalledWith("kimi");
-    expect(settingsApi.updateDesktopAgent).toHaveBeenCalledWith("trae");
+    expect(settingsApi.updateDesktopAgent).toHaveBeenCalledWith(
+      "kimi",
+      expect.any(Function),
+    );
+    expect(settingsApi.updateDesktopAgent).toHaveBeenCalledWith(
+      "trae",
+      expect.any(Function),
+    );
     expect(screen.getByText(/agentUpdates.failed/)).toBeInTheDocument();
     expect(
       screen.queryByText(/synthetic-private-update-error/),
@@ -1112,20 +1139,43 @@ describe("Agent versions and updates", () => {
     expect(screen.queryByText(/agentUpdates.summary/)).not.toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "apps.codex" })).toBeEnabled();
   });
-  it("lets the real workspace switch tabs during updates and restores progress on return", async () => {
+  it("keeps workspace update progress and results in the footer popover across navigation", async () => {
     const finishes: Array<() => void> = [];
     vi.mocked(settingsApi.runToolLifecycleAction).mockImplementation(
       () => new Promise<void>((resolve) => finishes.push(resolve)),
     );
-    render(
+    const workspace = render(
       <QueryClientProvider client={new QueryClient()}>
         <App />
       </QueryClientProvider>,
     );
     fireEvent.click(
-      await screen.findByRole("button", { name: "agentUpdates.all" }),
+      screen.getByRole("button", { name: "agentUpdates.panel.trigger" }),
     );
+    const popover = within(
+      await screen.findByRole("dialog", { name: "agentUpdates.panel.title" }),
+    );
+    const updateAll = await popover.findByRole("button", {
+      name: "agentUpdates.panel.all",
+    });
+    await waitFor(() => expect(updateAll).toBeEnabled());
+    fireEvent.click(updateAll);
     await waitFor(() => expect(finishes).toHaveLength(2));
+    expect(
+      popover
+        .getAllByRole("status")
+        .filter(
+          (status) => status.textContent === "agentUpdates.stages.running",
+        ),
+    ).toHaveLength(2);
+    expect(workspace.container.querySelector(".mp-agent-updates")).toBeNull();
+    expect(
+      workspace.container.querySelector(".mp-agent-version-update"),
+    ).toBeNull();
+    fireEvent.keyDown(
+      screen.getByRole("dialog", { name: "agentUpdates.panel.title" }),
+      { key: "Escape" },
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "workspaceNav.providers" }),
     );
@@ -1136,15 +1186,30 @@ describe("Agent versions and updates", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "workspaceNav.agents" }),
     );
+    await screen.findByTestId("agent-connections-page");
+    expect(workspace.container.querySelector(".mp-agent-updates")).toBeNull();
     expect(
-      await screen.findByText("agentUpdates.parallelProgress"),
-    ).toBeInTheDocument();
+      workspace.container.querySelector(".mp-agent-version-update"),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "agentUpdates.panel.trigger" }),
+    );
+    const returned = within(
+      await screen.findByRole("dialog", { name: "agentUpdates.panel.title" }),
+    );
     expect(
-      screen.getAllByRole("button", { name: "agentUpdates.updating" }),
+      returned
+        .getAllByRole("status")
+        .filter(
+          (status) => status.textContent === "agentUpdates.stages.running",
+        ),
     ).toHaveLength(2);
     expect(settingsApi.runToolLifecycleAction).toHaveBeenCalledTimes(2);
     finishes.forEach((finish) => finish());
-    await screen.findByText(/agentUpdates.summary/);
+    await waitFor(() =>
+      expect(returned.getAllByText("agentUpdates.unverified")).toHaveLength(2),
+    );
+    expect(workspace.container.querySelector(".mp-agent-updates")).toBeNull();
   });
   it.each(["missing", "rejected"])(
     "rechecks a temporarily %s CLI version after updating without rerunning the installer",

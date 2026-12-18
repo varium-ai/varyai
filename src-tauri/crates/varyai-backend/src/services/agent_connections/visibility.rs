@@ -36,7 +36,7 @@ impl ModelVisibility {
                 .unwrap_or(usize::MAX)
         });
     }
-    pub(super) fn desktop_models(&self, catalog: &[Model], selected: &str) -> Vec<Model> {
+    pub fn desktop_models(&self, catalog: &[Model], selected: &str) -> Vec<Model> {
         let mut models = catalog
             .iter()
             .filter(|m| self.visible(&m.id))

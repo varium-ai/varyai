@@ -1025,7 +1025,7 @@ mod protocol_probe_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Database {
     /// Register a synthetic test connection using the current native contract.
     pub fn register_routing_fixture(&self, app: &str, id: &str) -> Result<RoutingUpstream, String> {

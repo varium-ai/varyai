@@ -779,34 +779,29 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
 
 static SETTINGS_STORE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
 
+/// Register backend settings/config callbacks with `varyai-agent-configs` (idempotent).
+pub fn ensure_config_host() {
+    varyai_agent_configs::host::register_config_host(varyai_agent_configs::host::ConfigHost {
+        app_config_dir: crate::config::get_app_config_dir,
+        backup_retain_count: effective_backup_retain_count,
+        claude_mcp_path: crate::config::get_claude_mcp_path,
+        codex_override_dir: get_codex_override_dir,
+        unify_codex_session_history,
+        preserve_codex_official_auth_on_switch,
+        gemini_override_dir: get_gemini_override_dir,
+        hermes_override_dir: get_hermes_override_dir,
+        openclaw_override_dir: get_openclaw_override_dir,
+        pi_override_dir: get_pi_override_dir,
+        workbuddy_override_dir: get_workbuddy_override_dir,
+    });
+}
+
 fn settings_store() -> &'static RwLock<AppSettings> {
+    ensure_config_host();
     SETTINGS_STORE.get_or_init(|| RwLock::new(AppSettings::load_from_file()))
 }
 
-pub fn resolve_override_path(raw: &str) -> PathBuf {
-    let join_home = |home: PathBuf, suffix: &str| {
-        suffix
-            .split(['/', '\\'])
-            .filter(|component| !component.is_empty())
-            .fold(home, |path, component| path.join(component))
-    };
-
-    if raw == "~" {
-        if let Some(home) = dirs::home_dir() {
-            return home;
-        }
-    } else if let Some(stripped) = raw.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return join_home(home, stripped);
-        }
-    } else if let Some(stripped) = raw.strip_prefix("~\\") {
-        if let Some(home) = dirs::home_dir() {
-            return join_home(home, stripped);
-        }
-    }
-
-    PathBuf::from(raw)
-}
+pub use varyai_agent_configs::fs_io::resolve_override_path;
 
 pub fn get_settings() -> AppSettings {
     settings_store()
@@ -1327,5 +1322,35 @@ mod tests {
             resolve_override_path(r"~\pi\agent"),
             home.join("pi").join("agent")
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn settings_hermes_override_reaches_agent_configs_host() {
+        let home = tempfile::tempdir().expect("temp home");
+        let custom = tempfile::tempdir().expect("custom hermes dir");
+        let prev_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        let prev_hermes_home = std::env::var_os("HERMES_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::env::set_var("HERMES_HOME", "/tmp/should-be-ignored");
+
+        let previous_settings = get_settings();
+        let mut updated = previous_settings.clone();
+        updated.hermes_config_dir = Some(custom.path().to_string_lossy().to_string());
+        update_settings(updated).expect("update settings");
+
+        let resolved = crate::hermes_config::get_hermes_dir();
+
+        let _ = update_settings(previous_settings);
+        match prev_hermes_home {
+            Some(v) => std::env::set_var("HERMES_HOME", v),
+            None => std::env::remove_var("HERMES_HOME"),
+        }
+        match prev_test_home {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+
+        assert_eq!(resolved, custom.path());
     }
 }

@@ -1,4 +1,7 @@
 //! Qoder's native catalog and displayed messages outlive its execution journal.
+//! Native deletion is currently disabled (VaryAI-only cleanup); this module is
+//! retained so legacy recycle-bin manifests continue to deserialize cleanly.
+#![allow(dead_code)]
 use super::*;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -8,7 +11,7 @@ const UNAVAILABLE: &str = "sessionHistory.qoderNativeUnavailable";
 const SCRIPT: &str = include_str!("../../../../../resources/qoder-history.js");
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Native {
+pub(crate) struct Native {
     id: String,
     cwd: String,
     data_dir: PathBuf,
@@ -117,7 +120,7 @@ impl Native {
             .await
             .map_err(|_| UNAVAILABLE)?;
         let mut next = 0;
-        let rpc = varyai_backend::services::doubao_checkin::rpc;
+        let rpc = varyai_ops::services::doubao_checkin::rpc;
         let targets = rpc(&mut socket, &mut next, None, "Target.getTargets", json!({}))
             .await
             .map_err(|_| UNAVAILABLE)?;

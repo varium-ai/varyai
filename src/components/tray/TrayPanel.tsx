@@ -12,6 +12,7 @@ import {
   securityEventRiskLabel,
 } from "@/components/security/securityEventLabels";
 import { useUpdate } from "@/contexts/UpdateContext";
+import { useAgentManifests } from "@/hooks/useAgentManifests";
 import { useSyncLanguage } from "@/hooks/useSyncLanguage";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useSettingsQuery } from "@/lib/query";
@@ -40,6 +41,7 @@ const quotaRoots = [
 const securityFilter = { view: "security_events" as const };
 export function TrayPanel() {
   const { t } = useTranslation();
+  useAgentManifests();
   const settings = useSettingsQuery();
   const i18n = useSyncLanguage(settings.data?.language);
   const client = useQueryClient();

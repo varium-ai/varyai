@@ -6,7 +6,9 @@ const UNAVAILABLE: &str = "agentConnections.modelControlUnavailable";
 const ADAPTER_REVISION: u32 = 3;
 
 pub fn supports(app: &str) -> bool {
-    matches!(app, "workbuddy" | "workbuddy-ai" | "qoder")
+    varyai_agent_spec::AgentId::parse(app).is_some_and(|id| {
+        id.spec().capabilities.default_model == varyai_agent_spec::ModelControlMode::DesktopHelper
+    })
 }
 
 /// Native loopback-debugging clients launch through the OS shell and attach the helper to their verified PID.
@@ -51,8 +53,30 @@ pub(super) fn pending(app: &str) -> bool {
         .is_ok_and(|s| s.authorized && s.pending)
 }
 
+fn adapter_revision_for(app: &str) -> u32 {
+    if let Some(helper) = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.default_model())
+        .and_then(|adapter| adapter.desktop_helper())
+    {
+        return helper.adapter_revision;
+    }
+    if app == "qoder" {
+        2
+    } else {
+        ADAPTER_REVISION
+    }
+}
+
 #[cfg(any(target_os = "macos", windows, test))]
 fn profile_root_for(app: &str) -> Option<PathBuf> {
+    if let Some(helper) = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.default_model())
+        .and_then(|adapter| adapter.desktop_helper())
+    {
+        return helper.profile_root;
+    }
     match app {
         "workbuddy" => Some(crate::workbuddy_config::get_workbuddy_dir()),
         "workbuddy-ai" => Some(crate::config::get_home_dir().join(".workbuddy-ai")),
@@ -221,20 +245,12 @@ impl Manager {
             .map_err(|_| FAILED.into())
     }
 
-    pub(super) fn sync_model_control(
-        &self,
-        receipt: &Receipt,
-        restore: bool,
-    ) -> Result<(), String> {
+    pub fn sync_model_control(&self, receipt: &Receipt, restore: bool) -> Result<(), String> {
         if !supports(&receipt.app) || !self.model_control_status(&receipt.app)?.authorized {
             return Ok(());
         }
         use sha2::{Digest, Sha256};
-        let adapter_revision = if receipt.app == "qoder" {
-            2
-        } else {
-            ADAPTER_REVISION
-        };
+        let adapter_revision = adapter_revision_for(&receipt.app);
         let model = super::model_wire(
             &receipt.model_map,
             receipt.visible_models.as_deref(),

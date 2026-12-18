@@ -7,6 +7,8 @@ import {
   type WorkspaceView,
 } from "@/components/layout/WorkspaceNavigation";
 import { AgentConnectionsPage } from "@/components/agents/AgentConnectionsPage";
+import { AgentUpdatesFooter } from "@/components/agents/AgentUpdatePanel";
+import { updatePromptState } from "@/components/agents/updatePrompts";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
 import { GatewayRuntimeStatus } from "@/components/GatewayRuntimeStatus";
@@ -16,6 +18,7 @@ import { useSettingsQuery } from "@/lib/query";
 import { proxyApi } from "@/lib/api/proxy";
 import { proxyKeys } from "@/lib/query/proxy";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
+import { useAgentManifests } from "@/hooks/useAgentManifests";
 import { useSyncLanguage } from "@/hooks/useSyncLanguage";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { isMac, DRAG_REGION_ATTR } from "@/lib/platform";
@@ -116,6 +119,7 @@ export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
     queryFn: proxyApi.getProxyStatus,
     refetchInterval: 5000,
   });
+  useAgentManifests();
   useUsageCacheBridge();
   useSyncLanguage(settings.data?.language);
   useEffect(() => {
@@ -173,6 +177,7 @@ export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
         >
           {view === "agents" && (
             <AgentConnectionsPage
+              globalUpdates
               onEditingChange={setEditor}
               onAddProvider={addProvider}
             />
@@ -207,10 +212,15 @@ export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
       </div>
       <footer className="workspace-footer">
         <span>Vary AI</span>
-        <GatewayRuntimeStatus
-          running={gateway.data?.running}
-          unavailable={gateway.isError}
-        />
+        <div className="workspace-footer-actions">
+          <GatewayRuntimeStatus
+            running={gateway.data?.running}
+            unavailable={gateway.isError}
+          />
+          {updatePromptState.visible && (
+            <AgentUpdatesFooter disabled={editor.busy} />
+          )}
+        </div>
       </footer>
       <StarInvitation
         blocked={

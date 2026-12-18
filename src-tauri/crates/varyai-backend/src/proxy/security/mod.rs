@@ -10,37 +10,37 @@ pub use varyai_dlp_core::atomic_update;
 pub mod audit_logger;
 pub use varyai_dlp_core::builtin_rules;
 pub mod chat_enrichment;
-mod completed_context;
 pub use varyai_dlp_payload::completion_evidence;
 pub use varyai_dlp_payload::completion_json;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use varyai_dlp_payload::completion_tools;
+pub(super) use varyai_dlp_restoration::completed_context;
 pub mod doubao_restoration;
 pub mod engine;
 pub use varyai_dlp_core::extractor;
-pub mod history_provenance;
+pub use varyai_dlp_restoration::history_provenance;
 pub mod http_restoration;
 pub use varyai_dlp_core::identity;
-mod output_text_matching;
 use varyai_dlp_payload::payload_budget;
 use varyai_dlp_payload::payload_buffer;
 use varyai_dlp_payload::payload_json;
+pub(super) use varyai_dlp_restoration::output_text_matching;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod payload_json_integration_tests;
 pub use varyai_dlp_core::pii;
 use varyai_dlp_payload::payload_metadata;
 use varyai_dlp_payload::payload_text;
 mod protocol_adapters;
-mod request_carriers;
+pub(super) use varyai_dlp_restoration::request_carriers;
 mod request_detection;
-mod request_plan;
+pub(super) use varyai_dlp_restoration::request_plan;
 mod request_preparation;
-mod request_transaction;
+pub(super) use varyai_dlp_restoration::request_transaction;
 pub mod response;
-pub mod response_restoration;
+pub use varyai_dlp_restoration::response_restoration;
 mod restoration_audit;
-mod restoration_contract;
-mod restoration_core;
+pub(super) use varyai_dlp_restoration::restoration_contract;
+pub(super) use varyai_dlp_restoration::restoration_core;
 mod restoration_policy;
 pub use varyai_dlp_core::restore_diagnostics;
 pub mod runtime;
@@ -48,7 +48,7 @@ pub use varyai_dlp_core::token_error;
 pub use varyai_dlp_core::token_format;
 pub use varyai_dlp_core::token_format_diagnostics;
 use varyai_dlp_payload::token_store_owners;
-mod tokenization;
+pub(super) use varyai_dlp_restoration::tokenization;
 pub mod upstream_error;
 mod upstream_guard;
 #[allow(unused_imports)]
@@ -81,8 +81,7 @@ mod atomic_compat_tests;
 #[path = "tests/atomic_update_tests.rs"]
 mod atomic_update_tests;
 #[cfg(test)]
-#[path = "tests/history_test_process.rs"]
-pub(super) mod history_test_process;
+pub(super) use varyai_dlp_restoration::history_test_process;
 
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/aggregation_tests.rs"]
@@ -96,6 +95,55 @@ mod c3_responses_integration_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c5_native_evidence_tests.rs"]
 mod c5_native_evidence_tests;
+#[cfg(test)]
+#[path = "tests"]
+mod finalization_tests {
+    #[allow(unused_imports)]
+    use super::{
+        completed_context::ActualAttemptBinding,
+        payload_budget::PayloadBudget,
+        response_restoration::{finalization::*, RestoreError},
+        restoration_contract::{Framing, Operation, ProtocolPair, UpstreamProtocol},
+        restoration_core::{AttemptProvenance, ResponseLifecycle},
+        tokenization::{DlpRequestLease, TokenError},
+    };
+    #[allow(unused_imports)]
+    use bytes::Bytes;
+    #[allow(unused_imports)]
+    use serde_json::{json, Value};
+    #[allow(unused_imports)]
+    use std::sync::Arc;
+
+    #[path = "c5_native_finalization_tests.rs"]
+    mod c5_native_finalization_tests;
+
+    #[path = "c5_native_sse_finalization_tests.rs"]
+    mod c5_native_sse_finalization_tests;
+}
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
+#[path = "tests"]
+mod converted_sse_owner_external_tests {
+    #[allow(unused_imports)]
+    use super::{
+        completed_context::ActualAttemptBinding,
+        payload_budget::PayloadBudget,
+        response_restoration::*,
+        restoration_contract::{
+            ClientProtocol, Framing, Operation, ProtocolPair, UpstreamProtocol,
+        },
+        restoration_core::{AttemptProvenance, ResponseLifecycle},
+        tokenization::{DlpRequestLease, TokenError},
+    };
+    #[allow(unused_imports)]
+    use bytes::Bytes;
+    #[allow(unused_imports)]
+    use serde_json::{json, Value};
+    #[allow(unused_imports)]
+    use std::sync::Arc;
+
+    #[path = "c3_converted_sse_owner_tests.rs"]
+    mod converted_sse_owner_tests;
+}
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 #[path = "tests/c5_native_import_tests.rs"]
 mod c5_native_import_tests;
@@ -484,24 +532,10 @@ pub fn audit_session_id(app_type: &AppType, headers: &HeaderMap, body: &Value) -
         {
             return edition.session_id(id);
         }
-        let prefix = format!("{}_", app_type.as_str());
-        let id = if matches!(
-            app_type,
-            AppType::WorkBuddy
-                | AppType::WorkBuddyAi
-                | AppType::Kimi
-                | AppType::Qwen
-                | AppType::ZCode
-                | AppType::DeepSeekHarness
-                | AppType::Glm
-                | AppType::OpenCode
-                | AppType::Hermes
-                | AppType::DoubaoWork
-        ) && !id.starts_with(&prefix)
-        {
-            format!("{prefix}{id}")
-        } else {
-            id.to_string()
+        let audit = crate::agent_plugin::security_audit_for(app_type.agent_id());
+        let id = match audit.audit_session_prefix {
+            Some(prefix) if !id.starts_with(prefix) => format!("{prefix}{id}"),
+            _ => id.to_string(),
         };
         (id.len() <= 256).then_some(id)
     } else {

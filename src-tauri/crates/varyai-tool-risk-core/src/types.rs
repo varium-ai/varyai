@@ -138,7 +138,7 @@ pub struct ToolRef {
 impl ToolRef {
     pub fn is_valid(&self) -> bool {
         let bounded = |s: &str| !s.trim().is_empty() && s == s.trim() && s.len() <= 512;
-        KNOWN_CLIENTS.contains(&self.client.as_str())
+        is_known_client(&self.client)
             && bounded(&self.name)
             && [&self.namespace, &self.definition_ref, &self.server_identity]
                 .into_iter()
@@ -300,6 +300,10 @@ pub const KNOWN_REASON_CODES: &[&str] = &[
     "destructive_sql",
 ];
 
+pub fn is_known_client(client: &str) -> bool {
+    crate::adapters::schema_for_client(client).is_some()
+}
+
 pub const KNOWN_CLIENTS: &[&str] = &[
     "claude",
     "claude_code",
@@ -452,17 +456,20 @@ impl ToolRiskRule {
         {
             return Err(DescriptionTooLong);
         }
-        for (list, allowed) in [
-            (&self.selector.sources, KNOWN_SOURCES),
-            (&self.selector.clients, KNOWN_CLIENTS),
-        ] {
-            if let Some(list) = list {
-                if list.is_empty()
-                    || list.len() > MAX_VALUES_PER_CONDITION
-                    || list.iter().any(|s| !allowed.contains(&s.as_str()))
-                {
-                    return Err(InvalidSelector);
-                }
+        if let Some(list) = &self.selector.sources {
+            if list.is_empty()
+                || list.len() > MAX_VALUES_PER_CONDITION
+                || list.iter().any(|s| !KNOWN_SOURCES.contains(&s.as_str()))
+            {
+                return Err(InvalidSelector);
+            }
+        }
+        if let Some(list) = &self.selector.clients {
+            if list.is_empty()
+                || list.len() > MAX_VALUES_PER_CONDITION
+                || list.iter().any(|s| !is_known_client(s))
+            {
+                return Err(InvalidSelector);
             }
         }
         match &self.selector.target {

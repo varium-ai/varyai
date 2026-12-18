@@ -122,6 +122,57 @@
   margin-left: auto;
 }
 
+.agent-directory-complete {
+  display: flex;
+  min-height: 300px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 40px 20px;
+  text-align: center;
+}
+
+.agent-directory-complete-status {
+  display: flex;
+  max-width: 360px;
+  flex-direction: column;
+  align-items: center;
+}
+
+.agent-directory-complete-icon {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 20px;
+  place-items: center;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--success) 9%, var(--mp-card));
+  color: var(--success);
+}
+
+.agent-directory-complete h2 {
+  margin: 0;
+  color: var(--mp-fg);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.agent-directory-complete p {
+  margin: 8px 0 0;
+  color: var(--mp-muted);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.agent-directory-complete > button {
+  height: 32px;
+  max-width: 100%;
+  white-space: normal;
+}
+
 .agent-directory-rows,
 .vary-agents [role="tabpanel"] > .mp-agent-empty {
   border: 1px solid var(--mp-line);

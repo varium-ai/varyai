@@ -1,4 +1,6 @@
 export type { AppId } from "./types";
+export { agentManifestsApi } from "./agentManifests";
+export type { AgentManifest, AgentCapabilities } from "./agentManifests";
 export { piApi } from "./pi";
 export { providersApi, universalProvidersApi } from "./providers";
 export { providerRequestsApi } from "./providerRequests";

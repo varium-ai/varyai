@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { deterministicMtimeForBlobSha } from "../ci-restore-git-mtime.mjs";
 import {
   batchTestNames,
   collectHarnessMap,
@@ -9,6 +9,14 @@ import {
   parseShardSpec,
   selectShardTests,
 } from "../ci-rust-sharded-tests.mjs";
+
+test("Cargo sees fresh checkout times for workspace sources after cache restore", () => {
+  const workflow = readFileSync(
+    new URL("../../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(workflow, /run: .*ci-restore-git-mtime/);
+});
 
 test("parseShardSpec validates bounds and rejects malformed specs", () => {
   assert.deepEqual(parseShardSpec("1/4"), { index: 1, total: 4 });
@@ -148,20 +156,4 @@ test("selectShardTests spreads heavy tests across distinct shards", () => {
   }
   seen.sort();
   assert.deepEqual(seen, all);
-});
-
-test("deterministicMtimeForBlobSha produces stable past timestamps", () => {
-  const a1 = deterministicMtimeForBlobSha(
-    "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
-  );
-  const a2 = deterministicMtimeForBlobSha(
-    "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
-  );
-  const b = deterministicMtimeForBlobSha(
-    "deadbeef00000000000000000000000000000000",
-  );
-  assert.equal(a1, a2);
-  assert.notEqual(a1, b);
-  assert.ok(a1 >= 1_600_000_000 && a1 < 1_700_000_000);
-  assert.throws(() => deterministicMtimeForBlobSha("not-hex"));
 });

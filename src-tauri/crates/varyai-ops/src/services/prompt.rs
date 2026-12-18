@@ -1,12 +1,12 @@
 use indexmap::IndexMap;
 use std::path::Path;
 
+use crate::services::pi_prompt_files::PiAgentsFileGuard;
 use varyai_backend::app_config::AppType;
 use varyai_backend::config::write_text_file;
 use varyai_backend::error::AppError;
 use varyai_backend::prompt::Prompt;
 use varyai_backend::prompt_files::prompt_file_path;
-use varyai_backend::services::pi_prompt_files::PiAgentsFileGuard;
 use varyai_backend::store::AppState;
 
 /// 安全地获取当前 Unix 时间戳
@@ -61,8 +61,7 @@ impl PromptService {
         }
         // Restore replaces the DB before projecting it to live files. Never
         // backfill a stale live file into the restored DB during that window.
-        let Ok(_sync_guard) = varyai_backend::services::sync_protocol::sync_mutex().try_lock()
-        else {
+        let Ok(_sync_guard) = crate::services::sync_protocol::sync_mutex().try_lock() else {
             return state.db.get_prompts(app.as_str());
         };
         let mut prompts = state.db.get_prompts(app.as_str())?;

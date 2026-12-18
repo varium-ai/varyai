@@ -1364,20 +1364,116 @@
   height: auto;
   object-fit: contain;
 }
+.history-image-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: rgb(0 0 0 / 45%);
+}
 .history-image-preview {
-  border: 0;
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   padding: 0;
-  max-width: 94vw;
-  max-height: 94vh;
+  border: 0;
+  border-radius: 0;
   background: transparent;
-  cursor: zoom-out;
+  color: #fff;
+  box-shadow: none;
 }
-.history-image-preview::backdrop {
-  background: rgb(0 0 0 / 75%);
+.history-image-preview:focus {
+  outline: none;
 }
-.history-image-preview img {
+.history-image-toolbar {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1px solid #dedede;
+  border-radius: 10px;
+  background: #fff;
+  color: #171717;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+}
+.history-image-toolbar button,
+.history-image-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
+}
+.history-image-toolbar button:hover:not(:disabled) {
+  background: #f0f0f0;
+}
+.history-image-close:hover {
+  background: rgb(255 255 255 / 15%);
+}
+.history-image-toolbar button:disabled {
+  opacity: 0.35;
+}
+.history-image-toolbar button:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.history-image-close:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.history-image-toolbar output {
+  min-width: 48px;
+  text-align: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.history-image-close {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  right: 12px;
+}
+.history-image-viewport {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.history-image-viewport::-webkit-scrollbar {
   display: block;
-  max-width: 94vw;
-  max-height: 94vh;
+  width: 8px;
+  height: 8px;
+}
+.history-image-viewport::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 35%);
+  border-radius: 4px;
+}
+.history-image-canvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 100%;
+  min-height: 100%;
+}
+.history-image-canvas img {
+  display: block;
+  flex: none;
+  max-width: none;
   object-fit: contain;
 }

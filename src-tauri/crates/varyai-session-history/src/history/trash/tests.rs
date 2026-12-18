@@ -1,20 +1,18 @@
+#![allow(dead_code)]
 use super::*;
 use crate::access::AgentAccessExt;
 use rusqlite::Connection;
 use serde_json::json;
 
-#[test]
-fn journal_trash_titles_match_history() {
+#[cfg(feature = "test-support")]
+pub fn journal_trash_titles_match_history() {
     const NAME: &str = "VARY_JOURNAL_TITLE_FIXTURE";
     let Some(path) = std::env::var_os(NAME) else {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         fs::write(root.join("title.marker"), []).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "session_manager::history::trash::tests::journal_trash_titles_match_history",
-            ])
+            .args(["--exact", "journal_trash_titles_match_history"])
             .env(NAME, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("HOME", &root)
@@ -29,7 +27,7 @@ fn journal_trash_titles_match_history() {
     assert!(varyai_backend::config::get_device_config_dir().starts_with(&fixture));
     for (agent, folder, local) in [
         (Agent::Qoder, "projects/demo", true),
-        (Agent::Qoder, "projects/demo/transcript", false),
+        (Agent::Qoder, "projects/demo/transcript", true),
         (Agent::Qwen, "projects/demo/chats", false),
     ] {
         let root = agent.home().unwrap();
@@ -46,12 +44,15 @@ fn journal_trash_titles_match_history() {
             .pop()
             .unwrap();
         assert_eq!(native.title.as_deref(), Some("Synthetic question"));
-        let recycle = || move_sessions(agent, vec![native.reference.clone()]);
-        if local {
-            recycle().unwrap();
-        } else {
-            qoder::with_fixture(recycle).unwrap();
-        }
+        assert_eq!(
+            native.cleanup_effect,
+            if local {
+                Effect::VaryOnly
+            } else {
+                Effect::NativeRecycle
+            }
+        );
+        move_sessions(agent, vec![native.reference.clone()]).unwrap();
         let read = || {
             list(agent, |_| String::new())
                 .unwrap()
@@ -61,6 +62,14 @@ fn journal_trash_titles_match_history() {
         };
         let entry = read();
         assert_eq!(entry.title, native.title);
+        assert_eq!(
+            entry.cleanup_effect,
+            if local {
+                Effect::VaryOnly
+            } else {
+                Effect::NativeRecycle
+            }
+        );
         assert_eq!(root.join(&path).exists(), local);
         if !local {
             let grant = Grant::acquire(agent).unwrap();
@@ -100,8 +109,8 @@ fn age(path: &Path) {
     super::super::trash_tests::idle(path);
 }
 
-#[test]
-fn cleanup_effects_distinguish_native_files_from_shared_stores() {
+#[cfg(feature = "test-support")]
+pub fn cleanup_effects_distinguish_native_files_from_shared_stores() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let mut file = FileEntry {
@@ -114,38 +123,74 @@ fn cleanup_effects_distinguish_native_files_from_shared_stores() {
         archived: false,
         summary: None,
     };
-    assert_eq!(effect(Agent::Hermes, &root, &file), Effect::NativeRecycle);
+    assert_eq!(effect(Agent::Hermes, &root, &file), Effect::VaryOnly);
     write(&root, Path::new("state.db"), b"unsupported database");
     assert_eq!(effect(Agent::Hermes, &root, &file), Effect::VaryOnly);
     file.path = "state.db".into();
     assert_eq!(effect(Agent::Hermes, &root, &file), Effect::VaryOnly);
     file.path = "storage/session/project/ses_synthetic.json".into();
     file.id = "ses_synthetic".into();
-    assert_eq!(effect(Agent::Opencode, &root, &file), Effect::NativeRecycle);
+    assert_eq!(effect(Agent::Opencode, &root, &file), Effect::VaryOnly);
     file.path = "opencode.db/session/ses_synthetic".into();
     assert_eq!(effect(Agent::Opencode, &root, &file), Effect::VaryOnly);
-    for agent in [Agent::DoubaoWork, Agent::T3code, Agent::Bosagent] {
-        assert_eq!(effect(agent, &root, &file), Effect::VaryOnly);
+    for (agent, path) in [
+        (
+            Agent::ClaudeDesktop,
+            "claude-code-sessions/acct/org/local_synthetic.json",
+        ),
+        (Agent::Workbuddy, "workbuddy.db"),
+        (Agent::Workbuddy, "projects/p/synthetic.jsonl"),
+        (Agent::WorkbuddyAi, "workbuddy.db"),
+        (Agent::Qoder, "projects/p/transcript/synthetic.jsonl"),
+        (Agent::DoubaoWork, "conversation.jsonl"),
+        (Agent::T3code, "conversation.jsonl"),
+        (Agent::Bosagent, "conversation.jsonl"),
+        (Agent::Zcode, "tasks-index.sqlite"),
+    ] {
+        file.path = path.into();
+        assert_eq!(effect(agent, &root, &file), Effect::VaryOnly, "{agent:?}");
     }
+    file.path = "opencode.db/session/ses_synthetic".into();
     for agent in Agent::ALL {
         let actual = effect(agent, &root, &file);
         assert!(eligible(agent, &file));
-        if matches!(
-            agent,
-            Agent::Openclaw
-                | Agent::Trae
-                | Agent::TraeIntl
-                | Agent::Opencode
-                | Agent::Hermes
-                | Agent::Zcode
-        ) {
-            assert_eq!(actual, Effect::VaryOnly);
+        if adapter(agent).is_vary_only() {
+            assert_eq!(actual, Effect::VaryOnly, "{agent:?}");
+            let staging = tempfile::tempdir().unwrap();
+            let bin = store(staging.path()).unwrap();
+            let home = store(&root).unwrap();
+            let path = PathBuf::from("synthetic-session");
+            let plan = files::Manifest {
+                task_scope: String::new(),
+                archive: None,
+                workbuddy: None,
+                qoder: None,
+                title: None,
+                project: None,
+                paths: vec![path.clone()],
+                catalogs: Vec::new(),
+            };
+            let hash = files::save(&bin, &plan).unwrap();
+            let stage = std::cell::Cell::new("test");
+            for purge in [false, true] {
+                bin.write("item-0", b"staged").unwrap();
+                home.write(&path, b"replacement").unwrap();
+                let recover = || recover_legacy(&home, &root, &bin, &hash, purge, &stage);
+                assert_eq!(recover(), Err(STALE), "{agent:?}");
+                assert_eq!(bin.read("item-0").unwrap(), b"staged");
+                assert_eq!(home.read(&path).unwrap(), b"replacement");
+                home.remove_file(&path).unwrap();
+                recover().unwrap();
+                recover().unwrap();
+                assert_eq!(home.read(&path).unwrap(), b"staged");
+                home.remove_file(&path).unwrap();
+            }
         }
     }
 }
 
-#[test]
-fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
+#[cfg(feature = "test-support")]
+pub fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = store(&root).unwrap();
@@ -178,33 +223,24 @@ fn legacy_opencode_recycles_owned_messages_parts_and_diff() {
         archived: false,
         summary: None,
     };
-    let plan = files::plan(
-        &home,
-        &root,
-        Agent::Opencode,
-        &file,
-        display_row(Agent::Opencode, &root, &home, &file, &mut 0).unwrap(),
-    )
-    .unwrap();
-    let bin_dir = tempfile::tempdir_in(&root).unwrap();
-    let bin = store(bin_dir.path()).unwrap();
-    files::transfer(&home, &bin, &plan, false).unwrap();
-    for path in &plan.paths {
-        assert!(!root.join(path).exists());
-    }
-    assert!(root
-        .join("storage/session/project/ses_neighbor.json")
-        .exists());
-    files::transfer(&home, &bin, &plan, true).unwrap();
-    for path in &plan.paths {
-        assert!(root.join(path).exists());
-    }
+    assert_eq!(effect(Agent::Opencode, &root, &file), Effect::VaryOnly);
     let row = display_row(Agent::Opencode, &root, &home, &file, &mut 0).unwrap();
-    write(&root, Path::new("storage/part/msg_one/prt_one.json"), br#"{"id":"prt_one","messageID":"msg_one","sessionID":"ses_other","type":"text","text":"Synthetic prompt"}"#);
-    age(&root);
-    assert!(files::plan(&home, &root, Agent::Opencode, &file, row).is_err());
+    assert_eq!(
+        files::plan(&home, &root, Agent::Opencode, &file, row).err(),
+        Some(UNSUPPORTED)
+    );
+    for path in [
+        "storage/session/project/ses_synthetic.json",
+        "storage/message/ses_synthetic/msg_one.json",
+        "storage/part/msg_one/prt_one.json",
+        "storage/session_diff/ses_synthetic.json",
+        "storage/session/project/ses_neighbor.json",
+    ] {
+        assert!(root.join(path).exists(), "{path} must remain untouched");
+    }
 }
 
+#[cfg(test)]
 #[test]
 fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     let tmp = tempfile::tempdir().unwrap();
@@ -361,6 +397,7 @@ fn codex_purge_removes_only_the_staged_native_thread_and_owned_rows() {
     assert_eq!(files::read(&bin, &manifest_hash).unwrap().paths, plan.paths);
 }
 
+#[cfg(test)]
 #[test]
 fn codex_purge_resumes_after_staged_rollout_was_removed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -405,6 +442,7 @@ fn codex_purge_resumes_after_staged_rollout_was_removed() {
     );
 }
 
+#[cfg(test)]
 #[test]
 fn deepseek_purge_removes_only_identical_recreated_projection_cache() {
     let tmp = tempfile::tempdir().unwrap();
@@ -423,24 +461,30 @@ fn deepseek_purge_removes_only_identical_recreated_projection_cache() {
         workbuddy: None,
         qoder: None,
     };
+    let is_cache = |p: &Path| {
+        p.parent() == Some(Path::new("storages/session_projcache/sessions"))
+            && p.extension().is_some_and(|ext| ext == "json")
+    };
     write(&root, &cache, b"{\"version\":1}");
     write(bin_tmp.path(), Path::new("item-0"), b"{\"version\":1}");
-    files::purge_recreated_projection_cache(&home, &bin, &plan).unwrap();
+    files::purge_recreated_identical_paths(&home, &bin, &plan, is_cache).unwrap();
     assert!(!root.join(&cache).exists());
     write(&root, &cache, b"{\"version\":2}");
-    assert!(files::purge_recreated_projection_cache(&home, &bin, &plan).is_err());
+    assert!(files::purge_recreated_identical_paths(&home, &bin, &plan, is_cache).is_err());
     assert_eq!(fs::read(root.join(&cache)).unwrap(), b"{\"version\":2}");
-    files::purge_recreated_projection_cache(
+    files::purge_recreated_identical_paths(
         &home,
         &bin,
         &files::Manifest {
             paths: vec![PathBuf::from("unrelated.json")],
             ..plan
         },
+        is_cache,
     )
     .unwrap();
 }
 
+#[cfg(test)]
 #[test]
 fn identical_deepseek_projection_cache_can_be_restored_after_native_restart() {
     let tmp = tempfile::tempdir().unwrap();
@@ -459,18 +503,23 @@ fn identical_deepseek_projection_cache_can_be_restored_after_native_restart() {
         workbuddy: None,
         qoder: None,
     };
+    let is_cache = |p: &Path| {
+        p.parent() == Some(Path::new("storages/session_projcache/sessions"))
+            && p.extension().is_some_and(|ext| ext == "json")
+    };
     write(&root, &cache, b"{\"version\":1,\"record\":{}}\n");
     write(
         bin_tmp.path(),
         Path::new("item-0"),
         b"{\"version\":1,\"record\":{}}\n",
     );
-    files::transfer(&home, &bin, &plan, true).unwrap();
+    files::transfer(&home, &bin, &plan, true, is_cache).unwrap();
     write(&root, &cache, b"{\"version\":2}");
-    assert!(files::transfer(&home, &bin, &plan, true).is_err());
+    assert!(files::transfer(&home, &bin, &plan, true, is_cache).is_err());
     assert_eq!(fs::read(root.join(cache)).unwrap(), b"{\"version\":2}");
 }
 
+#[cfg(test)]
 #[test]
 fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
     let tmp = tempfile::tempdir().unwrap();
@@ -505,7 +554,7 @@ fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
         summary: None,
     };
     assert_eq!(
-        family::owned(&home, &root, Agent::Codex, &file).unwrap(),
+        codex::owned(&home, &root, &file).unwrap(),
         vec![(id, selected_path)]
     );
     let original = fs::read(root.join(&legacy)).unwrap();
@@ -520,15 +569,14 @@ fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
         archived: false,
         summary: None,
     };
-    assert!(family::owned(&home, &root, Agent::Codex, &file).is_err());
+    assert!(codex::owned(&home, &root, &file).is_err());
 }
 
-#[test]
-fn native_artifacts_and_catalogs_restore_by_identity() {
+#[cfg(feature = "test-support")]
+pub fn native_artifacts_and_catalogs_restore_by_identity() {
     for agent in [
         Agent::Pi,
         Agent::Omp,
-        Agent::Qoder,
         Agent::Grok,
         Agent::DeepseekHarness,
         Agent::Qwen,
@@ -612,22 +660,6 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
                 selected
             }
             Agent::Pi | Agent::Omp => Path::new("--project--").join(format!("stamp_{id}.jsonl")),
-            Agent::Qoder => Path::new("projects/test/transcript").join(format!("{id}.jsonl")),
-            Agent::Workbuddy | Agent::WorkbuddyAi => {
-                let connection = Connection::open(root.join("workbuddy.db")).unwrap();
-                connection
-                    .execute_batch(
-                        "CREATE TABLE sessions(id TEXT PRIMARY KEY,deleted_at INTEGER,title TEXT)",
-                    )
-                    .unwrap();
-                for x in [&id, &fork] {
-                    connection
-                        .execute("INSERT INTO sessions VALUES (?1,NULL,'Fixture')", [x])
-                        .unwrap();
-                }
-                db = Some(connection);
-                Path::new("projects/test").join(format!("{id}.jsonl"))
-            }
             Agent::Gemini => Path::new("tmp/test/chats").join(format!("session-{}.json", &id[..8])),
             Agent::Qwen => Path::new("projects/test/chats").join(format!("{id}.jsonl")),
             _ => unreachable!(),
@@ -635,10 +667,7 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
         if !matches!(agent, Agent::Grok | Agent::DeepseekHarness) {
             write(&root, &path, b"{}\n");
             owned.push(path.clone());
-            if matches!(
-                agent,
-                Agent::Omp | Agent::Qoder | Agent::Workbuddy | Agent::WorkbuddyAi
-            ) {
+            if agent == Agent::Omp {
                 let sidecar = path.with_extension("");
                 write(&root, &sidecar.join("owned"), b"fixture");
                 owned.push(sidecar);
@@ -672,28 +701,22 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
             model: None,
         };
         let plan = || {
-            super::qoder::with_fixture(|| {
-                files::plan(&home, &root, agent, &file, {
-                    let mut row = display_row(agent, &root, &home, &file, &mut 0).unwrap();
-                    row.project = Some("/fixture".into());
-                    row
-                })
+            files::plan(&home, &root, agent, &file, {
+                let mut row = display_row(agent, &root, &home, &file, &mut 0).unwrap();
+                row.project = Some("/fixture".into());
+                row
             })
         };
         assert!(
             matches!(plan(), Err("sessionHistory.nativeActive")),
             "{agent:?}"
         );
-        if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-            super::super::trash_tests::idle(&root.join(&path));
-            assert!(matches!(plan(), Err("sessionHistory.nativeActive")));
-        }
         age(&root);
         let plan = plan().unwrap();
         let bin_dir = tempfile::tempdir_in(&root).unwrap();
         let bin = store(bin_dir.path()).unwrap();
         catalog::apply(&plan.catalogs, &root, false).unwrap();
-        files::transfer(&home, &bin, &plan, false).unwrap();
+        files::transfer(&home, &bin, &plan, false, |_| false).unwrap();
         assert!(owned.iter().all(|p| !root.join(p).exists()), "{agent:?}");
         assert!(unrelated.iter().all(|p| root.join(p).exists()), "{agent:?}");
         if let Some(db) = &db {
@@ -712,13 +735,13 @@ fn native_artifacts_and_catalogs_restore_by_identity() {
                 if agent == Agent::Grok { 3 } else { 2 }
             );
         }
-        files::transfer(&home, &bin, &plan, true).unwrap();
+        files::transfer(&home, &bin, &plan, true, |_| false).unwrap();
         assert!(owned.iter().all(|p| root.join(p).exists()), "{agent:?}");
     }
 }
 
-#[test]
-fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
+#[cfg(feature = "test-support")]
+pub fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
     const FIXTURE: &str = "VARY_ZCODE_LOCAL_CLEANUP_FIXTURE";
     let Some(path) = std::env::var_os(FIXTURE) else {
         let dir = tempfile::tempdir().unwrap();
@@ -726,10 +749,7 @@ fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!(
-                    "{}::zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts",
-                    module_path!().split_once("::").unwrap().1
-                ),
+                "zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts",
             ])
             .env(FIXTURE, &root)
             .env("CC_SWITCH_TEST_HOME", &root)
@@ -896,6 +916,7 @@ fn zcode_cleanup_preserves_native_data_and_accepts_legacy_receipts() {
     assert_eq!((fs::read(native).unwrap(), fs::read(body).unwrap()), before);
 }
 
+#[cfg(test)]
 #[test]
 fn codex_catalog_round_trip_preserves_remote_hosts_and_versioned_columns() {
     let dir = tempfile::tempdir().unwrap();
@@ -939,8 +960,8 @@ fn codex_catalog_round_trip_preserves_remote_hosts_and_versioned_columns() {
     );
 }
 
-#[test]
-fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
+#[cfg(feature = "test-support")]
+pub fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let home = store(&root).unwrap();
@@ -959,50 +980,193 @@ fn desktop_cleanup_preserves_the_native_card_and_its_owned_cowork_folder() {
         let (entries, _) = walk(&home, Agent::ClaudeDesktop, &root).unwrap();
         let file = entries.iter().find(|f| f.path == card).unwrap();
         assert!(eligible(Agent::ClaudeDesktop, file));
-        let plan = files::plan(
-            &home,
-            &root,
-            Agent::ClaudeDesktop,
-            file,
-            display_row(Agent::ClaudeDesktop, &root, &home, file, &mut 0).unwrap(),
-        )
-        .unwrap();
-        let patch = plan.archive.as_ref().unwrap();
-        patch.set_archived(&home, &card, true).unwrap();
-        let archived: serde_json::Value =
-            serde_json::from_slice(&home.read(&card).unwrap()).unwrap();
-        assert_eq!(archived["isArchived"], true);
-        assert_eq!(archived["retainedField"], original["retainedField"]);
-        patch.set_archived(&home, &card, false).unwrap();
+        assert_eq!(effect(Agent::ClaudeDesktop, &root, file), Effect::VaryOnly);
+        let row = display_row(Agent::ClaudeDesktop, &root, &home, file, &mut 0).unwrap();
+        assert_eq!(
+            files::plan(&home, &root, Agent::ClaudeDesktop, file, row).err(),
+            Some(UNSUPPORTED)
+        );
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&home.read(&card).unwrap()).unwrap(),
             original
         );
+        if mode == "local-agent-mode-sessions" {
+            assert_eq!(
+                fs::read(root.join(&folder).join("uploads/fixture.txt")).unwrap(),
+                b"original"
+            );
+        }
+        let staging = tempfile::tempdir().unwrap();
+        let bin = store(staging.path()).unwrap();
+        let plan: files::Manifest = serde_json::from_value(json!({
+            "paths": [&card],
+            "desktop_card": {"local_id":local,"native_id":cli,"created_at":1000,"was_archived":false}
+        })).unwrap();
+        let hash = files::save(&bin, &plan).unwrap();
+        let stage = std::cell::Cell::new("test");
+        let mut archived = original.clone();
+        archived["isArchived"] = json!(true);
+        bin.write("item-0", serde_json::to_vec(&archived).unwrap())
+            .unwrap();
         assert_eq!(
-            plan.paths.contains(&folder),
-            mode == "local-agent-mode-sessions"
+            recover_legacy(&home, &root, &bin, &hash, false, &stage),
+            Err(STALE)
         );
-        patch.set_archived(&home, &card, true).unwrap();
-        let bin_dir = tempfile::tempdir_in(&root).unwrap();
-        let bin = store(bin_dir.path()).unwrap();
-        if mode == "local-agent-mode-sessions" {
-            let other = base.join("local_12345678-0000-4000-8000-000000000099.json");
-            write(&root, &other, b"{}");
-            assert!(patch.verify_purge(&home, &bin, &plan.paths).is_err());
-            assert!(root.join(&folder).exists());
-            home.remove_file(other).unwrap();
-        }
-        assert!(patch.verify_purge(&home, &bin, &plan.paths).is_ok());
-        files::transfer(&home, &bin, &plan, false).unwrap();
-        assert!(!root.join(&card).exists());
-        if mode == "local-agent-mode-sessions" {
-            assert!(!root.join(&folder).exists());
-        }
+        assert!(bin.read("item-0").is_ok());
+        home.remove_file(&card).unwrap();
+        recover_legacy(&home, &root, &bin, &hash, false, &stage).unwrap();
+        assert_eq!(archive::document(&home, &card).unwrap().1, original);
     }
 }
 
-#[test]
-fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
+#[cfg(feature = "test-support")]
+pub fn vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_data() {
+    const FIXTURE: &str = "VARY_LEGACY_STAGED_VARY_ONLY_FIXTURE";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "vary_only_purge_restores_pre_upgrade_staged_files_without_deleting_native_data",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(path);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+    let agent = Agent::Qoder;
+    let root = agent.home().unwrap();
+    assert!(root.starts_with(&fixture));
+    let rel = PathBuf::from("projects/demo/transcript/legacy.jsonl");
+    let body = format!(
+        "{}\n",
+        json!({"type":"user","sessionId":"legacy","uuid":"u","parentUuid":null,"cwd":"/fixture","message":{"role":"user","content":"Legacy staged prompt"}})
+    );
+    fs::create_dir_all(root.join("projects/demo/transcript")).unwrap();
+    let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+    super::super::super::access::update(agent, Some(&scope)).unwrap();
+    let grant = Grant::acquire(agent).unwrap();
+    let home = store(&root).unwrap();
+    // Simulate a pre-upgrade Qoder recycle-bin entry whose native file was physically staged in `.bin`.
+    let key = digest(Uuid::new_v4().as_bytes());
+    let bin = files::bin(&home, &key, true).unwrap();
+    bin.write("item-0", body.as_bytes()).unwrap();
+    let plan = files::Manifest {
+        task_scope: String::new(),
+        archive: None,
+        workbuddy: None,
+        qoder: None,
+        title: None,
+        project: Some("/fixture".into()),
+        paths: vec![rel.clone()],
+        catalogs: Vec::new(),
+    };
+    let hash = files::save(&bin, &plan).unwrap();
+    drop(bin);
+    let mut index = load(&grant).unwrap();
+    index.insert(
+        "legacy".into(),
+        Some(Deleted {
+            key: key.clone(),
+            native_key: None,
+            deleted_at: 1,
+            root_index: 0,
+            gateway_cutoff: Some(1),
+            manifest: Some(hash),
+            phase: Phase::Ready,
+        }),
+    );
+    save_index(&grant, &index).unwrap();
+    let entry = list(agent, str::to_owned).unwrap().entries.pop().unwrap();
+    assert_eq!(entry.cleanup_effect, Effect::VaryOnly);
+    assert_eq!(entry.title.as_deref(), Some("Legacy staged prompt"));
+    assert!(!root.join(&rel).exists());
+    let receipt = fs::read(grant_index_path(&grant)).unwrap();
+    let bin = || files::bin(&home, &key, false).unwrap();
+    let manifest = bin().read("manifest.json").unwrap();
+    let check_pending = || {
+        assert_eq!(bin().read("item-0").unwrap(), body.as_bytes());
+        assert_eq!(fs::read(grant_index_path(&grant)).unwrap(), receipt);
+        assert_eq!(list(agent, str::to_owned).unwrap().entries.len(), 1);
+    };
+    for action in [restore, purge] {
+        fs::write(root.join(&rel), b"new native file").unwrap();
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        assert_eq!(fs::read(root.join(&rel)).unwrap(), b"new native file");
+        check_pending();
+        fs::remove_file(root.join(&rel)).unwrap();
+
+        bin().write("manifest.json", b"damaged").unwrap();
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        check_pending();
+        bin().remove_file("manifest.json").unwrap();
+        assert!(action(entry.reference.clone()).is_err());
+        check_pending();
+        bin().remove_file("item-0").unwrap();
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        assert_eq!(fs::read(grant_index_path(&grant)).unwrap(), receipt);
+        bin().write("item-0", body.as_bytes()).unwrap();
+        bin().write("manifest.json", &manifest).unwrap();
+    }
+    bin().write("item-9", b"unlisted").unwrap();
+    assert_eq!(purge(entry.reference.clone()), Err(STALE));
+    assert_eq!(bin().read("item-9").unwrap(), b"unlisted");
+    assert_eq!(bin().read("manifest.json").unwrap(), manifest);
+    bin().remove_file("item-9").unwrap();
+    // An interruption after moving the file can leave the native catalog unavailable.
+    let db_path = root.join("session_search.sqlite");
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_docs(session_id TEXT PRIMARY KEY, content TEXT);
+        INSERT INTO session_docs VALUES ('legacy', 'original');",
+    )
+    .unwrap();
+    let mut plan = plan;
+    plan.catalogs = catalog::capture(Agent::Grok, &root, &["legacy".into()]).unwrap();
+    db.execute_batch("UPDATE session_docs SET content='replacement'")
+        .unwrap();
+    bin().remove_file("manifest.json").unwrap();
+    let hash = files::save(&bin(), &plan).unwrap();
+    index.get_mut("legacy").unwrap().as_mut().unwrap().manifest = Some(hash.clone());
+    save_index(&grant, &index).unwrap();
+    for action in [restore, purge] {
+        assert_eq!(action(entry.reference.clone()), Err(STALE));
+        assert!(files::read(&bin(), &hash).is_ok());
+        assert_eq!(fs::read_to_string(root.join(&rel)).unwrap(), body);
+        assert_eq!(
+            load(&grant).unwrap()["legacy"]
+                .as_ref()
+                .unwrap()
+                .manifest
+                .as_ref(),
+            Some(&hash)
+        );
+    }
+    db.execute_batch("DELETE FROM session_docs").unwrap();
+    // Purging a VaryAI-only entry must return the staged native file back to disk rather than deleting it.
+    purge(entry.reference.clone()).unwrap();
+    assert!(plan.catalogs[0].original(&root));
+    assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+    assert_eq!(fs::read_to_string(root.join(&rel)).unwrap(), body);
+    assert!(hides_native(&load(&grant).unwrap(), "legacy"));
+    assert!(files::bin(&home, &key, false).is_err());
+    // Simulate a crash after removing the empty directory but before saving the final index.
+    index.get_mut("legacy").unwrap().as_mut().unwrap().phase = Phase::Restored;
+    save_index(&grant, &index).unwrap();
+    restore(entry.reference).unwrap();
+    assert!(!hides_native(&load(&grant).unwrap(), "legacy"));
+    assert_eq!(fs::read_to_string(root.join(&rel)).unwrap(), body);
+}
+
+#[cfg(feature = "test-support")]
+pub fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let home = store(root).unwrap();
@@ -1072,7 +1236,7 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     fs::remove_file(root.join(lock)).unwrap();
     compression::pack_fixture(&root.join(&state));
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();
-    files::transfer(&home, &bin, &manifest, false).unwrap();
+    files::transfer(&home, &bin, &manifest, false, |_| false).unwrap();
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();
     assert!(bin_dir
         .path()
@@ -1082,17 +1246,24 @@ fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     assert!(root.join(sibling).is_file());
 }
 
-#[test]
-fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts() {
+#[cfg(feature = "test-support")]
+pub fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts() {
     const FIXTURE: &str = "VARY_CODEX_TRASH_TITLE_FIXTURE";
     let Some(path) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "session_manager::history::trash::tests::codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts"])
-            .env(FIXTURE, &root).env("CC_SWITCH_TEST_HOME", &root)
-            .env("HOME", &root).env("CODEX_HOME", root.join("codex"))
-            .env_remove("CODEX_SQLITE_HOME").status().unwrap();
+            .args([
+                "--exact",
+                "codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env_remove("CODEX_SQLITE_HOME")
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };
@@ -1224,6 +1395,7 @@ fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts()
     }
 }
 
+#[cfg(test)]
 #[test]
 fn gemini_large_journal_recycle_card_keeps_the_list_prompt_title() {
     let temp = tempfile::tempdir().unwrap();
@@ -1267,4 +1439,192 @@ fn gemini_large_journal_recycle_card_keeps_the_list_prompt_title() {
     .unwrap();
     assert_eq!(card.title.as_deref(), Some("Synthetic visible question"));
     assert_eq!(recycled.title, card.title);
+}
+
+#[cfg(feature = "test-support")]
+pub fn gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts() {
+    const FIXTURE: &str = "VARY_GEMINI_GROK_NATIVE_PURGE_FIXTURE";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gemini_and_grok_never_downgrade_active_sessions_and_upgrade_legacy_receipts",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .env("GEMINI_CLI_HOME", root.join(".gemini-home"))
+            .env("GROK_HOME", root.join(".grok"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let fixture = PathBuf::from(path);
+    assert!(fixture.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+
+    // 1. Gemini: fresh session rejects move with nativeActive; pre-existing manifest-less receipt shows NativeRecycle and purges natively.
+    {
+        let agent = Agent::Gemini;
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&fixture));
+        let target = root.join("tmp/project/chats/session-2026-12-18T02-52-3c3ebe1c.jsonl");
+        let neighbor = root.join("tmp/project/chats/session-2026-12-18T02-50-neighbor1.jsonl");
+        let write_gemini = |p: &Path, id: &str| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let lines = format!(
+                "{}\n{}\n",
+                json!({"sessionId":id}),
+                json!({"id":"u1","type":"user","content":"Synthetic prompt"})
+            );
+            fs::write(p, lines).unwrap();
+        };
+        write_gemini(&target, "3c3ebe1c");
+        write_gemini(&neighbor, "neighbor1");
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::super::access::update(agent, Some(&scope)).unwrap();
+        let row = super::super::list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.native_id == "3c3ebe1c")
+            .unwrap();
+        assert_eq!(row.cleanup_effect, Effect::NativeRecycle);
+        // Active (< 60s) session must fail closed rather than silently downgrading to VaryOnly.
+        assert_eq!(
+            move_sessions(agent, vec![row.reference.clone()]),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+
+        // Simulate an existing manifest-less Gemini receipt created by an older build.
+        let grant = Grant::acquire(agent).unwrap();
+        let key = digest(Uuid::new_v4().as_bytes());
+        let mut index = load(&grant).unwrap();
+        index.insert(
+            "3c3ebe1c".into(),
+            Some(Deleted {
+                key: key.clone(),
+                native_key: Some(row.reference.key),
+                deleted_at: 1,
+                root_index: 0,
+                gateway_cutoff: None,
+                manifest: None,
+                phase: Phase::Ready,
+            }),
+        );
+        save_index(&grant, &index).unwrap();
+        let entry = list(agent, str::to_owned).unwrap().entries.pop().unwrap();
+        assert_eq!(entry.cleanup_effect, Effect::NativeRecycle);
+        // Still active (< 60s): purge must fail closed rather than silently dropping only VaryAI record.
+        assert_eq!(
+            purge(entry.reference.clone()),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(target.exists());
+        // Once idle, purge upgrades and deletes the native file while preserving neighbor.
+        age(&root);
+        purge(entry.reference).unwrap();
+        assert!(!target.exists());
+        assert!(neighbor.exists());
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+    }
+
+    // 2. Grok: fresh session rejects move with nativeActive; pre-existing manifest-less receipt shows NativeRecycle and deletes folder + search row.
+    {
+        let agent = Agent::Grok;
+        let root = agent.home().unwrap();
+        assert!(root.starts_with(&fixture));
+        let target_id = Uuid::new_v4().to_string();
+        let neighbor_id = Uuid::new_v4().to_string();
+        let write_grok = |id: &str| {
+            let dir = root.join("project").join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("summary.json"),
+                json!({"info":{"id":id,"cwd":"/fixture"}}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("updates.jsonl"),
+                json!({"method":"session/update","params":{"sessionId":id,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Synthetic prompt"}}}}).to_string(),
+            )
+            .unwrap();
+            dir
+        };
+        let target_dir = write_grok(&target_id);
+        let neighbor_dir = write_grok(&neighbor_id);
+        let db = Connection::open(root.join("session_search.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE session_docs(session_id TEXT PRIMARY KEY)")
+            .unwrap();
+        db.execute("INSERT INTO session_docs VALUES (?1)", [&target_id])
+            .unwrap();
+        db.execute("INSERT INTO session_docs VALUES (?1)", [&neighbor_id])
+            .unwrap();
+        let scope = digest(root.canonicalize().unwrap().to_str().unwrap().as_bytes());
+        super::super::super::access::update(agent, Some(&scope)).unwrap();
+        let row = super::super::list(agent, 0, None)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.native_id == target_id)
+            .unwrap();
+        assert_eq!(row.cleanup_effect, Effect::NativeRecycle);
+        assert_eq!(
+            move_sessions(agent, vec![row.reference.clone()]),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+
+        // Simulate an existing manifest-less Grok receipt created by an older build.
+        let grant = Grant::acquire(agent).unwrap();
+        let key = digest(Uuid::new_v4().as_bytes());
+        let mut index = load(&grant).unwrap();
+        index.insert(
+            target_id.clone(),
+            Some(Deleted {
+                key: key.clone(),
+                native_key: Some(row.reference.key),
+                deleted_at: 1,
+                root_index: 0,
+                gateway_cutoff: None,
+                manifest: None,
+                phase: Phase::Ready,
+            }),
+        );
+        save_index(&grant, &index).unwrap();
+        let entry = list(agent, str::to_owned).unwrap().entries.pop().unwrap();
+        assert_eq!(entry.cleanup_effect, Effect::NativeRecycle);
+        assert_eq!(
+            purge(entry.reference.clone()),
+            Err("sessionHistory.nativeActive")
+        );
+        assert!(target_dir.exists());
+        age(&root);
+        purge(entry.reference).unwrap();
+        assert!(!target_dir.exists());
+        assert!(neighbor_dir.exists());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM session_docs WHERE session_id=?1",
+                [&target_id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM session_docs WHERE session_id=?1",
+                [&neighbor_id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert!(list(agent, str::to_owned).unwrap().entries.is_empty());
+    }
 }

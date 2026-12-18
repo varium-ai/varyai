@@ -14,18 +14,18 @@ use toml_edit::DocumentMut;
 pub mod aliases;
 mod catalog_file;
 mod health;
-mod model_cache;
-mod thread_lifecycle;
-mod threads;
 pub use health::ConfigurationIssue;
+mod model_cache;
+#[cfg(test)]
+mod model_cache_tests;
+mod thread_lifecycle;
+pub use varyai_intent_core::routing::client::threads;
 #[cfg(test)]
 mod alias_tests;
 #[cfg(test)]
 mod catalog_publication_tests;
 #[cfg(test)]
 mod mode_tests;
-#[cfg(test)]
-mod model_cache_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
@@ -592,7 +592,7 @@ pub fn catalog(
     images: &std::collections::HashMap<String, bool>,
 ) -> Result<Value, String> {
     let template: Value = serde_json::from_str(include_str!(
-        "../../../resources/codex_native_responses_template.json"
+        "../../../../../varyai-agent-configs/src/resources/codex_native_responses_template.json"
     ))
     .map_err(|_| FAILED)?;
     let models = groups
@@ -963,7 +963,7 @@ impl Manager {
             })
             .cloned())
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn activate_menu(
         &self,
         menu: Arc<crate::proxy::intent::Menu>,
@@ -971,7 +971,7 @@ impl Manager {
     ) -> Result<(), String> {
         self.activate_menu_with_native(menu, base, None, false)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn activate_menu_with_native(
         &self,
         menu: Arc<crate::proxy::intent::Menu>,

@@ -28,6 +28,7 @@ use super::system_proxy::{self, EffectiveProxy};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ClientProfile {
     Default,
+    Forwarding,
     NoRedirects,
     ForwardingNoRedirects,
 }
@@ -35,7 +36,7 @@ enum ClientProfile {
 impl ClientProfile {
     fn redirects(self) -> reqwest::redirect::Policy {
         match self {
-            Self::Default => reqwest::redirect::Policy::default(),
+            Self::Default | Self::Forwarding => reqwest::redirect::Policy::default(),
             Self::NoRedirects | Self::ForwardingNoRedirects => reqwest::redirect::Policy::none(),
         }
     }
@@ -43,7 +44,7 @@ impl ClientProfile {
     fn total_timeout(self) -> Option<Duration> {
         match self {
             Self::Default | Self::NoRedirects => Some(Duration::from_secs(600)),
-            Self::ForwardingNoRedirects => None,
+            Self::Forwarding | Self::ForwardingNoRedirects => None,
         }
     }
 }
@@ -213,6 +214,10 @@ pub fn get_forwarding_without_redirects() -> Result<Client, String> {
     get_or_build_client(ClientProfile::ForwardingNoRedirects)
 }
 
+pub fn get_forwarding() -> Result<Client, String> {
+    get_or_build_client(ClientProfile::Forwarding)
+}
+
 pub fn effective_proxy_for_url(target_url: &str) -> Option<String> {
     let parsed = url::Url::parse(target_url).ok()?;
     let explicit = get_current_proxy_url();
@@ -362,16 +367,25 @@ pub async fn send_with_header_timeout(
     request: reqwest::RequestBuilder,
     wait: Duration,
 ) -> Result<reqwest::Response, crate::HttpTransportError> {
-    tokio::time::timeout(wait, request.send())
-        .await
-        .map_err(|_| {
+    send_forwarding(request, Some(wait)).await
+}
+
+pub async fn send_forwarding(
+    request: reqwest::RequestBuilder,
+    wait: Option<Duration>,
+) -> Result<reqwest::Response, crate::HttpTransportError> {
+    let send = request.send();
+    let result = match wait {
+        Some(wait) => tokio::time::timeout(wait, send).await.map_err(|_| {
             log::warn!(
                 "[Proxy] Upstream response headers timed out after {}s",
                 wait.as_secs()
             );
             crate::HttpTransportError::Timeout("Upstream response headers timed out".into())
-        })?
-        .map_err(|err| {
+        })?,
+        None => send.await,
+    };
+    result.map_err(|err| {
             log::warn!(
                 "[Proxy] Upstream send failed: connect={} timeout={} request={} body={} status={:?} cause={} proxy_mode={}",
                 err.is_connect(),

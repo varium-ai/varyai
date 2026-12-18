@@ -65,6 +65,14 @@ pub fn version_uses_qwen_v1(version: &str) -> bool {
         .is_some_and(|major| major >= 1)
 }
 
+static QWEN_VERSION_DETECTOR: std::sync::OnceLock<fn() -> Option<String>> =
+    std::sync::OnceLock::new();
+
+/// Register the runtime Qwen CLI/desktop version detector provided by `varyai-ops`.
+pub fn register_qwen_version_detector(detector: fn() -> Option<String>) {
+    let _ = QWEN_VERSION_DETECTOR.set(detector);
+}
+
 fn detected_qwen_version() -> Option<String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(override_version) = TEST_QWEN_VERSION.with(|v| v.borrow().clone()) {
@@ -72,7 +80,7 @@ fn detected_qwen_version() -> Option<String> {
     }
     #[cfg(not(any(test, feature = "test-support")))]
     {
-        crate::commands::detect_qwen_version()
+        QWEN_VERSION_DETECTOR.get().and_then(|detect| detect())
     }
     #[cfg(any(test, feature = "test-support"))]
     {

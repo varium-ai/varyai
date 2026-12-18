@@ -138,7 +138,14 @@ fn parse_risk(value: &str) -> RiskLevel {
 static POLICY_GATE: OnceLock<DlpPolicyGate> = OnceLock::new();
 const DETECTION_CATALOG_REVISION: u64 = 1;
 
+fn history_policy_hook(revision: u64, operation: &mut dyn FnMut()) -> bool {
+    policy_gate()
+        .with_history_revision(revision, operation)
+        .is_some()
+}
+
 fn policy_gate() -> &'static DlpPolicyGate {
+    varyai_dlp_restoration::host::register_history_policy_hook(history_policy_hook);
     POLICY_GATE.get_or_init(DlpPolicyGate::new)
 }
 
@@ -541,13 +548,55 @@ mod restore_activation_tests {
 mod restore_import_tests {
     use super::*;
     use crate::database::CustomSecurityRule;
-    use crate::services::sync_protocol::security_publication_test_support::Fixture;
+
+    struct LocalFixture {
+        home: tempfile::TempDir,
+        previous_home: Option<std::ffi::OsString>,
+        previous_runtime: SecurityRuntimeConfig,
+    }
+
+    impl LocalFixture {
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let home = tempfile::tempdir()?;
+            let previous_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+            let previous_runtime = (*get_security_runtime()).clone();
+            let fixture = Self {
+                home,
+                previous_home,
+                previous_runtime,
+            };
+            std::env::set_var("CC_SWITCH_TEST_HOME", fixture.home.path());
+            let config = fixture.home.path().join(".cc-switch");
+            std::fs::create_dir_all(&config)?;
+            std::fs::File::create(config.join("cc-switch.db"))?;
+            crate::settings::reload_settings()?;
+            set_security_runtime_for_test(SecurityRuntimeConfig::default());
+            Ok(fixture)
+        }
+
+        fn target(&self) -> Result<Database, Box<dyn std::error::Error>> {
+            let db = Database::init_at(&self.home.path().join("target/cc-switch.db"))?;
+            reload_security_runtime(&db)?;
+            Ok(db)
+        }
+    }
+
+    impl Drop for LocalFixture {
+        fn drop(&mut self) {
+            set_security_runtime_for_test(self.previous_runtime.clone());
+            match self.previous_home.as_ref() {
+                Some(previous) => std::env::set_var("CC_SWITCH_TEST_HOME", previous),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+            let _ = crate::settings::reload_settings();
+        }
+    }
 
     #[test]
     #[serial_test::serial]
     fn restore_import_round_trips_and_misspellings_keep_admission_closed(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = Fixture::new()?;
+        let fixture = LocalFixture::new()?;
         let target = fixture.target()?;
         let source = Database::memory()?;
         source.save_custom_security_rule(&CustomSecurityRule {

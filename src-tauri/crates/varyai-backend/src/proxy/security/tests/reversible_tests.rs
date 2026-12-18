@@ -929,7 +929,7 @@ fn identity_entropy_failure_is_sticky_and_admission_leaves_no_state() -> Result<
 #[test]
 fn identity_namespace_source_guard_excludes_original_identity_fields_and_copies() {
     // A structural guard, not a process-memory or zeroization assertion.
-    let source = include_str!("../tokenization.rs");
+    let source = include_str!("../../../../../varyai-dlp-restoration/src/tokenization.rs");
     let namespace = source
         .split_once("struct Namespace {")
         .unwrap()
@@ -942,10 +942,10 @@ fn identity_namespace_source_guard_excludes_original_identity_fields_and_copies(
         assert!(!namespace.contains(forbidden));
     }
     let admission = source
-        .split_once("pub(super) fn admit(")
+        .split_once("pub fn admit(")
         .unwrap()
         .1
-        .split_once("pub(super) fn expire_idle_at")
+        .split_once("pub fn expire_idle_at")
         .unwrap()
         .0;
     for forbidden in [

@@ -10,79 +10,36 @@ use crate::opencode_config::get_opencode_dir;
 
 /// 返回指定应用所使用的提示词文件路径。
 pub fn prompt_file_path(app: &AppType) -> Result<PathBuf, AppError> {
-    if matches!(
-        app,
-        AppType::ClaudeDesktop
-            | AppType::WorkBuddy
-            | AppType::WorkBuddyAi
-            | AppType::Qoder
-            | AppType::Kimi
-            | AppType::Qwen
-            | AppType::ZCode
-            | AppType::DeepSeekHarness
-            | AppType::Glm
-            | AppType::Trae
-            | AppType::TraeIntl
-            | AppType::BosAgent
-            | AppType::T3Code
-            | AppType::DoubaoWork
-    ) {
+    let id = app.agent_id();
+    let Some(filename) = id.spec().prompt_filename() else {
         return Err(AppError::localized(
             "app.prompts_unsupported",
             "当前应用暂不支持 Prompts",
             "This app does not support Prompts",
         ));
-    }
-
-    let base_dir: PathBuf = match app {
-        AppType::Claude => get_base_dir_with_fallback(get_claude_settings_path(), ".claude")?,
-        AppType::Codex => get_base_dir_with_fallback(get_codex_auth_path(), ".codex")?,
-        AppType::Gemini => get_gemini_dir(),
-        AppType::GrokBuild => crate::grok_config::get_grok_config_dir(),
-        AppType::OpenCode => get_opencode_dir(),
-        AppType::OpenClaw => get_openclaw_dir(),
-        AppType::Hermes => crate::hermes_config::get_hermes_dir(),
-        AppType::Pi => crate::pi_config::get_pi_agent_dir()?,
-        AppType::ClaudeDesktop
-        | AppType::WorkBuddy
-        | AppType::WorkBuddyAi
-        | AppType::Qoder
-        | AppType::Kimi
-        | AppType::Qwen
-        | AppType::ZCode
-        | AppType::DeepSeekHarness
-        | AppType::Glm
-        | AppType::Trae
-        | AppType::TraeIntl
-        | AppType::BosAgent
-        | AppType::T3Code
-        | AppType::DoubaoWork => {
-            unreachable!("handled above")
-        }
     };
 
-    let filename = match app {
-        AppType::Claude => "CLAUDE.md",
-        AppType::Codex => "AGENTS.md",
-        AppType::Gemini => "GEMINI.md",
-        AppType::GrokBuild | AppType::OpenCode | AppType::OpenClaw => "AGENTS.md",
-        AppType::Hermes => "SOUL.md",
-        AppType::Pi => "AGENTS.md",
-        AppType::ClaudeDesktop
-        | AppType::WorkBuddy
-        | AppType::WorkBuddyAi
-        | AppType::Qoder
-        | AppType::Kimi
-        | AppType::Qwen
-        | AppType::ZCode
-        | AppType::DeepSeekHarness
-        | AppType::Glm
-        | AppType::Trae
-        | AppType::TraeIntl
-        | AppType::BosAgent
-        | AppType::T3Code
-        | AppType::DoubaoWork => {
-            unreachable!("handled above")
+    let base_dir: PathBuf = if let Some(plugin) =
+        crate::agent_plugin::global_registry().and_then(|registry| registry.get(id))
+    {
+        plugin.config_dir().map_err(AppError::Message)?
+    } else {
+        match app {
+            AppType::Claude => get_base_dir_with_fallback(get_claude_settings_path(), ".claude")?,
+            AppType::Codex => get_base_dir_with_fallback(get_codex_auth_path(), ".codex")?,
+            AppType::Gemini => get_gemini_dir(),
+            AppType::GrokBuild => crate::grok_config::get_grok_config_dir(),
+            AppType::OpenCode => get_opencode_dir(),
+            AppType::OpenClaw => get_openclaw_dir(),
+            AppType::Hermes => crate::hermes_config::get_hermes_dir(),
+            AppType::Pi => crate::pi_config::get_pi_agent_dir()?,
+            _ => {
+                return Err(AppError::localized(
+                    "app.prompts_unsupported",
+                    "当前应用暂不支持 Prompts",
+                    "This app does not support Prompts",
+                ))
+            }
         }
     };
 

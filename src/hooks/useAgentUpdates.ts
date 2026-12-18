@@ -10,6 +10,7 @@ import {
   type AgentVersion,
   type DesktopAgentInstallerInfo,
   type DesktopInstallProgress,
+  type AgentUpdateProgress,
 } from "@/lib/api/settings";
 import { compareVersions, isUpdateAvailable } from "@/lib/version";
 import type { AppId } from "@/lib/api";
@@ -98,6 +99,7 @@ type InstallTask = {
 type LifecycleState = {
   reserved: AppId[];
   active: AppId[];
+  updateProgress: Partial<Record<AppId, AgentUpdateProgress>>;
   progress: { index: number; total: number };
   pending: {
     apps: AppId[];
@@ -124,6 +126,7 @@ function createLifecycleStore() {
   let state: LifecycleState = {
     reserved: [],
     active: [],
+    updateProgress: {},
     progress: { index: 0, total: 0 },
     pending: null,
     results: [],
@@ -244,6 +247,9 @@ export function useAgentUpdates(
   });
 
   function release(selected: AppId[]) {
+    const progress = { ...store.snapshot().updateProgress };
+    for (const app of selected) delete progress[app];
+    store.set("updateProgress", progress);
     store.set(
       "reserved",
       store.snapshot().reserved.filter((app) => !selected.includes(app)),
@@ -321,11 +327,29 @@ export function useAgentUpdates(
             : desktop.data?.[app]?.version;
           let failed = false;
           let failureReason: string | undefined;
+          let receiving = true;
+          const report = (progress: AgentUpdateProgress) => {
+            if (receiving && store.snapshot().reserved.includes(app))
+              store.set("updateProgress", {
+                ...store.snapshot().updateProgress,
+                [app]: progress,
+              });
+          };
           try {
             if (tool) {
+              report({
+                stage: "running",
+                downloadedBytes: 0,
+                totalBytes: null,
+              });
               await settingsApi.runToolLifecycleAction([tool], "update");
             } else {
-              await settingsApi.updateDesktopAgent(app);
+              report({
+                stage: "checking",
+                downloadedBytes: 0,
+                totalBytes: null,
+              });
+              await settingsApi.updateDesktopAgent(app, report);
             }
           } catch (cause) {
             failed = true;
@@ -333,9 +357,26 @@ export function useAgentUpdates(
             if (!tool && typeof cause === "string") {
               failureReason = desktopUpdateFailures.get(cause);
             } else if (tool) {
-              failureReason = parseLifecycleError(cause).failureReason;
+              const failure = parseLifecycleError(cause);
+              failureReason =
+                failure.stop === "cancelled"
+                  ? "cancelled"
+                  : failure.stop === "timeout"
+                    ? "timeout"
+                    : cause === "missing_node_npm"
+                      ? "missingNode"
+                      : failure.failureReason;
             }
           }
+          receiving = false;
+          store.set("updateProgress", {
+            ...store.snapshot().updateProgress,
+            [app]: {
+              stage: "confirming",
+              downloadedBytes: 0,
+              totalBytes: null,
+            },
+          });
           const to = await observeUpdatedVersion(app, from, failed);
           const verified = !!to && !!from && compareVersions(to, from) > 0;
           record([
@@ -431,6 +472,15 @@ export function useAgentUpdates(
       previous.deferred.filter((app) => !selected.includes(app)),
     );
     store.set("reserved", [...previous.reserved, ...selected]);
+    store.set("updateProgress", {
+      ...previous.updateProgress,
+      ...Object.fromEntries(
+        selected.map((app) => [
+          app,
+          { stage: "checking", downloadedBytes: 0, totalBytes: null },
+        ]),
+      ),
+    });
     setBarShown(true);
     if (!previous.reserved.length) setResults([]);
     setProgress({
@@ -761,6 +811,7 @@ export function useAgentUpdates(
   }
   return {
     cli,
+    updateProgress: state.updateProgress,
     desktop: desktop.data,
     updatable,
     busy: aggregateBusy(state),

@@ -38,7 +38,7 @@ pub const CLAUDE_ROUTE_PREFIX: &str = "claude-";
 pub const ANTHROPIC_CLAUDE_ROUTE_PREFIX: &str = "anthropic/claude-";
 /// Claude Code env 中通过 `[1M]` 后缀声明 1M 上下文能力（匹配用 `eq_ignore_ascii_case`）。
 /// Claude Desktop schema 不接受此后缀，import 边界翻译为 `supports1m` 字段。
-pub const ONE_M_CONTEXT_MARKER: &str = "[1m]";
+pub use crate::model_capabilities::ONE_M_CONTEXT_MARKER;
 
 const CURRENT_OPUS_ROUTE_ID: &str = "claude-opus-5";
 const LEGACY_OPUS_ROUTE_ID: &str = "claude-opus-4-8";
@@ -248,7 +248,9 @@ pub fn history_data_dirs() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         let local = windows_local_app_data_dir();
-        let roaming = if cfg!(test) && std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
+        let roaming = if cfg!(any(test, feature = "test-support"))
+            && std::env::var_os("CC_SWITCH_TEST_HOME").is_some()
+        {
             local.with_file_name("Roaming")
         } else {
             dirs::config_dir().unwrap_or_else(|| local.with_file_name("Roaming"))
@@ -1677,7 +1679,9 @@ pub fn shared_catalog_edits(
     #[cfg(windows)]
     {
         let local = windows_local_app_data_dir();
-        let roaming = if cfg!(test) && std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
+        let roaming = if cfg!(any(test, feature = "test-support"))
+            && std::env::var_os("CC_SWITCH_TEST_HOME").is_some()
+        {
             local.with_file_name("Roaming")
         } else {
             std::env::var_os("APPDATA")

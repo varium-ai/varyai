@@ -1,0 +1,44 @@
+[package]
+name = "varyai-native-subscription"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+default = []
+test-support = ["varyai-backend/test-support"]
+
+[dependencies]
+varyai-backend = { path = "../varyai-backend" }
+async-stream = "0.3"
+axum = "0.7"
+base64 = "0.22"
+bytes = "1.5"
+chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
+futures = "0.3"
+http = "1"
+indexmap = { version = "2", features = ["serde"] }
+log = "0.4"
+regex = "1.10"
+reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
+ring = "0.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+tauri = { version = "2.8.2", features = ["macos-private-api", "tray-icon", "protocol-asset", "image-png"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "process", "io-util", "net"] }
+url = "2.5"
+uuid = { version = "1.11", features = ["v4", "v7"] }
+
+[dev-dependencies]
+varyai-backend = { path = "../varyai-backend", features = ["test-support"] }
+axum = "0.7"
+serial_test = "3"
+tauri = { version = "2.8.2", features = ["test"] }

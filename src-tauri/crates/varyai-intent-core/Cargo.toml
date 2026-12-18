@@ -1,0 +1,61 @@
+[package]
+name = "varyai-intent-core"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+default = []
+slim-macos-pr-tests = []
+test-support = [
+    "varyai-agent-configs/test-support",
+    "varyai-proxy-core/test-support",
+]
+
+[dependencies]
+varyai-agent-configs = { path = "../varyai-agent-configs" }
+varyai-protocol-bridge = { path = "../varyai-protocol-bridge" }
+varyai-proxy-core = { path = "../varyai-proxy-core" }
+axum = "0.7"
+base64 = "0.22"
+bytes = "1.5"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+dirs = "6.0"
+flate2 = "1"
+futures = "0.3"
+getrandom = "0.2"
+hmac = "0.12"
+http = "1"
+log = { version = "0.4", features = ["std"] }
+regex = "1.10"
+reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
+rusqlite = { version = "0.31", features = ["bundled", "backup", "hooks"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "process", "io-util", "net"] }
+toml = "0.8"
+toml_edit = "0.22"
+uuid = { version = "1.11", features = ["v4", "v7"] }
+zstd = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
+[dev-dependencies]
+serial_test = "3"

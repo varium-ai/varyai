@@ -17,9 +17,18 @@ it.each(
       ["zh-TW", zhTW],
     ] as const
   ).flatMap(([lng, locale]) =>
-    (["openclaw", "zcode"] as const).map(
-      (agent) => [lng, locale, agent] as const,
-    ),
+    (
+      [
+        "openclaw",
+        "claude-desktop",
+        "opencode",
+        "hermes",
+        "workbuddy",
+        "workbuddy-ai",
+        "qoder",
+        "zcode",
+      ] as const
+    ).map((agent) => [lng, locale, agent] as const),
   ),
 )(
   "uses clear-record confirmation for retained native history in %s (%s, %s)",

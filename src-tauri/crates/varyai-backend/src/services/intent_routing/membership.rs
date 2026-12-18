@@ -1,35 +1,10 @@
 //! Resolve catalog patterns only while preparing immutable execution snapshots.
 use super::{Member, RoutingGroup};
 use crate::provider::Provider;
-use regex::{Regex, RegexBuilder};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-pub(super) fn compile(pattern: &str) -> Result<Regex, &'static str> {
-    if pattern.is_empty()
-        || (!pattern.contains('*') && !pattern.starts_with("re:"))
-        || pattern.len() > 1024
-        || pattern.chars().any(char::is_control)
-    {
-        return Err("intentRouting.invalid");
-    }
-    let expression = match pattern.strip_prefix("re:") {
-        Some(expression) if !expression.trim().is_empty() => format!("^(?:{expression})$"),
-        Some(_) => return Err("intentRouting.invalid"),
-        None => format!(
-            "^{}$",
-            pattern
-                .split('*')
-                .map(regex::escape)
-                .collect::<Vec<_>>()
-                .join(".*")
-        ),
-    };
-    RegexBuilder::new(&expression)
-        .case_insensitive(true)
-        .build()
-        .map_err(|_| "intentRouting.invalid")
-}
+pub(super) use varyai_intent_core::routing::types::compile_membership_pattern as compile;
 
 pub fn resolve(mut group: RoutingGroup, providers: &[Provider]) -> Result<RoutingGroup, String> {
     group = definition(group);

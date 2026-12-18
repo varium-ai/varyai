@@ -2,10 +2,10 @@
 //! reference includes its Agent, grant root, source path and native ID.
 use super::*;
 use crate::access::is_local_absolute;
+use crate::session_manager::providers::{deepseek_harness, trae};
 use serde_json::Value;
 use std::io::{ErrorKind, Read};
 use std::path::Component;
-use varyai_backend::session_manager::providers::{deepseek_harness, trae};
 
 mod deepseek_usage;
 mod desktop_index;
@@ -16,10 +16,11 @@ pub(in crate::history) fn doubao_account_owner(home: &Dir, file: &FileEntry) -> 
 }
 mod files;
 pub(in crate::history) use deepseek_usage::deepseek_card;
-pub(in crate::history) use files::{prompt_title, staged_journal_title};
+pub(crate) use files::prompt_title;
+pub(crate) use files::staged_journal_title;
+pub(crate) use indexes::hermes_audit_scopes;
 pub(in crate::history) use indexes::{
-    bump_hermes_recent_activity, hermes_audit_scopes, hermes_metadata, t3_metadata,
-    workbuddy_credits, zcode_usage,
+    bump_hermes_recent_activity, hermes_metadata, t3_metadata, workbuddy_credits, zcode_usage,
 };
 mod indexes;
 mod openclaw_usage;
@@ -28,7 +29,8 @@ pub(in crate::history) use openclaw_usage::card as openclaw_card_usage;
 pub(in crate::history) use standard_usage::card_usage as standard_card_usage;
 mod trae_native;
 pub(in crate::history) use trae_native::fill_missing_models;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(unused_imports)]
 pub(in crate::history) use trae_native::fixtures as trae_fixtures;
 mod workbuddy_usage;
 pub(in crate::history) use workbuddy_usage::journal_cost as workbuddy_cost;
@@ -381,7 +383,7 @@ impl Scan {
     }
 }
 
-pub(in crate::history) fn grok_summaries(home: &Dir) -> Result<Vec<PathBuf>> {
+pub(crate) fn grok_summaries(home: &Dir) -> Result<Vec<PathBuf>> {
     let mut scan = Scan::new();
     scan.walk(home, Path::new(""), &["*", "*", "summary.json"])?;
     if scan.partial {

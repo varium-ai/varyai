@@ -99,56 +99,21 @@ fn assess(instances: &[Instance], applied_ms: Option<i64>) -> State {
 pub fn supports_restart(app: &str) -> bool {
     // Desktop apps with a stable install identity can offer a verified quit/reopen.
     // CLI-only agents still require a new session instead of process restart.
-    matches!(
-        app,
-        "claude-desktop"
-            | "workbuddy"
-            | "workbuddy-ai"
-            | "codex"
-            | "qoder"
-            | "trae"
-            | "trae-intl"
-            | "doubaowork"
-            | "kimi"
-            | "zcode"
-            | "deepseek-harness"
-            | "t3code"
-            | "bosagent"
-            | "hermes"
-    )
+    varyai_agent_spec::AgentId::parse(app).is_some_and(|id| id.spec().capabilities.desktop_restart)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
 pub fn launch_arguments(app: &str) -> &'static [&'static str] {
-    if matches!(app, "doubaowork" | "workbuddy" | "workbuddy-ai" | "qoder") {
-        &[
-            "--remote-debugging-port=0",
-            "--remote-debugging-address=127.0.0.1",
-        ]
-    } else {
-        &[]
-    }
+    varyai_agent_spec::AgentId::parse(app)
+        .and_then(|id| id.spec().desktop)
+        .map_or(&[], |desktop| desktop.launch_arguments)
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn bundle_ids(app: &str) -> &'static [&'static str] {
-    match app {
-        "claude-desktop" => &["com.anthropic.claudefordesktop"],
-        "workbuddy" => &["com.tencent.workbuddy.mac"],
-        "workbuddy-ai" => &["com.workbuddy.workbuddy-ai"],
-        "codex" => &["com.openai.codex"],
-        "hermes" => &["com.nousresearch.hermes-bundled", "com.nousresearch.hermes"],
-        "qoder" => &["com.qodercn.app"],
-        "trae" => &["cn.trae.app"],
-        "trae-intl" => &["com.trae.app"],
-        "doubaowork" => &["com.work.pc.doubao"],
-        "kimi" => &["com.kimi.code.desktop"],
-        "zcode" => &["dev.zcode.app"],
-        "deepseek-harness" => &["com.deepseek.dsh"],
-        "bosagent" => super::bosagent::MACOS_BUNDLE_IDS,
-        "t3code" => &["com.t3tools.t3code"],
-        _ => &[],
-    }
+    varyai_agent_spec::AgentId::parse(app)
+        .and_then(|id| id.spec().desktop)
+        .map_or(&[], |desktop| desktop.macos_bundle_ids)
 }
 
 #[cfg(target_os = "macos")]

@@ -4,7 +4,7 @@ use super::*;
 use serde_json::Value;
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Card {
+pub(crate) struct Card {
     local_id: String,
     native_id: String,
     created_at: Option<u64>,
@@ -101,6 +101,8 @@ impl Card {
     }
 }
 
+// Retained dormant while Claude Desktop cleanup is VaryAI-only.
+#[allow(dead_code)]
 pub(super) fn artifacts(home: &Dir, f: &FileEntry) -> Result<(Vec<PathBuf>, Option<Card>)> {
     let index = if sources::readonly::desktop_card_path(&f.path) {
         Some(f.path.clone())

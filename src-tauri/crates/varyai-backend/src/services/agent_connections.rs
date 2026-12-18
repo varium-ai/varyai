@@ -1,13 +1,10 @@
 //! Agents consume a shared catalog. Receipts own only explicitly changed fields.
 mod bridge;
-mod claude_policy;
-#[cfg(test)]
-mod deepseek_recovery_tests;
 pub mod desktop;
 pub mod desktop_config;
-mod document;
-mod harness_credentials;
-mod hermes;
+pub mod document;
+pub mod harness_credentials;
+pub mod hermes;
 
 pub fn hermes_history_home() -> Result<PathBuf, String> {
     hermes::selected_config()?
@@ -15,23 +12,14 @@ pub fn hermes_history_home() -> Result<PathBuf, String> {
         .map(Path::to_path_buf)
         .ok_or_else(|| FAILED.into())
 }
-#[cfg(test)]
-mod harness_credentials_tests;
 pub mod jsonc;
 pub mod model_control;
 pub mod native;
-#[cfg(test)]
-mod parity_tests;
 mod picker;
-mod projections;
+pub mod projections;
 pub use projections::wire_id;
 pub mod bosagent;
-#[cfg(test)]
-mod readable_tests;
-mod reasoning;
-mod selection;
-#[cfg(test)]
-mod source_label_tests;
+pub mod selection;
 mod startup;
 pub mod t3code;
 mod visibility;
@@ -39,7 +27,7 @@ mod workbuddy_catalog;
 #[cfg(test)]
 mod workbuddy_catalog_tests;
 use crate::{config::atomic_write_private, proxy::intent::Menu};
-use document::Format;
+pub use document::Format;
 pub use picker::{picker_models, PickerModel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -118,7 +106,7 @@ pub fn model_wire<'a>(
         .unwrap_or(alias)
 }
 
-fn preferred_api<'a>(
+pub fn preferred_api<'a>(
     targets: impl Iterator<Item = &'a crate::proxy::intent::Target>,
 ) -> &'static str {
     let mut protocols = targets.map(|target| {
@@ -235,13 +223,13 @@ pub fn models(menu: &Menu) -> Vec<Model> {
     models
 }
 
-fn working_window(model: &Model) -> Option<u64> {
+pub fn working_window(model: &Model) -> Option<u64> {
     model
         .context_window
         .map(|window| model.compact_at.map_or(window, |at| at.min(window)))
 }
 
-fn project_claude_window(
+pub fn project_claude_window(
     value: &mut Value,
     window: Option<u64>,
     previous: Option<&FileEdit>,
@@ -261,7 +249,7 @@ fn project_claude_window(
     Ok(())
 }
 
-fn output_limit(model: &Model) -> Option<u64> {
+pub fn output_limit(model: &Model) -> Option<u64> {
     model.output_tokens.map(|tokens| {
         model
             .context_window
@@ -393,13 +381,13 @@ pub struct Receipt {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct FileEdit {
     #[serde(default)]
-    format: Format,
-    path: PathBuf,
-    original: Option<String>,
-    installed: Value,
+    pub format: Format,
+    pub path: PathBuf,
+    pub original: Option<String>,
+    pub installed: Value,
     #[serde(default)]
-    previous: Option<Value>,
-    fields: Vec<Vec<String>>,
+    pub previous: Option<Value>,
+    pub fields: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     desktop: Option<desktop_config::Kind>,
     #[serde(default)]
@@ -408,7 +396,7 @@ pub struct FileEdit {
 const MAX_CONNECTION_FILE_BYTES: usize = 4 * 1024 * 1024;
 const READ_RETRY_ATTEMPTS: usize = 6;
 
-fn io_error(error: &std::io::Error) -> String {
+pub fn io_error(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::PermissionDenied {
         PERMISSION_DENIED.into()
     } else {
@@ -435,7 +423,7 @@ fn is_transient_read_error(error: &std::io::Error) -> bool {
     }
 }
 
-fn read(path: &Path) -> Result<Option<String>, String> {
+pub fn read(path: &Path) -> Result<Option<String>, String> {
     for attempt in 0..READ_RETRY_ATTEMPTS {
         let should_retry = match fs::symlink_metadata(path) {
             Ok(meta)
@@ -538,17 +526,17 @@ fn replace_checked(
     let _ = fs::remove_file(staged);
     result
 }
-fn parse(text: Option<&str>) -> Result<Value, String> {
+pub fn parse(text: Option<&str>) -> Result<Value, String> {
     let value: Value = serde_json::from_str(text.unwrap_or("{}")).map_err(|_| INVALID_CONFIG)?;
     if !value.is_object() && !value.is_array() {
         return Err(INVALID_CONFIG.into());
     }
     Ok(value)
 }
-fn at<'a>(value: &'a Value, parts: &[String]) -> Option<&'a Value> {
+pub fn at<'a>(value: &'a Value, parts: &[String]) -> Option<&'a Value> {
     parts.iter().try_fold(value, |node, part| node.get(part))
 }
-fn put(value: &mut Value, parts: &[String], next: Option<Value>) -> Result<(), String> {
+pub fn put(value: &mut Value, parts: &[String], next: Option<Value>) -> Result<(), String> {
     let Some((first, rest)) = parts.split_first() else {
         *value = next.ok_or(FAILED)?;
         return Ok(());
@@ -612,14 +600,18 @@ impl FileEdit {
     ) -> Result<Self, String> {
         Self::prepare_document(path, false, update)
     }
-    fn prepare_document(
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn prepare_document(
         path: PathBuf,
         allow_array: bool,
         update: impl FnOnce(&mut Value) -> Result<(), String>,
     ) -> Result<Self, String> {
         Self::prepare_inner(path, Format::Json, allow_array, update)
     }
-    fn prepare_format(
+    pub fn prepare_format(
         path: PathBuf,
         format: Format,
         update: impl FnOnce(&mut Value) -> Result<(), String>,
@@ -670,7 +662,7 @@ impl FileEdit {
         self.fields.dedup();
         self
     }
-    fn intact(&self) -> Result<bool, String> {
+    pub fn intact(&self) -> Result<bool, String> {
         let live = self.format.parse(read(&self.path)?.as_deref())?;
         if let Some(kind) = self.desktop {
             return desktop_config::intact(self, &live, kind);
@@ -709,7 +701,7 @@ impl FileEdit {
                 .as_deref()
                 .is_some_and(|text| jsonc::parse(text).is_err())
     }
-    fn write(&self) -> Result<(), String> {
+    pub fn write(&self) -> Result<(), String> {
         self.write_document()?;
         if matches!(self.format, Format::HarnessCredentials) {
             harness_credentials::secure(&self.path)?;
@@ -736,7 +728,7 @@ impl FileEdit {
             ),
         )
     }
-    fn restore(&self) -> Result<(), String> {
+    pub fn restore(&self) -> Result<(), String> {
         self.restore_fields(false)
     }
     fn restore_fields(&self, keep_changed: bool) -> Result<(), String> {
@@ -836,7 +828,7 @@ pub struct Manager {
     pub root: PathBuf,
 }
 
-fn same_native_path(left: &Path, right: &Path) -> bool {
+pub fn same_native_path(left: &Path, right: &Path) -> bool {
     let resolve = |path: &Path| {
         path.canonicalize().unwrap_or_else(|_| {
             path.parent()
@@ -873,21 +865,11 @@ impl Manager {
         origin: &str,
         selected: &str,
     ) -> Result<Receipt, String> {
-        if let Some(path) = workbuddy_connection_path(app)? {
-            let other = if app == "workbuddy" {
-                "workbuddy-ai"
-            } else {
-                "workbuddy"
-            };
-            if self.load(other)?.is_some_and(|receipt| {
-                receipt
-                    .files
-                    .iter()
-                    .any(|file| same_native_path(&file.path, &path))
-            }) {
-                return Err(CONFLICT.into());
-            }
-        }
+        let adapter = crate::agent_plugin::global_registry()
+            .and_then(|registry| registry.get_by_str(app))
+            .and_then(|plugin| plugin.integration())
+            .ok_or_else(|| FAILED.to_owned())?;
+        adapter.validate_before_build(self)?;
         build_with_token(
             app,
             menu,
@@ -904,7 +886,7 @@ impl Manager {
         }
         APPS.contains(&app) && app != "codex" && self.load(app).map_or(true, |r| r.is_some())
     }
-    fn path(&self, app: &str) -> Result<PathBuf, String> {
+    pub fn path(&self, app: &str) -> Result<PathBuf, String> {
         if !APPS.contains(&app) || app == "codex" {
             return Err(FAILED.into());
         }
@@ -1063,7 +1045,7 @@ impl Manager {
                 .flatten()
         })
     }
-    fn status_with_desktop(
+    pub fn status_with_desktop(
         &self,
         app: &str,
         state: impl FnOnce(&str, Option<i64>) -> Option<desktop::State>,
@@ -1606,7 +1588,7 @@ impl Manager {
         self.root.join("codex-desktop-freshness.json")
     }
 
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
     pub fn codex_startup_freshness(
         &self,
         config: &Path,
@@ -1619,9 +1601,9 @@ impl Manager {
     }
 
     pub fn record_codex_desktop_application(&self) -> Result<(), String> {
-        #[cfg(any(target_os = "macos", windows, test))]
+        #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
         self.codex_startup_freshness(&crate::codex_config::get_codex_config_path())?;
-        #[cfg(not(any(target_os = "macos", windows, test)))]
+        #[cfg(not(any(target_os = "macos", windows, test, feature = "test-support")))]
         {
             let freshness = DesktopFreshness {
                 app: "codex".into(),
@@ -1641,7 +1623,7 @@ impl Manager {
 
     fn codex_applied_at_ms(&self) -> Result<Option<i64>, String> {
         // Preserve legacy receipts as a fallback until a semantic snapshot exists.
-        #[cfg(any(target_os = "macos", windows, test))]
+        #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
         if let Some(snapshot) = super::codex_app_server::freshness::load(
             &self.root.join("codex-startup-freshness.json"),
         )
@@ -1676,13 +1658,13 @@ impl Manager {
         if status.recovery_pending {
             return Ok(false);
         }
-        #[cfg(any(target_os = "macos", windows, test))]
+        #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
         let applied = super::codex_app_server::freshness::load(
             &self.root.join("codex-startup-freshness.json"),
         )
         .map_err(|_| FAILED)?
         .and_then(|snapshot| snapshot.model_applied_ms());
-        #[cfg(not(any(target_os = "macos", windows, test)))]
+        #[cfg(not(any(target_os = "macos", windows, test, feature = "test-support")))]
         let applied: Option<i64> = None;
         Ok(applied.is_some_and(|applied| {
             desktop::state("codex", Some(applied)) == Some(desktop::State::RestartRequired)
@@ -1743,7 +1725,7 @@ fn new_token() -> String {
         uuid::Uuid::new_v4().simple()
     )
 }
-fn build_with_token(
+pub fn build_with_token(
     app: &str,
     menu: &Menu,
     origin: &str,
@@ -1757,9 +1739,6 @@ fn build_with_token(
         return Err(EMPTY.into());
     }
     let base = format!("{origin}/connections/{app}");
-    if app == "claude" {
-        claude_policy::check()?;
-    }
     let mut receipt = Receipt {
         app: app.into(),
         token: token.clone(),
@@ -1772,239 +1751,21 @@ fn build_with_token(
         suspended: false,
         applied_at_ms: Some(chrono::Utc::now().timestamp_millis()),
     };
-    match app {
-        "bosagent" => {
-            bosagent::project(&bosagent::root()?, &catalog, &base, &mut receipt, previous)?
-        }
-        "t3code" => t3code::project(
-            &t3code::settings_path(),
-            &crate::services::intent_routing::client::menu_catalog(menu, "")?,
-            &base,
-            &mut receipt,
-        )?,
-        "claude" => {
-            let (catalog, selected) =
-                projections::named_catalog(&catalog, selected, &mut receipt.model_map);
-            let selected_label = catalog
-                .iter()
-                .find(|model| model.id == selected)
-                .map(|model| model.name.as_str())
-                .ok_or(EMPTY)?;
-            let path = crate::config::get_claude_settings_path();
-            let previous_settings = previous
-                .filter(|old| !old.suspended)
-                .and_then(|old| old.files.iter().find(|file| file.path == path));
-            receipt.files.push(FileEdit::prepare(path, |value| {
-                for key in [
-                    "ANTHROPIC_BASE_URL",
-                    "ANTHROPIC_AUTH_TOKEN",
-                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-                ] {
-                    let next = if key == "ANTHROPIC_BASE_URL" {
-                        base.as_str()
-                    } else if key == "ANTHROPIC_AUTH_TOKEN" {
-                        &token
-                    } else {
-                        &selected
-                    };
-                    put(value, &["env".into(), key.into()], Some(json!(next)))?;
-                }
-                for role in ["SONNET", "OPUS", "HAIKU"] {
-                    put(
-                        value,
-                        &["env".into(), format!("ANTHROPIC_DEFAULT_{role}_MODEL_NAME")],
-                        Some(json!(selected_label)),
-                    )?;
-                }
-                for &key in claude_policy::CLOUD_SWITCHES {
-                    put(value, &["env".into(), key.into()], Some(json!("0")))?;
-                }
-                put(value, &["env".into(), "ANTHROPIC_MODEL".into()], None)?;
-                put(value, &["model".into()], Some(json!(selected)))?;
-                let mut options = value
-                    .pointer("/modelPicker/options")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                options.retain(|row| {
-                    !row["model"].as_str().is_some_and(|id| {
-                        id.starts_with("vary-provider/")
-                            || id.starts_with("vary-auto/")
-                            || previous.is_some_and(|old| old.model_map.contains_key(id))
-                    })
-                });
-                options.extend(catalog.iter().map(
-                    |model| json!({"model":model.id,"label":model.name,"description":"via VaryAI"}),
-                ));
-                put(
-                    value,
-                    &["modelPicker".into(), "options".into()],
-                    Some(json!(options)),
-                )?;
-                put(
-                    value,
-                    &["modelPicker".into(), "replaceBuiltInOptions".into()],
-                    Some(json!(true)),
-                )?;
-                if let Some(available) = value.get_mut("availableModels") {
-                    let available = available.as_array_mut().ok_or(FAILED)?;
-                    available.retain(|id| {
-                        !id.as_str().is_some_and(|id| {
-                            previous.is_some_and(|old| old.model_map.contains_key(id))
-                        })
-                    });
-                    for model in &catalog {
-                        let id = json!(model.id);
-                        if !available.contains(&id) {
-                            available.push(id);
-                        }
-                    }
-                }
-                let context = catalog
-                    .iter()
-                    .find(|m| m.id == selected)
-                    .and_then(working_window);
-                project_claude_window(value, context, previous_settings)?;
-                let capabilities = reasoning::claude_capabilities(&catalog);
-                put(
-                    value,
-                    &["env".into(), "CLAUDE_CODE_MODEL_CAPABILITIES".into()],
-                    (!capabilities.is_empty()).then(|| json!(capabilities)),
-                )?;
-                put(value, &["env".into(), "ANTHROPIC_API_KEY".into()], None)
-            })?);
-        }
-        "pi" => {
-            let (catalog, selected) =
-                projections::pi_catalog(&catalog, selected, &mut receipt.model_map);
-            receipt.visible_models = Some(catalog.iter().map(|model| model.id.clone()).collect());
-            receipt.files.push(FileEdit::prepare(crate::pi_config::get_pi_models_path().map_err(|_| FAILED)?, |value| {
-                let models = catalog.iter().map(|model| {
-                    let mut row = pi_model(model);
-                    if model.api == "anthropic-messages" { row["baseUrl"] = json!(base); }
-                    row
-                }).collect::<Vec<_>>();
-                put(value, &["providers".into(), "varyai".into()], Some(json!({"baseUrl":format!("{base}/v1"),"apiKey":token,"api":"openai-completions","models":models})))
-            })?);
-            receipt.files.push(FileEdit::prepare(
-                crate::pi_config::get_pi_settings_path().map_err(|_| FAILED)?,
-                |value| {
-                    put(value, &["defaultProvider".into()], Some(json!("varyai")))?;
-                    put(value, &["defaultModel".into()], Some(json!(selected)))?;
-                    if let Some(scope) =
-                        value.get_mut("enabledModels").and_then(Value::as_array_mut)
-                    {
-                        for entry in scope.iter_mut() {
-                            if let Some(alias) =
-                                entry.as_str().and_then(|id| id.strip_prefix("varyai/"))
-                            {
-                                let internal =
-                                    receipt.model_map.get(alias).map_or(alias, String::as_str);
-                                let name = model_wire(
-                                    &receipt.model_map,
-                                    receipt.visible_models.as_deref(),
-                                    internal,
-                                );
-                                if name != alias {
-                                    *entry = json!(format!("varyai/{name}"));
-                                }
-                            }
-                        }
-                        if !scope.is_empty() {
-                            let reference = json!(format!("varyai/{selected}"));
-                            if !scope.contains(&reference) {
-                                scope.push(reference);
-                            }
-                        }
-                    }
-                    Ok(())
-                },
-            )?);
-        }
-        "workbuddy" | "workbuddy-ai" => {
-            let path = workbuddy_connection_path(app)?.ok_or(FAILED)?;
-            // WorkBuddy can show request IDs alongside names. Publish current
-            // labels as IDs while retaining old aliases for existing chats.
-            let (named, _) =
-                projections::current_catalog(&catalog, selected, &mut receipt.model_map);
-            receipt.visible_models = Some(named.iter().map(|model| model.id.clone()).collect());
-            let named_models = named
-                .iter()
-                .map(|model| (model.id.clone(), model))
-                .collect::<Vec<_>>();
-            receipt.files.push(FileEdit::prepare_document(path, true, |value| {
-            let array = value.is_array();
-            if array { *value = json!({"models":value.take()}); }
-            if value.get("models").is_some_and(|rows| !rows.is_array()) { return Err(FAILED.into()); }
-            let mut rows = value.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
-            let previous = rows.iter().filter(|row| row["apiKey"].as_str() == Some(&token)).filter_map(|row| row["id"].as_str().map(str::to_owned)).collect::<Vec<_>>();
-            rows.retain(|row| row["apiKey"].as_str() != Some(&token) && !named_models.iter().any(|(name, _)| row["id"] == *name));
-            for (name, model) in &named_models {
-                // The current source label must not be replaced by a retained
-                // historical request ID, even when the client also shows it.
-                let mut row = json!({"id":name,"name":model.name,"vendor":"Vary AI","apiKey":token,"url":format!("{base}/v1/chat/completions"),"supportsToolCall":true});
-                reasoning::workbuddy(&mut row, model);
-                if let Some(context) = model.context_window {
-                    row["maxInputTokens"] = json!(context);
-                    if context > 200_000 { row["contextWindow"] = json!({"supportedLengths":[200_000,context],"defaultLength":context}); }
-                }
-                rows.push(row);
-            }
-            value["models"] = json!(rows);
-            if let Some(available) = value.get_mut("availableModels") { let available = available.as_array_mut().ok_or(FAILED)?; available.retain(|id| !id.as_str().is_some_and(|id| previous.iter().any(|old| old == id))); for (name, _) in &named_models { let id = json!(name); if !available.contains(&id) { available.push(id); } } }
-            if array { *value = value["models"].take(); }
-            Ok(())
-        })?);
-        }
-        "opencode" => {
-            let (catalog, selected) =
-                projections::named_catalog(&catalog, selected, &mut receipt.model_map);
-            receipt.files.push(FileEdit::prepare_format(crate::opencode_config::get_opencode_projection_path(), Format::Jsonc, |value| {
-            let models = catalog.iter().map(|m| (m.id.clone(), opencode_model(m))).collect::<serde_json::Map<_,_>>();
-            put(value, &["provider".into(), "varyai".into()], Some(json!({"npm":"@ai-sdk/openai-compatible","name":"Vary AI","options":{"baseURL":format!("{base}/v1"),"apiKey":token},"models":models})))?;
-            put(value, &["model".into()], Some(json!(format!("varyai/{selected}"))))
-        })?);
-        }
-        "claude-desktop" => {
-            let visible = visibility.desktop_models(&catalog, selected);
-            if let Some(default) = visible.first() {
-                receipt.model = default.id.clone();
-            }
-            let (mut files, _) = crate::claude_desktop_config::shared_catalog_edits(
-                &base,
-                &token,
-                previous
-                    .filter(|old| !old.suspended)
-                    .map(|old| old.token.as_str()),
-                &visible,
-            )?;
-            desktop_config::seed_tool_search(&mut files, previous);
-            desktop_config::preserve_carried(&mut files, previous)?;
-            receipt.files = files;
-            receipt.visible_models = Some(visible.iter().map(|m| m.id.clone()).collect());
-            // Keep hidden models addressable by existing Desktop conversations.
-            receipt.model_map = catalog
-                .iter()
-                .map(|m| {
-                    (
-                        crate::claude_desktop_config::shared_model_wire(m),
-                        m.id.clone(),
-                    )
-                })
-                .collect();
-        }
-        _ => projections::build(
-            app,
-            &catalog,
-            &base,
-            &token,
-            selected,
-            &mut receipt,
-            previous,
-        )?,
-    }
+    let adapter = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.integration())
+        .ok_or_else(|| FAILED.to_owned())?;
+    let mut ctx = crate::agent_plugin::ProjectionContext {
+        catalog: &catalog,
+        menu,
+        base_url: &base,
+        token: &token,
+        selected,
+        visibility,
+        receipt: &mut receipt,
+        previous,
+    };
+    adapter.project(&mut ctx)?;
     Ok(receipt)
 }
 
@@ -2602,529 +2363,6 @@ mod tests {
         }
     }
 
-    #[test]
-    #[serial_test::serial]
-    fn unrelated_route_publication_preserves_each_agents_explicit_selection(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        struct Home(Option<std::ffi::OsString>);
-        impl Drop for Home {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
-                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
-                }
-                let _ = crate::settings::reload_settings();
-            }
-        }
-        let _home = Home(std::env::var_os("CC_SWITCH_TEST_HOME"));
-        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-        crate::settings::reload_settings()?;
-        let manager = Manager {
-            root: dir.path().join("receipts"),
-        };
-        let mut menu = fixture_menu();
-        let original = menu.default_model.clone().ok_or(FAILED)?;
-        let session = menu.groups.get(&original).ok_or(FAILED)?.clone();
-        for (id, name) in [("second", "Second group"), ("third", "Third group")] {
-            let mut group = session.group.clone();
-            group.id = id.into();
-            group.name = name.into();
-            let alias = group.alias();
-            menu.models.insert(
-                alias.clone(),
-                crate::proxy::intent::MenuModel {
-                    alias: alias.clone(),
-                    label: name.into(),
-                    description: "VaryAI routing group",
-                    order: menu.models.len(),
-                },
-            );
-            menu.groups.insert(
-                alias,
-                std::sync::Arc::new(crate::proxy::intent::Session {
-                    group,
-                    targets: session.targets.clone(),
-                    classifier: None,
-                    client: reqwest::Client::new(),
-                    created: std::time::Instant::now(),
-                    bindings: std::sync::Arc::default(),
-                }),
-            );
-        }
-        let chosen = "vary-auto/second";
-        let origin = "http://127.0.0.1:9";
-        for app in [
-            "claude",
-            "pi",
-            "gemini",
-            "opencode",
-            "grokbuild",
-            "openclaw",
-            "hermes",
-            "kimi",
-            "qwen",
-            "zcode",
-        ] {
-            let initial = manager.build(app, &menu, origin, &original)?;
-            manager.install(initial)?;
-            let selected = manager
-                .update(app, &menu, origin, Some(chosen))?
-                .ok_or(FAILED)?;
-            assert_eq!(
-                manager.status(app)?.model.as_deref(),
-                Some(chosen),
-                "{app} explicit model selection"
-            );
-            let mut revised = menu.clone();
-            revised.models.remove("vary-auto/third");
-            revised.groups.remove("vary-auto/third");
-            for publication in [&revised, &menu] {
-                let refreshed = manager.refresh(app, publication, origin)?.ok_or(FAILED)?;
-                assert_eq!(refreshed.model, chosen, "{app} refreshed selection");
-                assert_eq!(
-                    manager.status(app)?.model.as_deref(),
-                    Some(chosen),
-                    "{app} visible selection"
-                );
-                for (old, next) in selected.files.iter().zip(&refreshed.files) {
-                    for path in selection::paths(app) {
-                        let path = path.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
-                        assert_eq!(
-                            at(&old.installed, &path),
-                            at(&next.installed, &path),
-                            "{app} native selection"
-                        );
-                    }
-                }
-            }
-            manager.disconnect(app)?;
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn explicit_connections_replace_changed_routes_for_all_native_agents(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        struct Home(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for Home {
-            fn drop(&mut self) {
-                for (key, value) in self.0.drain(..) {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-                let _ = crate::settings::reload_settings();
-            }
-        }
-        let keys = [
-            "CC_SWITCH_TEST_HOME",
-            "HERMES_HOME",
-            "LOCALAPPDATA",
-            "KIMI_CODE_HOME",
-            "QWEN_HOME",
-            "PI_CODING_AGENT_DIR",
-        ];
-        let _home = Home(
-            keys.into_iter()
-                .map(|key| (key, std::env::var_os(key)))
-                .collect(),
-        );
-        for key in keys {
-            std::env::set_var(key, dir.path().join(key));
-        }
-        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-        crate::settings::reload_settings()?;
-        let provider = crate::provider::Provider::with_id(
-            "fixture".into(),
-            "Synthetic".into(),
-            json!({
-                "apiFormat":"openai_responses",
-                "auth":{"OPENAI_API_KEY":"synthetic-only"},
-                "config":"model_provider='fixture'\n[model_providers.fixture]\nbase_url='https://synthetic.invalid/v1'\nwire_api='responses'",
-                "modelCatalog":{"models":[{"model":"first"}]}
-            }),
-            None,
-        );
-        let menu = crate::services::intent_routing::menu::prepare(
-            std::sync::Arc::new(
-                crate::proxy::providers::codex_oauth_auth::CodexOAuthManager::new(
-                    dir.path().join("accounts"),
-                ),
-            ),
-            vec![provider],
-            vec![],
-            None,
-        )
-        .await?;
-        let selected = menu.default_model.as_deref().ok_or("fixture model")?;
-        for &app in APPS.iter().filter(|&&app| app != "codex") {
-            let manager = Manager {
-                root: dir.path().join(format!("receipts-{app}")),
-            };
-            #[cfg(not(any(target_os = "macos", windows)))]
-            if app == "claude-desktop" {
-                assert!(matches!(
-                    manager.build(app, &menu, "http://127.0.0.1:1", selected),
-                    Err(error) if error == FAILED
-                ));
-                assert!(!manager.owns(app));
-                continue;
-            }
-            manager.install(
-                manager
-                    .build(app, &menu, "http://127.0.0.1:1", selected)
-                    .map_err(|error| format!("{app} initial build: {error}"))?,
-            )?;
-            let old = manager.load(app)?.ok_or("receipt")?;
-            let reapplied = manager
-                .refresh_for_reapply(app, &menu, "http://127.0.0.1:1", selected)?
-                .ok_or("missing stable receipt")?;
-            assert!(reapplied.token == old.token, "{app} cached credential");
-            let mut changed = false;
-            for file in &old.files {
-                let before = read(&file.path)?.ok_or("installed file")?;
-                let edited = before.replace("http://127.0.0.1:1", "http://127.0.0.1:2");
-                if edited != before {
-                    fs::write(&file.path, edited)?;
-                    changed = true;
-                }
-            }
-            assert!(changed, "{app} fixture must change a route");
-            assert!(
-                manager
-                    .refresh_for_reapply(app, &menu, "http://127.0.0.1:3", selected)?
-                    .is_none(),
-                "{app} changed endpoint requires a fresh connection"
-            );
-            if app == "claude-desktop" {
-                // Desktop's external gateway takeover still requires explicit
-                // recovery; a passive refresh must defer to it.
-                assert!(
-                    matches!(
-                        manager.refresh(app, &menu, "http://127.0.0.1:3"),
-                        Err(error) if error == CONFLICT
-                    ),
-                    "{app} passive refresh defers to explicit recovery"
-                );
-            } else {
-                // Passive refresh silently merges external changes back instead of
-                // surfacing a conflict.
-                manager
-                    .refresh(app, &menu, "http://127.0.0.1:3")
-                    .map_err(|error| format!("{app} passive refresh: {error}"))?;
-                assert!(
-                    manager.status_with_desktop(app, |_, _| None)?.configured,
-                    "{app} passive refresh restores connection"
-                );
-            }
-            manager
-                .update(app, &menu, "http://127.0.0.1:3", Some(selected))
-                .map_err(|error| format!("{app} explicit connect: {error}"))?
-                .ok_or("connected receipt")?;
-            assert!(
-                manager.status_with_desktop(app, |_, _| None)?.configured,
-                "{app} explicit connection"
-            );
-            manager.disconnect(app)?;
-            assert!(manager.load(app)?.is_none(), "{app} restored connection");
-            // A stale catalog without a receipt is replaced when ownership is recoverable.
-            manager.install(manager.build(app, &menu, "http://127.0.0.1:3", selected)?)?;
-            fs::remove_file(manager.path(app)?)?;
-            if app == "bosagent" {
-                assert_eq!(
-                    manager
-                        .build(app, &menu, "http://127.0.0.1:4", selected)
-                        .err(),
-                    Some(CONFLICT.into()),
-                    "do not reclaim a native credential without a receipt"
-                );
-                continue;
-            }
-            manager.install(
-                manager
-                    .build(app, &menu, "http://127.0.0.1:4", selected)
-                    .map_err(|error| format!("{app} stale catalog: {error}"))?,
-            )?;
-            assert!(
-                manager.status_with_desktop(app, |_, _| None)?.configured,
-                "{app} orphan replacement"
-            );
-            manager.disconnect(app)?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn workbuddy_editions_connect_and_restore_independently(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        struct Home(Option<std::ffi::OsString>);
-        impl Drop for Home {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
-                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
-                }
-                let _ = crate::settings::reload_settings();
-            }
-        }
-        let _home = Home(std::env::var_os("CC_SWITCH_TEST_HOME"));
-        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
-        crate::settings::reload_settings()?;
-        let manager = Manager {
-            root: dir.path().join("receipts"),
-        };
-        let menu = fixture_menu();
-        let model = menu.default_model.as_deref().ok_or("fixture model")?;
-        let paths = [
-            dir.path().join(".workbuddy/models.json"),
-            dir.path().join(".workbuddy-ai/models.json"),
-        ];
-        let original = r#"{"models":[],"custom":"synthetic-user-setting"}"#;
-        for path in &paths {
-            fs::create_dir_all(path.parent().ok_or("parent")?)?;
-            fs::write(path, original)?;
-        }
-        for (index, app) in ["workbuddy", "workbuddy-ai"].into_iter().enumerate() {
-            let receipt = manager.build(app, &menu, "http://127.0.0.1:1", model)?;
-            assert_eq!(receipt.files[0].path, paths[index]);
-            manager.install(receipt)?;
-            let value: Value = serde_json::from_slice(&fs::read(&paths[index])?)?;
-            assert_eq!(
-                value["models"][0]["url"],
-                format!("http://127.0.0.1:1/connections/{app}/v1/chat/completions")
-            );
-        }
-        let domestic = manager.load("workbuddy")?.ok_or("domestic receipt")?;
-        let international = manager
-            .load("workbuddy-ai")?
-            .ok_or("international receipt")?;
-        assert!(domestic.token != international.token);
-        let international_bytes = fs::read(&paths[1])?;
-        manager.disconnect("workbuddy")?;
-        assert_eq!(fs::read_to_string(&paths[0])?, original);
-        assert_eq!(fs::read(&paths[1])?, international_bytes);
-        assert!(manager.status("workbuddy-ai")?.enabled);
-        manager.disconnect("workbuddy-ai")?;
-        assert_eq!(fs::read_to_string(&paths[1])?, original);
-        // Enabling a connection replaces colliding native IDs and retains their
-        // original configuration in the receipt for disconnect restoration.
-        for (index, app) in ["workbuddy", "workbuddy-ai"].into_iter().enumerate() {
-            for array in [true, false] {
-                fs::write(&paths[index], "[]")?;
-                let stale = manager.build(app, &menu, "http://127.0.0.1:1", model)?;
-                let mut rows = stale.files[0]
-                    .installed
-                    .as_array()
-                    .ok_or("model array")?
-                    .clone();
-                if !array {
-                    rows[0]["vendor"] = json!("Synthetic original");
-                    rows[0]["apiKey"] = json!("synthetic-original");
-                    rows[0]["url"] = json!("https://synthetic.invalid/v1/chat/completions");
-                }
-                rows.push(json!({"id":"synthetic-unrelated","url":"https://synthetic.invalid/v1","apiKey":"synthetic-private"}));
-                let baseline = if array {
-                    json!(rows)
-                } else {
-                    json!({"models":rows,"availableModels":[rows[0]["id"],"synthetic-unrelated"],"custom":true})
-                };
-                let original_bytes = serde_json::to_vec(&baseline)?;
-                fs::write(&paths[index], &original_bytes)?;
-                assert!(manager.load(app)?.is_none());
-                let receipt = manager.build(app, &menu, "http://127.0.0.1:2", model)?;
-                let token = receipt.token.clone();
-                manager.install(receipt)?;
-                assert!(manager.status_with_desktop(app, |_, _| None)?.enabled);
-                let live: Value = serde_json::from_slice(&fs::read(&paths[index])?)?;
-                assert_eq!(live.is_array(), array);
-                let models = if array { &live } else { &live["models"] };
-                let models = models.as_array().ok_or("installed models")?;
-                assert_eq!(models.len(), rows.len());
-                let native = rows.last().ok_or("native row")?;
-                assert!(models.iter().any(|row| row == native));
-                assert!(models
-                    .iter()
-                    .filter(|row| row["id"] != "synthetic-unrelated")
-                    .all(|row| {
-                        row["apiKey"] == token
-                            && row["url"]
-                                == format!(
-                                    "http://127.0.0.1:2/connections/{app}/v1/chat/completions"
-                                )
-                    }));
-                if !array {
-                    assert_eq!(live["availableModels"], baseline["availableModels"]);
-                    assert_eq!(live["custom"], true);
-                }
-                manager.disconnect(app)?;
-                assert!(fs::read(&paths[index])? == original_bytes);
-            }
-            fs::write(&paths[index], original)?;
-        }
-        crate::workbuddy_config::with_test_dir(paths[1].parent().ok_or("parent")?, || {
-            assert!(
-                matches!(manager.build("workbuddy-ai", &menu, "http://127.0.0.1:1", model), Err(error) if error == CONFLICT)
-            );
-        });
-        let mut legacy = manager.build("workbuddy", &menu, "http://127.0.0.1:1", model)?;
-        legacy.files[0].path = paths[1].clone();
-        manager.install(legacy)?;
-        assert!(
-            matches!(manager.build("workbuddy-ai", &menu, "http://127.0.0.1:1", model), Err(error) if error == CONFLICT)
-        );
-        manager.disconnect("workbuddy")?;
-        assert_eq!(fs::read_to_string(&paths[1])?, original);
-        Ok(())
-    }
-    #[test]
-    fn zcode_reconnect_preserves_version_metadata_and_native_rules() -> Result<(), String> {
-        for version in [
-            None,
-            Some(json!(4)),
-            Some(json!("future")),
-            Some(Value::Null),
-        ] {
-            let dir = tempfile::tempdir().map_err(|_| FAILED)?;
-            let path = dir.path().join("provider_config.json");
-            let manager = Manager {
-                root: dir.path().join("receipts"),
-            };
-            let menu = fixture_menu();
-            let model = menu.default_model.as_deref().ok_or(FAILED)?;
-            let origin = "http://127.0.0.1:9";
-            let mut native = json!({"config":{
-                "providerConfigRules":{"providerRules":[{"providerId":"native"}]},
-                "modelConfigRules":{"providerModelRules":[{"providerId":"native","modelId":"keep"}]}
-            }});
-            if let Some(v) = &version {
-                native["schemaVersion"] = v.clone();
-            }
-            fs::write(&path, native.to_string()).map_err(|_| FAILED)?;
-            crate::services::agent_clients::with_test_config(&path, || -> Result<(), String> {
-                manager.install(manager.build("zcode", &menu, origin, model)?)?;
-                manager.suspend("zcode")?;
-                assert_eq!(parse(read(&path)?.as_deref())?, native);
-                manager
-                    .update("zcode", &menu, origin, Some(model))?
-                    .ok_or(FAILED)?;
-                let live = parse(read(&path)?.as_deref())?;
-                assert_eq!(live.get("schemaVersion"), version.as_ref());
-                for pointer in [
-                    "/config/providerConfigRules/providerRules",
-                    "/config/modelConfigRules/providerModelRules",
-                ] {
-                    let rules = live
-                        .pointer(pointer)
-                        .and_then(Value::as_array)
-                        .ok_or(FAILED)?;
-                    assert!(rules.contains(&native.pointer(pointer).ok_or(FAILED)?[0]));
-                    assert!(rules
-                        .iter()
-                        .any(|rule| rule["providerId"] == "varyai-shared-catalog"));
-                }
-                manager.disconnect("zcode")?;
-                assert_eq!(parse(read(&path)?.as_deref())?, native);
-                Ok(())
-            })?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn suspended_receipts_reconnect_after_a_restored_field_is_edited() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
-        let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "default_model = \"native/one\"\n\n[providers.native]\ntype = \"kimi\"\napi_key = \"synthetic-native\"\n\n[models.\"native/one\"]\nprovider = \"native\"\nmodel = \"one\"\nmax_context_size = 128000\n",
-        )
-        .map_err(|_| FAILED)?;
-        let manager = Manager {
-            root: dir.path().join("receipts"),
-        };
-        let menu = fixture_menu();
-        let selected = menu.default_model.clone().ok_or(FAILED)?;
-        let origin = "http://127.0.0.1:9";
-        let receipt = crate::services::agent_clients::with_test_config(&path, || {
-            manager.build("kimi", &menu, origin, &selected)
-        })?;
-        manager.install(receipt)?;
-        manager.suspend("kimi")?;
-        assert!(manager
-            .load("kimi")?
-            .is_some_and(|receipt| receipt.suspended));
-        // Kimi Code rewrites default_model when the user picks another model
-        // while the shared projection is suspended.
-        fs::write(
-            &path,
-            "default_model = \"native/two\"\n\n[providers.native]\ntype = \"kimi\"\napi_key = \"synthetic-native\"\n\n[models.\"native/one\"]\nprovider = \"native\"\nmodel = \"one\"\nmax_context_size = 128000\n",
-        )
-        .map_err(|_| FAILED)?;
-        crate::services::agent_clients::with_test_config(&path, || {
-            manager.update("kimi", &menu, origin, Some(&selected))
-        })?
-        .ok_or(FAILED)?;
-        assert!(manager.status("kimi")?.configured);
-        let live = Format::Toml.parse(read(&path)?.as_deref())?;
-        assert_eq!(live["default_model"], json!("Fixture"));
-        assert_eq!(
-            live["providers"]["native"]["api_key"],
-            json!("synthetic-native")
-        );
-        assert!(live["providers"].get("Vary AI").is_some());
-        Ok(())
-    }
-    #[test]
-    fn original_absence_and_unrelated_siblings_survive_disconnect() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
-        let path = dir.path().join("client.json");
-        let file = FileEdit::prepare(path.clone(), |v| {
-            v["env"] = json!({"LOCAL":"synthetic"});
-            Ok(())
-        })?;
-        file.write()?;
-        let mut value = parse(read(&path)?.as_deref())?;
-        value["theme"] = json!("dark");
-        fs::write(&path, value.to_string()).map_err(|_| FAILED)?;
-        file.restore()?;
-        assert_eq!(parse(read(&path)?.as_deref())?, json!({"theme":"dark"}));
-        Ok(())
-    }
-    #[test]
-    fn update_rebuilds_when_managed_file_count_changes() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|_| FAILED)?;
-        let path = dir.path().join("kimi.toml");
-        let extra_path = dir.path().join("extra.json");
-        fs::write(&extra_path, "{}").map_err(|_| FAILED)?;
-        let manager = Manager {
-            root: dir.path().join("connections"),
-        };
-        let menu = fixture_menu();
-        let selected = menu.default_model.clone().ok_or(FAILED)?;
-        let origin = "http://127.0.0.1:9";
-        let mut receipt = crate::services::agent_clients::with_test_config(&path, || {
-            manager.build("kimi", &menu, origin, &selected)
-        })?;
-        let extra_edit = FileEdit::prepare(extra_path.clone(), |v| {
-            v["legacy"] = json!(true);
-            Ok(())
-        })?;
-        receipt.files.push(extra_edit);
-        manager.install(receipt)?;
-        let updated = crate::services::agent_clients::with_test_config(&path, || {
-            manager.update("kimi", &menu, origin, Some(&selected))
-        })?
-        .ok_or(FAILED)?;
-        assert_eq!(updated.files.len(), 1);
-        assert_eq!(parse(read(&extra_path)?.as_deref())?, json!({}));
-        Ok(())
-    }
     #[test]
     fn invalid_config_syntax_returns_invalid_config_error() {
         assert_eq!(

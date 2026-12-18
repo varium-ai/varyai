@@ -21,6 +21,12 @@ it("does not offer GLM visibility even when an old setting enables it", () => {
   expect(
     screen.queryByRole("button", { name: "apps.glm" }),
   ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "apps.workbuddy-ai" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "apps.trae-intl" }),
+  ).toBeInTheDocument();
 });
 
 describe("AppVisibilitySettings profile switcher", () => {

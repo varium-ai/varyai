@@ -14,6 +14,7 @@ doctest = false
 test-support = []
 
 [dependencies]
+varyai-agent-spec = { path = "../varyai-agent-spec" }
 varyai-protocol-transforms = { path = "../varyai-protocol-transforms" }
 axum = "0.7"
 base64 = "0.22"

@@ -1,10 +1,10 @@
 //! Pi and oh-my-pi JSONL sessions. The active leaf, edits and compaction determine visible history.
 use super::*;
+use crate::session_manager::providers::pi::is_valid_tree_id;
 use native::field;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::Component;
-use varyai_backend::session_manager::providers::pi::is_valid_tree_id;
 
 pub(in crate::history) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
     meta.modified()
@@ -14,7 +14,7 @@ pub(in crate::history) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
 }
 
 // Each session component is opened relative to its already opened parent.
-pub(in crate::history) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
+pub(crate) fn child(parent: &Dir, name: &Path) -> Result<Dir> {
     if name.file_name() != Some(name.as_os_str())
         || !parent.symlink_metadata(name).is_ok_and(|m| m.is_dir())
     {
@@ -486,6 +486,7 @@ pub(super) fn load(
     let mut parents = Vec::new();
     let mut ids = HashMap::new();
     let mut linear = version == 1;
+    let mut active_leaf = None;
     for row in rows {
         let row = row?;
         if !row.is_object() || row["type"] == "session" || row["type"] == "title" {
@@ -499,7 +500,7 @@ pub(super) fn load(
         {
             linear = true;
         }
-        let parent = if linear {
+        let mut parent = if linear {
             if version > 1 && !field(&row, "id").is_empty() {
                 return Err(UNSUPPORTED);
             }
@@ -522,6 +523,20 @@ pub(super) fn load(
             ids.insert(id.to_owned(), i);
             parent
         };
+        if agent == Agent::Bosagent && row["type"] == "model_usage" {
+            // Usage events can point back to the requesting user rather than
+            // the assistant they measured. They must not select a new branch.
+            if !row["activeLeafId"].is_null() {
+                let declared = row["activeLeafId"]
+                    .as_str()
+                    .and_then(|id| ids.get(id).copied())
+                    .filter(|index| *index < i);
+                out.complete &= declared.is_some() && declared == active_leaf;
+            }
+            parent = active_leaf;
+        } else {
+            active_leaf = Some(i);
+        }
         if !slot {
             let title = match field(&row, "type") {
                 "session_info" => label(&row["name"]),
@@ -537,13 +552,22 @@ pub(super) fn load(
     }
     out.records = entries.len() + 1;
     let mut path = Vec::new();
-    let mut leaf = entries.len().checked_sub(1);
+    let mut leaf = active_leaf;
     while let Some(i) = leaf {
         path.push(i);
         leaf = parents[i];
     }
     path.reverse();
-    let mut countable = path.len() == entries.len() && h["parentSession"].is_null();
+    let semantic_records = entries
+        .iter()
+        .filter(|row| agent != Agent::Bosagent || row["type"] != "model_usage")
+        .count();
+    let mut countable = path
+        .iter()
+        .filter(|index| agent != Agent::Bosagent || entries[**index]["type"] != "model_usage")
+        .count()
+        == semantic_records
+        && h["parentSession"].is_null();
     if let Some(pos) = path
         .iter()
         .rposition(|i| matches!(field(&entries[*i], "type"), "compaction" | "reset_boundary"))
@@ -593,6 +617,7 @@ pub(super) fn load(
             );
         }
     }
+    let mut image_budget = 24 * 1024 * 1024;
     for i in path {
         let row = &entries[i];
         let at = field(row, "timestamp");
@@ -623,11 +648,23 @@ pub(super) fn load(
                     at
                 };
                 let start = out.turns.len();
+                let resolved;
+                let content = if agent == Agent::Bosagent && export.is_none() {
+                    resolved = super::bosagent::resolve_images(root, content, &mut image_budget);
+                    resolved.as_ref()
+                } else {
+                    content
+                };
                 message(&mut out, msg, content, at, export, key);
                 if agent == Agent::Bosagent && msg["role"] == "user" {
                     for turn in &mut out.turns[start..] {
                         if turn.role == "user" {
-                            turn.text = super::bosagent::current_input(&turn.text).to_owned();
+                            turn.text = if export.is_none() {
+                                super::bosagent::display_input(&turn.text)
+                            } else {
+                                super::bosagent::current_input(&turn.text)
+                            }
+                            .to_owned();
                         }
                     }
                 }

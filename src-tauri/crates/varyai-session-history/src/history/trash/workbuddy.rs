@@ -1,4 +1,7 @@
 //! Edition-bound native WorkBuddy archive/restore/delete; no direct lifecycle writes.
+//! Native deletion is currently disabled (VaryAI-only cleanup); this module is
+//! retained so legacy recycle-bin manifests continue to deserialize cleanly.
+#![allow(dead_code)]
 use super::*;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -8,7 +11,7 @@ const UNAVAILABLE: &str = "sessionHistory.workbuddyNativeUnavailable";
 const SCRIPT: &str = include_str!("../../../../../resources/workbuddy-history.js");
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Native {
+pub(crate) struct Native {
     id: String,
     owner: String,
     created: i64,
@@ -168,7 +171,7 @@ pub(super) async fn discover_in(paths: &[PathBuf], expected_pid: u32) -> Result<
                 .await
                 .map_err(|_| UNAVAILABLE)?;
             let mut next = 0;
-            let info = varyai_backend::services::doubao_checkin::rpc(
+            let info = varyai_ops::services::doubao_checkin::rpc(
                 &mut socket,
                 &mut next,
                 None,
@@ -199,7 +202,7 @@ async fn evaluate(endpoint: &str, input: &Value) -> Result<Value> {
         .await
         .map_err(|_| UNAVAILABLE)?;
     let mut next = 0;
-    let rpc = varyai_backend::services::doubao_checkin::rpc;
+    let rpc = varyai_ops::services::doubao_checkin::rpc;
     let targets = rpc(&mut socket, &mut next, None, "Target.getTargets", json!({}))
         .await
         .map_err(|_| UNAVAILABLE)?;
@@ -264,10 +267,10 @@ async fn evaluate(endpoint: &str, input: &Value) -> Result<Value> {
     Err(UNAVAILABLE)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! { static TEST_NATIVE: std::cell::RefCell<Option<Box<dyn Fn(&Value) -> Result<Value>>>> = const { std::cell::RefCell::new(None) }; }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::history) fn with_native<T>(
     native: impl Fn(&Value) -> Result<Value> + 'static,
     f: impl FnOnce() -> T,
@@ -338,7 +341,7 @@ impl Native {
         }
         let input = json!({"edition":agent.gateway_id(),"root":root,"id":self.id,"owner":self.owner,
             "created":self.created,"cwd":self.cwd,"operation":operation,"allowMissing":allow_missing});
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(result) = TEST_NATIVE.with(|v| v.borrow().as_ref().map(|f| f(&input))) {
             return result.and_then(|v| {
                 if v["outcome"] == "ok" {

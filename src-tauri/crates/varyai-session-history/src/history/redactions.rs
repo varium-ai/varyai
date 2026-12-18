@@ -15,9 +15,8 @@ use varyai_backend::proxy::security::identity::ContentFingerprint;
 
 const TURN_WINDOW_MS: i64 = 60_000;
 const AMBIGUOUS_MARGIN_MS: i64 = 5_000;
-const HEADERLESS_REQUEST_SKEW_MS: i64 = 3_000;
-// OpenClaw can persist a user turn several seconds before sending the request.
-const OPENCLAW_REQUEST_DELAY_MS: i64 = 10_000;
+const HEADERLESS_REQUEST_SKEW_MS: i64 =
+    varyai_backend::agent_plugin::SecurityAuditSpec::DEFAULT_HEADERLESS_SKEW_MS;
 const MAX_CANDIDATES: usize = 24;
 
 pub use varyai_backend::session_manager::history_shared::{
@@ -76,8 +75,54 @@ fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
     timely_delta(turn, at, latest_modified).is_some()
 }
 
+fn affinity_id_prefix(agent: Agent) -> Option<&'static str> {
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin.history_read().affinity_id_prefix();
+    }
+    (agent == Agent::Hermes).then_some("hermes_gwk_")
+}
+
+fn load_affinity_scopes(
+    agent: Agent,
+    root: &Path,
+    dir: &Dir,
+) -> std::collections::HashMap<String, String> {
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin.history_read().load_affinity_scopes(root, dir);
+    }
+    if agent == Agent::Hermes {
+        super::sources::readonly::hermes_audit_scopes(root, dir)
+    } else {
+        std::collections::HashMap::new()
+    }
+}
+
+fn enforce_default_skew_on_undated_turns(agent: Agent) -> bool {
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin
+            .history_read()
+            .enforce_default_skew_on_undated_turns();
+    }
+    agent == Agent::Openclaw
+}
+
+fn secondary_redaction_agent(agent: Agent) -> Option<Agent> {
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
+    {
+        return plugin.history_read().secondary_redaction_agent();
+    }
+    (agent == Agent::Pi).then_some(Agent::Omp)
+}
+
 fn is_affinity_id(agent: Agent, id: &str) -> bool {
-    agent == Agent::Hermes && id.starts_with("hermes_gwk_")
+    affinity_id_prefix(agent).is_some_and(|prefix| id.starts_with(prefix))
 }
 
 fn is_headerless_like(finding: &Finding) -> bool {
@@ -96,11 +141,8 @@ struct Candidates {
 }
 impl Candidates {
     fn attributable_id(&self, index: usize, finding: &Finding) -> Option<&str> {
-        let limit = if finding.agent == Agent::Openclaw {
-            OPENCLAW_REQUEST_DELAY_MS
-        } else {
-            HEADERLESS_REQUEST_SKEW_MS
-        };
+        let limit = varyai_backend::agent_plugin::security_audit_for(finding.agent.agent_id())
+            .headerless_skew_ms;
         if is_headerless_like(finding) && self.best_delta[index] > limit {
             return None;
         }
@@ -148,15 +190,24 @@ fn scan(
         .saturating_sub(TURN_WINDOW_MS + 1000)
         / 1000;
     let since = earliest.max(0) as u64;
-    let (entries, partial) = match agent {
-        Agent::Claude
-        | Agent::Codex
-        | Agent::Pi
-        | Agent::Omp
-        | Agent::Bosagent
-        | Agent::Grok
-        | Agent::Opencode => walk(dir, agent, root)?,
-        _ => super::sources::readonly::recent_entries(agent, root, dir, since)?,
+    let strategy = crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(agent))
+        .map(|plugin| plugin.history_read().redaction_scan_strategy());
+    let (entries, partial) = match strategy {
+        Some(crate::plugin::HistoryScanStrategy::WalkNativeRoots) => walk(dir, agent, root)?,
+        Some(crate::plugin::HistoryScanStrategy::ReadonlyRecentEntries) => {
+            super::sources::readonly::recent_entries(agent, root, dir, since)?
+        }
+        None => match agent {
+            Agent::Claude
+            | Agent::Codex
+            | Agent::Pi
+            | Agent::Omp
+            | Agent::Bosagent
+            | Agent::Grok
+            | Agent::Opencode => walk(dir, agent, root)?,
+            _ => super::sources::readonly::recent_entries(agent, root, dir, since)?,
+        },
     };
     if partial && entries.is_empty() {
         log::info!(
@@ -165,13 +216,12 @@ fn scan(
         );
         return Err(super::UNSUPPORTED);
     }
-    let hermes_scopes = if agent == Agent::Hermes
-        && findings.iter().any(|f| {
-            f.explicit_id
-                .as_deref()
-                .is_some_and(|id| is_affinity_id(agent, id))
-        }) {
-        super::sources::readonly::hermes_audit_scopes(root, dir)
+    let affinity_scopes = if findings.iter().any(|f| {
+        f.explicit_id
+            .as_deref()
+            .is_some_and(|id| is_affinity_id(agent, id))
+    }) {
+        load_affinity_scopes(agent, root, dir)
     } else {
         std::collections::HashMap::new()
     };
@@ -203,7 +253,7 @@ fn scan(
             parsed
         };
         loaded_count += 1;
-        match_turns_with_scopes(file, &parsed.turns, findings, candidates, &hermes_scopes);
+        match_turns_with_scopes(file, &parsed.turns, findings, candidates, &affinity_scopes);
     }
     log::info!(
         "[HistoryRedactions] stage=scan agent={:?} total_entries={} recent_entries={} loaded={} partial={} matched={} ambiguous={}",
@@ -262,7 +312,7 @@ fn match_turns_with_scopes(
                 continue;
             };
             // A journal modification time alone cannot establish a delayed submission.
-            if finding.agent == Agent::Openclaw
+            if enforce_default_skew_on_undated_turns(finding.agent)
                 && finding.explicit_id.is_none()
                 && turn.at.is_empty()
                 && delta > HEADERLESS_REQUEST_SKEW_MS
@@ -331,26 +381,29 @@ pub fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
         }
         let retry_scan = !matches!(result, Err("sessionHistory.denied"));
         let own = result.ok();
-        // Pi and oh-my-pi can share the Pi endpoint. Search both granted
-        // journals and discard a turn that appears in both.
-        let omp = (agent == Agent::Pi)
-            .then(|| resolve(Agent::Omp, &group).ok())
-            .flatten();
+        // Companion Agents (e.g. Pi and oh-my-pi) can share an endpoint.
+        // Search both granted journals and discard a turn that appears in both.
+        let secondary_agent = secondary_redaction_agent(agent);
+        let secondary = secondary_agent.and_then(|companion| resolve(companion, &group).ok());
         for (i, finding) in group.into_iter().enumerate() {
             let own_id = own.as_ref().and_then(|c| c.attributable_id(i, &finding));
-            let omp_id = omp.as_ref().and_then(|c| c.attributable_id(i, &finding));
+            let secondary_id = secondary
+                .as_ref()
+                .and_then(|c| c.attributable_id(i, &finding));
             if own.as_ref().is_some_and(|c| c.ambiguous[i])
-                || omp.as_ref().is_some_and(|c| c.ambiguous[i])
+                || secondary.as_ref().is_some_and(|c| c.ambiguous[i])
             {
                 if is_headerless_like(&finding) {
                     pending.push(finding);
                 }
                 continue;
             }
-            let target = match (own_id, omp_id) {
-                (Some(id), None) => Some((agent, id)),
-                (None, Some(id)) if own.is_some() || finding.explicit_id.as_deref() == Some(id) => {
-                    Some((Agent::Omp, id))
+            let target = match (own_id, secondary_id, secondary_agent) {
+                (Some(id), None, _) => Some((agent, id)),
+                (None, Some(id), Some(companion))
+                    if own.is_some() || finding.explicit_id.as_deref() == Some(id) =>
+                {
+                    Some((companion, id))
                 }
                 _ => None,
             };
@@ -377,7 +430,10 @@ pub fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
                         pending.push(finding);
                     }
                 }
-            } else if own_id.is_none() && omp_id.is_none() && (retry_scan || omp.is_some()) {
+            } else if own_id.is_none()
+                && secondary_id.is_none()
+                && (retry_scan || secondary.is_some())
+            {
                 log::info!(
                     "[HistoryRedactions] stage=settle outcome=unmatched_retry agent={:?} audit_id={}",
                     agent,

@@ -8,13 +8,13 @@ mod codex_list_tests;
 mod codex_pages;
 #[cfg(test)]
 mod codex_review_tests;
-mod compression;
+pub(crate) mod compression;
 mod desktop;
 pub mod doubao_account;
 pub mod export;
 #[cfg(test)]
 mod export_tests;
-mod handoff;
+pub(crate) mod handoff;
 mod images;
 mod index_cache;
 mod journal;
@@ -23,18 +23,20 @@ mod native;
 mod publish;
 pub mod redactions;
 mod shell;
-mod sources;
+pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
-mod titles;
+pub(crate) mod titles;
 pub mod trash;
-#[cfg(test)]
-mod trash_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod trash_tests;
 pub mod usage;
 mod warp;
 #[allow(unused_imports)]
 use super::access::AgentAccessExt;
 use super::access::{Agent, Grant};
+#[allow(unused_imports)]
+use crate::session_manager::{providers, terminal};
 use cap_std::fs::Dir;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,14 +46,12 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
-#[allow(unused_imports)]
-use varyai_backend::session_manager::{providers, terminal};
 
 pub type Result<T, E = &'static str> = std::result::Result<T, E>;
-const FAILED: &str = "sessionHistory.readFailed";
-const UNSUPPORTED: &str = "sessionHistory.incomplete";
-const STALE: &str = "sessionHistory.changed";
-const MAX_BYTES: usize = 24 * 1024 * 1024;
+pub(crate) const FAILED: &str = "sessionHistory.readFailed";
+pub(crate) const UNSUPPORTED: &str = "sessionHistory.incomplete";
+pub(crate) const STALE: &str = "sessionHistory.changed";
+pub(crate) const MAX_BYTES: usize = 24 * 1024 * 1024;
 const HEAD: usize = 48 * 1024;
 const PAGE: usize = 60;
 #[derive(Clone, Debug, Serialize)]
@@ -180,16 +180,31 @@ pub struct Detail {
     project: Option<String>,
 }
 
-struct FileEntry {
+pub(crate) struct FileEntry {
     codex_pages: Vec<PathBuf>,
-    id: String,
-    path: PathBuf,
+    pub(crate) id: String,
+    pub(crate) path: PathBuf,
     key: String,
     modified: u64,
     model: Option<String>,
     archived: bool,
     // Native indexes can supply the title and project without decoding each transcript.
     summary: Option<(Option<String>, Option<String>)>,
+}
+
+impl FileEntry {
+    pub(crate) fn for_id_and_path(id: String, path: PathBuf) -> Self {
+        Self {
+            codex_pages: Vec::new(),
+            id,
+            path,
+            key: String::new(),
+            modified: 0,
+            model: None,
+            archived: false,
+            summary: None,
+        }
+    }
 }
 pub(super) fn source_home(agent: Agent) -> Option<PathBuf> {
     match handoff::Target::for_source(agent) {
@@ -198,6 +213,14 @@ pub(super) fn source_home(agent: Agent) -> Option<PathBuf> {
             .map(|loc| loc.root),
         None => sources::readonly::home(agent),
     }
+}
+
+pub(crate) fn sources_recycle_eligible(agent: Agent, path: &Path) -> bool {
+    sources::readonly::recycle_eligible(agent, path)
+}
+
+pub(crate) fn is_packed_path(path: &Path) -> bool {
+    compression::packed(path)
 }
 
 pub(super) fn open_code_database(root: &Path) -> Result<PathBuf> {
@@ -229,7 +252,7 @@ fn walk_with_verifier(
     Ok((rows, partial))
 }
 
-fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
+pub(crate) fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
     let mut dirs = match agent {
         Agent::Codex => vec![
             PathBuf::from("sessions"),
@@ -334,7 +357,7 @@ fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, 
     compression::prefer_plain(&mut rows, |row| &row.path);
     Ok((rows, partial))
 }
-fn canonical_id(s: &str) -> bool {
+pub(crate) fn canonical_id(s: &str) -> bool {
     Uuid::parse_str(s).is_ok_and(|u| u.to_string() == s)
 }
 fn read(home: &Dir, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
@@ -940,19 +963,33 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
     let turn_count = s.parsed.turn_count();
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
+    let history_plugin = crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(r.agent));
     let body_unavailable = s.parsed.body_unavailable.or_else(|| {
-        s.parsed.turns.is_empty().then_some(match r.agent {
-            Agent::DoubaoWork => "sessionHistory.doubaoNoLocalTranscript",
-            _ if confirmed_empty(&s.parsed) => "sessionHistory.bodyNoConversation",
-            _ => "sessionHistory.bodyNotRecorded",
-        })
+        s.parsed.turns.is_empty().then_some(
+            history_plugin
+                .and_then(|plugin| plugin.history_read().empty_body_message_key())
+                .or_else(|| {
+                    (history_plugin.is_none() && r.agent == Agent::DoubaoWork)
+                        .then_some("sessionHistory.doubaoNoLocalTranscript")
+                })
+                .unwrap_or_else(|| {
+                    if confirmed_empty(&s.parsed) {
+                        "sessionHistory.bodyNoConversation"
+                    } else {
+                        "sessionHistory.bodyNotRecorded"
+                    }
+                }),
+        )
     });
-    let continuation_revision =
-        if offset == 0 && complete && has_user && handoff::Target::for_source(r.agent).is_some() {
-            Some(s.continuation_revision(s.parsed.turns.len())?)
-        } else {
-            None
-        };
+    let supports_handoff = history_plugin
+        .map(|plugin| plugin.history_read().supports_handoff())
+        .unwrap_or_else(|| handoff::Target::for_source(r.agent).is_some());
+    let continuation_revision = if offset == 0 && complete && has_user && supports_handoff {
+        Some(s.continuation_revision(s.parsed.turns.len())?)
+    } else {
+        None
+    };
     let image_roots = images::roots(
         &std::iter::once(grant.root.clone())
             .chain(grant.additional_roots.iter().cloned())

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
-pub(super) enum Format {
+pub enum Format {
     #[default]
     Json,
     // Persist the old receipt format; OpenCode upgrades it when loading.
@@ -20,7 +20,7 @@ pub(super) enum Format {
     Env,
 }
 impl Format {
-    pub(super) fn parse(self, text: Option<&str>) -> Result<Value, String> {
+    pub fn parse(self, text: Option<&str>) -> Result<Value, String> {
         let value = match self {
             Self::BosAgentRegistry => return super::bosagent::registry(text),
             Self::BosAgentDesktop => return super::bosagent::desktop_document(text),
@@ -68,7 +68,7 @@ impl Format {
         }
         Ok(value)
     }
-    pub(super) fn encode(self, source: Option<&str>, next: &Value) -> Result<String, String> {
+    pub fn encode(self, source: Option<&str>, next: &Value) -> Result<String, String> {
         let before = self.parse(source)?;
         match self {
             Self::BosAgentRegistry => super::bosagent::encode_registry(next),

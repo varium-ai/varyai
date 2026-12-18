@@ -8,7 +8,7 @@ use std::{
 
 pub(super) mod grok;
 pub(super) mod opencode;
-pub(super) mod pi;
+pub(crate) mod pi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,8 +92,7 @@ impl Location {
                 (p.clone(), p)
             }
             Target::Opencode => {
-                let p =
-                    varyai_backend::session_manager::providers::opencode::get_opencode_base_dir();
+                let p = crate::session_manager::providers::opencode::get_opencode_base_dir();
                 env.push(("XDG_DATA_HOME", local_dir(p.parent().ok_or(STALE)?)?));
                 env.push(("OPENCODE_DB", p.join(opencode::database(&p)?)));
                 (p.clone(), p)

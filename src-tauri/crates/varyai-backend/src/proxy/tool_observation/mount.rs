@@ -12,12 +12,12 @@ use super::channel::{
 };
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use super::parsers::{PROTOCOL_OPENAI_CHAT, PROTOCOL_OPENAI_RESPONSES};
+use crate::agent_plugin::{ToolCatalogStyle, ToolFieldRule};
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use crate::services::tool_risk::adapters::{
-    CLAUDE_DESKTOP_TOOLS_SCHEMA, CLAUDE_TOOLS_SCHEMA, CODEX_TOOLS_SCHEMA, GEMINI_TOOLS_SCHEMA,
-    GROKBUILD_TOOLS_SCHEMA, HARNESS_TOOLS_SCHEMA, HERMES_TOOLS_SCHEMA, KIMI_TOOLS_SCHEMA,
-    OPENAI_TOOLS_SCHEMA, OPENCLAW_TOOLS_SCHEMA, OPENCODE_TOOLS_SCHEMA, PI_TOOLS_SCHEMA,
-    QODER_TOOLS_SCHEMA, QWEN_TOOLS_SCHEMA, T3_TOOLS_SCHEMA, WORKBUDDY_AI_TOOLS_SCHEMA,
-    WORKBUDDY_TOOLS_SCHEMA, ZCODE_TOOLS_SCHEMA,
+    CLAUDE_DESKTOP_TOOLS_SCHEMA, CLAUDE_TOOLS_SCHEMA, CODEX_TOOLS_SCHEMA, HARNESS_TOOLS_SCHEMA,
+    KIMI_TOOLS_SCHEMA, QODER_TOOLS_SCHEMA, QWEN_TOOLS_SCHEMA, WORKBUDDY_AI_TOOLS_SCHEMA,
+    WORKBUDDY_TOOLS_SCHEMA,
 };
 use bytes::Bytes;
 use serde_json::Value;
@@ -34,15 +34,11 @@ pub fn native_metadata(
     if !crate::services::tool_risk::runtime::collection_enabled() {
         return None;
     }
-    let client = match app {
-        crate::app_config::AppType::Kimi => "kimi",
-        crate::app_config::AppType::Qwen => "qwen",
-        crate::app_config::AppType::ZCode => "zcode",
-        crate::app_config::AppType::DeepSeekHarness => "deepseek-harness",
-        crate::app_config::AppType::Qoder => "qoder",
-        crate::app_config::AppType::Hermes => "hermes",
-        _ => return None,
-    };
+    let agent_id = app.agent_id();
+    if !crate::agent_plugin::security_audit_for(agent_id).native_proxy_observation {
+        return None;
+    }
+    let client = agent_id.as_str();
     let protocol = match protocol {
         crate::proxy::protocol_bridge::Protocol::Anthropic => super::parsers::PROTOCOL_ANTHROPIC,
         crate::proxy::protocol_bridge::Protocol::Chat => super::parsers::PROTOCOL_OPENAI_CHAT,
@@ -127,27 +123,18 @@ const MAX_CATALOG_TOOLS: usize = 1024;
 
 /// Borrow actual outbound definitions so size limits precede any payload copy.
 pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec<ToolSchemaRef>> {
-    let schema = match client {
-        "claude" => CLAUDE_TOOLS_SCHEMA,
-        "claude-desktop" => CLAUDE_DESKTOP_TOOLS_SCHEMA,
-        "codex" => CODEX_TOOLS_SCHEMA,
-        "gemini" => GEMINI_TOOLS_SCHEMA,
-        "openai" => OPENAI_TOOLS_SCHEMA,
-        "pi" => PI_TOOLS_SCHEMA,
-        "workbuddy" => WORKBUDDY_TOOLS_SCHEMA,
-        "workbuddy-ai" => WORKBUDDY_AI_TOOLS_SCHEMA,
-        "qoder" => QODER_TOOLS_SCHEMA,
-        "kimi" => KIMI_TOOLS_SCHEMA,
-        "qwen" => QWEN_TOOLS_SCHEMA,
-        "zcode" => ZCODE_TOOLS_SCHEMA,
-        "deepseek-harness" => HARNESS_TOOLS_SCHEMA,
-        "t3code" => T3_TOOLS_SCHEMA,
-        "opencode" => OPENCODE_TOOLS_SCHEMA,
-        "openclaw" => OPENCLAW_TOOLS_SCHEMA,
-        "hermes" => HERMES_TOOLS_SCHEMA,
-        "grokbuild" => GROKBUILD_TOOLS_SCHEMA,
-        _ => return Arc::new(Vec::new()),
+    let Some(agent_id) = varyai_agent_spec::AgentId::parse(client) else {
+        // Generic protocol clients such as "openai" have no built-in client-side tool semantics.
+        return Arc::new(Vec::new());
     };
+    let audit = crate::agent_plugin::security_audit_for(agent_id);
+    let Some(schema) = audit.tool_schema_id else {
+        return Arc::new(Vec::new());
+    };
+    if !audit.has_proxy_tool_schemas() {
+        return Arc::new(Vec::new());
+    }
+    let codex_style = audit.tool_catalog_style == ToolCatalogStyle::CodexParametersOnly;
     if tools.len() > MAX_CATALOG_TOOLS {
         return Arc::new(Vec::new());
     }
@@ -167,7 +154,7 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
     }
     let mut names = std::collections::HashMap::new();
     for tool in &candidates {
-        let name = if client == "codex" {
+        let name = if codex_style {
             tool.get("function")
                 .and_then(|function| function.get("name"))
                 .or_else(|| tool.get("name"))
@@ -177,7 +164,7 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
         if let Some(name) = name.and_then(Value::as_str) {
             // Count trimmed aliases before size/schema validation, matching the
             // bridge's first-wins name normalization without allocating names.
-            let name = if client == "codex" { name.trim() } else { name };
+            let name = if codex_style { name.trim() } else { name };
             if name.len() <= 256 {
                 *names.entry(name).or_insert(0usize) += 1;
             }
@@ -202,35 +189,9 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
         {
             continue;
         }
-        let field = match (client, name) {
-            ("pi", "bash") => "command",
-            ("zcode", "Bash")
-            | ("deepseek-harness", "bash" | "pwsh")
-            | ("opencode", "bash" | "shell")
-            | ("openclaw", "exec")
-            | ("hermes", "terminal")
-            | ("grokbuild", "run_terminal_command" | "run_terminal_cmd" | "Shell") => "command",
-            ("t3code", "exec_command") => "cmd",
-            ("t3code", "shell_command") => "command",
-            ("kimi", "Shell" | "Bash") | ("qwen", "run_shell_command" | "Bash" | "PowerShell") => {
-                "command"
-            }
-            ("workbuddy" | "workbuddy-ai", "Bash") | ("qoder", "Bash" | "PowerShell") => "command",
-            ("pi", "read" | "write" | "edit") => "path",
-            ("claude" | "claude-desktop", "Bash" | "PowerShell") => "command",
-            ("claude" | "claude-desktop", "Read" | "Write" | "Edit") => "file_path",
-            ("claude" | "claude-desktop", "WebFetch") => "url",
-            ("codex", "exec_command" | "shell_command" | "shell") => {
-                if name == "exec_command" {
-                    "cmd"
-                } else {
-                    "command"
-                }
-            }
-            ("codex", "read_file" | "write_file") => "path",
-            ("gemini", "run_shell_command") => "command",
-            ("gemini", "read_file" | "write_file" | "replace") => "file_path",
-            ("gemini", "web_fetch") => {
+        let field = match audit.find_tool_field(name) {
+            Some(ToolFieldRule::Static(field)) => field,
+            Some(ToolFieldRule::GeminiWebFetch) => {
                 let input = tool
                     .get("parametersJsonSchema")
                     .or_else(|| tool.get("input_schema"))
@@ -246,15 +207,14 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
                     "url"
                 }
             }
-            // OpenAI has no built-in client-side tool semantics.
-            _ => continue,
+            None => continue,
         };
         let input = if let Some(schema) = tool.get("parametersJsonSchema") {
             if tool.get("parameters").is_some() || tool.get("input_schema").is_some() {
                 continue;
             }
             Some(schema)
-        } else if client == "codex" {
+        } else if codex_style {
             tool.get("parameters")
         } else {
             tool.get("input_schema").or_else(|| tool.get("parameters"))

@@ -98,6 +98,18 @@ pub struct Step {
     pub status: Option<u16>,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureReason {
+    UpstreamTimeout,
+}
+
+impl FailureReason {
+    pub(super) fn from_dispatch(error: &crate::proxy::ProxyError) -> Option<Self> {
+        matches!(error, crate::proxy::ProxyError::Timeout(_)).then_some(Self::UpstreamTimeout)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Route {
@@ -129,6 +141,8 @@ pub struct Route {
     pub candidates: Vec<Candidate>,
     pub steps: Vec<Step>,
     pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<FailureReason>,
     pub status: Option<u16>,
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
@@ -441,6 +455,7 @@ impl Store {
                 candidates: Vec::new(),
                 steps: Vec::new(),
                 state: State::Routing,
+                failure_reason: None,
                 status: None,
                 duration_ms: 0,
                 first_token_ms: None,
@@ -858,6 +873,14 @@ impl Request {
     }
 
     pub fn finish(&self, status: u16, state: State) {
+        self.finish_with_reason(status, state, None);
+    }
+
+    pub(super) fn finish_failure(&self, status: u16, reason: Option<FailureReason>) {
+        self.finish_with_reason(status, State::Failed, reason);
+    }
+
+    fn finish_with_reason(&self, status: u16, state: State, reason: Option<FailureReason>) {
         if self.finished.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -875,6 +898,7 @@ impl Request {
         let mut completed = None;
         self.update(|row| {
             row.state = state;
+            row.failure_reason = reason;
             row.status = Some(status);
             row.steps.truncate(1023);
             let candidate = row
@@ -899,95 +923,7 @@ impl Request {
     }
 }
 
-pub(in crate::proxy) fn request_kind(
-    headers: &http::HeaderMap,
-    compact: bool,
-) -> Option<&'static str> {
-    if compact {
-        return Some("compact");
-    }
-    if let Some(marker) = headers
-        .get("x-openai-subagent")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-    {
-        return Some(known_kind(marker).unwrap_or("unknown"));
-    }
-    if headers
-        .get("x-deepseek-harness-compact")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .is_some_and(|value| {
-            !value.is_empty()
-                && !matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "0" | "false" | "no" | "off"
-                )
-        })
-    {
-        return Some("compact");
-    }
-    #[derive(serde::Deserialize)]
-    struct Metadata {
-        thread_source: Option<String>,
-    }
-    headers
-        .get("x-codex-turn-metadata")
-        .filter(|value| value.as_bytes().len() <= 8192)
-        .and_then(|value| serde_json::from_slice::<Metadata>(value.as_bytes()).ok())
-        .and_then(|metadata| metadata.thread_source)
-        .filter(|source| !matches!(source.as_str(), "" | "user" | "subagent"))
-        .map(|source| known_kind(&source).unwrap_or("unknown"))
-}
-
-pub fn is_side_request(headers: &http::HeaderMap) -> bool {
-    matches!(
-        request_kind(headers, false),
-        Some(
-            "thread_title"
-                | "thread_title_reconsideration"
-                | "title_generation"
-                | "title"
-                | "thread_description"
-                | "thread_summary"
-                | "composer_predictions"
-        )
-    )
-}
-// Keep only catalog tokens, never arbitrary client metadata or header text.
-fn known_kind(marker: &str) -> Option<&'static str> {
-    match marker {
-        "guardian" => Some("guardian"),
-        "auto_review" => Some("auto_review"),
-        "guardian_review" => Some("guardian_review"),
-        "review" => Some("review"),
-        "compact" => Some("compact"),
-        "memory_consolidation" => Some("memory_consolidation"),
-        "memgen" => Some("memgen"),
-        "memory" => Some("memory"),
-        "thread_title" => Some("thread_title"),
-        "thread_title_reconsideration" => Some("thread_title_reconsideration"),
-        "title_generation" => Some("title_generation"),
-        "title" => Some("title"),
-        "thread_description" => Some("thread_description"),
-        "thread_summary" => Some("thread_summary"),
-        "composer_predictions" => Some("composer_predictions"),
-        "collab_spawn" => Some("collab_spawn"),
-        "thread_spawn" => Some("thread_spawn"),
-        "agent_job" => Some("agent_job"),
-        "luna_reserve" => Some("luna_reserve"),
-        "ambient_suggestions" => Some("ambient_suggestions"),
-        "ambient_suggestion_safety" => Some("ambient_suggestion_safety"),
-        "web_search" => Some("web_search"),
-        "vision" => Some("vision"),
-        "routing" => Some("routing"),
-        "provider_test" => Some("provider_test"),
-        "api_detect" => Some("api_detect"),
-        "model_list" => Some("model_list"),
-        "mcp" => Some("mcp"),
-        _ => None,
-    }
-}
+pub use varyai_intent_core::proxy::trace_kind::{is_side_request, request_kind, Counters};
 
 impl Drop for Request {
     fn drop(&mut self) {
@@ -1057,12 +993,4 @@ pub struct Snapshot {
     pub history_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_request_counts: Option<BTreeMap<String, u64>>,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Counters {
-    pub requests: u64,
-    pub rerouted: u64,
-    pub errors: u64,
 }

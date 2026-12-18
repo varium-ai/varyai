@@ -552,6 +552,82 @@ impl AppType {
         ]
         .into_iter()
     }
+
+    /// Convert to the unified canonical [`varyai_agent_spec::AgentId`].
+    pub const fn agent_id(&self) -> varyai_agent_spec::AgentId {
+        match self {
+            AppType::Claude => varyai_agent_spec::AgentId::Claude,
+            AppType::ClaudeDesktop => varyai_agent_spec::AgentId::ClaudeDesktop,
+            AppType::Codex => varyai_agent_spec::AgentId::Codex,
+            AppType::Gemini => varyai_agent_spec::AgentId::Gemini,
+            AppType::GrokBuild => varyai_agent_spec::AgentId::GrokBuild,
+            AppType::OpenCode => varyai_agent_spec::AgentId::OpenCode,
+            AppType::OpenClaw => varyai_agent_spec::AgentId::OpenClaw,
+            AppType::Hermes => varyai_agent_spec::AgentId::Hermes,
+            AppType::Pi => varyai_agent_spec::AgentId::Pi,
+            AppType::WorkBuddy => varyai_agent_spec::AgentId::WorkBuddy,
+            AppType::WorkBuddyAi => varyai_agent_spec::AgentId::WorkBuddyAi,
+            AppType::Qoder => varyai_agent_spec::AgentId::Qoder,
+            AppType::Kimi => varyai_agent_spec::AgentId::Kimi,
+            AppType::Qwen => varyai_agent_spec::AgentId::Qwen,
+            AppType::ZCode => varyai_agent_spec::AgentId::ZCode,
+            AppType::DeepSeekHarness => varyai_agent_spec::AgentId::DeepSeekHarness,
+            AppType::Glm => varyai_agent_spec::AgentId::Glm,
+            AppType::Trae => varyai_agent_spec::AgentId::Trae,
+            AppType::TraeIntl => varyai_agent_spec::AgentId::TraeIntl,
+            AppType::T3Code => varyai_agent_spec::AgentId::T3Code,
+            AppType::BosAgent => varyai_agent_spec::AgentId::BosAgent,
+            AppType::DoubaoWork => varyai_agent_spec::AgentId::DoubaoWork,
+        }
+    }
+}
+
+impl From<AppType> for varyai_agent_spec::AgentId {
+    fn from(app: AppType) -> Self {
+        app.agent_id()
+    }
+}
+
+impl From<&AppType> for varyai_agent_spec::AgentId {
+    fn from(app: &AppType) -> Self {
+        app.agent_id()
+    }
+}
+
+impl TryFrom<varyai_agent_spec::AgentId> for AppType {
+    type Error = AppError;
+
+    fn try_from(id: varyai_agent_spec::AgentId) -> Result<Self, Self::Error> {
+        match id {
+            varyai_agent_spec::AgentId::Claude => Ok(AppType::Claude),
+            varyai_agent_spec::AgentId::ClaudeDesktop => Ok(AppType::ClaudeDesktop),
+            varyai_agent_spec::AgentId::Codex => Ok(AppType::Codex),
+            varyai_agent_spec::AgentId::Gemini => Ok(AppType::Gemini),
+            varyai_agent_spec::AgentId::GrokBuild => Ok(AppType::GrokBuild),
+            varyai_agent_spec::AgentId::OpenCode => Ok(AppType::OpenCode),
+            varyai_agent_spec::AgentId::OpenClaw => Ok(AppType::OpenClaw),
+            varyai_agent_spec::AgentId::Hermes => Ok(AppType::Hermes),
+            varyai_agent_spec::AgentId::Pi => Ok(AppType::Pi),
+            varyai_agent_spec::AgentId::WorkBuddy => Ok(AppType::WorkBuddy),
+            varyai_agent_spec::AgentId::WorkBuddyAi => Ok(AppType::WorkBuddyAi),
+            varyai_agent_spec::AgentId::Qoder => Ok(AppType::Qoder),
+            varyai_agent_spec::AgentId::Kimi => Ok(AppType::Kimi),
+            varyai_agent_spec::AgentId::Qwen => Ok(AppType::Qwen),
+            varyai_agent_spec::AgentId::ZCode => Ok(AppType::ZCode),
+            varyai_agent_spec::AgentId::DeepSeekHarness => Ok(AppType::DeepSeekHarness),
+            varyai_agent_spec::AgentId::Glm => Ok(AppType::Glm),
+            varyai_agent_spec::AgentId::Trae => Ok(AppType::Trae),
+            varyai_agent_spec::AgentId::TraeIntl => Ok(AppType::TraeIntl),
+            varyai_agent_spec::AgentId::T3Code => Ok(AppType::T3Code),
+            varyai_agent_spec::AgentId::BosAgent => Ok(AppType::BosAgent),
+            varyai_agent_spec::AgentId::DoubaoWork => Ok(AppType::DoubaoWork),
+            varyai_agent_spec::AgentId::Omp => Err(AppError::localized(
+                "unsupported_app",
+                "应用标识 'omp' 仅支持会话历史，不支持应用管理。",
+                "Agent id 'omp' is history-only and not a managed AppType.",
+            )),
+        }
+    }
 }
 
 impl FromStr for AppType {

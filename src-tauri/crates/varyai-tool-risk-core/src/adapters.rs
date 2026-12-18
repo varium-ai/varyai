@@ -4,6 +4,7 @@ use crate::observation_types::{
     QualityOrigin, ToolIdentityQuality, ToolObservation,
 };
 use serde_json::Value;
+use varyai_agent_spec::{AgentId, SecurityAuditSpec, ToolSemanticKind};
 
 pub const CLAUDE_TOOLS_SCHEMA: &str = "builtin:claude:tools:v1";
 pub const CLAUDE_DESKTOP_TOOLS_SCHEMA: &str = "builtin:claude-desktop:tools:v1";
@@ -124,19 +125,55 @@ impl Adapter {
     }
 }
 
+impl From<ToolSemanticKind> for Adapter {
+    fn from(kind: ToolSemanticKind) -> Self {
+        match kind {
+            ToolSemanticKind::Shell(field) => Self::Shell(field),
+            ToolSemanticKind::Read(field) => Self::Read(field),
+            ToolSemanticKind::Write(field) => Self::Write(field),
+            ToolSemanticKind::GeminiReplace => Self::GeminiReplace,
+            ToolSemanticKind::Delete(field) => Self::Delete(field),
+            ToolSemanticKind::Network(field) => Self::Network(field),
+            ToolSemanticKind::GeminiFetch => Self::GeminiFetch,
+            ToolSemanticKind::Patch => Self::Patch,
+        }
+    }
+}
+
+fn resolve_canonical_agent_id(client: &str) -> Option<AgentId> {
+    if client == "claude_code" {
+        return Some(AgentId::Claude);
+    }
+    AgentId::parse(client).filter(|id| id.as_str() == client)
+}
+
+/// Resolve the canonical built-in tool schema identifier for a known client.
+pub fn schema_for_client(client: &str) -> Option<&'static str> {
+    if client == "openai" {
+        return Some(OPENAI_TOOLS_SCHEMA);
+    }
+    let id = resolve_canonical_agent_id(client)?;
+    SecurityAuditSpec::default_for(id).tool_schema_id
+}
+
 fn registered_adapter(obs: &ToolObservation) -> Option<Adapter> {
     if obs.source == ObservationSource::ClientReport {
-        return (obs.stage == ObservationStage::Reported
-            && obs.execution_scope == ExecutionScope::Client
-            && obs.tool.client.as_deref() == Some("doubaowork")
-            && obs.tool.name == "shell"
-            && obs.tool.namespace.is_none()
-            && obs.tool.server_id.is_none()
-            && obs.tool.definition_ref.as_deref() == Some(DOUBAO_REPORT_SCHEMA)
-            && obs.quality.origin == QualityOrigin::Converted
-            && obs.quality.tool_identity == ToolIdentityQuality::ValidatedMapping
-            && obs.quality.input_fidelity == InputFidelity::ValidatedConversion)
-            .then_some(Adapter::Shell("command"));
+        if obs.stage != ObservationStage::Reported
+            || obs.execution_scope != ExecutionScope::Client
+            || obs.tool.namespace.is_some()
+            || obs.tool.server_id.is_some()
+            || obs.quality.origin != QualityOrigin::Converted
+            || obs.quality.tool_identity != ToolIdentityQuality::ValidatedMapping
+            || obs.quality.input_fidelity != InputFidelity::ValidatedConversion
+        {
+            return None;
+        }
+        let client = obs.tool.client.as_deref()?;
+        let id = resolve_canonical_agent_id(client)?;
+        let report = SecurityAuditSpec::default_for(id).report_tool_schema?;
+        return (obs.tool.name == report.tool_name
+            && obs.tool.definition_ref.as_deref() == Some(report.schema_id))
+        .then(|| Adapter::from(report.semantic));
     }
     if !matches!(
         obs.quality.tool_identity,
@@ -156,78 +193,24 @@ fn registered_adapter(obs: &ToolObservation) -> Option<Adapter> {
         return None;
     }
     let client = obs.tool.client.as_deref()?;
-    let schema = match client {
-        "claude" | "claude_code" => CLAUDE_TOOLS_SCHEMA,
-        "claude-desktop" => CLAUDE_DESKTOP_TOOLS_SCHEMA,
-        "codex" => CODEX_TOOLS_SCHEMA,
-        "gemini" => GEMINI_TOOLS_SCHEMA,
-        "openai" => OPENAI_TOOLS_SCHEMA,
-        "pi" => PI_TOOLS_SCHEMA,
-        "workbuddy" => WORKBUDDY_TOOLS_SCHEMA,
-        "workbuddy-ai" => WORKBUDDY_AI_TOOLS_SCHEMA,
-        "qoder" => QODER_TOOLS_SCHEMA,
-        "kimi" => KIMI_TOOLS_SCHEMA,
-        "qwen" => QWEN_TOOLS_SCHEMA,
-        "zcode" => ZCODE_TOOLS_SCHEMA,
-        "deepseek-harness" => HARNESS_TOOLS_SCHEMA,
-        "t3code" => T3_TOOLS_SCHEMA,
-        "opencode" => OPENCODE_TOOLS_SCHEMA,
-        "openclaw" => OPENCLAW_TOOLS_SCHEMA,
-        "hermes" => HERMES_TOOLS_SCHEMA,
-        "grokbuild" => GROKBUILD_TOOLS_SCHEMA,
-        "trae" => TRAE_TOOLS_SCHEMA,
-        "trae-intl" => TRAE_INTL_TOOLS_SCHEMA,
-        "doubaowork" => DOUBAO_TOOLS_SCHEMA,
-        _ => return None,
-    };
+    let schema = schema_for_client(client)?;
     if obs.tool.definition_ref.as_deref() != Some(schema) {
         return None;
     }
-    match (client, obs.tool.name.as_str()) {
-        ("pi", "bash") => Some(Adapter::Shell("command")),
-        ("zcode", "Bash")
-        | ("deepseek-harness", "bash" | "pwsh")
-        | ("opencode", "bash" | "shell")
-        | ("openclaw", "exec")
-        | ("hermes", "terminal")
-        | ("grokbuild", "run_terminal_command" | "run_terminal_cmd" | "Shell") => {
-            Some(Adapter::Shell("command"))
-        }
-        ("t3code", "exec_command") => Some(Adapter::Shell("cmd")),
-        ("t3code", "shell_command") => Some(Adapter::Shell("command")),
-        ("trae" | "trae-intl", "RunCommand") => Some(Adapter::Shell("command")),
-        ("doubaowork", "Bash") => Some(Adapter::Shell("command")),
-        ("kimi", "Shell" | "Bash") | ("qwen", "run_shell_command" | "Bash" | "PowerShell") => {
-            Some(Adapter::Shell("command"))
-        }
-        ("workbuddy" | "workbuddy-ai", "Bash") | ("qoder", "Bash" | "PowerShell") => {
-            Some(Adapter::Shell("command"))
-        }
-        ("pi", "read") => Some(Adapter::Read("path")),
-        ("pi", "write" | "edit") => Some(Adapter::Write("path")),
-        ("claude" | "claude_code" | "claude-desktop", "Bash" | "PowerShell") => {
-            Some(Adapter::Shell("command"))
-        }
-        ("claude" | "claude_code" | "claude-desktop", "Read") => Some(Adapter::Read("file_path")),
-        ("claude" | "claude_code" | "claude-desktop", "Write" | "Edit") => {
-            Some(Adapter::Write("file_path"))
-        }
-        ("claude" | "claude_code" | "claude-desktop", "WebFetch") => Some(Adapter::Network("url")),
-        ("codex", "exec_command") => Some(Adapter::Shell("cmd")),
-        ("codex", "shell_command" | "shell") => Some(Adapter::Shell("command")),
-        ("codex", "apply_patch") => Some(Adapter::Patch),
-        ("gemini", "run_shell_command") => Some(Adapter::Shell("command")),
-        ("gemini", "read_file") => Some(Adapter::Read("file_path")),
-        ("gemini", "write_file") => Some(Adapter::Write("file_path")),
-        ("gemini", "replace") => Some(Adapter::GeminiReplace),
-        ("gemini", "web_fetch") => Some(Adapter::GeminiFetch),
-        ("openai", "shell") => Some(Adapter::Shell("command")),
-        ("openai", "read_file") => Some(Adapter::Read("path")),
-        ("openai", "write_file") => Some(Adapter::Write("path")),
-        ("openai", "delete_file") => Some(Adapter::Delete("path")),
-        ("openai", "http_request") => Some(Adapter::Network("url")),
-        _ => None,
+    if client == "openai" {
+        return match obs.tool.name.as_str() {
+            "shell" => Some(Adapter::Shell("command")),
+            "read_file" => Some(Adapter::Read("path")),
+            "write_file" => Some(Adapter::Write("path")),
+            "delete_file" => Some(Adapter::Delete("path")),
+            "http_request" => Some(Adapter::Network("url")),
+            _ => None,
+        };
     }
+    let id = resolve_canonical_agent_id(client)?;
+    SecurityAuditSpec::default_for(id)
+        .find_tool_semantic(obs.tool.name.as_str())
+        .map(Adapter::from)
 }
 
 pub fn facts_trusted(obs: &ToolObservation) -> bool {

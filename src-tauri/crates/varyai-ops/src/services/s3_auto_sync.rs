@@ -9,8 +9,8 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 
 use crate::services::s3_sync;
+use crate::services::sync_protocol::should_trigger_auto_sync_for_table;
 use varyai_backend::error::AppError;
-use varyai_backend::services::sync_protocol::should_trigger_auto_sync_for_table;
 use varyai_backend::settings::{self, S3SyncSettings};
 
 const AUTO_SYNC_DEBOUNCE_MS: u64 = 1000;

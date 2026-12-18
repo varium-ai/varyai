@@ -414,6 +414,7 @@ pub async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
     ] {
         headers.remove(name);
     }
+    crate::agent_plugin::strip_private_headers(varyai_agent_spec::AgentId::Pi, &mut headers);
     let private = headers
         .keys()
         .filter(|k| k.as_str().starts_with("x-vary-"))

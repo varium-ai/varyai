@@ -170,7 +170,7 @@ impl Native {
             }
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn menu(&self) -> Result<(Arc<super::Menu>, Value), &'static str> {
         self.projection()
             .map(|projection| (projection.menu.menu, projection.catalog))

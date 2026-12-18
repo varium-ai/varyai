@@ -43,17 +43,20 @@ import {
   type AgentModelControl,
   type CodexProxyIssue,
 } from "@/lib/api/agentConnections";
-import { CodexProxyWarning } from "./CodexProxyWarning";
 import { SharedModelPicker } from "@/components/models/SharedModelPicker";
 import { ModelPickerPopoverContent } from "@/components/models/ModelPickerPopoverContent";
 import { AgentModelVisibility } from "./AgentModelVisibility";
 import { SortableAgentRow } from "./SortableAgentRow";
 import { WorkspaceDragOverlay } from "@/components/WorkspaceDragOverlay";
 import { restrictWorkspaceSort } from "@/lib/workspaceSorting";
-import { WorkBuddyCheckinPanel } from "@/components/WorkBuddyCheckinPanel";
-import { DoubaoWorkCheckinPanel } from "@/components/DoubaoWorkCheckinPanel";
-import { AgentRewardsPanel } from "@/components/AgentRewardsPanel";
-import { agentRewardsApi, hasAgentRewards } from "@/lib/api/agent-rewards";
+import {
+  AgentCheckinDrawerExtension,
+  AgentRowStatusExtension,
+  hasAgentCheckinDrawer,
+  hasAgentExtension,
+  hasDirectoryRewardsExtension,
+} from "./agentUiExtensions";
+import { agentRewardsApi } from "@/lib/api/agent-rewards";
 import { workbuddyCheckinApi } from "@/lib/api/workbuddy-checkin";
 import { doubaoCheckinApi } from "@/lib/api/doubao-checkin";
 import { intentRoutingApi } from "@/lib/api/intentRouting";
@@ -77,6 +80,7 @@ import {
 import {
   APP_ICON_NAME,
   MANAGED_APP_IDS,
+  getAgentManifest,
   getWorkspaceAgentLabel,
 } from "@/config/appConfig";
 import { ProviderIcon } from "@/components/ProviderIcon";
@@ -89,6 +93,7 @@ import type { AppId } from "@/lib/api";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { SearchEmptyState } from "@/components/ui/search-empty-state";
 import "./agent-directory.css";
+import { AGENT_WEBSITES as websites } from "@/config/agentWebsites";
 
 const installToastKind = {
   installed: "success",
@@ -163,52 +168,49 @@ type ConnectionOperation =
   | "restarting"
   | "visibility";
 type DesktopActionMode = "launch" | "restart";
-const nativePicker = (app: AppId | null) => app === "doubaowork";
-const defaultModelUnsupported = (app: AppId | null) => app === "zcode";
-const hasDirectoryRewards = (app: AppId) =>
-  app !== "zcode" && hasAgentRewards(app);
-const modelControlApps = ["workbuddy", "workbuddy-ai", "qoder"] as const;
-const needsModelControl = (app: AppId | null) =>
-  modelControlApps.some((known) => known === app);
-const hybridDesktopApps = new Set<AppId>(["codex", "kimi", "hermes"]);
-const isTrae = (app: AppId | null) => app === "trae" || app === "trae-intl";
-const websites: Record<AppId, string | null> = {
-  t3code: "https://t3.codes/",
-  bosagent: "https://bosagent.cn/download",
-  "claude-desktop": "https://claude.ai/download",
-  claude: "https://code.claude.com/docs/en/overview",
-  pi: "https://pi.dev/",
-  workbuddy: "https://www.workbuddy.cn/",
-  "workbuddy-ai": "https://www.workbuddy.ai/",
-  codex: "https://openai.com/chatgpt/download",
-  opencode: "https://opencode.ai/",
-  gemini: "https://geminicli.com/",
-  grokbuild: "https://grok.com/",
-  openclaw: "https://openclaw.ai/",
-  hermes: "https://hermesagent.com/",
-  qoder: "https://qoder.cn/",
-  doubaowork: "https://www.doubao.com/work",
-  trae: "https://www.trae.cn/",
-  "trae-intl": "https://www.trae.ai/",
-  kimi: "https://www.kimi.com/code",
-  qwen: "https://qwenlm.github.io/qwen-code-docs/",
-  zcode: "https://zcode.z.ai/",
-  "deepseek-harness": "https://www.deepseek.com/harness/",
-  glm: null,
+const nativePicker = (app: AppId | null) => {
+  if (!app) return false;
+  const manifest = getAgentManifest(app);
+  return manifest
+    ? manifest.capabilities.integration === "auditOnly"
+    : app === "doubaowork";
 };
+const defaultModelUnsupported = (app: AppId | null) =>
+  hasAgentExtension(app, "default-model-unsupported");
+const hasDirectoryRewards = hasDirectoryRewardsExtension;
+const modelControlApps = ["workbuddy", "workbuddy-ai", "qoder"] as const;
+const needsModelControl = (app: AppId | null) => {
+  if (!app) return false;
+  const manifest = getAgentManifest(app);
+  return manifest
+    ? manifest.capabilities.defaultModel === "desktopHelper"
+    : modelControlApps.some((known) => known === app);
+};
+const hybridDesktopApps = new Set<AppId>(["codex", "kimi", "hermes"]);
+const isTrae = (app: AppId | null) => {
+  if (!app) return false;
+  const manifest = getAgentManifest(app);
+  return manifest
+    ? manifest.family === "trae"
+    : app === "trae" || app === "trae-intl";
+};
+
 export function AgentConnectionsPage({
   onAddProvider,
   onEditingChange,
   compact = false,
+  globalUpdates = false,
 }: {
   onAddProvider?: () => void;
   onEditingChange?: (state: EditingState) => void;
   compact?: boolean;
+  globalUpdates?: boolean;
 }) {
   const { t } = useTranslation();
   const pageId = useId();
   const [search, setSearch] = useState("");
   const missingTab = useRef<HTMLButtonElement>(null);
+  const installedTab = useRef<HTMLButtonElement>(null);
   const [installationTab, setInstallationTab] = useState("installed");
   const name = (app: AppId) => getWorkspaceAgentLabel(t, app);
   const client = useQueryClient();
@@ -1233,9 +1235,7 @@ export function AgentConnectionsPage({
     const checkinTriggerLabel = checkinInactive
       ? t("agentRewards.noActivity")
       : checkinLabel(app);
-    const checkinTrigger = (app === "workbuddy" ||
-      app === "doubaowork" ||
-      hasDirectoryRewards(app)) && (
+    const checkinTrigger = hasAgentCheckinDrawer(app) && (
       <button
         type="button"
         className="mp-agent-start mp-agent-checkin-trigger"
@@ -1377,36 +1377,35 @@ export function AgentConnectionsPage({
     const actions = (
       <>
         {!compact && checkinTrigger}
-        {app === "doubaowork" && (
+        {nativePicker(app) && (
           <span className="mp-agent-note">
             {t("agentConnections.auditOnly")}
           </span>
         )}
         {installButton(app)}
         {!bypassed && reapplyButton}
-        {app === "codex" && (
-          <CodexProxyWarning
-            key={`${gateway.data?.address}:${gateway.data?.port}`}
-            enabled={codexProxyDiagnosticEnabled}
-            busy={rowBusy(app)}
-            suspended={
-              !!setup ||
-              !!disconnecting ||
-              !!picking ||
-              !!browsing ||
-              !!restarting ||
-              !!modelControlRequest ||
-              !!updates.pending ||
-              !!updates.installTarget
-            }
-            onIssueChange={setCodexProxyIssue}
-            onDisconnect={() => setDisconnecting("codex")}
-          />
-        )}
+        <AgentRowStatusExtension
+          app={app}
+          gatewayKey={`${gateway.data?.address}:${gateway.data?.port}`}
+          codexProxyDiagnosticEnabled={codexProxyDiagnosticEnabled}
+          busy={rowBusy(app)}
+          suspended={
+            !!setup ||
+            !!disconnecting ||
+            !!picking ||
+            !!browsing ||
+            !!restarting ||
+            !!modelControlRequest ||
+            !!updates.pending ||
+            !!updates.installTarget
+          }
+          onCodexIssueChange={setCodexProxyIssue}
+          onDisconnectCodex={() => setDisconnecting("codex")}
+        />
         {compact && enabled && restartButton}
       </>
     );
-    const version = !compact && (
+    const version = !compact && !globalUpdates && (
       <AgentVersionTag app={app} updates={updates} disabled={rowBusy(app)} />
     );
     return (
@@ -1785,21 +1784,13 @@ export function AgentConnectionsPage({
             className="mp-agent-checkin"
             hidden={checkinApp !== app || (compact && expanded !== app)}
           >
-            {app === "workbuddy" ? (
-              <WorkBuddyCheckinPanel
-                embedded
-                selectedAccountId={workbuddyAccountId}
-                onSelectedAccountChange={setWorkbuddyAccountId}
-              />
-            ) : app === "doubaowork" ? (
-              <DoubaoWorkCheckinPanel
-                embedded
-                selectedAccountId={doubaoAccountId}
-                onSelectedAccountChange={setDoubaoAccountId}
-              />
-            ) : hasDirectoryRewards(app) ? (
-              <AgentRewardsPanel app={app} embedded />
-            ) : null}
+            <AgentCheckinDrawerExtension
+              app={app}
+              workbuddyAccountId={workbuddyAccountId}
+              onWorkbuddyAccountChange={setWorkbuddyAccountId}
+              doubaoAccountId={doubaoAccountId}
+              onDoubaoAccountChange={setDoubaoAccountId}
+            />
           </div>
         )}
         {errors[app] === "agentConnections.noModels" &&
@@ -2051,11 +2042,13 @@ export function AgentConnectionsPage({
           {t("agentConnections.failed")}
         </p>
       )}
-      <AgentUpdatesBar
-        updates={updates}
-        name={name}
-        disabled={!!busy || pendingRestarts.length > 0}
-      />
+      {!globalUpdates && (
+        <AgentUpdatesBar
+          updates={updates}
+          name={name}
+          disabled={!!busy || pendingRestarts.length > 0}
+        />
+      )}
       <AgentInstallDialog updates={updates} name={name} />
       {compact ? (
         <>
@@ -2090,7 +2083,7 @@ export function AgentConnectionsPage({
               aria-label={t("agentConnections.directory.tabs")}
               slidingIndicator={false}
             >
-              <TabsTrigger value="installed">
+              <TabsTrigger value="installed" ref={installedTab}>
                 <PackageCheck size={16} aria-hidden="true" />
                 {t("agentConnections.directory.installed")}
                 <span className="agent-directory-count">{shown.length}</span>
@@ -2133,12 +2126,52 @@ export function AgentConnectionsPage({
                 noMatches
               )
             ) : installations.data && !installations.isError ? (
-              <div className="mp-agent-empty">
-                <div className="mp-agent-empty-copy">
-                  <h2 role="status">
-                    {t("agentConnections.directory.allInstalled")}
-                  </h2>
+              <div className="agent-directory-complete">
+                <div role="status" className="agent-directory-complete-status">
+                  <span className="agent-directory-complete-icon">
+                    <svg
+                      aria-hidden="true"
+                      width="28"
+                      height="28"
+                      viewBox="0 0 28 28"
+                      fill="none"
+                    >
+                      <rect
+                        x="4"
+                        y="4"
+                        width="20"
+                        height="20"
+                        rx="6"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                      />
+                      <path
+                        d="m9.5 14 3 3 6-6"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </span>
+                  <h2>{t("agentConnections.directory.allInstalled")}</h2>
+                  <p>
+                    {t("agentConnections.directory.allInstalledHint", {
+                      count: shown.length,
+                    })}
+                  </p>
                 </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSearch("");
+                    setInstallationTab("installed");
+                    installedTab.current?.focus();
+                  }}
+                >
+                  {t("agentConnections.directory.viewInstalled")}
+                </Button>
               </div>
             ) : null}
           </TabsContent>

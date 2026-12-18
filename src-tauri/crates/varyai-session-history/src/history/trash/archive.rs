@@ -5,7 +5,7 @@ use std::io::Write;
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-pub(super) enum Archive {
+pub(crate) enum Archive {
     Claude(claude_desktop::Card),
     Kimi {
         session_id: String,
@@ -15,7 +15,7 @@ pub(super) enum Archive {
     },
 }
 
-pub(super) fn document(home: &Dir, path: &Path) -> Result<(Vec<u8>, Value)> {
+pub(crate) fn document(home: &Dir, path: &Path) -> Result<(Vec<u8>, Value)> {
     let (parent, name) = files::parent(home, path)?;
     let file = sources::pi::regular(&parent, Path::new(&name))?;
     let (bytes, whole) = compression::prefix(file, path, 8 << 20)?;
@@ -129,7 +129,7 @@ fn kimi_identity(value: &Value, id: &str) -> bool {
 }
 
 impl Archive {
-    pub(super) fn kimi(home: &Dir, f: &FileEntry) -> Result<(Vec<PathBuf>, Option<Self>)> {
+    pub(crate) fn kimi(home: &Dir, f: &FileEntry) -> Result<(Vec<PathBuf>, Option<Self>)> {
         let session = f.path.parent().ok_or(STALE)?;
         if !sources::readonly::recycle_eligible(Agent::Kimi, &f.path)
             || session.file_name().and_then(|s| s.to_str()) != Some(&f.id)

@@ -19,7 +19,11 @@ import type { RoutingUpstream } from "@/lib/api/routingUpstreams";
 import { AccountLabel, useAccountText } from "@/components/AccountLabel";
 import appIcon from "@/assets/icons/app-icon.png";
 import { RoutingPackets } from "./RoutingPackets";
-import { attemptCandidateIndex } from "./routingAttempts";
+import {
+  attemptCandidateIndex,
+  awaitingUpstream,
+  previousFailure,
+} from "./routingAttempts";
 import { resolveRoutingClassification } from "./routingClassification";
 import { formatRoutingDuration } from "@/lib/routingDuration";
 import { routingSourceKey, useRoutingFlights } from "./useRoutingFlights";
@@ -758,6 +762,15 @@ export function RoutingStage({
                     step?.kind ?? "",
                   );
                   const answering = chosen === index && active;
+                  const waiting = answering && awaitingUpstream(trace);
+                  const previous =
+                    answering && !replay
+                      ? previousFailure(trace, concurrent)
+                      : undefined;
+                  const timedOut =
+                    failed &&
+                    chosen === index &&
+                    trace.failureReason === "upstream_timeout";
                   const answered =
                     chosen === index && trace.state === "completed";
                   // Credential telemetry can reflect another request or an earlier
@@ -813,38 +826,44 @@ export function RoutingStage({
                       ),
                     });
                   };
-                  const baseStatus = resting
-                    ? t("routingPage.seatResting", {
-                        time: remaining(observation!.restUntil),
-                      })
-                    : passed
-                      ? t(`routingPage.step.${step!.kind}`)
-                      : failed
-                        ? t(
-                            wentOn
-                              ? "routingPage.seatWentOn"
-                              : "routingPage.seatFailed",
-                          )
-                        : answering
-                          ? t("routingPage.seatAnswering")
-                          : answered
-                            ? t("routingPage.seatAnswered")
-                            : liveObservations &&
-                                seat(candidate) &&
-                                busy.has(seat(candidate)!)
-                              ? t("routingPage.seatAnsweringOther")
-                              : quota
-                                ? t("routingPage.seatQuota", {
-                                    percent: Math.round(100 - used!),
-                                    time: remaining(quota.resetsAt),
-                                  })
-                                : accountKind === "account"
-                                  ? t("routingPage.accountQuotaUnknown")
-                                  : t(
-                                      accountKind === "key"
-                                        ? "routingPage.apiKey"
-                                        : "routingPage.oneKey",
-                                    );
+                  const baseStatus = timedOut
+                    ? t("routingPage.upstreamTimeout")
+                    : resting
+                      ? t("routingPage.seatResting", {
+                          time: remaining(observation!.restUntil),
+                        })
+                      : passed
+                        ? t(`routingPage.step.${step!.kind}`)
+                        : failed
+                          ? t(
+                              wentOn
+                                ? "routingPage.seatWentOn"
+                                : "routingPage.seatFailed",
+                            )
+                          : answering
+                            ? t(
+                                waiting
+                                  ? "routingPage.awaitingUpstream"
+                                  : "routingPage.seatAnswering",
+                              )
+                            : answered
+                              ? t("routingPage.seatAnswered")
+                              : liveObservations &&
+                                  seat(candidate) &&
+                                  busy.has(seat(candidate)!)
+                                ? t("routingPage.seatAnsweringOther")
+                                : quota
+                                  ? t("routingPage.seatQuota", {
+                                      percent: Math.round(100 - used!),
+                                      time: remaining(quota.resetsAt),
+                                    })
+                                  : accountKind === "account"
+                                    ? t("routingPage.accountQuotaUnknown")
+                                    : t(
+                                        accountKind === "key"
+                                          ? "routingPage.apiKey"
+                                          : "routingPage.oneKey",
+                                      );
                   // Keep the renewal visible when another state takes the status line.
                   const replying = answering && !resting && !passed && !failed;
                   const showResponse =
@@ -966,13 +985,27 @@ export function RoutingStage({
                         )}
                       </b>
                       <em
-                        className={`rt-seat-status${sessionLabel || rateLabel ? " has-response" : ""}`}
+                        className={`rt-seat-status${sessionLabel || rateLabel || waiting || timedOut ? " has-response" : ""}`}
                       >
                         {step?.status != null &&
                           step.status >= 400 &&
                           step.status !== 499 && <code>{step.status}</code>}
                         {status}
                       </em>
+                      {previous && (
+                        <span className="rt-previous-failure">
+                          {t(
+                            trace.session
+                              ? "routingPage.previousFailure"
+                              : "routingPage.recentFailure",
+                          )}{" "}
+                          · HTTP {previous.status}
+                          {previous.failureReason === "upstream_timeout" &&
+                            ` · ${t("routingPage.upstreamTimeout")}`}
+                          {previous.durationMs >= 1000 &&
+                            ` · ${t("routingPage.duration.seconds", { n: Math.round(previous.durationMs / 1000) })}`}
+                        </span>
+                      )}
                       {used != null && (
                         <div
                           className="rt-seat-bar"

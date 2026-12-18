@@ -214,7 +214,7 @@ export function ManagedAgentProviderForm({
           {t("homeAudit.appProtectionRestart", { app: t("apps.kimi") })}
         </p>
       )}
-      {appId === "trae" && (
+      {(appId === "trae" || appId === "trae-intl") && (
         <p className="text-sm text-muted-foreground">
           {t("managedAgent.traePending")}
         </p>

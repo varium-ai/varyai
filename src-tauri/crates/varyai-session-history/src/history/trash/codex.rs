@@ -2,7 +2,7 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-pub(super) fn legacy_title(
+pub(crate) fn legacy_title(
     root: &Path,
     home: &Dir,
     bin: &Dir,
@@ -61,7 +61,7 @@ fn identity(dir: &Dir, slot: &Path, path: &Path) -> Result<serde_json::Value> {
     Ok(header)
 }
 
-pub(super) fn owned(
+pub(crate) fn owned(
     home: &Dir,
     root: &Path,
     selected: &FileEntry,
@@ -274,12 +274,12 @@ fn same_rollout(saved: &Path, expected: &Path) -> bool {
     false
 }
 
-pub(super) fn recoverable(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()> {
+pub(crate) fn recoverable(root: &Path, bin: &Dir, plan: &files::Manifest) -> Result<()> {
     files::require_staged(bin, plan)?;
     process_threads(root, bin, plan, None)
 }
 
-pub(super) fn purge(
+pub(crate) fn purge(
     root: &Path,
     bin: &Dir,
     plan: &files::Manifest,

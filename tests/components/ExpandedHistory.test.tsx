@@ -2739,6 +2739,55 @@ it.each(inventory)(
     expect(
       screen.queryByText("sessionHistory.imagesUnavailable"),
     ).not.toBeInTheDocument();
+    expect(document.querySelector(".history-image-preview")).toBeNull();
+    fireEvent.click(image.closest("button")!);
+    const preview = screen.getByRole("dialog");
+    expect(within(preview).getByRole("img")).toHaveAttribute("src", source);
+    fireEvent.click(
+      within(preview).getByRole("button", {
+        name: "sessionHistory.imageZoomIn",
+      }),
+    );
+    expect(within(preview).getByRole("status")).toHaveTextContent("125%");
+    fireEvent.click(
+      within(preview).getByRole("button", {
+        name: "sessionHistory.imageZoomOut",
+      }),
+    );
+    expect(within(preview).getByRole("status")).toHaveTextContent("100%");
+    fireEvent.click(
+      within(preview).getByRole("button", { name: "common.close" }),
+    );
+    expect(document.querySelector(".history-image-preview")).toBeNull();
+    expect(screen.getByRole("img")).toHaveAttribute("src", source);
+  },
+);
+
+it.each(inventory)(
+  "rejects unsafe attachment preview sources for %s",
+  async (agent) => {
+    vi.mocked(nativeHistoryApi.read).mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          role: "user",
+          text: "Synthetic unchanged text",
+          images: 5,
+          imageUrls: [
+            "https://invalid.example/image.png",
+            "file:///synthetic.png",
+            "data:image/svg+xml;base64,PHN2Zy8+",
+            "data:text/html;base64,PGgxLz4=",
+            "data:image/png;base64,***",
+          ],
+        },
+      ],
+    });
+    transcript(agent);
+    expect(await screen.findByText("Synthetic unchanged text")).toBeVisible();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(document.querySelector(".history-image-preview")).toBeNull();
+    expect(screen.getByText("sessionHistory.imagesUnavailable")).toBeVisible();
   },
 );
 

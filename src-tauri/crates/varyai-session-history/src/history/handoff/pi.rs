@@ -18,7 +18,7 @@ pub(super) fn command(cwd: &str, pair: &shell::Completed<'_>) -> String {
     if pair.workdir.is_empty() || pair.workdir == cwd {
         pair.command.into()
     } else {
-        let dir = varyai_backend::session_manager::terminal::shell_escape(pair.workdir);
+        let dir = crate::session_manager::terminal::shell_escape(pair.workdir);
         format!("cd {dir} && {}", pair.command)
     }
 }
@@ -36,7 +36,7 @@ pub(super) fn line(bytes: &mut Vec<u8>, value: Value) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::history) fn create_directory(parent: &Dir, name: &Path) -> io::Result<()> {
+pub(crate) fn create_directory(parent: &Dir, name: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use cap_std::fs::{DirBuilder, DirBuilderExt};
@@ -120,7 +120,7 @@ fn protect(file: &File) -> io::Result<()> {
     }
 }
 
-pub(in crate::history) fn new_file(dir: &Dir, name: &str) -> Result<File> {
+pub(crate) fn new_file(dir: &Dir, name: &str) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]

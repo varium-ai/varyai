@@ -5,12 +5,12 @@ use std::path::Component;
 const DIRECTORY: &str = ".varyai-session-trash";
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Manifest {
+pub(crate) struct Manifest {
     #[serde(default)]
     pub task_scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "desktop_card")]
-    pub(super) archive: Option<archive::Archive>,
+    pub(crate) archive: Option<archive::Archive>,
     pub title: Option<String>,
     pub project: Option<String>,
     pub paths: Vec<PathBuf>,
@@ -76,6 +76,26 @@ pub(super) fn bin(home: &Dir, key: &str, create: bool) -> Result<Dir> {
     directory(&parent, Path::new(key), create)
 }
 
+// A completed recovery may have removed its directory before the final index write.
+// Check both storage locations and propagate access errors or ambiguous ownership.
+pub(super) fn legacy_bin(home: &Dir, key: &str) -> Result<Option<Dir>> {
+    let device = store(&varyai_backend::config::get_device_config_dir())?;
+    let mut found = None;
+    for (base, name) in [(&device, "session-history-trash"), (home, DIRECTORY)] {
+        if !exists(base, Path::new(name))? {
+            continue;
+        }
+        let parent = directory(base, Path::new(name), false)?;
+        if exists(&parent, Path::new(key))? {
+            if found.is_some() {
+                return Err(STALE);
+            }
+            found = Some(directory(&parent, Path::new(key), false)?);
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn remove_bin(home: &Dir, key: &str) -> Result<()> {
     let device = store(&varyai_backend::config::get_device_config_dir())?;
     for (base, name) in [(&device, "session-history-trash"), (home, DIRECTORY)] {
@@ -94,7 +114,12 @@ pub(super) fn remove_bin(home: &Dir, key: &str) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::history) fn parent(home: &Dir, path: &Path) -> Result<(Dir, String)> {
+pub(crate) fn open_regular_at(home: &Dir, rel: &Path) -> Result<cap_std::fs::File> {
+    let (dir, name) = parent(home, rel)?;
+    sources::pi::regular(&dir, Path::new(&name))
+}
+
+pub(crate) fn parent(home: &Dir, path: &Path) -> Result<(Dir, String)> {
     parent_dir(home, path, false)
 }
 
@@ -110,7 +135,18 @@ fn parent_dir(home: &Dir, path: &Path, create: bool) -> Result<(Dir, String)> {
     Ok((dir, name.into()))
 }
 
-pub(in crate::history) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
+pub(crate) fn open_subdir(home: &Dir, rel: &Path) -> Result<Dir> {
+    let mut dir = home.try_clone().map_err(|_| FAILED)?;
+    for c in rel.components() {
+        let Component::Normal(name) = c else {
+            return Err(STALE);
+        };
+        dir = directory(&dir, Path::new(name), false)?;
+    }
+    Ok(dir)
+}
+
+pub(crate) fn exists(dir: &Dir, path: &Path) -> Result<bool> {
     match dir.symlink_metadata(path) {
         Ok(m) if m.is_file() || m.is_dir() => Ok(true),
         Ok(_) => Err(STALE),
@@ -151,171 +187,31 @@ pub(super) fn plan(
     f: &FileEntry,
     row: Row,
 ) -> Result<Manifest> {
-    if agent == Agent::Zcode {
+    let adapter = super::adapter(agent);
+    if adapter.is_vary_only() {
         return Err(UNSUPPORTED);
     }
-    let mut paths = Vec::new();
-    let mut ids = Vec::new();
-    let mut archive = None;
-    let mut workbuddy = None;
-    if agent == Agent::Hermes && super::effect(agent, root, f) != super::Effect::NativeRecycle {
-        return Err(STALE);
-    }
-    if matches!(agent, Agent::Workbuddy | Agent::WorkbuddyAi) {
-        workbuddy = Some(super::workbuddy::capture(root, &f.id)?);
-    } else if agent == Agent::Opencode {
-        paths = sources::opencode::recycle_paths(root, home, f)?;
-    } else if agent == Agent::ClaudeDesktop {
-        let (owned, card) = claude_desktop::artifacts(home, f)?;
-        paths = owned;
-        archive = card.map(archive::Archive::Claude);
-    } else if agent == Agent::Kimi {
-        (paths, archive) = archive::Archive::kimi(home, f)?;
-    } else {
-        let logical = compression::logical(&f.path);
-        let parent = logical.parent().ok_or(STALE)?;
-        let id = &f.id;
-        if Path::new(id).file_name().and_then(|n| n.to_str()) != Some(id)
-            || id.contains(['/', '\\', ':'])
-        {
-            return Err(STALE);
-        }
-        let family = if agent == Agent::Codex {
-            codex::owned(home, root, f)?
-        } else if matches!(agent, Agent::DeepseekHarness | Agent::Grok) {
-            family::owned(home, root, agent, f)?
-        } else {
-            vec![(id.clone(), f.path.clone())]
-        };
-        let mut optional = Vec::new();
-        for (member, path) in &family {
-            paths.push(path.clone());
-            if agent == Agent::DeepseekHarness {
-                optional.push(
-                    Path::new("storages/session_projcache/sessions").join(format!("{member}.json")),
-                );
-            }
-            if !matches!(agent, Agent::DeepseekHarness | Agent::Grok | Agent::Codex) {
-                for suffix in ["", ".gz", ".zst", ".zstd"] {
-                    let mut name = compression::logical(path).as_os_str().to_owned();
-                    name.push(suffix);
-                    let twin = PathBuf::from(name);
-                    if twin != *path {
-                        optional.push(twin);
-                    }
-                }
-            }
-        }
-        ids = family.into_iter().map(|(id, _)| id).collect();
-        ids.sort();
-        ids.dedup();
-        if matches!(
-            agent,
-            Agent::Claude
-                | Agent::Omp
-                | Agent::Qoder
-                | Agent::Workbuddy
-                | Agent::WorkbuddyAi
-                | Agent::Qwen
-        ) {
-            optional.push(logical.with_extension(""));
-        }
-        if agent == Agent::Claude {
-            optional.extend([
-                Path::new("file-history").join(id),
-                Path::new("session-env").join(id),
-            ]);
-            if exists(home, Path::new("todos"))? {
-                let todos = directory(home, Path::new("todos"), false)?;
-                for entry in todos.entries().map_err(|_| FAILED)? {
-                    let name = entry.map_err(|_| FAILED)?.file_name();
-                    if name
-                        .to_str()
-                        .is_some_and(|s| s.starts_with(&format!("{id}-")) && s.ends_with(".json"))
-                    {
-                        optional.push(Path::new("todos").join(name));
-                    }
-                }
-            }
-        }
-        if agent == Agent::Qwen {
-            for suffix in ["title.json", "worktree.json", "pr.json", "ledger.jsonl"] {
-                optional.push(parent.join(format!("{id}.{suffix}")));
-            }
-            for suffix in ["lock", "maintenance"] {
-                let name = format!("{id}.jsonl.{suffix}");
-                if exists(home, &parent.join(name))? {
-                    return Err("sessionHistory.nativeActive");
-                }
-            }
-        }
-        if agent == Agent::Gemini {
-            let project = parent.parent().ok_or(STALE)?;
-            optional.push(project.join("logs").join(format!("session-{id}.jsonl")));
-            optional.push(project.join("tool-outputs").join(format!("session-{id}")));
-            if canonical_id(id) {
-                let subdir = parent.join(id);
-                if exists(home, &subdir)? {
-                    let (dir, name) = self::parent(home, &subdir)?;
-                    let children = directory(&dir, Path::new(&name), false)?;
-                    for entry in children.entries().map_err(|_| FAILED)?.take(100_001) {
-                        let entry = entry.map_err(|_| FAILED)?;
-                        let filename = PathBuf::from(entry.file_name());
-                        if entry.file_type().map_err(|_| FAILED)?.is_file()
-                            && matches!(
-                                filename.extension().and_then(|n| n.to_str()),
-                                Some("json" | "jsonl")
-                            )
-                        {
-                            if let Some(child) = filename
-                                .file_stem()
-                                .and_then(|n| n.to_str())
-                                .filter(|s| canonical_id(s))
-                            {
-                                optional.push(
-                                    project.join("logs").join(format!("session-{child}.jsonl")),
-                                );
-                                optional.push(
-                                    project
-                                        .join("tool-outputs")
-                                        .join(format!("session-{child}")),
-                                );
-                                optional.push(project.join(child));
-                            }
-                        }
-                    }
-                    optional.push(subdir);
-                }
-                optional.push(project.join(id));
-            }
-        }
-        for path in optional {
-            if exists(home, &path)? && !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-    }
+    let ctx = crate::plugin::TrashPlanContext {
+        agent,
+        home,
+        root,
+        file: f,
+    };
+    let planned = adapter.plan_artifacts(&ctx)?;
     let mut budget = 100_000;
-    for path in &paths {
+    for path in &planned.paths {
         let (dir, name) = parent(home, path)?;
         check_idle(&dir, Path::new(&name), &mut budget)?;
     }
-    let qoder = if agent == Agent::Qoder {
-        let native = super::qoder::capture(root, &f.id, row.project.as_deref().ok_or(STALE)?)?;
-        native.run("probe", false)?;
-        Some(native)
-    } else {
-        None
-    };
     Ok(Manifest {
-        archive,
-        workbuddy,
-        qoder,
+        archive: planned.archive.map(|a| a.0),
+        workbuddy: None,
+        qoder: None,
         task_scope: String::new(),
-        catalogs: catalog::capture(agent, root, &ids)?,
+        catalogs: planned.catalogs.into_iter().map(|c| c.0).collect(),
         title: row.title,
         project: row.project,
-        paths,
+        paths: planned.paths,
     })
 }
 
@@ -334,15 +230,14 @@ pub(super) fn require_staged(bin: &Dir, plan: &Manifest) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn purge_recreated_projection_cache(
+pub(crate) fn purge_recreated_identical_paths(
     home: &Dir,
     bin: &Dir,
     plan: &Manifest,
+    matches: impl Fn(&Path) -> bool,
 ) -> Result<()> {
     for (i, path) in plan.paths.iter().enumerate() {
-        if path.parent() != Some(Path::new("storages/session_projcache/sessions"))
-            || !path.extension().is_some_and(|ext| ext == "json")
-        {
+        if !matches(path) {
             continue;
         }
         let (dir, name) = parent(home, path)?;
@@ -370,20 +265,21 @@ pub(super) fn purge_recreated_projection_cache(
     Ok(())
 }
 
-pub(super) fn transfer(home: &Dir, bin: &Dir, plan: &Manifest, restore: bool) -> Result<()> {
+pub(super) fn transfer(
+    home: &Dir,
+    bin: &Dir,
+    plan: &Manifest,
+    restore: bool,
+    allow_recreated_identical: impl Fn(&Path) -> bool,
+) -> Result<()> {
     let mut moves = Vec::new();
     for (i, path) in plan.paths.iter().enumerate() {
         let slot = format!("item-{i}");
         let (dir, name) = parent_dir(home, path, restore && exists(bin, Path::new(&slot))?)?;
         let source = exists(&dir, Path::new(&name))?;
         let stored = exists(bin, Path::new(&slot))?;
-        if restore
-            && source
-            && stored
-            && path.parent() == Some(Path::new("storages/session_projcache/sessions"))
-            && path.extension().is_some_and(|ext| ext == "json")
-        {
-            // A native restart can recreate this derived cache while its session
+        if restore && source && stored && allow_recreated_identical(path) {
+            // A native restart can recreate a derived cache while its session
             // is recycled. Keep it only when both regular files match exactly.
             let left = sources::pi::regular(&dir, Path::new(&name))?;
             let right = sources::pi::regular(bin, Path::new(&slot))?;

@@ -119,56 +119,9 @@ fn image_string_range(
 }
 
 fn app_layouts(app: &str) -> &'static [(&'static str, &'static str)] {
-    match app {
-        "claude-desktop" => &[("Claude", "Claude.exe")],
-        "codex" => &[("Codex", "Codex.exe")],
-        "hermes" => &[
-            ("Hermes Agent", "Hermes Agent.exe"),
-            ("Hermes", "Hermes.exe"),
-            ("hermes-desktop", "Hermes.exe"),
-        ],
-        "workbuddy" => &[("WorkBuddy", "WorkBuddy.exe")],
-        "workbuddy-ai" => &[
-            ("WorkBuddyAI", "WorkBuddyAI.exe"),
-            ("WorkBuddy AI", "WorkBuddyAI.exe"),
-            ("WorkBuddy-AI", "WorkBuddyAI.exe"),
-            ("WorkBuddy AI", "WorkBuddy.exe"),
-            ("WorkBuddy-AI", "WorkBuddy.exe"),
-            ("WorkBuddyAI", "WorkBuddy.exe"),
-        ],
-        "qoder" => &[
-            ("Qoder CN", "Qoder CN.exe"),
-            ("QoderCN", "QoderCN.exe"),
-            ("Qoder-CN", "Qoder CN.exe"),
-            ("Qoder-CN", "QoderCN.exe"),
-            ("Qoder CN", "QoderCN.exe"),
-            ("QoderCN", "Qoder CN.exe"),
-        ],
-        "trae" => &[("Trae CN", "Trae CN.exe")],
-        "trae-intl" => &[("Trae", "Trae.exe")],
-        "doubaowork" => &[
-            ("DoubaoWork\\Application", "DoubaoWork.exe"),
-            ("DoubaoWork", "DoubaoWork.exe"),
-        ],
-        "kimi" => &[
-            ("Kimi Code", "Kimi Code.exe"),
-            ("KimiCode", "KimiCode.exe"),
-            ("Kimi-Code", "Kimi Code.exe"),
-            ("Kimi-Code", "KimiCode.exe"),
-            ("Kimi Code", "KimiCode.exe"),
-            ("KimiCode", "Kimi Code.exe"),
-        ],
-        "zcode" => &[
-            ("ZCode", "ZCode.exe"),
-            ("Z-Code", "ZCode.exe"),
-            ("Z-Code", "Z-Code.exe"),
-            ("ZCode", "Z-Code.exe"),
-        ],
-        "deepseek-harness" => &[("DeepSeek Harness", "DeepSeek Harness.exe")],
-        "bosagent" => super::super::bosagent::WINDOWS_LAYOUTS,
-        "t3code" => T3CODE_WINDOWS_LAYOUTS,
-        _ => &[],
-    }
+    varyai_agent_spec::AgentId::parse(app)
+        .and_then(|id| id.spec().desktop)
+        .map_or(&[], |desktop| desktop.windows_layouts)
 }
 
 fn installed_images(app: &str, local: &str, programs: &str) -> Vec<String> {

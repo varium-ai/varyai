@@ -182,6 +182,14 @@ pub(crate) async fn diagnose_codex_proxy(
 }
 
 #[tauri::command]
+pub(crate) fn get_agent_manifests() -> Vec<varyai_agent_spec::AgentManifest> {
+    varyai_agent_spec::all_specs()
+        .iter()
+        .map(varyai_agent_spec::AgentManifest::from)
+        .collect()
+}
+
+#[tauri::command]
 pub(crate) async fn get_agent_native_models(
 ) -> Result<Vec<agent_connections::native::NativeModel>, String> {
     tokio::task::spawn_blocking(agent_connections::native::list)
@@ -247,21 +255,24 @@ pub(crate) async fn get_agent_connection(
             configuration_issue: None,
         });
     }
-    if Edition::parse(&app).is_none() && !agent_connections::APPS.contains(&app.as_str()) {
-        return Err(FAILED.into());
-    }
+    let registry = varyai_agents::ensure_installed();
+    let plugin_integration = registry
+        .get_by_str(&app)
+        .and_then(|plugin| plugin.integration())
+        .ok_or_else(|| FAILED.to_owned())?;
+    let async_bridge = plugin_integration.uses_async_bridge_delivery();
     let manager = state.proxy_service.agent_connections.clone();
     let app_id = app.clone();
     let mut status = tokio::task::spawn_blocking(move || {
-        if let Some(edition) = Edition::parse(&app_id) {
-            manager.bridge_for(edition).bridge_status()
-        } else {
-            manager.status(&app_id)
-        }
+        varyai_agents::ensure_installed()
+            .get_by_str(&app_id)
+            .and_then(|plugin| plugin.integration())
+            .ok_or_else(|| FAILED.to_owned())?
+            .status(&manager, &app_id)
     })
     .await
     .map_err(|_| FAILED)??;
-    if Edition::parse(&app).is_some() {
+    if async_bridge {
         // The background worker delivers the catalog. Status polling only reads its result.
         return Ok(with_trae_route(
             status,
@@ -1098,6 +1109,7 @@ mod tests {
             let dir = tempfile::tempdir().map_err(|_| FAILED)?;
             let previous = std::env::var_os("CC_SWITCH_TEST_HOME");
             std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            varyai_agents::ensure_installed();
             Ok(Self { dir, previous })
         }
     }
@@ -1192,11 +1204,7 @@ mod tests {
             );
             assert!(state.proxy_service.intent_runtime.connections.active(app));
             let status = state.proxy_service.get_takeover_status().await?;
-            assert!(match app {
-                "t3code" => status.t3code,
-                "bosagent" => status.bosagent,
-                _ => false,
-            });
+            assert!(varyai_agent_spec::AgentId::parse(app).is_some_and(|id| status.get(id)));
             set_native_connection(&state, app.into(), false, None).await?;
             assert!(
                 !state
@@ -1344,6 +1352,9 @@ mod tests {
         use crate::services::{agent_clients, qoder_proxy, workbuddy_proxy};
         let _home = IsolatedHome::new()?;
         crate::settings::reload_settings()?;
+        varyai_backend::services::qoder_proxy::register_controller_factory(
+            qoder_proxy::new_controller,
+        );
         let state = upgrade_state().await?;
         let db = &state.db;
         let claude_path = crate::config::get_claude_settings_path();

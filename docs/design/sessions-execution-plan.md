@@ -127,13 +127,16 @@ Use disposable projects, synthetic histories, temporary Agent homes, test accoun
 
 **Submission:** follow [development checks](../development.md#checks) and the [actual CI workflow](../../.github/workflows/ci.yml): `pnpm typecheck`, `pnpm build:renderer`, `pnpm test:unit`, `pnpm format:check`, CI helper tests and `pnpm audit --prod`; Cargo check, library tests, fmt check, strict Clippy and full tests using `src-tauri/Cargo.toml`. Record tree/revision, toolchain, OS, fixture vs installed-client results and unavailable checks. After pushing, inspect the exact revision's Linux, Windows, macOS and applicable Windows-to-WSL2 jobs through completion. Passing CI does not replace the native next-turn tests. No new runtime, platform or release acceptance is asserted by this specification.
 
+
 ### Session accounting identity
 
 Usage accounting validates an explicitly supplied parent session independently of visible chat classification. Auxiliary, compaction and subagent calls may contribute observed usage to that parent without becoming ordinary chat entries. Native import may fill an empty proxy session ID only with a unique successful usage witness matching Agent, concrete model, counters and time; keep the original proxy bill authoritative and do not insert a second charge. Retained Claude journals require a verified bounded cursor before repairing historical attribution. Ambiguous or unavailable evidence remains unassigned. See the [verification record](../qa/2026-12-17-session-usage-attribution.md).
 
+
 ### Parent and subagent usage totals
 
 Parent session totals include main conversation, subagent and auxiliary usage exactly once across proxy and native sources. Keep request scope and child identity as local evidence separate from billing source. A verified native child journal can refine a plain proxy request classification; neither import order may change totals. Report rows without reliable category evidence as unclassified. The token tooltip shows category token/cost totals without displaying child IDs or inventing missing prices. See [subagent accounting verification](../qa/2026-12-17-subagent-usage.md).
+
 
 ### Transcript and accounting scope
 

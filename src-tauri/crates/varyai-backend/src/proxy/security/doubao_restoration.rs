@@ -161,7 +161,7 @@ impl DoubaoTurn {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn prepare_fixture(
         envelope: &mut Value,
         runtime: &SecurityRuntimeConfig,

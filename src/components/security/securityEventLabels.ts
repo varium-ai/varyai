@@ -2,28 +2,40 @@ import type { TFunction } from "i18next";
 import type { SecurityEvent } from "@/types/securityEvents";
 import { RISK_CATEGORIES, EVENT_REASON_CODES } from "@/types/toolRisk";
 import { getBuiltinRuleName } from "@/lib/securityRuleLocalization";
+import { getAgentManifest } from "@/config/appConfig";
+
+const LEGACY_SESSION_PREFIXES: Record<string, string> = {
+  trae: "trae_",
+  "trae-intl": "trae-intl_",
+};
+
+const DISPLAY_SESSION_PREFIX_FALLBACKS: Record<string, string> = {
+  trae: "trae_cn_",
+  "trae-intl": "trae_",
+  pi: "pi_",
+  t3code: "t3code_",
+  opencode: "opencode_",
+  hermes: "hermes_",
+};
 
 export function securityEventSessionId(
   event: Pick<SecurityEvent, "appType" | "sessionId">,
 ): string | null {
   if (!event.sessionId) return null;
-  if (event.appType === "trae" || event.appType === "trae-intl") {
-    const prefix = event.appType === "trae" ? "trae_cn_" : "trae_";
-    if (event.sessionId.startsWith(prefix)) return event.sessionId;
-    const previous = event.appType === "trae" ? "trae_" : "trae-intl_";
-    const id = event.sessionId.startsWith(previous)
+  const appType = event.appType;
+  if (!appType || !(appType in DISPLAY_SESSION_PREFIX_FALLBACKS)) {
+    return event.sessionId;
+  }
+  const prefix =
+    getAgentManifest(appType)?.gateway.sessionLabelPrefix ??
+    DISPLAY_SESSION_PREFIX_FALLBACKS[appType];
+  if (event.sessionId.startsWith(prefix)) return event.sessionId;
+  const previous = LEGACY_SESSION_PREFIXES[appType];
+  const id =
+    previous && event.sessionId.startsWith(previous)
       ? event.sessionId.slice(previous.length)
       : event.sessionId;
-    return `${prefix}${id}`;
-  }
-  const prefix = `${event.appType}_`;
-  return (event.appType === "pi" ||
-    event.appType === "t3code" ||
-    event.appType === "opencode" ||
-    event.appType === "hermes") &&
-    !event.sessionId.startsWith(prefix)
-    ? `${prefix}${event.sessionId}`
-    : event.sessionId;
+  return `${prefix}${id}`;
 }
 
 export function securityEventRiskLabel(

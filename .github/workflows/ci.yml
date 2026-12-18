@@ -76,7 +76,6 @@ jobs:
             backend:
               - "src-tauri/**"
               - "scripts/ci-rust-sharded-tests.mjs"
-              - "scripts/ci-restore-git-mtime.mjs"
               - "rust-toolchain.toml"
               - ".github/workflows/**"
             # Exercise WSL filesystem compatibility for storage/configuration changes.
@@ -95,6 +94,7 @@ jobs:
               - "src-tauri/src/services/*_files.rs"
               - "src-tauri/src/services/webdav*.rs"
               - "src-tauri/src/services/webdav_sync/**"
+              - "src-tauri/crates/varyai-agent-configs/**"
               - "src-tauri/crates/varyai-backend/src/config.rs"
               - "src-tauri/crates/varyai-backend/src/settings.rs"
               - "src-tauri/crates/varyai-backend/src/*_config.rs"
@@ -118,7 +118,6 @@ jobs:
               - "src-tauri/crates/*/build.rs"
               - "rust-toolchain.toml"
               - "scripts/ci-rust-sharded-tests.mjs"
-              - "scripts/ci-restore-git-mtime.mjs"
               - ".github/workflows/ci.yml"
               - ".github/workflows/wsl2-manual.yml"
 
@@ -268,9 +267,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Normalize Rust source mtimes for Cargo cache hits
-        run: node scripts/ci-restore-git-mtime.mjs src-tauri
-
       - name: Exclude workspace from Windows Defender
         if: runner.os == 'Windows'
         shell: pwsh
@@ -344,9 +340,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Normalize Rust source mtimes for Cargo cache hits
-        run: node scripts/ci-restore-git-mtime.mjs src-tauri
 
       - name: Setup Rust
         id: rust
@@ -455,9 +448,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Normalize Rust source mtimes for Cargo cache hits
-        run: node scripts/ci-restore-git-mtime.mjs src-tauri
 
       - name: Exclude workspace from Windows Defender
         shell: pwsh
@@ -580,9 +570,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Normalize Rust source mtimes for Cargo cache hits
-        run: node scripts/ci-restore-git-mtime.mjs src-tauri
 
       - name: Setup Rust
         id: rust

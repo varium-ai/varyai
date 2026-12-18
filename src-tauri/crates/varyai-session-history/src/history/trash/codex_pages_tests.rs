@@ -1,9 +1,10 @@
+#![allow(dead_code)]
 use super::*;
 use rusqlite::Connection;
 use serde_json::json;
 
-#[test]
-fn paginated_codex_family_includes_compression_and_explicit_workers_but_not_forks() {
+#[cfg(feature = "test-support")]
+pub fn paginated_codex_family_includes_compression_and_explicit_workers_but_not_forks() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     fs::create_dir_all(root.join("sessions")).unwrap();
@@ -73,6 +74,7 @@ fn paginated_codex_family_includes_compression_and_explicit_workers_but_not_fork
     assert!(root.join(&worker_path).exists());
 }
 
+#[cfg(test)]
 #[test]
 fn paginated_codex_purge_checks_selector_and_missing_page_before_deleting_rows() {
     let temp = tempfile::tempdir().unwrap();
@@ -142,16 +144,24 @@ fn paginated_codex_purge_checks_selector_and_missing_page_before_deleting_rows()
     assert!(codex::recoverable(&root, &bin, &plan).is_err());
 }
 
-#[test]
-fn paginated_codex_recycle_restore_and_purge_own_every_page_not_neighbor() {
+#[cfg(feature = "test-support")]
+pub fn paginated_codex_recycle_restore_and_purge_own_every_page_not_neighbor() {
     const FIXTURE: &str = "VARY_CODEX_PAGE_TRASH_FIXTURE";
     let Some(path) = std::env::var_os(FIXTURE) else {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "session_manager::history::trash::codex_pages_tests::paginated_codex_recycle_restore_and_purge_own_every_page_not_neighbor"])
-            .env(FIXTURE, &root).env("CC_SWITCH_TEST_HOME", &root).env("HOME", &root)
-            .env("CODEX_HOME", root.join("codex")).env_remove("CODEX_SQLITE_HOME").status().unwrap();
+            .args([
+                "--exact",
+                "paginated_codex_recycle_restore_and_purge_own_every_page_not_neighbor",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env_remove("CODEX_SQLITE_HOME")
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };

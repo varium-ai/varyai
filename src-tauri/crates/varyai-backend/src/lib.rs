@@ -6,38 +6,34 @@
 
 #![allow(dead_code, clippy::result_unit_err)]
 
+pub use varyai_agent_configs;
+pub use varyai_agent_configs::{
+    claude_mcp, codex_config, codex_rollout, codex_state_db, error, gemini_config, gemini_mcp,
+    hermes_config, model_capabilities, openclaw_config, pi_config, qoder_config, workbuddy_config,
+};
+pub use varyai_agent_spec;
+
+pub mod agent_plugin;
 pub mod app_config;
 pub mod app_store;
 pub mod auto_launch;
 pub mod claude_desktop_config;
-pub mod claude_mcp;
 pub mod claude_plugin;
 pub mod codex_client;
-pub mod codex_config;
-pub mod codex_rollout;
-pub mod codex_state_db;
 pub mod config;
 pub mod database;
-pub mod error;
-pub mod gemini_config;
-pub mod gemini_mcp;
 pub mod grok_config;
-pub mod hermes_config;
 pub mod init_status;
 pub mod log_redaction;
 pub mod mcp;
 pub mod misc_commands;
-pub mod model_capabilities;
 pub mod oauth_state;
-pub mod openclaw_config;
 pub mod opencode_config;
 pub mod panic_hook;
-pub mod pi_config;
 pub mod prompt;
 pub mod prompt_files;
 pub mod provider;
 pub mod proxy;
-pub mod qoder_config;
 pub mod security_events;
 pub mod services;
 pub mod session_manager;
@@ -50,7 +46,6 @@ pub mod tool_risk_events;
 pub mod tray_hooks;
 pub mod usage_events;
 pub mod usage_script;
-pub mod workbuddy_config;
 
 /// Backend-accessible subset of `commands::*` (OS discovery + OAuth state) so
 /// internal backend modules stay decoupled from the top-level Tauri command shell.
@@ -88,10 +83,8 @@ pub use prompt::Prompt;
 pub use provider::{Provider, ProviderMeta};
 pub use services::{
     profile::{ProfilePayload, ProfileScope},
-    profile_bundle::ProfileBundleService,
     provider::reapply_current_codex_official_live,
-    skill::{migrate_skills_to_ssot, ImportSkillSelection},
-    ConfigService, McpService, ProviderService, ProxyService, SkillService,
+    ConfigService, McpService, ProviderService, ProxyService,
 };
 pub use settings::{update_settings, AppSettings};
 pub use startup::{

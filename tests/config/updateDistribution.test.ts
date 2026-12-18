@@ -20,7 +20,7 @@ describe("official update distribution", () => {
 
   it("opens the same repository for manual update checks", () => {
     const source = readFileSync(
-      "src-tauri/crates/varyai-backend/src/misc_commands.rs",
+      "src-tauri/crates/varyai-ops/src/misc_commands.rs",
       "utf8",
     );
     const command = source.slice(

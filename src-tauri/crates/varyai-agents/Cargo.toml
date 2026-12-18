@@ -1,0 +1,56 @@
+[package]
+name = "varyai-agents"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85.0"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+deunicode = "1"
+log = "0.4"
+regex = "1.10"
+reqwest = { version = "0.12", features = ["rustls-tls", "json", "stream", "socks"] }
+ring = "0.17"
+rusqlite = { version = "0.31", features = ["bundled", "backup", "hooks"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "process", "io-util", "net"] }
+toml = "0.8"
+toml_edit = "0.22"
+url = "2.5"
+varyai-agent-spec = { path = "../varyai-agent-spec" }
+varyai-backend = { path = "../varyai-backend" }
+varyai-session-history = { path = "../varyai-session-history" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+futures = "0.3"
+json5 = "0.4"
+serde_yaml = "0.9"
+serial_test = "3"
+uuid = { version = "1.11", features = ["v4", "v7"] }
+varyai-backend = { path = "../varyai-backend", features = ["test-support"] }
+varyai-ops = { path = "../varyai-ops" }
+varyai-session-history = { path = "../varyai-session-history", features = ["test-support"] }

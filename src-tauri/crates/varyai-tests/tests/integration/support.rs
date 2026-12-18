@@ -5,6 +5,7 @@ use cc_switch_lib::{update_settings, AppSettings, AppState, Database, MultiAppCo
 
 /// 为测试设置隔离的 HOME 目录，避免污染真实用户数据。
 pub fn ensure_test_home() -> &'static Path {
+    varyai_agents::ensure_installed();
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
         let base = std::env::temp_dir().join(format!("cc-switch-test-home-{}", std::process::id()));

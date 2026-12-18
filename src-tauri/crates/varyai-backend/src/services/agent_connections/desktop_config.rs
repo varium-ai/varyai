@@ -25,7 +25,7 @@ pub enum Kind {
     Carry,
 }
 
-pub(super) fn seed_tool_search(files: &mut [FileEdit], previous: Option<&Receipt>) {
+pub fn seed_tool_search(files: &mut [FileEdit], previous: Option<&Receipt>) {
     for file in files
         .iter_mut()
         .filter(|file| matches!(file.desktop, Some(Kind::Profile)))
@@ -51,7 +51,7 @@ pub(super) fn seed_tool_search(files: &mut [FileEdit], previous: Option<&Receipt
     }
 }
 
-pub(super) fn preserve_carried(
+pub fn preserve_carried(
     files: &mut Vec<FileEdit>,
     previous: Option<&Receipt>,
 ) -> Result<(), String> {

@@ -17,7 +17,6 @@ use crate::proxy::session::extract_codex_restoration_session_id;
 
 use super::{
     completed_context::{valid_external_id, ActualAttemptBinding, CompletedCallSpec},
-    completion_evidence::CompletionObservation,
     completion_json::JsonCompletionProtocol,
     extractor::extract_payload_texts,
     history_provenance::{
@@ -45,22 +44,25 @@ use super::{
     token_store_owners::{SharedAllocation, StoreText, StoreVec},
     tokenization::{DlpRequestLease, DlpTokenStore, TokenError},
 };
-mod completion_verifier;
+pub(in crate::proxy::security) use varyai_dlp_restoration::completion_verifier;
 mod native_chat;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 pub(in crate::proxy::security) use native_chat::capture_test_support;
-mod native_driver;
+#[allow(unused_imports)]
+pub(in crate::proxy::security) use varyai_dlp_restoration::native_driver;
 mod one_way;
 pub use one_way::TransportMask;
 #[cfg(test)]
 pub(in crate::proxy::security) mod test_transport;
+#[allow(unused_imports)]
 pub(in crate::proxy::security) use completion_verifier::{
     VerifiedCompletion, VerifiedJsonCompletion, VerifiedNativeJson, VerifiedNativeSse,
 };
 
 #[cfg(test)]
 use super::{
-    completed_context::CompletionWitness, protocol_adapters::responses::stage_json_response,
+    completed_context::CompletionWitness, completion_evidence::CompletionObservation,
+    protocol_adapters::responses::stage_json_response,
 };
 
 struct GatewayState {
@@ -383,8 +385,7 @@ pub enum RestorationAdmission {
     Admitted(Box<DlpHttpRequest>),
 }
 
-pub(super) const CLIENT_PROCESSING_ERROR_MESSAGE: &str =
-    "The local proxy could not process the request. Please retry.";
+pub(super) use varyai_dlp_restoration::client_error::CLIENT_PROCESSING_ERROR_MESSAGE;
 
 /// Structural reasons a supported request cannot use reversible DLP. These are
 /// user-actionable categories only: never a rule name, matched value or internal label.
@@ -408,7 +409,7 @@ impl RestoreUnsupportedCause {
         }
     }
 }
-pub(super) const CLIENT_PROCESSING_ERROR_CODE: &str = "proxy_processing_failed";
+pub(super) use varyai_dlp_restoration::client_error::CLIENT_PROCESSING_ERROR_CODE;
 /// Client-visible code for a route or framing that reversible DLP does not support.
 pub(super) const CLIENT_UNSUPPORTED_ENDPOINT_CODE: &str = "dlp_restore_unsupported";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1880,10 +1881,14 @@ fn admit_http_request_for_actor(
             && !fresh_readable_history
             && history.referenced_tokens.as_slice().is_empty()
         {
-            match authority.prepare_responses_request(
+            let authority_budget = authority.budget();
+            match responses_adapter::prepare_request(
+                authority.lease_mut_for_responses(),
                 source_body.as_value(),
                 &snapshot.runtime,
                 rule_refs.as_slice(),
+                &[],
+                authority_budget,
                 |_, _, _| Ok(()),
             ) {
                 Ok(prepared) => {
@@ -3642,7 +3647,7 @@ impl DlpPreparedAttempt {
                 self.provenance.clone(),
             )
         }) {
-            Ok(inspection) => tracker.inspection = Some(inspection),
+            Ok(inspection) => tracker.set_inspection(Some(inspection)),
             Err(_) => tracker.abort(),
         }
         let tracker = std::sync::Arc::new(std::sync::Mutex::new(tracker));
@@ -3745,7 +3750,7 @@ impl DlpPreparedAttempt {
                     tracker
                         .lock()
                         .map_err(|_| RestoreError::RestoreFailed)
-                        .map(|mut tracker| tracker.inspection.take())
+                        .map(|mut tracker| tracker.take_inspection())
                 })
                 .transpose()
             {
@@ -3944,218 +3949,7 @@ fn clear_entity_headers(headers: &mut HeaderMap) {
 }
 
 /// Non-authoritative observer shell; completion transfers its single owned state.
-pub struct UpstreamSseEvidenceTracker {
-    state: Option<completion_verifier::OriginalEvidence>,
-    inspection: Option<responses_adapter::ResponsesSseInspection>,
-}
-
-impl UpstreamSseEvidenceTracker {
-    pub(super) fn chat(budget: PayloadBudget) -> Self {
-        Self {
-            state: Some(completion_verifier::OriginalEvidence::chat(budget)),
-            inspection: None,
-        }
-    }
-
-    pub(super) fn anthropic(budget: PayloadBudget) -> Self {
-        Self {
-            state: Some(completion_verifier::OriginalEvidence::anthropic(budget)),
-            inspection: None,
-        }
-    }
-
-    fn xai_original(budget: PayloadBudget) -> Self {
-        Self {
-            state: Some(completion_verifier::OriginalEvidence::xai_original(budget)),
-            inspection: None,
-        }
-    }
-
-    fn bind_attempt(&mut self, attempt: super::restoration_core::AttemptProvenance) {
-        if let Some(state) = &mut self.state {
-            state.bind_attempt(attempt);
-        }
-    }
-
-    fn abort(&mut self) {
-        if let Some(state) = &mut self.state {
-            state.abort();
-        }
-    }
-
-    fn observe_xai_original_frame(&mut self, raw: &str) -> Result<(), RestoreError> {
-        self.observe_inspection_frame(raw)?;
-        self.state
-            .as_mut()
-            .ok_or(RestoreError::RestoreFailed)?
-            .observe_xai_original_frame(raw)
-    }
-
-    fn observe_xai_original_end(&mut self, unfinished_frame: bool, unfinished_utf8: bool) {
-        if let Some(state) = &mut self.state {
-            state.observe_xai_original_end(unfinished_frame, unfinished_utf8);
-        }
-    }
-
-    /// Inspect the original buffered entity with the sole final-SSE mechanics owner.
-    pub fn observe_fully_read_anthropic_body(
-        &mut self,
-        raw: &str,
-        is_sse: bool,
-    ) -> Result<(), RestoreError> {
-        let result = if is_sse {
-            self.observe_buffered_sse(JsonCompletionProtocol::AnthropicMessages, raw, |_| Ok(()))
-        } else {
-            self.observe_fully_read_anthropic_json(raw);
-            self.completion_result()
-        };
-        if result.is_err() {
-            self.abort();
-        }
-        result
-    }
-
-    fn observe_buffered_sse(
-        &mut self,
-        protocol: JsonCompletionProtocol,
-        raw_sse: &str,
-        mut observe_original: impl FnMut(&str) -> Result<(), RestoreError>,
-    ) -> Result<(), RestoreError> {
-        let budget = self
-            .state
-            .as_ref()
-            .ok_or(RestoreError::RestoreFailed)?
-            .budget();
-        let (mut frame_start, mut offset) = (0usize, 0usize);
-        for line in raw_sse.split_inclusive('\n') {
-            offset += line.len();
-            if offset - frame_start > isize::MAX as usize {
-                return Err(RestoreError::RestoreFailed);
-            }
-            if line != "\n" && line != "\r\n" {
-                continue;
-            }
-            let block = &raw_sse[frame_start..offset];
-            frame_start = offset;
-            observe_original(block)?;
-            self.observe(&CompletionObservation::RawFrame(block));
-            let mut data = PayloadBuffer::new(budget.clone(), isize::MAX as usize)
-                .map_err(RestoreError::scan_error)?;
-            let mut event = None;
-            let mut count = 0usize;
-            for line in block.lines() {
-                if let Some(value) = line.strip_prefix("event:") {
-                    event = Some(value.trim());
-                } else if let Some(value) = line
-                    .strip_prefix("data:")
-                    .or_else(|| (line == "data").then_some(""))
-                {
-                    if count != 0 {
-                        data.append(b"\n").map_err(RestoreError::scan_error)?;
-                    }
-                    count += 1;
-                    data.append(value.strip_prefix(' ').unwrap_or(value).as_bytes())
-                        .map_err(RestoreError::scan_error)?;
-                }
-            }
-            if count == 0 {
-                continue;
-            }
-            let raw =
-                std::str::from_utf8(data.as_slice()).map_err(|_| RestoreError::RestoreFailed)?;
-            if raw.trim() == "[DONE]" {
-                self.observe(&CompletionObservation::ChatDone);
-            } else {
-                let parsed = PayloadJson::try_from_str(raw, budget.clone(), budget.limit())
-                    .map_err(RestoreError::scan_error)?;
-                match protocol {
-                    JsonCompletionProtocol::ChatCompletions => {
-                        self.observe(&CompletionObservation::ChatChunk(parsed.as_value()))
-                    }
-                    JsonCompletionProtocol::AnthropicMessages => {
-                        self.observe(&CompletionObservation::AnthropicEvent {
-                            event_name: event,
-                            data: parsed.as_value(),
-                        })
-                    }
-                    _ => return Err(RestoreError::RestoreFailed),
-                }
-            }
-        }
-        self.observe(&CompletionObservation::EntityEnd {
-            reached_eof: true,
-            unfinished_frame: frame_start != raw_sse.len(),
-            unfinished_utf8: false,
-        });
-        self.completion_result()?;
-        Ok(())
-    }
-
-    /// Records a fully read original JSON entity, never a synthetic SSE EOF.
-    pub fn observe_fully_read_anthropic_json(&mut self, raw: &str) {
-        let parsed = self
-            .state
-            .as_mut()
-            .and_then(|state| state.observe_fully_read_anthropic_json(raw));
-        if let Some(inspection) = &mut self.inspection {
-            let observed = parsed
-                .as_ref()
-                .ok_or(RestoreError::RestoreFailed)
-                .and_then(|parsed| {
-                    let budget = self
-                        .state
-                        .as_ref()
-                        .ok_or(RestoreError::RestoreFailed)?
-                        .budget();
-                    inspection.observe_json(parsed.as_value(), &budget)
-                });
-            if observed.is_err() {
-                self.abort();
-            }
-        }
-    }
-
-    pub fn observe(&mut self, fact: &CompletionObservation<'_>) {
-        if let CompletionObservation::RawFrame(raw) = fact {
-            if self.observe_inspection_frame(raw).is_err() {
-                self.abort();
-                return;
-            }
-        }
-        if let Some(state) = &mut self.state {
-            state.observe(fact);
-        }
-    }
-
-    fn observe_inspection_frame(&mut self, raw: &str) -> Result<(), RestoreError> {
-        if let Some(inspection) = &mut self.inspection {
-            let budget = self
-                .state
-                .as_ref()
-                .ok_or(RestoreError::RestoreFailed)?
-                .budget();
-            inspection.observe_frame(raw, &budget)?;
-        }
-        Ok(())
-    }
-
-    fn has_unsupported_carrier(&self) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(completion_verifier::OriginalEvidence::has_unsupported_carrier)
-    }
-
-    fn completion_result(&self) -> Result<(), RestoreError> {
-        self.state
-            .as_ref()
-            .ok_or(RestoreError::RestoreFailed)?
-            .completion_result()
-    }
-
-    fn take(&mut self) -> Result<completion_verifier::OriginalEvidence, RestoreError> {
-        self.state.take().ok_or(RestoreError::RestoreFailed)
-    }
-}
+pub use varyai_dlp_restoration::completion_verifier::UpstreamSseEvidenceTracker;
 
 /// Owns only cancellation cleanup, from preparation through delivered-stream drop.
 /// Keeping an observer Arc alive never extends the mechanics owner's lifetime.
@@ -4170,8 +3964,7 @@ impl Drop for PreparedSseEvidence {
             // Poisoned state is accessible only to destroy it, never as evidence.
             Err(poisoned) => poisoned.into_inner(),
         };
-        tracker.inspection = None;
-        tracker.state = None;
+        tracker.clear();
     }
 }
 
@@ -4223,8 +4016,7 @@ pub(in crate::proxy::security) mod xai_lending_test_support {
                 Some(tracker) => tracker
                     .lock()
                     .map_err(|_| "c3_xai_tracker_poisoned")?
-                    .inspection
-                    .is_some(),
+                    .has_inspection(),
                 None => false,
             };
             Ok((lends, observed, occupied))
@@ -4264,10 +4056,10 @@ impl LentSseInspection {
         tracker: &std::sync::Arc<std::sync::Mutex<UpstreamSseEvidenceTracker>>,
     ) -> Result<Self, RestoreError> {
         let mut slot = tracker.lock().map_err(|_| RestoreError::RestoreFailed)?;
-        if slot.inspection.is_some() {
+        if slot.has_inspection() {
             return Err(RestoreError::RestoreFailed);
         }
-        slot.inspection = Some(state.lend_original_inspection()?);
+        slot.set_inspection(Some(state.lend_original_inspection()?));
         #[cfg(test)]
         xai_lending_test_support::lent(tracker);
         Ok(Self {
@@ -4281,8 +4073,7 @@ impl LentSseInspection {
             .tracker
             .lock()
             .map_err(|_| RestoreError::RestoreFailed)?
-            .inspection
-            .take()
+            .take_inspection()
             .ok_or(RestoreError::RestoreFailed)?;
         self.active = false;
         state.reclaim_original_inspection(inspection)
@@ -4297,7 +4088,7 @@ impl Drop for LentSseInspection {
                 Ok(tracker) => tracker,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            tracker.inspection = None;
+            tracker.set_inspection(None);
         }
     }
 }
@@ -4321,7 +4112,7 @@ where
             return;
         };
         let budget = match evidence.lock() {
-            Ok(tracker) => tracker.state.as_ref().map(completion_verifier::OriginalEvidence::budget),
+            Ok(tracker) => tracker.budget(),
             Err(_) => None,
         };
         let Some(budget) = budget else {
@@ -7245,8 +7036,7 @@ mod c3_early_inspection_tests {
             tracker
                 .lock()
                 .map_err(|_| "synthetic tracker poisoned")?
-                .inspection
-                .is_some(),
+                .has_inspection(),
             "c3_early_inspection_precondition"
         );
         match mode {
@@ -7300,8 +7090,7 @@ mod c3_early_inspection_tests {
                         tracker
                             .lock()
                             .map_err(|_| "synthetic tracker poisoned")?
-                            .inspection
-                            .is_some(),
+                            .has_inspection(),
                         "c3_pending_owner_not_lent"
                     );
                     drop(stream);
@@ -7371,11 +7160,11 @@ mod c3_early_inspection_tests {
                 Err(poisoned) => poisoned.into_inner(),
             };
             assert!(
-                retained.inspection.is_none(),
+                !retained.has_inspection(),
                 "c3_early_exit_stranded_inspection"
             );
             assert!(
-                retained.state.is_none(),
+                !retained.has_state(),
                 "c3_early_exit_stranded_original_evidence"
             );
         }

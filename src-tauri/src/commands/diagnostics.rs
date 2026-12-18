@@ -6,6 +6,7 @@ use crate::services::diagnostics::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri_plugin_dialog::DialogExt;
+use varyai_agent_spec::{all_specs, AgentLifecycle};
 
 static EXPORTING: AtomicBool = AtomicBool::new(false);
 struct ExportGuard;
@@ -14,31 +15,6 @@ impl Drop for ExportGuard {
         EXPORTING.store(false, Ordering::Release);
     }
 }
-
-const CANONICAL_AGENTS: [&str; 22] = [
-    "claude",
-    "claude-desktop",
-    "codex",
-    "gemini",
-    "grokbuild",
-    "opencode",
-    "openclaw",
-    "hermes",
-    "pi",
-    "workbuddy",
-    "workbuddy-ai",
-    "qoder",
-    "kimi",
-    "qwen",
-    "zcode",
-    "deepseek-harness",
-    "glm",
-    "trae",
-    "trae-intl",
-    "t3code",
-    "bosagent",
-    "doubaowork",
-];
 
 fn default_bundle_filename() -> String {
     format!(
@@ -75,42 +51,21 @@ async fn build_bundle_context(state: &crate::AppState) -> DiagnosticBundleContex
         });
 
     let takeover = state.proxy_service.get_takeover_status().await.ok();
-    let agents = CANONICAL_AGENTS
+    let agents = all_specs()
         .iter()
-        .map(|agent| {
+        .filter(|spec| spec.lifecycle != AgentLifecycle::HistoryOnly)
+        .map(|spec| {
             let (takeover_active, waiting) = takeover
                 .as_ref()
-                .map(|status| match *agent {
-                    "claude" => (status.claude, false),
-                    "claude-desktop" => (status.claude_desktop, false),
-                    "codex" => (status.codex, false),
-                    "gemini" => (status.gemini, false),
-                    "grokbuild" => (status.grokbuild, false),
-                    "opencode" => (status.opencode, false),
-                    "openclaw" => (status.openclaw, false),
-                    "hermes" => (false, false),
-                    "pi" => (status.pi, false),
-                    "workbuddy" => (status.workbuddy, false),
-                    "workbuddy-ai" => (status.workbuddy_ai, false),
-                    "qoder" => (status.qoder, false),
-                    "kimi" => (status.kimi, false),
-                    "qwen" => (status.qwen, false),
-                    "zcode" => (status.zcode, false),
-                    "deepseek-harness" => (status.deepseek_harness, false),
-                    "glm" => (status.glm, false),
-                    "trae" => (status.trae, status.trae_waiting),
-                    "trae-intl" => (status.trae_intl, false),
-                    "bosagent" => (status.bosagent, false),
-                    "t3code" => (status.t3code, false),
-                    "doubaowork" => (status.doubaowork, status.doubaowork_waiting),
-                    _ => (false, false),
-                })
+                .map(|status| (status.get(spec.id), status.is_waiting(spec.id)))
                 .unwrap_or((false, false));
 
             AgentDiagnosticSummary {
-                agent: (*agent).to_string(),
+                agent: spec.id.as_str().to_string(),
                 takeover_active,
-                connection_active: state.proxy_service.is_agent_connection_active(agent),
+                connection_active: state
+                    .proxy_service
+                    .is_agent_connection_active(spec.id.as_str()),
                 waiting,
             }
         })

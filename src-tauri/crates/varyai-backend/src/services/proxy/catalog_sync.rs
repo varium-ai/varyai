@@ -46,7 +46,7 @@ impl Job {
         });
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn drain(&self) {
         loop {
             let idle = self.idle.notified();
@@ -69,11 +69,14 @@ impl Default for CatalogSync {
         Self {
             global: Arc::default(),
             clients_paused: std::sync::atomic::AtomicBool::new(false),
-            clients: crate::services::agent_connections::APPS
+            clients: varyai_agent_spec::all_specs()
                 .iter()
-                .copied()
-                .chain(["trae", "trae-intl"])
-                .map(|app| (app, Arc::default()))
+                .filter(|spec| {
+                    spec.capabilities.shared_catalog
+                        || spec.capabilities.integration
+                            == varyai_agent_spec::IntegrationKind::ManagedBridge
+                })
+                .map(|spec| (spec.id.as_str(), Arc::default()))
                 .collect(),
         }
     }
@@ -90,8 +93,8 @@ impl CatalogSync {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    #[cfg(test)]
-    pub(super) async fn drain(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn drain(&self) {
         self.global.drain().await;
         futures::future::join_all(self.clients.values().map(|job| job.drain())).await;
     }
