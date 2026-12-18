@@ -2,12 +2,15 @@
 
 pub mod trash;
 
+use std::path::PathBuf;
+
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
     SecurityAuditSpec,
 };
+use varyai_backend::config::ConfigStatus;
 use varyai_backend::pi_config;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
@@ -15,7 +18,7 @@ use varyai_backend::services::agent_connections::{
     model_wire, pi_model, projections, put, FileEdit, FAILED,
 };
 
-use crate::shared::read_config_object;
+use crate::shared::{config_status_for_file, read_config_object};
 
 const SELECTION_PATHS: &[&[&str]] = &[&["defaultProvider"], &["defaultModel"]];
 const PRIVATE_HEADERS: &[&str] = &["x-vary-pi-session-id"];
@@ -43,6 +46,16 @@ impl AgentPlugin for PiPlugin {
             private_headers_to_strip: PRIVATE_HEADERS,
             ..SecurityAuditSpec::default_for(self.id())
         }
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        pi_config::get_pi_agent_dir().map_err(|e| e.to_string())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        let config_path = pi_config::get_pi_models_path().map_err(|e| e.to_string())?;
+        let dir = pi_config::get_pi_agent_dir().map_err(|e| e.to_string())?;
+        Ok(config_status_for_file(&config_path, &dir))
     }
 }
 

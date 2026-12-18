@@ -2,19 +2,20 @@
 //!
 //! T3 Code uses an independent Codex instance, leaving existing logins intact.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
 };
+use varyai_backend::config::ConfigStatus;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
 use varyai_backend::services::agent_connections::{put, t3code, FileEdit, Receipt, FAILED};
 use varyai_backend::services::intent_routing::client::{aliases, menu_catalog};
 
-use crate::shared::read_config_object;
+use crate::shared::{config_status_for_file, read_config_object};
 
 const SELECTION_PATHS: &[&[&str]] = &[
     &["model"],
@@ -35,6 +36,17 @@ impl AgentPlugin for T3CodePlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        let path = t3code::settings_path();
+        Ok(path.parent().unwrap_or(&path).to_path_buf())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        let path = t3code::settings_path();
+        let dir = path.parent().unwrap_or(&path);
+        Ok(config_status_for_file(&path, dir))
     }
 }
 

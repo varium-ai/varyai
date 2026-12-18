@@ -191,7 +191,91 @@ fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
             "security audit prefix mismatch for {}",
             spec.id
         );
+
+        assert_eq!(
+            plugin.mcp().is_some(),
+            spec.capabilities.mcp,
+            "MCP adapter presence must match spec.capabilities.mcp for {}",
+            spec.id
+        );
+
+        match spec.id {
+            varyai_agent_spec::AgentId::DoubaoWork | varyai_agent_spec::AgentId::Omp => {
+                assert!(
+                    plugin.config_dir().is_err(),
+                    "{} must report no managed config dir",
+                    spec.id
+                );
+            }
+            _ => {
+                let dir = plugin.config_dir().unwrap_or_else(|err| {
+                    panic!("{} config_dir() failed: {err}", spec.id)
+                });
+                assert!(
+                    !dir.as_os_str().is_empty(),
+                    "{} config_dir() returned empty path",
+                    spec.id
+                );
+            }
+        }
+
+        if spec.id != varyai_agent_spec::AgentId::Omp {
+            assert!(
+                plugin.config_status().is_ok(),
+                "{} config_status() should succeed",
+                spec.id
+            );
+        }
+
+        let expected_prompt = match spec.id {
+            varyai_agent_spec::AgentId::Claude => Some("CLAUDE.md"),
+            varyai_agent_spec::AgentId::Codex
+            | varyai_agent_spec::AgentId::GrokBuild
+            | varyai_agent_spec::AgentId::OpenCode
+            | varyai_agent_spec::AgentId::OpenClaw
+            | varyai_agent_spec::AgentId::Pi => Some("AGENTS.md"),
+            varyai_agent_spec::AgentId::Gemini => Some("GEMINI.md"),
+            varyai_agent_spec::AgentId::Hermes => Some("SOUL.md"),
+            _ => None,
+        };
+        assert_eq!(
+            spec.prompt_filename(),
+            expected_prompt,
+            "prompt_filename mismatch for {}",
+            spec.id
+        );
+
+        let expects_env_keywords = matches!(
+            spec.id,
+            varyai_agent_spec::AgentId::Claude
+                | varyai_agent_spec::AgentId::Codex
+                | varyai_agent_spec::AgentId::Gemini
+                | varyai_agent_spec::AgentId::GrokBuild
+        );
+        assert_eq!(
+            !spec.env_conflict_keywords().is_empty(),
+            expects_env_keywords,
+            "env_conflict_keywords mismatch for {}",
+            spec.id
+        );
     }
+
+    assert!(varyai_agent_spec::AgentId::Codex
+        .spec()
+        .extensions
+        .contains(&"codex-proxy-diagnostic"));
+    assert!(varyai_agent_spec::AgentId::WorkBuddy
+        .spec()
+        .extensions
+        .contains(&"workbuddy-checkin"));
+    assert!(!varyai_agent_spec::AgentId::WorkBuddyAi
+        .spec()
+        .extensions
+        .contains(&"workbuddy-checkin"));
+    assert!(varyai_agent_spec::AgentId::ZCode
+        .spec()
+        .extensions
+        .contains(&"default-model-unsupported"));
 }
 
 #[test]

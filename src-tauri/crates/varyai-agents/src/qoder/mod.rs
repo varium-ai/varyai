@@ -2,13 +2,18 @@
 
 pub mod trash;
 
+use std::path::PathBuf;
+
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, DesktopHelperSpec,
     ProjectionContext,
 };
-use crate::shared::projections;
-use varyai_backend::services::agent_connections::{ FAILED};
+use varyai_backend::config::ConfigStatus;
+use varyai_backend::qoder_config;
+use varyai_backend::services::agent_connections::FAILED;
+
+use crate::shared::{config_status_for_file, projections};
 
 const QODER_MODEL_CONTROL_REVISION: u32 = 2;
 const SELECTION_PATHS: &[&[&str]] = &[&["providers", "varyai", "model"]];
@@ -26,6 +31,17 @@ impl AgentPlugin for QoderPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Ok(qoder_config::directory())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        Ok(config_status_for_file(
+            &qoder_config::path(),
+            &qoder_config::directory(),
+        ))
     }
 }
 

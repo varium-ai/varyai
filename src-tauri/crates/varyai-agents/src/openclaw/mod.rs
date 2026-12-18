@@ -1,17 +1,19 @@
 //! OpenClaw vertical plugin (Wave 3A).
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
     SecurityAuditSpec,
 };
+use varyai_backend::config::ConfigStatus;
 use varyai_backend::openclaw_config;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
-use crate::shared::projections;
 
-use crate::shared::{object_field, read_config_object};
+use crate::shared::{config_status_for_file, object_field, projections, read_config_object};
 
 const SELECTION_PATHS: &[&[&str]] = &[
     &["agents", "defaults", "model"],
@@ -44,6 +46,17 @@ impl AgentPlugin for OpenClawPlugin {
             private_headers_to_strip: &[],
             ..SecurityAuditSpec::default_for(self.id())
         }
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Ok(openclaw_config::get_openclaw_dir())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        Ok(config_status_for_file(
+            &openclaw_config::get_openclaw_config_path(),
+            &openclaw_config::get_openclaw_dir(),
+        ))
     }
 }
 

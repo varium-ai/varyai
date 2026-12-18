@@ -2,16 +2,23 @@
 
 pub mod trash;
 
+use std::path::PathBuf;
+
+use serde_json::Value;
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
+    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter,
+    ProjectionContext,
 };
+use varyai_backend::app_config::MultiAppConfig;
+use varyai_backend::config::ConfigStatus;
+use varyai_backend::error::AppError;
 use varyai_backend::grok_config;
+use varyai_backend::mcp;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
-use crate::shared::projections;
 
-use crate::shared::{object_field, read_config_object};
+use crate::shared::{config_status_for_file, object_field, projections, read_config_object};
 
 const SELECTION_PATHS: &[&[&str]] = &[&["models", "default"]];
 
@@ -28,6 +35,35 @@ impl AgentPlugin for GrokBuildPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Ok(grok_config::get_grok_config_dir())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        Ok(config_status_for_file(
+            &grok_config::get_grok_config_path(),
+            &grok_config::get_grok_config_dir(),
+        ))
+    }
+
+    fn mcp(&self) -> Option<&dyn McpConfigAdapter> {
+        Some(self)
+    }
+}
+
+impl McpConfigAdapter for GrokBuildPlugin {
+    fn sync_single(&self, id: &str, server: &Value) -> Result<(), AppError> {
+        mcp::sync_single_server_to_grokbuild(&MultiAppConfig::default(), id, server)
+    }
+
+    fn remove_server(&self, id: &str) -> Result<(), AppError> {
+        mcp::remove_server_from_grokbuild(id)
+    }
+
+    fn import_into(&self, config: &mut MultiAppConfig) -> Result<usize, AppError> {
+        mcp::import_from_grokbuild(config)
     }
 }
 

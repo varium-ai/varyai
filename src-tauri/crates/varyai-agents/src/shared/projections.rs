@@ -393,7 +393,7 @@ fn edit(
                 if let Some(rows) = config["models"].as_array_mut() {
                     for row in rows {
                         if let Some(model) = catalog.iter().find(|model| row["model"] == model.id) {
-                            varyai_backend::services::agent_connections::reasoning::qoder(row, model);
+                            crate::shared::reasoning::qoder(row, model);
                         }
                     }
                 }
@@ -424,14 +424,14 @@ fn edit(
                 *value = doc.value;
                 for model in catalog {
                     if app == "kimi" {
-                        varyai_backend::services::agent_connections::reasoning::kimi(&mut value["models"][model.id.clone()], model);
+                        crate::shared::reasoning::kimi(&mut value["models"][model.id.clone()], model);
                     } else if app == "qwen" {
                         if let Some(rows) = value
                             .pointer_mut("/providers/varyai/models")
                             .and_then(Value::as_array_mut)
                         {
                             for row in rows.iter_mut().filter(|row| row["model"] == model.id) {
-                                varyai_backend::services::agent_connections::reasoning::qoder(row, model);
+                                crate::shared::reasoning::qoder(row, model);
                             }
                         }
                     } else if app == "zcode" {
@@ -445,7 +445,7 @@ fn edit(
                                     && row["modelId"] == model.id
                             })
                         {
-                            varyai_backend::services::agent_connections::reasoning::zcode(&mut row["config"], model);
+                            crate::shared::reasoning::zcode(&mut row["config"], model);
                         }
                     }
                 }

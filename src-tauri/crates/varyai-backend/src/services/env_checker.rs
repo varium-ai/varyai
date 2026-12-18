@@ -22,36 +22,22 @@ pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, String> {
     let mut conflicts = Vec::new();
 
     // Check system environment variables
-    conflicts.extend(check_system_env(&keywords)?);
+    conflicts.extend(check_system_env(keywords)?);
 
     // Check shell configuration files (Unix only)
     #[cfg(not(target_os = "windows"))]
-    conflicts.extend(check_shell_configs(&keywords)?);
+    conflicts.extend(check_shell_configs(keywords)?);
 
     Ok(conflicts)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnvKeyword {
-    Exact(&'static str),
-    Prefix(&'static str),
-}
+use varyai_agent_spec::{AgentId, EnvConflictKeyword as EnvKeyword};
 
-/// Get relevant keywords for each app
-fn get_keywords_for_app(app: &str) -> Vec<EnvKeyword> {
-    match app.to_lowercase().as_str() {
-        "claude" => vec![EnvKeyword::Prefix("ANTHROPIC")],
-        "codex" => vec![EnvKeyword::Prefix("OPENAI")],
-        "gemini" => vec![
-            EnvKeyword::Prefix("GEMINI"),
-            EnvKeyword::Prefix("GOOGLE_GEMINI"),
-        ],
-        "grokbuild" | "grok" => vec![
-            EnvKeyword::Exact("XAI_API_KEY"),
-            EnvKeyword::Exact("GROK_DEFAULT_MODEL"),
-        ],
-        _ => vec![],
-    }
+/// Get relevant keywords for each app from the canonical `AgentSpec`.
+fn get_keywords_for_app(app: &str) -> &'static [EnvKeyword] {
+    AgentId::parse(app)
+        .map(|id| id.spec().env_conflict_keywords())
+        .unwrap_or(&[])
 }
 
 fn matches_env_keyword(name: &str, keywords: &[EnvKeyword]) -> bool {

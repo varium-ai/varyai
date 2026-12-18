@@ -93,6 +93,13 @@ pub struct GatewayProfileSpec {
     pub session_label_prefix: Option<&'static str>,
 }
 
+/// Environment variable naming rule used to detect conflicting shell/system overrides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvConflictKeyword {
+    Exact(&'static str),
+    Prefix(&'static str),
+}
+
 /// Static specification for a single Agent identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentSpec {
@@ -104,6 +111,40 @@ pub struct AgentSpec {
     pub desktop: Option<DesktopIdentitySpec>,
     pub gateway: GatewayProfileSpec,
     pub extensions: &'static [&'static str],
+}
+
+impl AgentSpec {
+    /// Native system-prompt filename inside this Agent's configuration directory, if supported.
+    pub const fn prompt_filename(&self) -> Option<&'static str> {
+        match self.id {
+            AgentId::Claude => Some("CLAUDE.md"),
+            AgentId::Codex
+            | AgentId::GrokBuild
+            | AgentId::OpenCode
+            | AgentId::OpenClaw
+            | AgentId::Pi => Some("AGENTS.md"),
+            AgentId::Gemini => Some("GEMINI.md"),
+            AgentId::Hermes => Some("SOUL.md"),
+            _ => None,
+        }
+    }
+
+    /// Environment variable names/prefixes that can conflict with Vary AI configuration.
+    pub const fn env_conflict_keywords(&self) -> &'static [EnvConflictKeyword] {
+        match self.id {
+            AgentId::Claude => &[EnvConflictKeyword::Prefix("ANTHROPIC")],
+            AgentId::Codex => &[EnvConflictKeyword::Prefix("OPENAI")],
+            AgentId::Gemini => &[
+                EnvConflictKeyword::Prefix("GEMINI"),
+                EnvConflictKeyword::Prefix("GOOGLE_GEMINI"),
+            ],
+            AgentId::GrokBuild => &[
+                EnvConflictKeyword::Exact("XAI_API_KEY"),
+                EnvConflictKeyword::Exact("GROK_DEFAULT_MODEL"),
+            ],
+            _ => &[],
+        }
+    }
 }
 
 /// Serializable manifest pushed to the renderer via `get_agent_manifests`.

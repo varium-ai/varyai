@@ -19,7 +19,7 @@ pub use flags::{AgentFlags, AgentMap};
 pub use id::{AgentId, AgentLifecycle};
 pub use manifest::{
     AgentCapabilities, AgentManifest, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
-    GatewayProfileSpec, IntegrationKind, ModelControlMode, TrashEffectKind,
+    EnvConflictKeyword, GatewayProfileSpec, IntegrationKind, ModelControlMode, TrashEffectKind,
 };
 pub use security::{
     ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle, ToolFieldRule,

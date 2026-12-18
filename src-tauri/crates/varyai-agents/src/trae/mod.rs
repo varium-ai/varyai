@@ -1,12 +1,17 @@
 //! TRAE Family plugin (Pilot C: China & International managed bridge editions).
 
+use std::path::PathBuf;
+
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
     SecurityAuditSpec,
 };
+use varyai_backend::config::{self, ConfigStatus};
 use varyai_backend::services::agent_connections::{Manager, Status, FAILED};
 use varyai_backend::services::trae_bridge::shared::Edition;
+
+use crate::shared::home_subpath_status;
 
 /// Parameterized family plugin shared by `trae` (CN) and `trae-intl` (International).
 pub struct TraeFamilyPlugin {
@@ -45,6 +50,20 @@ impl AgentPlugin for TraeFamilyPlugin {
             private_headers_to_strip: &[],
             ..SecurityAuditSpec::default_for(self.id())
         }
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Ok(config::get_home_dir().join(match self.edition {
+            Edition::China => ".trae-cn",
+            Edition::International => ".trae",
+        }))
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        Ok(match self.edition {
+            Edition::China => home_subpath_status(".trae-cn"),
+            Edition::International => home_subpath_status(".trae"),
+        })
     }
 }
 

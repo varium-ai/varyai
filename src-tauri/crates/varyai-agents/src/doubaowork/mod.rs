@@ -1,10 +1,15 @@
 //! Doubao Work vertical plugin (Wave 3B: AuditOnly integration).
 
+use std::path::PathBuf;
+
 use varyai_agent_spec::{AgentId, IntegrationKind};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, ProjectionContext, SecurityAuditSpec,
 };
+use varyai_backend::config::ConfigStatus;
 use varyai_backend::services::agent_connections::FAILED;
+
+use crate::shared::home_subpath_status;
 
 pub struct DoubaoWorkPlugin;
 
@@ -25,6 +30,14 @@ impl AgentPlugin for DoubaoWorkPlugin {
             private_headers_to_strip: &[],
             ..SecurityAuditSpec::default_for(self.id())
         }
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Err("Doubao Work has no managed configuration file".into())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        Ok(home_subpath_status("Library/Application Support/DoubaoWork"))
     }
 }
 

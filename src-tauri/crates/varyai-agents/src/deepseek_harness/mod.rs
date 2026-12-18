@@ -2,17 +2,21 @@
 
 pub mod trash;
 
+use std::path::PathBuf;
+
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
     AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
 };
+use varyai_backend::config::ConfigStatus;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
-use crate::shared::projections;
-use varyai_backend::services::agent_connections::{ FAILED};
+use varyai_backend::services::agent_connections::FAILED;
 use varyai_backend::services::{agent_clients, deepseek_harness};
 
-use crate::shared::read_config_object;
+use crate::shared::{
+    agent_client_config_dir, agent_client_config_status, projections, read_config_object,
+};
 
 const SELECTION_PATHS: &[&[&str]] = &[&["selection"]];
 
@@ -29,6 +33,14 @@ impl AgentPlugin for DeepSeekHarnessPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        agent_client_config_dir("deepseek-harness")
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        agent_client_config_status("deepseek-harness")
     }
 }
 

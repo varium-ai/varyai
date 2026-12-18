@@ -3,19 +3,25 @@
 pub mod policy;
 pub mod trash;
 
+use std::path::PathBuf;
+
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
+    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter,
+    ProjectionContext,
 };
-use varyai_backend::config;
+use varyai_backend::app_config::MultiAppConfig;
+use varyai_backend::config::{self, ConfigStatus};
+use varyai_backend::error::AppError;
+use varyai_backend::mcp;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
 use varyai_backend::services::agent_connections::{
-    project_claude_window, projections, put, reasoning, working_window, FileEdit, EMPTY, FAILED,
+    project_claude_window, projections, put, working_window, FileEdit, EMPTY, FAILED,
 };
 
-use crate::shared::{object_field, read_config_object};
+use crate::shared::{object_field, read_config_object, reasoning};
 
 const SELECTION_PATHS: &[&[&str]] = &[&["env", "ANTHROPIC_MODEL"], &["model"]];
 
@@ -32,6 +38,32 @@ impl AgentPlugin for ClaudePlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Ok(config::get_claude_config_dir())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        Ok(config::get_claude_config_status())
+    }
+
+    fn mcp(&self) -> Option<&dyn McpConfigAdapter> {
+        Some(self)
+    }
+}
+
+impl McpConfigAdapter for ClaudePlugin {
+    fn sync_single(&self, id: &str, server: &Value) -> Result<(), AppError> {
+        mcp::sync_single_server_to_claude(&MultiAppConfig::default(), id, server)
+    }
+
+    fn remove_server(&self, id: &str) -> Result<(), AppError> {
+        mcp::remove_server_from_claude(id)
+    }
+
+    fn import_into(&self, config: &mut MultiAppConfig) -> Result<usize, AppError> {
+        mcp::import_from_claude(config)
     }
 }
 

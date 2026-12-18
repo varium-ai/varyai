@@ -1,16 +1,23 @@
 //! OpenCode vertical plugin (Wave 3A).
 
-use serde_json::json;
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, ProjectionContext,
+    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter,
+    ProjectionContext,
 };
+use varyai_backend::app_config::MultiAppConfig;
+use varyai_backend::config::ConfigStatus;
+use varyai_backend::error::AppError;
+use varyai_backend::mcp;
 use varyai_backend::opencode_config;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::native::model_string;
 use varyai_backend::services::agent_connections::{opencode_model, projections, put, FileEdit};
 
-use crate::shared::read_config_object;
+use crate::shared::{config_status_for_file, read_config_object};
 
 const SELECTION_PATHS: &[&[&str]] = &[&["model"]];
 
@@ -27,6 +34,35 @@ impl AgentPlugin for OpenCodePlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Ok(opencode_config::get_opencode_dir())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        Ok(config_status_for_file(
+            &opencode_config::get_opencode_config_path(),
+            &opencode_config::get_opencode_dir(),
+        ))
+    }
+
+    fn mcp(&self) -> Option<&dyn McpConfigAdapter> {
+        Some(self)
+    }
+}
+
+impl McpConfigAdapter for OpenCodePlugin {
+    fn sync_single(&self, id: &str, server: &Value) -> Result<(), AppError> {
+        mcp::sync_single_server_to_opencode(&MultiAppConfig::default(), id, server)
+    }
+
+    fn remove_server(&self, id: &str) -> Result<(), AppError> {
+        mcp::remove_server_from_opencode(id)
+    }
+
+    fn import_into(&self, config: &mut MultiAppConfig) -> Result<usize, AppError> {
+        mcp::import_from_opencode(config)
     }
 }
 

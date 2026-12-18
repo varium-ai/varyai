@@ -401,7 +401,7 @@ pub const SPECS: &[AgentSpec] = &[
             dedicated_proxy: true,
             session_label_prefix: None,
         },
-        extensions: &["workbuddy-checkin", "workbuddy-native-subscription"],
+        extensions: &["workbuddy-native-subscription"],
     },
     AgentSpec {
         id: AgentId::Qoder,
@@ -657,7 +657,7 @@ pub const SPECS: &[AgentSpec] = &[
             dedicated_proxy: true,
             session_label_prefix: None,
         },
-        extensions: &["agent-rewards"],
+        extensions: &["agent-rewards", "default-model-unsupported"],
     },
     AgentSpec {
         id: AgentId::DeepSeekHarness,

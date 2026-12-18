@@ -1,6 +1,6 @@
 //! Claude Desktop vertical plugin (Wave 3B).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
@@ -44,6 +44,10 @@ impl AgentPlugin for ClaudeDesktopPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        claude_desktop_config::get_config_library_path().map_err(|e| e.to_string())
     }
 }
 

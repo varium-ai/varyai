@@ -77,6 +77,22 @@ pub use varyai_agent_spec::{
     ToolRiskSchemaEntry, ToolSemanticKind,
 };
 
+/// Capability 7a: Native MCP server configuration sync & import.
+pub trait McpConfigAdapter: Send + Sync {
+    fn sync_single(
+        &self,
+        id: &str,
+        server: &serde_json::Value,
+    ) -> Result<(), crate::error::AppError>;
+
+    fn remove_server(&self, id: &str) -> Result<(), crate::error::AppError>;
+
+    fn import_into(
+        &self,
+        config: &mut crate::app_config::MultiAppConfig,
+    ) -> Result<usize, crate::error::AppError>;
+}
+
 /// Vertical per-Agent plugin combining static metadata with optional capability facets.
 pub trait AgentPlugin: Send + Sync {
     fn id(&self) -> AgentId;
@@ -95,6 +111,25 @@ pub trait AgentPlugin: Send + Sync {
 
     fn security_audit(&self) -> SecurityAuditSpec {
         SecurityAuditSpec::default_for(self.id())
+    }
+
+    /// Managed configuration directory for this Agent.
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Err(format!("{} has no managed configuration file", self.id()))
+    }
+
+    /// Snapshot of whether this Agent's native configuration currently exists on disk.
+    fn config_status(&self) -> Result<crate::config::ConfigStatus, String> {
+        let dir = self.config_dir()?;
+        Ok(crate::config::ConfigStatus {
+            exists: dir.exists(),
+            path: dir.to_string_lossy().into_owned(),
+        })
+    }
+
+    /// Optional MCP server configuration sync & import adapter.
+    fn mcp(&self) -> Option<&dyn McpConfigAdapter> {
+        None
     }
 }
 

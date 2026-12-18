@@ -9,9 +9,11 @@ use varyai_backend::agent_plugin::{
     ProjectionContext,
 };
 use varyai_backend::services::agent_connections::{
-    projections, reasoning, same_native_path, FileEdit, Manager, CONFLICT, FAILED,
+    projections, same_native_path, FileEdit, Manager, CONFLICT, FAILED,
 };
-use varyai_backend::{config, workbuddy_config};
+use varyai_backend::{config, config::ConfigStatus, workbuddy_config};
+
+use crate::shared::{config_status_for_file, reasoning};
 
 const WORKBUDDY_MODEL_CONTROL_REVISION: u32 = 3;
 
@@ -78,6 +80,21 @@ impl AgentPlugin for WorkBuddyFamilyPlugin {
 
     fn default_model(&self) -> Option<&dyn DefaultModelAdapter> {
         Some(self)
+    }
+
+    fn config_dir(&self) -> Result<PathBuf, String> {
+        Ok(self.edition.profile_root())
+    }
+
+    fn config_status(&self) -> Result<ConfigStatus, String> {
+        let config_path = match self.edition {
+            WorkBuddyEdition::China => workbuddy_config::get_workbuddy_config_path(),
+            WorkBuddyEdition::Ai => workbuddy_config::get_workbuddy_ai_config_path(),
+        };
+        Ok(config_status_for_file(
+            &config_path,
+            &self.edition.profile_root(),
+        ))
     }
 }
 

@@ -1,13 +1,13 @@
 //! Publish known capabilities using each agent's native model schema.
-use super::Model;
 use serde_json::{json, Value};
+use varyai_backend::services::agent_connections::{output_limit, Model};
 
 fn enabled(model: &Model) -> bool {
     model.reasoning || model.reasoning_levels.iter().any(|level| level != "none")
 }
 
 pub fn workbuddy(row: &mut Value, model: &Model) {
-    if let Some(tokens) = super::output_limit(model) {
+    if let Some(tokens) = output_limit(model) {
         row["maxOutputTokens"] = json!(tokens);
     }
     let levels = model
@@ -27,7 +27,11 @@ pub fn workbuddy(row: &mut Value, model: &Model) {
                     .find(|level| level.as_str() == "high")
                     .or_else(|| levels.first())
             });
-        row["reasoning"] = json!({"supportedEfforts":levels,"canDisableThinking":model.reasoning_levels.iter().any(|level| level == "none"),"defaultEffort":default});
+        row["reasoning"] = json!({
+            "supportedEfforts": levels,
+            "canDisableThinking": model.reasoning_levels.iter().any(|level| level == "none"),
+            "defaultEffort": default,
+        });
     }
 }
 
@@ -37,9 +41,14 @@ pub fn qoder(row: &mut Value, model: &Model) {
         .iter()
         .filter(|level| matches!(level.as_str(), "low" | "medium" | "high" | "xhigh" | "max"))
         .collect::<Vec<_>>();
-    row["capabilities"] = json!({"tools":true,"vision":model.images});
+    row["capabilities"] = json!({"tools": true, "vision": model.images});
     if !levels.is_empty() {
-        row["capabilities"]["thinking"] = json!({"modes":["enabled"],"supportsEffort":true,"supportedEffortLevels":levels,"requiresBudgetForEnabled":false});
+        row["capabilities"]["thinking"] = json!({
+            "modes": ["enabled"],
+            "supportsEffort": true,
+            "supportedEffortLevels": levels,
+            "requiresBudgetForEnabled": false,
+        });
     }
 }
 
@@ -71,7 +80,13 @@ pub fn kimi(row: &mut Value, model: &Model) {
 
 pub fn zcode(row: &mut Value, model: &Model) {
     if !model.reasoning_levels.is_empty() {
-        row["optionSpecs"]["reasoningLevel"] = json!({"values":model.reasoning_levels.iter().map(|level| if level == "none" { "disabled" } else { level.as_str() }).collect::<Vec<_>>()});
+        row["optionSpecs"]["reasoningLevel"] = json!({
+            "values": model
+                .reasoning_levels
+                .iter()
+                .map(|level| if level == "none" { "disabled" } else { level.as_str() })
+                .collect::<Vec<_>>(),
+        });
     }
 }
 
@@ -117,6 +132,9 @@ pub fn claude_capabilities(models: &[Model]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use varyai_backend::services::agent_connections::{opencode_model, pi_model};
+    use varyai_backend::services::intent_routing::effort::Capability;
+
     use super::*;
 
     #[test]
@@ -142,14 +160,13 @@ mod tests {
                 images: false,
                 icon: None,
             };
-            assert_eq!(super::super::opencode_model(&model)["limit"], expected);
+            assert_eq!(opencode_model(&model)["limit"], expected);
         }
     }
 
     #[test]
     fn parity_known_output_and_cache_prices_reach_native_agents() {
-        let capability =
-            crate::services::intent_routing::effort::Capability::parse(&json!({"output":32768}));
+        let capability = Capability::parse(&json!({"output":32768}));
         assert_eq!(capability.output_tokens, Some(32768));
         let model = Model {
             api: "openai-completions",
@@ -167,10 +184,10 @@ mod tests {
             images: false,
             icon: None,
         };
-        let pi = super::super::pi_model(&model);
+        let pi = pi_model(&model);
         assert_eq!(pi["maxTokens"], 32768);
         assert_eq!(pi["cost"]["cacheRead"], 0.1);
-        let opencode = super::super::opencode_model(&model);
+        let opencode = opencode_model(&model);
         assert_eq!(opencode["limit"]["output"], 32768);
         assert_eq!(opencode["cost"]["cache_write"], 1.25);
         let mut buddy = json!({});
@@ -197,7 +214,7 @@ mod tests {
             icon: None,
         };
         assert_eq!(
-            super::super::opencode_model(&model)["modalities"]["input"],
+            opencode_model(&model)["modalities"]["input"],
             json!(["text", "image"])
         );
     }
@@ -268,10 +285,10 @@ mod tests {
             images: false,
             icon: None,
         };
-        let pi = super::super::pi_model(&model);
+        let pi = pi_model(&model);
         assert_eq!(pi["reasoning"], true);
         assert!(pi.get("thinkingLevelMap").is_none());
-        let opencode = super::super::opencode_model(&model);
+        let opencode = opencode_model(&model);
         assert_eq!(opencode["reasoning"], true);
         assert!(opencode.get("variants").is_none());
         let mut kimi_model = json!({});

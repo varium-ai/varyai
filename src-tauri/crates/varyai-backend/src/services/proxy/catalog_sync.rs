@@ -69,11 +69,14 @@ impl Default for CatalogSync {
         Self {
             global: Arc::default(),
             clients_paused: std::sync::atomic::AtomicBool::new(false),
-            clients: crate::services::agent_connections::APPS
+            clients: varyai_agent_spec::all_specs()
                 .iter()
-                .copied()
-                .chain(["trae", "trae-intl"])
-                .map(|app| (app, Arc::default()))
+                .filter(|spec| {
+                    spec.capabilities.shared_catalog
+                        || spec.capabilities.integration
+                            == varyai_agent_spec::IntegrationKind::ManagedBridge
+                })
+                .map(|spec| (spec.id.as_str(), Arc::default()))
                 .collect(),
         }
     }

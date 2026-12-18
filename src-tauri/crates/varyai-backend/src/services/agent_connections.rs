@@ -19,7 +19,6 @@ mod picker;
 pub mod projections;
 pub use projections::wire_id;
 pub mod bosagent;
-pub mod reasoning;
 pub mod selection;
 mod startup;
 pub mod t3code;
