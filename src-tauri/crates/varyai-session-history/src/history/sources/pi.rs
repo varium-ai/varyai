@@ -617,6 +617,7 @@ pub(super) fn load(
             );
         }
     }
+    let mut image_budget = 24 * 1024 * 1024;
     for i in path {
         let row = &entries[i];
         let at = field(row, "timestamp");
@@ -647,6 +648,13 @@ pub(super) fn load(
                     at
                 };
                 let start = out.turns.len();
+                let resolved;
+                let content = if agent == Agent::Bosagent && export.is_none() {
+                    resolved = super::bosagent::resolve_images(root, content, &mut image_budget);
+                    resolved.as_ref()
+                } else {
+                    content
+                };
                 message(&mut out, msg, content, at, export, key);
                 if agent == Agent::Bosagent && msg["role"] == "user" {
                     for turn in &mut out.turns[start..] {

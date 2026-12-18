@@ -1840,6 +1840,46 @@ fn compressed_codex_history_discovers_archives_and_matches_text() {
 }
 
 #[test]
+fn bosagent_blob_image_reaches_detail_projection_without_changing_native_bytes() {
+    for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join(edition).join("runtime");
+        let root = runtime.join("sessions");
+        let project = root.join(Uuid::new_v4().to_string());
+        let blobs = runtime.join("config/blobs");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        let bytes = b"\x89PNG\r\n\x1a\nSynthetic raster";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        std::fs::write(blobs.join(&hash), bytes).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let path = project.join(format!("fixture_{id}.jsonl"));
+        let rows = [
+            json!({"type":"session","version":3,"id":id}),
+            json!({"type":"message","id":"user","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"Synthetic image question"},{"type":"image","mimeType":"image/png","data":format!("blob:sha256:{hash}")}]}}),
+        ];
+        let original = rows
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        std::fs::write(&path, &original).unwrap();
+        let home = store(&root).unwrap();
+        let file = walk(&home, Agent::Bosagent, &root).unwrap().0.remove(0);
+        let (parsed, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+        let messages = images::messages(parsed.turns.into_iter(), &[]);
+        assert_eq!(messages[0].images, 1);
+        assert_eq!(messages[0].image_urls.len(), 1);
+        assert!(native::valid_image(&messages[0].image_urls[0]));
+        std::fs::remove_file(blobs.join(&hash)).unwrap();
+        let (parsed, _) = load_snapshot(Agent::Bosagent, &root, &home, &file, None).unwrap();
+        let missing = images::messages(parsed.turns.into_iter(), &[]);
+        assert_eq!(missing[0].images, 1);
+        assert!(missing[0].image_urls.is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    }
+}
+
+#[test]
 fn bosagent_usage_tail_keeps_completed_assistant_before_the_next_user() {
     for edition in ["BosAgent", "BosAgent-cn", "BosAgent-global"] {
         let temp = tempfile::tempdir().unwrap();

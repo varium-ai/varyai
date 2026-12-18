@@ -56,3 +56,29 @@ Logs: /tmp/varyai-bosagent-typecheck-final.log, /tmp/varyai-bosagent-build.log,
 /tmp/varyai-bosagent-format-check.log, /tmp/varyai-bosagent-cargo-check-final.log
 and /tmp/varyai-bosagent-clippy.log.
 
+## Referenced image blobs
+
+Follow-up native inspection found the image block stores blob:sha256 plus a
+64-character lowercase digest, not base64 data. Its corresponding raster exists
+under the same edition runtime/config/blobs and matched the digest. Diagnostics
+reported only scheme, byte length, signature and digest-match booleans. This is
+native format evidence, not repaired-client UI acceptance.
+
+BosAgent detail reads now resolve referenced image blocks from that runtime only,
+before the shared native image parser. Directory and regular-file capability
+helpers reject symlinks; digest syntax forbids traversal. The reader validates
+SHA-256, declared raster MIME/signature, a 4 MiB image limit and a 24 MiB total read
+budget. Missing, corrupt, unsupported or oversized blobs keep the existing image
+unavailable fallback. No arbitrary attachment paths, remote URLs or other edition
+directories are searched. Export and other Agent image adapters remain unchanged.
+
+Added synthetic cases for legacy/CN/global resolution, detail image URLs, missing
+files, original journal preservation, invalid digests/MIME, budget exhaustion and
+Unix symlink refusal. Tests were not executed per user instruction. The portable
+implementation compiles on the current macOS host, including test targets; native
+Windows/Linux execution and repaired-client visual acceptance remain unverified.
+The shared tree advanced to f4c5171ec during this follow-up. Command:
+cargo check --manifest-path src-tauri/Cargo.toml -p varyai-session-history --all-targets
+passed with seven warnings in other shared-tree files. Log:
+/tmp/varyai-bosagent-blob-check.log. No application was launched or modified.
+
