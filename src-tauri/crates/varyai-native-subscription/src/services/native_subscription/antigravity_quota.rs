@@ -1,7 +1,7 @@
 //! Merge Antigravity's shared windows and independent model allowances for display.
 
-use varyai_backend::services::subscription::QuotaTier;
 use serde_json::Value;
+use varyai_backend::services::subscription::QuotaTier;
 
 struct Pool {
     name: String,

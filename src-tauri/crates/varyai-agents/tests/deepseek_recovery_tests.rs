@@ -5,15 +5,13 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use varyai_backend::config::atomic_write_private;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::{
     at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
-    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
-    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+    model_wire, models, native, parse, preferred_api, projections, put, read, selection, FileEdit,
+    Manager, Model, ModelVisibility, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
 };
-use varyai_backend::config::atomic_write_private;
-
-
 
 fn recovery_files(root: &Path) -> Result<Vec<fs::DirEntry>, String> {
     Ok(fs::read_dir(root)
@@ -140,7 +138,8 @@ fn explicit_reapply_rewrites_changed_owned_fields() -> Result<(), String> {
         assert_eq!(read(&path)?.as_deref(), Some(damaged.as_str()));
         manager.release_for_reapply("deepseek-harness")?;
         assert_eq!(recovery_files(&manager.root)?.len(), 1);
-        let clean = varyai_backend::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
+        let clean =
+            varyai_backend::services::deepseek_harness::parse(&read(&path)?.ok_or(FAILED)?)?;
         assert_eq!(clean["providers"], json!({}));
         install(&manager, &path)?;
         assert!(manager.status("deepseek-harness")?.configured);

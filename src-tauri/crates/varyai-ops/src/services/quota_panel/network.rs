@@ -1,9 +1,9 @@
 use super::{core::Pending, Manager, ResetCard};
+use serde::Deserialize;
 use varyai_backend::{
     proxy::providers::codex_oauth_auth::CodexOAuthManager,
     services::intent_routing::catalog::ExecutionCredentials,
 };
-use serde::Deserialize;
 const FAILED: &str = "quotaPanel.failed";
 const ROOT: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 
@@ -74,7 +74,9 @@ async fn send_request(
         )
         .header(
             "User-Agent",
-            varyai_backend::codex_client::user_agent(&varyai_backend::codex_client::current_version()),
+            varyai_backend::codex_client::user_agent(
+                &varyai_backend::codex_client::current_version(),
+            ),
         );
     let mut response = request
         .timeout(std::time::Duration::from_secs(15))

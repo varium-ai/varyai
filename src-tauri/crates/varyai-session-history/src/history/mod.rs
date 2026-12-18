@@ -35,6 +35,8 @@ mod warp;
 #[allow(unused_imports)]
 use super::access::AgentAccessExt;
 use super::access::{Agent, Grant};
+#[allow(unused_imports)]
+use crate::session_manager::{providers, terminal};
 use cap_std::fs::Dir;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,8 +46,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
-#[allow(unused_imports)]
-use crate::session_manager::{providers, terminal};
 
 pub type Result<T, E = &'static str> = std::result::Result<T, E>;
 pub(crate) const FAILED: &str = "sessionHistory.readFailed";

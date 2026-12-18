@@ -1109,6 +1109,7 @@ mod tests {
             let dir = tempfile::tempdir().map_err(|_| FAILED)?;
             let previous = std::env::var_os("CC_SWITCH_TEST_HOME");
             std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            varyai_agents::ensure_installed();
             Ok(Self { dir, previous })
         }
     }
@@ -1351,6 +1352,9 @@ mod tests {
         use crate::services::{agent_clients, qoder_proxy, workbuddy_proxy};
         let _home = IsolatedHome::new()?;
         crate::settings::reload_settings()?;
+        varyai_backend::services::qoder_proxy::register_controller_factory(
+            qoder_proxy::new_controller,
+        );
         let state = upgrade_state().await?;
         let db = &state.db;
         let claude_path = crate::config::get_claude_settings_path();

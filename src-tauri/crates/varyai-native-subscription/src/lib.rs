@@ -13,9 +13,7 @@ use http::HeaderMap;
 use serde_json::Value;
 use varyai_backend::provider::Provider;
 use varyai_backend::proxy::hyper_client::ProxyResponse;
-use varyai_backend::proxy::native_subscription::{
-    ClassifierRequestError, NativeSubscriptionProxy,
-};
+use varyai_backend::proxy::native_subscription::{ClassifierRequestError, NativeSubscriptionProxy};
 use varyai_backend::proxy::providers::{
     codex_chat_history::CodexChatHistoryStore, gemini_shadow::GeminiShadowStore,
 };
@@ -47,9 +45,9 @@ impl NativeSubscriptionAccountService for AccountServiceImpl {
         &'a self,
         account_id: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<ClaudeRoutingQuota, String>> + Send + 'a>> {
-        Box::pin(async move {
-            services::native_subscription::claude_routing_quota(account_id).await
-        })
+        Box::pin(
+            async move { services::native_subscription::claude_routing_quota(account_id).await },
+        )
     }
 }
 

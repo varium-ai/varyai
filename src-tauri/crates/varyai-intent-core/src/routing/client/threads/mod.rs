@@ -763,7 +763,9 @@ fn state_db_paths(home: &Path, config_text: &str) -> Vec<PathBuf> {
     // temporary home must not inherit that process-global path, because a
     // test or an isolated account could otherwise rewrite the real database.
     let config_db = configured_sqlite_db(config_text);
-    paths.retain(|path| path == &home.join(varyai_agent_configs::codex_state_db::CODEX_STATE_DB_FILENAME));
+    paths.retain(|path| {
+        path == &home.join(varyai_agent_configs::codex_state_db::CODEX_STATE_DB_FILENAME)
+    });
     if let Some(config_db) = config_db {
         if !paths.contains(&config_db) {
             paths.push(config_db);
@@ -1145,7 +1147,8 @@ fn durable_write(path: &Path, replacement: &[u8], expected: Option<&[u8]>) -> Re
         uuid::Uuid::new_v4().simple()
     ));
     let result = (|| {
-        varyai_agent_configs::fs_io::atomic_write_private(&staged, replacement).map_err(|_| FAILED)?;
+        varyai_agent_configs::fs_io::atomic_write_private(&staged, replacement)
+            .map_err(|_| FAILED)?;
         let staged_file = OpenOptions::new()
             .read(true)
             .write(true)

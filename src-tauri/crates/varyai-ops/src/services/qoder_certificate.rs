@@ -1,10 +1,10 @@
 //! Thirty-day, name-constrained local trust retained until explicitly cleared or replaced.
-use varyai_backend::config::atomic_write_private;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
 use tokio::process::Command;
+use varyai_backend::config::atomic_write_private;
 fn failure() -> String {
     stage_failure("data", "failed")
 }

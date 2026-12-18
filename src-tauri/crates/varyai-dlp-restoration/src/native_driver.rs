@@ -176,15 +176,14 @@ mod tests {
     use futures::{task::noop_waker_ref, StreamExt};
     use serde_json::json;
 
+    use crate::{
+        protocol_adapters::{registration, Registration},
+        restoration_contract::{
+            ClientProtocol, ContinuityScope, Framing, IngressNamespace, Operation, UpstreamProtocol,
+        },
+        tokenization::{DlpRequestLease, DlpTokenStore},
+    };
     use varyai_protocol_bridge::Protocol;
-use crate::{
-            protocol_adapters::{registration, Registration},
-            restoration_contract::{
-                ClientProtocol, ContinuityScope, Framing, IngressNamespace, Operation,
-                UpstreamProtocol,
-            },
-            tokenization::{DlpRequestLease, DlpTokenStore},
-        };
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -1576,10 +1575,7 @@ use crate::{
                     client_probe.assert_eof();
                 }
                 assert_eq!(fixture.budget.used(), baseline);
-                let counts =
-                    crate::tokenization::publication_test_support::counts(
-                        &fixture.store,
-                    )?;
+                let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
                 assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
             }
         }
@@ -1824,8 +1820,7 @@ use crate::{
         );
         drop(saturation);
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -1848,9 +1843,7 @@ use crate::{
         fixture: &Fixture,
         events: &[Value],
         mode: usize,
-        apply: impl FnOnce(
-            crate::restoration_core::StagedNativeSse<'_>,
-        ) -> Result<T, RestoreError>,
+        apply: impl FnOnce(crate::restoration_core::StagedNativeSse<'_>) -> Result<T, RestoreError>,
     ) -> TestResult<Result<T, RestoreError>> {
         use crate::{
             restoration_contract::{EditConstraint, SourceClass, TextPolicy, TextSites},
@@ -2104,8 +2097,7 @@ use crate::{
             drop(chunk?);
         }
         drop(stream);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (1, 0, 0));
         assert_eq!(fixture.budget.used(), baseline);
         Ok(())
@@ -2153,8 +2145,7 @@ use crate::{
             "NATIVE_SHARED_AN_SSE_IMMUTABLE_REASONING_REFERENCE_ACCEPTED",
         );
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -2231,8 +2222,7 @@ use crate::{
             "NATIVE_SHARED_AN_SSE_UNCOMPOSED_PUBLICATION_ACCEPTED",
         );
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -2357,9 +2347,7 @@ use crate::{
                 "NATIVE_SHARED_AN_SSE_FOREIGN_FINALIZATION_ACCEPTED",
             );
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         // Nonempty object start plus argument deltas cannot pass completion.
@@ -2469,10 +2457,7 @@ use crate::{
                 };
                 let metadata_hook = if mode == 3 {
                     Some(metadata::install(move |event| {
-                        let counts =
-                            crate::tokenization::publication_test_support::counts(
-                                &store,
-                            );
+                        let counts = crate::tokenization::publication_test_support::counts(&store);
                         if event.phase == metadata::Phase::BeforeAllocation
                             && counts.is_ok_and(|counts| counts.1 == 1)
                         {
@@ -2508,9 +2493,7 @@ use crate::{
                 );
             }
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())
@@ -2739,8 +2722,7 @@ use crate::{
         };
         rejected(result, "NATIVE_SHARED_AN_SSE_REVIEW_LEGACY_THINKING_BYPASS");
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -2828,8 +2810,7 @@ use crate::{
                 assert_eq!(fixture.budget.used(), baseline);
             }
         }
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -3162,9 +3143,7 @@ use crate::{
                 "NATIVE_SHARED_AN_JSON_FULL_BLOCKS_REQUIRED"
             );
             assert!(source == original, "NATIVE_SHARED_AN_JSON_MUTATED_SOURCE");
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
             let finalized = required(
                 finalize_native_json(
@@ -3641,8 +3620,7 @@ use crate::{
         assert_eq!(fixture.budget.used(), observed_charge);
         drop(observed);
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -3707,9 +3685,7 @@ use crate::{
             );
             drop(observed);
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())
@@ -4352,9 +4328,7 @@ use crate::{
             drop(guard);
             drop(observed);
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())
@@ -4419,9 +4393,7 @@ use crate::{
             );
             drop(observed);
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())
@@ -4458,8 +4430,7 @@ use crate::{
         drop(proof);
         drop(observed);
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -4735,9 +4706,7 @@ use crate::{
         fixture: &Fixture,
         events: &[Value],
         mode: usize,
-        apply: impl FnOnce(
-            crate::restoration_core::StagedNativeSse<'_>,
-        ) -> Result<T, RestoreError>,
+        apply: impl FnOnce(crate::restoration_core::StagedNativeSse<'_>) -> Result<T, RestoreError>,
     ) -> TestResult<Result<T, RestoreError>> {
         use crate::{
             restoration_contract::{EditConstraint, SourceClass, TextPolicy, TextSites},
@@ -4967,9 +4936,7 @@ use crate::{
                 "NATIVE_SHARED_GE_SSE_INEXACT_SELECTION_OR_CARRIER_ACCEPTED",
             );
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())
@@ -4995,9 +4962,7 @@ use crate::{
                 "NATIVE_SHARED_GE_SSE_SIGNED_PART_RESTORE_ACCEPTED",
             );
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())
@@ -5051,8 +5016,7 @@ use crate::{
             "NATIVE_SHARED_GE_SSE_CROSS_CONTENT_MERGE_ACCEPTED",
         );
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -5153,9 +5117,7 @@ use crate::{
             );
             drop(guard);
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())
@@ -5177,8 +5139,7 @@ use crate::{
             "NATIVE_SHARED_GE_SSE_DROP_STAGE_REQUIRED",
         )?;
         assert_eq!(fixture.budget.used(), baseline);
-        let counts =
-            crate::tokenization::publication_test_support::counts(&fixture.store)?;
+        let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
         assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         Ok(())
     }
@@ -5233,9 +5194,7 @@ use crate::{
                 "NATIVE_SHARED_GE_SSE_INVALID_FINALIZATION_ACCEPTED",
             );
             assert_eq!(fixture.budget.used(), baseline);
-            let counts = crate::tokenization::publication_test_support::counts(
-                &fixture.store,
-            )?;
+            let counts = crate::tokenization::publication_test_support::counts(&fixture.store)?;
             assert!((counts.0, counts.1, counts.2) == (0, 0, 0));
         }
         Ok(())

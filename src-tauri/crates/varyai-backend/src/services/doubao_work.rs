@@ -44,7 +44,8 @@ pub fn register_controller_factory(factory: fn() -> Arc<dyn DoubaoWorkController
 /// Construct a controller using the registered factory, falling back to a no-op
 /// controller in isolated backend unit tests.
 pub fn new_controller() -> Arc<dyn DoubaoWorkController> {
-    CONTROLLER_FACTORY
-        .get()
-        .map_or_else(|| Arc::new(NoopController) as Arc<dyn DoubaoWorkController>, |f| f())
+    CONTROLLER_FACTORY.get().map_or_else(
+        || Arc::new(NoopController) as Arc<dyn DoubaoWorkController>,
+        |f| f(),
+    )
 }

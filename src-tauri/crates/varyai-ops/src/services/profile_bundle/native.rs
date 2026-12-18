@@ -8,7 +8,9 @@ pub fn configuration_paths(app: &AppType) -> Result<Vec<PathBuf>, AppError> {
             varyai_backend::config::get_claude_settings_path(),
             varyai_backend::config::get_default_claude_mcp_path(),
         ],
-        AppType::ClaudeDesktop => varyai_backend::claude_desktop_config::profile_configuration_paths()?,
+        AppType::ClaudeDesktop => {
+            varyai_backend::claude_desktop_config::profile_configuration_paths()?
+        }
         AppType::Codex => vec![
             varyai_backend::codex_config::get_codex_auth_path(),
             varyai_backend::codex_config::get_codex_config_path(),
@@ -34,10 +36,14 @@ pub fn configuration_paths(app: &AppType) -> Result<Vec<PathBuf>, AppError> {
             varyai_backend::workbuddy_config::get_workbuddy_config_path(),
             varyai_backend::workbuddy_config::ownership_path(),
         ],
-        AppType::WorkBuddyAi => vec![varyai_backend::workbuddy_config::get_workbuddy_ai_config_path()],
+        AppType::WorkBuddyAi => {
+            vec![varyai_backend::workbuddy_config::get_workbuddy_ai_config_path()]
+        }
         AppType::Qoder => vec![varyai_backend::qoder_config::path()],
         AppType::Kimi | AppType::Qwen | AppType::ZCode | AppType::DeepSeekHarness => {
-            vec![varyai_backend::services::agent_clients::config_path(app.as_str())?]
+            vec![varyai_backend::services::agent_clients::config_path(
+                app.as_str(),
+            )?]
         }
         // TRAE has no file adapter. Profiles save local selection separately
         // from best-effort delivery to an already connected bridge.
@@ -68,7 +74,9 @@ pub fn enabled(state: &AppState, app: &AppType) -> Result<Vec<String>, AppError>
             .cloned()
             .collect()),
         AppType::Qoder => varyai_backend::services::provider::get_qoder_live_provider_ids(state),
-        AppType::WorkBuddy => varyai_backend::services::provider::get_workbuddy_live_provider_ids(state),
+        AppType::WorkBuddy => {
+            varyai_backend::services::provider::get_workbuddy_live_provider_ids(state)
+        }
         _ => Ok(state
             .db
             .get_all_providers(app.as_str())?
@@ -238,10 +246,14 @@ fn selection_fields(app: &AppType) -> &'static [&'static str] {
         _ => &[],
     }
 }
-fn qwen_routes(state: &AppState) -> Result<Vec<varyai_backend::services::agent_clients::Route>, AppError> {
+fn qwen_routes(
+    state: &AppState,
+) -> Result<Vec<varyai_backend::services::agent_clients::Route>, AppError> {
     futures::executor::block_on(state.db.get_live_backup("qwen"))?
         .map(|saved| {
-            serde_json::from_str::<varyai_backend::services::agent_clients::Backup>(&saved.original_config)
+            serde_json::from_str::<varyai_backend::services::agent_clients::Backup>(
+                &saved.original_config,
+            )
         })
         .transpose()
         .map(|backup| backup.map(|backup| backup.routes).unwrap_or_default())
@@ -386,13 +398,14 @@ pub fn apply_selection(state: &AppState, app: &AppType, saved: &Value) -> Result
         return doc.write(&path);
     }
     if *app == AppType::OpenClaw {
-        let mut defaults = varyai_backend::openclaw_config::get_agents_defaults()?.unwrap_or_else(|| {
-            varyai_backend::openclaw_config::OpenClawAgentsDefaults {
-                model: None,
-                models: None,
-                extra: Default::default(),
-            }
-        });
+        let mut defaults =
+            varyai_backend::openclaw_config::get_agents_defaults()?.unwrap_or_else(|| {
+                varyai_backend::openclaw_config::OpenClawAgentsDefaults {
+                    model: None,
+                    models: None,
+                    extra: Default::default(),
+                }
+            });
         defaults.model =
             serde_json::from_value(saved["model"].clone()).map_err(|_| error("invalidConfig"))?;
         defaults.models =
@@ -411,7 +424,8 @@ pub fn apply_selection(state: &AppState, app: &AppType, saved: &Value) -> Result
                 .map_err(|_| error("invalidConfig"))?,
             )?;
         } else {
-            let mut defaults = varyai_backend::hermes_config::get_model_config()?.unwrap_or_default();
+            let mut defaults =
+                varyai_backend::hermes_config::get_model_config()?.unwrap_or_default();
             defaults.default = None;
             defaults.provider = None;
             defaults.context_length = None;

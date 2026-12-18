@@ -1,15 +1,15 @@
 //! Borrow supported Anthropic request text without granting route or history authority.
 use serde_json::Value;
 
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        payload_budget::PayloadBudget,
-        restoration_contract::{
-            ClientProtocol, ContractError, EditConstraint, HistoryClaim, RequestObservation,
-            SourceClass,
-        },
-        tokenization::TokenError,
-    };
+    payload_budget::PayloadBudget,
+    restoration_contract::{
+        ClientProtocol, ContractError, EditConstraint, HistoryClaim, RequestObservation,
+        SourceClass,
+    },
+    tokenization::TokenError,
+};
+use varyai_protocol_bridge::Protocol;
 
 // Match the shared native request membership search bounds, with root at depth zero.
 const MAX_DEPTH: usize = 64;

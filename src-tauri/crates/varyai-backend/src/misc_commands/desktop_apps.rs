@@ -157,7 +157,7 @@ pub fn field(bundle: &Path, key: &str) -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 pub fn field(bundle: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
-    let pattern = Regex::new(&format!(
+    let pattern = regex::Regex::new(&format!(
         r"<key>{}</key>\s*<string>([^<]+)</string>",
         regex::escape(key)
     ))

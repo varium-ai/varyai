@@ -92,11 +92,7 @@ fn isolated_history_child_probe() -> Result<(), TokenError> {
 #[test]
 fn isolated_history_child_failure_is_not_accepted() {
     assert!(
-        run_case(
-            "history_test_process::isolated_history_child_probe",
-            true
-        )
-        .is_err(),
+        run_case("history_test_process::isolated_history_child_probe", true).is_err(),
         "failed_history_child_accepted"
     );
 }
@@ -105,11 +101,7 @@ fn isolated_history_child_failure_is_not_accepted() {
 #[test]
 fn isolated_history_missing_case_is_not_accepted() {
     assert!(
-        run_case(
-            "history_test_process::synthetic_missing_case",
-            false
-        )
-        .is_err(),
+        run_case("history_test_process::synthetic_missing_case", false).is_err(),
         "missing_history_child_accepted"
     );
 }

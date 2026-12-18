@@ -1139,9 +1139,13 @@ pub fn codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receip
                 "--exact",
                 "codex_recycle_titles_preserve_native_card_names_and_recover_legacy_receipts",
             ])
-            .env(FIXTURE, &root).env("CC_SWITCH_TEST_HOME", &root)
-            .env("HOME", &root).env("CODEX_HOME", root.join("codex"))
-            .env_remove("CODEX_SQLITE_HOME").status().unwrap();
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env_remove("CODEX_SQLITE_HOME")
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };

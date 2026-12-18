@@ -693,9 +693,7 @@ pub mod publication_test_support {
         }
     }
     // Cleanup-only snapshots remain readable when the public store is unavailable.
-    pub fn counts(
-        store: &DlpTokenStore,
-    ) -> Result<(usize, usize, usize, usize), TokenError> {
+    pub fn counts(store: &DlpTokenStore) -> Result<(usize, usize, usize, usize), TokenError> {
         let state = store
             .inner()?
             .state
@@ -721,10 +719,7 @@ pub mod publication_test_support {
             .unavailable = true;
         Ok(())
     }
-    pub fn set_next_serial(
-        lease: &DlpRequestLease,
-        serial: u64,
-    ) -> Result<(), TokenError> {
+    pub fn set_next_serial(lease: &DlpRequestLease, serial: u64) -> Result<(), TokenError> {
         lease
             .store
             .lock()?
@@ -740,9 +735,7 @@ pub mod publication_test_support {
 pub struct PendingContextForTest(PendingContext);
 #[cfg(any(test, feature = "test-support"))]
 impl PendingContextForTest {
-    pub fn activate(
-        self,
-    ) -> Result<super::completed_context::CompletedContextHandle, TokenError> {
+    pub fn activate(self) -> Result<super::completed_context::CompletedContextHandle, TokenError> {
         self.0.activate()
     }
 }
@@ -3980,9 +3973,7 @@ pub mod identity_test_support {
             HOOK.with(|slot| slot.replace(self.previous.take()));
         }
     }
-    pub fn install(
-        hook: impl FnMut(Phase, bool) -> Result<(), TokenError> + 'static,
-    ) -> Guard {
+    pub fn install(hook: impl FnMut(Phase, bool) -> Result<(), TokenError> + 'static) -> Guard {
         Guard {
             previous: HOOK.with(|slot| slot.replace(Some(Box::new(hook)))),
             _thread_bound: PhantomData,

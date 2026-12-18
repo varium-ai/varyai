@@ -108,9 +108,7 @@ impl ResponseLifecycle {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn reject_operation_for_test(
-        operation: LifecycleOperation,
-    ) -> LifecycleRejectionGuard {
+    pub fn reject_operation_for_test(operation: LifecycleOperation) -> LifecycleRejectionGuard {
         LifecycleRejectionGuard {
             previous: REJECT_OPERATION.with(|selected| selected.replace(Some(operation))),
             _thread: std::marker::PhantomData,
@@ -129,10 +127,7 @@ impl ResponseLifecycle {
     }
 
     /// Derive the byte count from the exact charged native buffer owner.
-    pub fn hold(
-        &mut self,
-        unit: PayloadBuffer,
-    ) -> Result<(), RestoreError> {
+    pub fn hold(&mut self, unit: PayloadBuffer) -> Result<(), RestoreError> {
         let bytes = unit.len();
         self.hold_native(unit, bytes)
     }
@@ -185,10 +180,7 @@ impl<T> ResponseLifecycle<T> {
     }
 
     /// Fix the text policy before any output or dependency can be committed.
-    pub fn open_text(
-        &mut self,
-        policy: TextPolicy,
-    ) -> Result<TextStreamId, RestoreError> {
+    pub fn open_text(&mut self, policy: TextPolicy) -> Result<TextStreamId, RestoreError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -269,11 +261,7 @@ impl<T> ResponseLifecycle<T> {
     }
 
     /// Reconcile a full snapshot without counting already restored deltas twice.
-    pub fn done(
-        &mut self,
-        id: &TextStreamId,
-        text: &str,
-    ) -> Result<RestoreDecision, RestoreError> {
+    pub fn done(&mut self, id: &TextStreamId, text: &str) -> Result<RestoreDecision, RestoreError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -413,10 +401,7 @@ impl<T> ResponseLifecycle<T> {
     }
 
     /// Restore decoded object argument string leaves as one ledger transaction.
-    pub fn arguments(
-        &mut self,
-        text: &str,
-    ) -> Result<PayloadText, RestoreError> {
+    pub fn arguments(&mut self, text: &str) -> Result<PayloadText, RestoreError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -470,11 +455,7 @@ impl<T> ResponseLifecycle<T> {
     }
 
     /// Retain a charged native owner using the adapter's measured serialized size.
-    pub fn hold_native(
-        &mut self,
-        unit: T,
-        actual_bytes: usize,
-    ) -> Result<(), RestoreError> {
+    pub fn hold_native(&mut self, unit: T, actual_bytes: usize) -> Result<(), RestoreError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -512,9 +493,7 @@ impl<T> ResponseLifecycle<T> {
         Ok(())
     }
 
-    pub fn deferred_owner(
-        &mut self,
-    ) -> Result<super::DeferredUnits<T>, RestoreError> {
+    pub fn deferred_owner(&mut self) -> Result<super::DeferredUnits<T>, RestoreError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -540,10 +519,7 @@ impl<T> ResponseLifecycle<T> {
     }
 
     /// Borrow stream mechanics without handing out mutable restoration authority.
-    pub fn text_state(
-        &self,
-        id: &TextStreamId,
-    ) -> Result<&StreamTextState, RestoreError> {
+    pub fn text_state(&self, id: &TextStreamId) -> Result<&StreamTextState, RestoreError> {
         if !Arc::ptr_eq(&self.identity, &id.owner) {
             return Err(RestoreError::RestoreFailed);
         }
@@ -554,10 +530,7 @@ impl<T> ResponseLifecycle<T> {
             .ok_or(RestoreError::RestoreFailed)
     }
 
-    pub fn mark_text_released(
-        &mut self,
-        id: &TextStreamId,
-    ) -> Result<(), RestoreError> {
+    pub fn mark_text_released(&mut self, id: &TextStreamId) -> Result<(), RestoreError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -572,10 +545,7 @@ impl<T> ResponseLifecycle<T> {
         Ok(())
     }
 
-    pub fn flush_text_tail(
-        &mut self,
-        id: &TextStreamId,
-    ) -> Result<(), RestoreError> {
+    pub fn flush_text_tail(&mut self, id: &TextStreamId) -> Result<(), RestoreError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -737,10 +707,7 @@ impl<T> FinishedInspection<T> {
         self.owner.held_units()
     }
 
-    pub fn text_state(
-        &self,
-        id: &TextStreamId,
-    ) -> Result<&StreamTextState, RestoreError> {
+    pub fn text_state(&self, id: &TextStreamId) -> Result<&StreamTextState, RestoreError> {
         if !Arc::ptr_eq(&self.owner.identity, &id.owner) {
             return Err(RestoreError::RestoreFailed);
         }

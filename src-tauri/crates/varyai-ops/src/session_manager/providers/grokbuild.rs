@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use varyai_backend::session_manager::{SessionMessage, SessionMeta};
 
-use varyai_backend::session_manager::providers::utils::{extract_text, parse_timestamp_to_ms, truncate_summary, TITLE_MAX_CHARS};
+use varyai_backend::session_manager::providers::utils::{
+    extract_text, parse_timestamp_to_ms, truncate_summary, TITLE_MAX_CHARS,
+};
 
 #[derive(Debug, Deserialize)]
 struct GrokSessionInfo {

@@ -370,7 +370,10 @@ pub fn qwen_extra_search_paths(
     paths
 }
 
-pub fn hermes_extra_search_paths(home: &Path, install_dir: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+pub fn hermes_extra_search_paths(
+    home: &Path,
+    install_dir: Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
     let mut paths = vec![home.join("bin")];
     let install = install_dir
         .filter(|value| !value.is_empty())
@@ -577,7 +580,10 @@ pub fn effective_path_os() -> Option<std::ffi::OsString> {
 /// this as an `OsString` ensures one non-Unicode segment cannot discard or
 /// corrupt every other interpreter directory needed by an npm/python shim.
 #[cfg(not(target_os = "windows"))]
-pub fn prepend_search_dir_to_path(dir: &Path, current_path: &std::ffi::OsStr) -> std::ffi::OsString {
+pub fn prepend_search_dir_to_path(
+    dir: &Path,
+    current_path: &std::ffi::OsStr,
+) -> std::ffi::OsString {
     let mut path = dir.as_os_str().to_os_string();
     if !current_path.is_empty() {
         path.push(":");
@@ -1481,7 +1487,10 @@ pub fn qoder_config_dir_installed(dir: &Path) -> bool {
     !map.is_empty() && map.keys().any(|key| key != "enabledPlugins")
 }
 
-pub fn zcode_config_installed(home: &Path, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+pub fn zcode_config_installed(
+    home: &Path,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> bool {
     if env("CC_SWITCH_TEST_HOME").is_none() {
         if let Some(file) = env("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE")
             .filter(|v| !v.is_empty())

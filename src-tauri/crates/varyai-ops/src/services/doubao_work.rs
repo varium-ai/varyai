@@ -31,7 +31,6 @@ fn fetch_patterns() -> Value {
 const FORWARD_ACK_WAIT: Duration = Duration::from_secs(120);
 const FORWARD_AUTHORITY_TTL: Duration = Duration::from_secs(600);
 
-
 impl DoubaoWorkController for Manager {
     fn active(&self) -> bool {
         Manager::active(self)
@@ -334,7 +333,8 @@ fn audited_body(
         return Ok((raw.into(), None));
     }
     let before = envelope.clone();
-    let turn = varyai_backend::proxy::security::doubao_restoration::DoubaoTurn::prepare(&mut envelope)?;
+    let turn =
+        varyai_backend::proxy::security::doubao_restoration::DoubaoTurn::prepare(&mut envelope)?;
     let body = if envelope == before {
         raw.to_owned()
     } else {
@@ -374,7 +374,9 @@ fn forwarding_identity(
         json!({"bot":native["client_meta"]["bot_id"],"messages":ids,"text":envelope["messages"]});
     varyai_backend::proxy::security::identity::fingerprint(&projection.to_string())
 }
-fn identity_of(value: &str) -> Option<varyai_backend::proxy::security::identity::ContentFingerprint> {
+fn identity_of(
+    value: &str,
+) -> Option<varyai_backend::proxy::security::identity::ContentFingerprint> {
     (!value.is_empty() && value.len() <= 256)
         .then(|| varyai_backend::proxy::security::identity::fingerprint(value))
         .flatten()
@@ -396,7 +398,8 @@ impl ForwardedTurns {
             .flatten()
             .map(|m| &m["local_message_id"])
             .collect();
-        let Some(messages) = varyai_backend::proxy::security::identity::fingerprint(&json!(ids).to_string())
+        let Some(messages) =
+            varyai_backend::proxy::security::identity::fingerprint(&json!(ids).to_string())
         else {
             return;
         };
@@ -1232,8 +1235,10 @@ async fn connect(
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
-    use varyai_backend::proxy::security::{types::AuditAction, SecurityAuditEngine, SecurityRuntimeConfig};
     use serde_json::json;
+    use varyai_backend::proxy::security::{
+        types::AuditAction, SecurityAuditEngine, SecurityRuntimeConfig,
+    };
 
     #[test]
     fn native_text_follows_policy_without_changing_protocol_fields() {
@@ -1813,8 +1818,9 @@ mod restoration_transport_tests {
             return;
         };
         let root = std::path::Path::new(&root);
-        let db =
-            Arc::new(varyai_backend::database::Database::init_native_at(&root.join("varyai.db")).unwrap());
+        let db = Arc::new(
+            varyai_backend::database::Database::init_native_at(&root.join("varyai.db")).unwrap(),
+        );
         set_security_runtime_for_test(SecurityRuntimeConfig::default());
         varyai_backend::proxy::security::init_audit_logger(db.clone());
 

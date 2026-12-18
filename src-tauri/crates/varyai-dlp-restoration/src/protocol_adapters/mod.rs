@@ -15,11 +15,7 @@ pub enum Registration {
     Unsupported,
 }
 
-pub fn registration(
-    pair: ProtocolPair,
-    operation: Operation,
-    framing: Framing,
-) -> Registration {
+pub fn registration(pair: ProtocolPair, operation: Operation, framing: Framing) -> Registration {
     use varyai_protocol_bridge::Protocol;
     // Upstream identity is deliberately not a grant: only the old facade can
     // decide whether an existing Responses conversion cell is actually usable.
@@ -53,8 +49,8 @@ pub fn registration(
 #[cfg(test)]
 mod integration_registration_tests {
     use super::*;
-    use varyai_protocol_bridge::Protocol;
     use crate::restoration_contract::{ClientProtocol, UpstreamProtocol};
+    use varyai_protocol_bridge::Protocol;
 
     #[test]
     fn m2_registry_describes_chat_and_later_integrated_cells() {

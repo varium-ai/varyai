@@ -154,7 +154,12 @@ impl ClientIntegrationAdapter for T3CodePlugin {
 
     fn project(&self, ctx: &mut ProjectionContext<'_>) -> Result<(), String> {
         let catalog = menu_catalog(ctx.menu, "")?;
-        project(&t3code::settings_path(), &catalog, ctx.base_url, ctx.receipt)
+        project(
+            &t3code::settings_path(),
+            &catalog,
+            ctx.base_url,
+            ctx.receipt,
+        )
     }
 }
 
@@ -252,12 +257,14 @@ mod tests {
         let catalog: Value = serde_json::from_str(&read(&home.join("models.json"))?.ok_or(FAILED)?)
             .map_err(|_| FAILED)?;
         assert_eq!(catalog["models"][0]["description"], "Example");
-        assert!(catalog["models"]
-            .as_array()
-            .ok_or(FAILED)?
-            .iter()
-            .any(|model| model["slug"] == "vary-provider/example"
-                && model["visibility"] == "hide"));
+        assert!(
+            catalog["models"]
+                .as_array()
+                .ok_or(FAILED)?
+                .iter()
+                .any(|model| model["slug"] == "vary-provider/example"
+                    && model["visibility"] == "hide")
+        );
         assert_eq!(
             config["model_providers"]["varyai"]["base_url"].as_str(),
             Some("http://127.0.0.1:1/connections/t3code/v1")

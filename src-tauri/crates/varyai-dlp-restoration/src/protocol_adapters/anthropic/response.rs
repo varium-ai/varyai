@@ -2,23 +2,23 @@
 
 use serde_json::Value;
 
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        completed_context::ActualAttemptBinding,
-        completion_json::{JsonCompletion, JsonCompletionProtocol},
-        payload_budget::PayloadBudget,
-        payload_metadata::PayloadVec,
-        response_restoration::{serialize_json_with_budget, RestoreError},
-        restoration_contract::{
-            ClientProtocol, EditConstraint, ProtocolPair, SourceClass, TextPolicy, TextSites,
-            UpstreamProtocol,
-        },
-        restoration_core::{
-            stage_native_json_with_lifecycle, AttemptProvenance, NativeJsonObservation,
-            StagedNativeJson,
-        },
-        tokenization::{DlpRequestLease, TokenError},
-    };
+    completed_context::ActualAttemptBinding,
+    completion_json::{JsonCompletion, JsonCompletionProtocol},
+    payload_budget::PayloadBudget,
+    payload_metadata::PayloadVec,
+    response_restoration::{serialize_json_with_budget, RestoreError},
+    restoration_contract::{
+        ClientProtocol, EditConstraint, ProtocolPair, SourceClass, TextPolicy, TextSites,
+        UpstreamProtocol,
+    },
+    restoration_core::{
+        stage_native_json_with_lifecycle, AttemptProvenance, NativeJsonObservation,
+        StagedNativeJson,
+    },
+    tokenization::{DlpRequestLease, TokenError},
+};
+use varyai_protocol_bridge::Protocol;
 
 fn client() -> ClientProtocol {
     ClientProtocol::new(Protocol::Anthropic)

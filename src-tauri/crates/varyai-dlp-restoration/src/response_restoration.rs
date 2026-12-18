@@ -168,10 +168,7 @@ fn push_unique_text(
     list.push(owned).map_err(RestoreError::capacity)
 }
 
-pub fn check_no_tokens_in_str(
-    text: &str,
-    lease: &DlpRequestLease,
-) -> Result<(), RestoreError> {
+pub fn check_no_tokens_in_str(text: &str, lease: &DlpRequestLease) -> Result<(), RestoreError> {
     // Unsupported carriers retain literals, but cannot carry an authorized reference.
     let mut found_authorized = false;
     super::output_text_matching::visit_complete_references(text, |range| {
@@ -1832,11 +1829,7 @@ impl ResponsesSseInspection {
         Ok(())
     }
 
-    pub fn observe_frame(
-        &mut self,
-        raw: &str,
-        budget: &PayloadBudget,
-    ) -> Result<(), RestoreError> {
+    pub fn observe_frame(&mut self, raw: &str, budget: &PayloadBudget) -> Result<(), RestoreError> {
         let original = super::restoration_contract::OriginalResponseObservation::frame(
             raw.as_bytes(),
             self.pair.upstream(),
@@ -2014,9 +2007,7 @@ impl SseRestorationState {
     }
 
     /// Move the sole mechanics owner to the original observer while upstream is polled.
-    pub fn lend_original_inspection(
-        &mut self,
-    ) -> Result<ResponsesSseInspection, RestoreError> {
+    pub fn lend_original_inspection(&mut self) -> Result<ResponsesSseInspection, RestoreError> {
         if self.finished_inspection.is_some() || self.failed.is_some() {
             return Err(RestoreError::RestoreFailed);
         }

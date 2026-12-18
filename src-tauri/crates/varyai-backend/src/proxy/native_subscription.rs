@@ -5,10 +5,8 @@
 //! `varyai_native_subscription::proxy::native_subscription`.
 
 use super::{
-    hyper_client::ProxyResponse,
-    protocol_bridge::Protocol,
-    security::http_restoration::TransportMask,
-    ProxyError,
+    hyper_client::ProxyResponse, protocol_bridge::Protocol,
+    security::http_restoration::TransportMask, ProxyError,
 };
 use crate::{provider::Provider, services::routing_upstreams::SubscriptionProvider};
 use http::HeaderMap;

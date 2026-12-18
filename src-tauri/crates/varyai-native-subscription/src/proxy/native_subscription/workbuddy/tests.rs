@@ -104,8 +104,8 @@ fn workbuddy_tool_continuation_keeps_the_account_scoped_turn() -> Result<(), Pro
 #[serial_test::serial]
 async fn regional_http_transport_delivers_structured_streamed_tool_calls(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::services::routing_upstreams::SubscriptionProvider;
     use axum::{extract::Request, routing::post, Router};
+    use varyai_backend::services::routing_upstreams::SubscriptionProvider;
 
     use varyai_backend::proxy::security::{
         get_security_runtime,

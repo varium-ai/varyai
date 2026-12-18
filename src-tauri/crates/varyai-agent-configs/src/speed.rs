@@ -130,4 +130,3 @@ pub fn advertise(entry: &mut Value, tiers: &[Tier]) {
         })
         .collect::<Vec<_>>());
 }
-

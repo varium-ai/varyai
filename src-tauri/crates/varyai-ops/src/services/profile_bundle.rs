@@ -7,6 +7,10 @@ mod shared;
 use varyai_backend::services::trae_bridge::selection as trae;
 // Reviewed cross-agent profiles. Secrets never enter preview DTOs.
 // Undo is bounded to the last operation in this application session.
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use varyai_backend::services::{profile::ProfilePayload, ProviderService};
 use varyai_backend::{
     app_config::AppType,
@@ -15,16 +19,12 @@ use varyai_backend::{
     provider::Provider,
     store::AppState,
 };
-use serde::Serialize;
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 
+use library::LibrarySelectionExt;
 pub use varyai_backend::services::profile_bundle::{
     LibrarySelection, ProfileBundle, ProfileBundleState, ProfileSelection, ProviderModels,
     SharedConnection, BUNDLE_SCOPE,
 };
-use library::LibrarySelectionExt;
 
 const WORKBUDDY_MODEL_FIELDS: &[&str] = &[
     "id",
@@ -79,7 +79,6 @@ pub struct ProfileApplyFailure {
     pub app: String,
     pub reason: &'static str,
 }
-
 
 struct Undo {
     id: String,
@@ -561,8 +560,11 @@ impl AppSnapshot {
             .db
             .set_current_provider(self.app.as_str(), self.current.as_deref().unwrap_or(""))
             .is_err();
-        failed |= varyai_backend::settings::set_current_provider(&self.app, self.local_current.as_deref())
-            .is_err();
+        failed |= varyai_backend::settings::set_current_provider(
+            &self.app,
+            self.local_current.as_deref(),
+        )
+        .is_err();
         failed |= state
             .db
             .set_current_profile_id(self.app.as_str(), self.profile_current.as_deref())
@@ -765,9 +767,10 @@ fn current_models(state: &AppState, app: &AppType, provider: &Provider) -> Resul
         && !taken_over
         && varyai_backend::gemini_config::get_gemini_env_path().exists()
     {
-        source.settings_config["env"] =
-            varyai_backend::gemini_config::env_to_json(&varyai_backend::gemini_config::read_gemini_env()?)["env"]
-                .clone();
+        source.settings_config["env"] = varyai_backend::gemini_config::env_to_json(
+            &varyai_backend::gemini_config::read_gemini_env()?,
+        )["env"]
+            .clone();
     }
     if *app == AppType::Gemini
         && !taken_over
@@ -778,7 +781,8 @@ fn current_models(state: &AppState, app: &AppType, provider: &Provider) -> Resul
         )?;
     }
     if *app == AppType::Codex && !taken_over {
-        if let Some(catalog) = varyai_backend::codex_config::read_codex_model_catalog_simplified_from_live()?
+        if let Some(catalog) =
+            varyai_backend::codex_config::read_codex_model_catalog_simplified_from_live()?
         {
             source.settings_config["modelCatalog"] = catalog;
         }
@@ -868,23 +872,26 @@ impl ProfileBundleService {
 
     pub fn last_undo(state: &AppState) -> Result<Option<ProfileUndo>, AppError> {
         let slot = state.profile_bundles.lock_undo();
-        Ok(slot.as_ref().and_then(|raw| raw.downcast_ref::<Undo>()).map(|undo| ProfileUndo {
-            id: undo.id.clone(),
-            profile_id: undo.profile_id.clone(),
-            name: state
-                .db
-                .get_profile(&undo.profile_id)
-                .ok()
-                .flatten()
-                .map(|p| p.name)
-                .unwrap_or_default(),
-            apps: undo
-                .bundle
-                .selections
-                .iter()
-                .map(|s| s.app.as_str().to_owned())
-                .collect(),
-        }))
+        Ok(slot
+            .as_ref()
+            .and_then(|raw| raw.downcast_ref::<Undo>())
+            .map(|undo| ProfileUndo {
+                id: undo.id.clone(),
+                profile_id: undo.profile_id.clone(),
+                name: state
+                    .db
+                    .get_profile(&undo.profile_id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.name)
+                    .unwrap_or_default(),
+                apps: undo
+                    .bundle
+                    .selections
+                    .iter()
+                    .map(|s| s.app.as_str().to_owned())
+                    .collect(),
+            }))
     }
 
     pub fn capture(
@@ -1287,16 +1294,16 @@ impl ProfileBundleService {
                 .as_ref()
                 .and_then(|raw| raw.downcast_ref::<Undo>())
                 .is_some_and(|previous| {
-                previous
-                    .bundle
-                    .selections
-                    .iter()
-                    .position(|old| old.app == selection.app)
-                    .is_some_and(|position| {
-                        previous.bundle.selections[position] == *selection
-                            && previous.applied.get(position) == Some(&fingerprints[index])
-                    })
-            });
+                    previous
+                        .bundle
+                        .selections
+                        .iter()
+                        .position(|old| old.app == selection.app)
+                        .is_some_and(|position| {
+                            previous.bundle.selections[position] == *selection
+                                && previous.applied.get(position) == Some(&fingerprints[index])
+                        })
+                });
             let mut failure_reason = "profiles.bundle.providerApplyFailed";
             let result = (|| {
                 if unchanged {
@@ -1617,7 +1624,9 @@ mod recovery_tests {
     };
 
     fn state_with_undo() -> AppState {
-        let state = AppState::new(Arc::new(varyai_backend::database::Database::memory().unwrap()));
+        let state = AppState::new(Arc::new(
+            varyai_backend::database::Database::memory().unwrap(),
+        ));
         *state.profile_bundles.undo.lock().unwrap() = Some(Box::new(Undo {
             id: "old-undo".into(),
             profile_id: "missing-profile".into(),

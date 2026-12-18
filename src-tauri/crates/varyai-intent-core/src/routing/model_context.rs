@@ -406,13 +406,13 @@ pub async fn catalog_at(path: std::path::PathBuf, refresh: bool) -> Catalog {
         return cached;
     };
     if let Ok(bytes) = serde_json::to_vec(&updated) {
-        let _ =
-            tokio::task::spawn_blocking(move || varyai_agent_configs::fs_io::atomic_write_private(&path, &bytes))
-                .await;
+        let _ = tokio::task::spawn_blocking(move || {
+            varyai_agent_configs::fs_io::atomic_write_private(&path, &bytes)
+        })
+        .await;
     }
     updated
 }
-
 
 pub fn enrich_settings(settings_config: &mut Value, official: bool, catalog: &Catalog) {
     let public = settings_config

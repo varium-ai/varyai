@@ -8,20 +8,19 @@ use super::{
     stage_native_sse, NativeSseFrameObservation, NativeSseObservation, NativeSseSnapshotSelection,
     StagedNativeSse,
 };
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        completed_context::ActualAttemptBinding,
-        payload_budget::PayloadBudget,
-        payload_buffer::test_support as buffer_events,
-        payload_json::{test_support as json_events, PayloadJson},
-        payload_metadata::test_support as metadata_events,
-        response_restoration::RestoreError,
-        restoration_contract::{
-            ClientProtocol, ContinuityScope, EditConstraint, IngressNamespace, SourceClass,
-            TextSites,
-        },
-        tokenization::{DlpRequestLease, DlpTokenStore, TokenCategory, TokenFragment},
-    };
+    completed_context::ActualAttemptBinding,
+    payload_budget::PayloadBudget,
+    payload_buffer::test_support as buffer_events,
+    payload_json::{test_support as json_events, PayloadJson},
+    payload_metadata::test_support as metadata_events,
+    response_restoration::RestoreError,
+    restoration_contract::{
+        ClientProtocol, ContinuityScope, EditConstraint, IngressNamespace, SourceClass, TextSites,
+    },
+    tokenization::{DlpRequestLease, DlpTokenStore, TokenCategory, TokenFragment},
+};
+use varyai_protocol_bridge::Protocol;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const BUDGET_BYTES: usize = 16 * 1024 * 1024;

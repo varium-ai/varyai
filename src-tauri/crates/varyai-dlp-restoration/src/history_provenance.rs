@@ -1399,11 +1399,7 @@ pub fn history_target_for_path(path: &[HistoryPathStep<'_>]) -> Option<DlpHistor
     })
 }
 impl DlpHistoryProjection<'_> {
-    pub fn policy_for_target(
-        &self,
-        body: &Value,
-        target: DlpHistoryTarget,
-    ) -> HistoryLeafPolicy {
+    pub fn policy_for_target(&self, body: &Value, target: DlpHistoryTarget) -> HistoryLeafPolicy {
         let DlpHistoryTarget::ResponsesLeaf {
             input_index,
             mut field,

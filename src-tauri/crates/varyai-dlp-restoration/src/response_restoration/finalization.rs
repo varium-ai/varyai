@@ -616,8 +616,7 @@ pub fn finalize_native_sse(
     if stage.composed_chat_snapshots()
         || matches!(
             stage.client().protocol(),
-            varyai_protocol_bridge::Protocol::Anthropic
-                | varyai_protocol_bridge::Protocol::Gemini
+            varyai_protocol_bridge::Protocol::Anthropic | varyai_protocol_bridge::Protocol::Gemini
         )
     {
         proof.validate_restored_chat_snapshots(

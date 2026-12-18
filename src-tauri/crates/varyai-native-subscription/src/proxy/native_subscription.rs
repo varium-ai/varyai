@@ -5,16 +5,13 @@ use super::{
     ProxyError,
 };
 use crate::services::native_subscription as accounts;
-use varyai_backend::{
-    provider::Provider,
-    services::routing_upstreams::SubscriptionProvider,
-};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use http::{header, HeaderMap, HeaderValue, StatusCode};
 use serde_json::{json, Value};
 use std::{pin::Pin, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use varyai_backend::{provider::Provider, services::routing_upstreams::SubscriptionProvider};
 
 use super::security::http_restoration::TransportMask;
 
@@ -22,11 +19,7 @@ mod workbuddy;
 
 /// Classify a subscription upstream rejection from fixed numeric metadata
 /// only. Upstream message text is never read, echoed, or logged.
-pub fn rejection_code(
-    provider: &Provider,
-    status: u16,
-    bytes: &[u8],
-) -> Option<&'static str> {
+pub fn rejection_code(provider: &Provider, status: u16, bytes: &[u8]) -> Option<&'static str> {
     if status != 400
         || !varyai_backend::services::subscription_provider::binding(provider)?
             .provider
@@ -270,7 +263,8 @@ pub async fn forward(
     app: Option<&tauri::AppHandle>,
     mask: Option<TransportMask<'_>>,
 ) -> Result<ProxyResponse, ProxyError> {
-    let binding = varyai_backend::services::subscription_provider::binding(provider).ok_or_else(invalid)?;
+    let binding =
+        varyai_backend::services::subscription_provider::binding(provider).ok_or_else(invalid)?;
     let account = if binding.provider == SubscriptionProvider::XaiOauth {
         None
     } else {
@@ -698,8 +692,11 @@ async fn claude_with_command(
             serde_json::to_writer(&mut bytes, line).map_err(|_| invalid())?;
             bytes.push(b'\n');
         }
-        varyai_backend::config::atomic_write_private(&replay_dir.join(format!("{session}.jsonl")), &bytes)
-            .map_err(|_| invalid())?;
+        varyai_backend::config::atomic_write_private(
+            &replay_dir.join(format!("{session}.jsonl")),
+            &bytes,
+        )
+        .map_err(|_| invalid())?;
     }
     let mcp = temporary.path().join("mcp.json");
     let system = temporary.path().join("system.txt");
@@ -721,7 +718,8 @@ async fn claude_with_command(
         }
         _ => {}
     }
-    varyai_backend::config::atomic_write_private(&system, instructions.as_bytes()).map_err(|_| invalid())?;
+    varyai_backend::config::atomic_write_private(&system, instructions.as_bytes())
+        .map_err(|_| invalid())?;
     // Claude Code owns execution; caller generation options are per-run only.
     let mut extra = serde_json::Map::new();
     for key in [

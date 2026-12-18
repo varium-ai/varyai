@@ -4,7 +4,11 @@ use serde_json::Value;
 
 pub fn trae_observation(client: &'static str, value: &Value) -> Option<ToolObservation> {
     let id = varyai_agent_spec::AgentId::parse(client).filter(|id| {
-        id.as_str() == client && matches!(id, varyai_agent_spec::AgentId::Trae | varyai_agent_spec::AgentId::TraeIntl)
+        id.as_str() == client
+            && matches!(
+                id,
+                varyai_agent_spec::AgentId::Trae | varyai_agent_spec::AgentId::TraeIntl
+            )
     })?;
     let schema = crate::agent_plugin::security_audit_for(id).tool_schema_id?;
     hook_observation(client, schema, "trae_pre_tool_use", "RunCommand", value)
@@ -13,13 +17,7 @@ pub fn trae_observation(client: &'static str, value: &Value) -> Option<ToolObser
 pub fn doubao_observation(value: &Value) -> Option<ToolObservation> {
     let schema = crate::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::DoubaoWork)
         .tool_schema_id?;
-    hook_observation(
-        "doubaowork",
-        schema,
-        "doubao_pre_tool_use",
-        "Bash",
-        value,
-    )
+    hook_observation("doubaowork", schema, "doubao_pre_tool_use", "Bash", value)
 }
 
 fn hook_observation(

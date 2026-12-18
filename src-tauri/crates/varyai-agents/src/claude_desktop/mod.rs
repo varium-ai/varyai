@@ -120,7 +120,10 @@ mod tests {
             r#"{"inferenceModels":[{"name":"native-default"}]}"#,
         )
         .map_err(|_| FAILED)?;
-        assert_eq!(desktop_selection(dir.path())?, Some("native-default".into()));
+        assert_eq!(
+            desktop_selection(dir.path())?,
+            Some("native-default".into())
+        );
         fs::write(
             dir.path().join("_meta.json"),
             r#"{"appliedId":"../outside"}"#,

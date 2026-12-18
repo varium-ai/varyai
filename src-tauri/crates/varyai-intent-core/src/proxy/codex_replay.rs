@@ -443,4 +443,3 @@ pub fn is_page_context(item: &Value) -> bool {
         && completed(item)
         && text_parts(&item["output"], &["input_text", "text"])
 }
-

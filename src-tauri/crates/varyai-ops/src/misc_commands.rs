@@ -20,9 +20,9 @@ mod agent_packages;
 mod agent_updates;
 mod agent_versions;
 mod codex_cli;
-mod openclaw_local;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
+mod openclaw_local;
 mod tool_lifecycle;
 
 pub use agent_packages::{DesktopAgentInstallerInfo, DesktopInstallProgress};

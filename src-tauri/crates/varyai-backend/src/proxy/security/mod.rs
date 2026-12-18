@@ -10,21 +10,21 @@ pub use varyai_dlp_core::atomic_update;
 pub mod audit_logger;
 pub use varyai_dlp_core::builtin_rules;
 pub mod chat_enrichment;
-pub(super) use varyai_dlp_restoration::completed_context;
 pub use varyai_dlp_payload::completion_evidence;
 pub use varyai_dlp_payload::completion_json;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use varyai_dlp_payload::completion_tools;
+pub(super) use varyai_dlp_restoration::completed_context;
 pub mod doubao_restoration;
 pub mod engine;
 pub use varyai_dlp_core::extractor;
 pub use varyai_dlp_restoration::history_provenance;
 pub mod http_restoration;
 pub use varyai_dlp_core::identity;
-pub(super) use varyai_dlp_restoration::output_text_matching;
 use varyai_dlp_payload::payload_budget;
 use varyai_dlp_payload::payload_buffer;
 use varyai_dlp_payload::payload_json;
+pub(super) use varyai_dlp_restoration::output_text_matching;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod payload_json_integration_tests;
 pub use varyai_dlp_core::pii;
@@ -128,7 +128,9 @@ mod converted_sse_owner_external_tests {
         completed_context::ActualAttemptBinding,
         payload_budget::PayloadBudget,
         response_restoration::*,
-        restoration_contract::{ClientProtocol, Framing, Operation, ProtocolPair, UpstreamProtocol},
+        restoration_contract::{
+            ClientProtocol, Framing, Operation, ProtocolPair, UpstreamProtocol,
+        },
         restoration_core::{AttemptProvenance, ResponseLifecycle},
         tokenization::{DlpRequestLease, TokenError},
     };

@@ -155,8 +155,7 @@ async fn workbuddy_picker_uses_readable_names_and_preserves_distinct_routes(
                         .len(),
                     2
                 );
-                let installed: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(&path)?)?;
+                let installed: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
                 if original.is_object() {
                     assert_eq!(
                         installed["availableModels"],

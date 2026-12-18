@@ -1,10 +1,10 @@
 //! Convert only uniquely paired, completed native shell calls. All other records
 //! retain the historical text produced by the reader.
 use super::{native::field, Agent, Turn};
+use crate::session_manager::terminal::shell_escape;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
-use crate::session_manager::terminal::shell_escape;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct Record {

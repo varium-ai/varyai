@@ -4,9 +4,9 @@ use super::{
     library::{self, LibrarySelectionExt},
     AppError, AppState, AppType, ProfileChange, ProfileSelection,
 };
-use varyai_backend::services::agent_connections::{self, ModelVisibility};
 use serde_json::Value;
 use std::path::PathBuf;
+use varyai_backend::services::agent_connections::{self, ModelVisibility};
 
 pub use varyai_backend::services::profile_bundle::SharedConnection as Connection;
 
@@ -160,7 +160,8 @@ pub(super) fn codex_slug_label(state: &AppState, wire: &str) -> Option<String> {
 /// (recovery, manual restore). Preview must then keep the shared view instead
 /// of presenting the residue as an unrelated provider's native model.
 pub(super) fn codex_residue_model(state: &AppState) -> Result<Option<String>, AppError> {
-    let text = match std::fs::read_to_string(varyai_backend::codex_config::get_codex_config_path()) {
+    let text = match std::fs::read_to_string(varyai_backend::codex_config::get_codex_config_path())
+    {
         Ok(text) => text,
         Err(_) => return Ok(None),
     };

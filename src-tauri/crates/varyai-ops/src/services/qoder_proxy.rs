@@ -1,5 +1,4 @@
 //! Qoder takeover owns only its endpoint assignment and managed provider URLs.
-use varyai_backend::{database::Database, qoder_config as native};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -7,6 +6,7 @@ pub use varyai_backend::services::qoder_proxy::{
     save_settings, settings_snapshot, CertificateStatus, QoderProxyController, SettingsSnapshot,
     CERTIFICATE_CLEARED_KEY, ENABLED_KEY,
 };
+use varyai_backend::{database::Database, qoder_config as native};
 const CERTIFICATE_KEY: &str = "qoder_saved_certificate";
 const ENDPOINT: &str = "QODERCN_SERVER_ENDPOINT";
 #[derive(Clone, Serialize, Deserialize)]
@@ -149,8 +149,9 @@ impl Backup {
             let Some(old) = doc["providers"].get(&key) else {
                 continue;
             };
-            let local = varyai_backend::services::provider::qoder::model_url(&self.custom_origin, &p.id)
-                .map_err(|e| e.to_string())?;
+            let local =
+                varyai_backend::services::provider::qoder::model_url(&self.custom_origin, &p.id)
+                    .map_err(|e| e.to_string())?;
             let mut new = old.clone();
             if enabled && old["baseUrl"] == p.settings_config["baseUrl"] {
                 new["baseUrl"] = json!(local);
@@ -818,8 +819,12 @@ mod tests {
         let path = dir.path().join("settings.json");
         let db = Database::memory().expect("db");
         let config = json!({"baseUrl":"https://api.example/v1","apiKey":"synthetic-key","protocol":"openai","model":"a","models":[{"model":"a"},{"model":"b"}]});
-        let p =
-            varyai_backend::provider::Provider::with_id("api".into(), "API".into(), config.clone(), None);
+        let p = varyai_backend::provider::Provider::with_id(
+            "api".into(),
+            "API".into(),
+            config.clone(),
+            None,
+        );
         db.save_provider("qoder", &p).expect("saved");
         let key = native::native_id(&p.id);
         let doc = json!({"enabledPlugins":{"keep":true},"providers":{key.clone():config,"user-owned":{"anything":"keep"}}});

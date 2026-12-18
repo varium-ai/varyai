@@ -1,17 +1,17 @@
 #![allow(dead_code, unused_imports)]
-use varyai_backend::proxy::intent::Menu;
 use serde_json::json;
+use varyai_backend::proxy::intent::Menu;
 
 pub fn init_plugins() {
     varyai_agents::ensure_installed();
 }
 
 pub fn fixture_menu() -> varyai_backend::proxy::intent::Menu {
+    use std::{collections::HashMap, sync::Arc, time::Instant};
     use varyai_backend::{
         proxy::intent::{MenuModel, Session, Target},
         services::intent_routing::RoutingGroup,
     };
-    use std::{collections::HashMap, sync::Arc, time::Instant};
     let group: RoutingGroup = serde_json::from_value(json!({
         "id":"fixture","name":"Fixture","revision":0,"enabled":true,"members":[],
         "defaultMemberId":"a","fallbackMemberIds":[],"intentRecognitionEnabled":false,
@@ -58,4 +58,3 @@ pub fn fixture_menu() -> varyai_backend::proxy::intent::Menu {
         )]),
     }
 }
-

@@ -169,7 +169,8 @@ async fn read() -> Result<Vec<Account>, String> {
 async fn write(accounts: Vec<Account>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let bytes = serde_json::to_vec(&accounts).map_err(|_| FAILED)?;
-        varyai_backend::config::atomic_write_private(&store_path(), &bytes).map_err(|_| FAILED.into())
+        varyai_backend::config::atomic_write_private(&store_path(), &bytes)
+            .map_err(|_| FAILED.into())
     })
     .await
     .map_err(|_| FAILED)?
@@ -608,7 +609,8 @@ async fn host_id() -> Result<String, String> {
             Ok(_) => Err(FAILED.into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let id = format!("urn:uuid:{}", uuid::Uuid::new_v4());
-                varyai_backend::config::atomic_write_private(&path, id.as_bytes()).map_err(|_| FAILED)?;
+                varyai_backend::config::atomic_write_private(&path, id.as_bytes())
+                    .map_err(|_| FAILED)?;
                 Ok(id)
             }
             Err(_) => Err(FAILED.into()),
@@ -640,14 +642,15 @@ pub async fn start(
     target_id: Option<String>,
     proxy: Option<String>,
 ) -> Result<Flow, String> {
-    let login_client = varyai_backend::proxy::providers::codex_oauth_auth::sign_in_client(proxy.as_deref())
-        .map_err(|error| {
-            if error == "codexBrowser.proxyInvalid" {
-                "nativeSubscription.proxyInvalid"
-            } else {
-                FAILED
-            }
-        })?;
+    let login_client =
+        varyai_backend::proxy::providers::codex_oauth_auth::sign_in_client(proxy.as_deref())
+            .map_err(|error| {
+                if error == "codexBrowser.proxyInvalid" {
+                    "nativeSubscription.proxyInvalid"
+                } else {
+                    FAILED
+                }
+            })?;
     let target = if let Some(id) = target_id {
         Some(
             read()
@@ -1414,13 +1417,15 @@ pub async fn import(
             }
             serde_json::from_slice::<Value>(&bytes).map_err(|_| FAILED)
         } else if provider == SubscriptionProvider::GeminiCli {
-            let bytes =
-                std::fs::read(varyai_backend::gemini_config::get_gemini_dir().join("oauth_creds.json"))
-                    .map_err(|_| FAILED)?;
+            let bytes = std::fs::read(
+                varyai_backend::gemini_config::get_gemini_dir().join("oauth_creds.json"),
+            )
+            .map_err(|_| FAILED)?;
             serde_json::from_slice(&bytes).map_err(|_| FAILED)
         } else if provider == SubscriptionProvider::Claude {
-            let bytes =
-                std::fs::read(varyai_backend::config::get_claude_config_dir().join(".credentials.json"));
+            let bytes = std::fs::read(
+                varyai_backend::config::get_claude_config_dir().join(".credentials.json"),
+            );
             if let Ok(bytes) = bytes {
                 return serde_json::from_slice(&bytes).map_err(|_| FAILED);
             }
@@ -1474,10 +1479,12 @@ pub async fn import(
         }
         let path = account.claude_dir().join(".credentials.json");
         let bytes = serde_json::to_vec(&value).map_err(|_| FAILED)?;
-        tokio::task::spawn_blocking(move || varyai_backend::config::atomic_write_private(&path, &bytes))
-            .await
-            .map_err(|_| FAILED)?
-            .map_err(|_| FAILED)?;
+        tokio::task::spawn_blocking(move || {
+            varyai_backend::config::atomic_write_private(&path, &bytes)
+        })
+        .await
+        .map_err(|_| FAILED)?
+        .map_err(|_| FAILED)?;
         let path = account.claude_dir().join(".claude.json");
         let state = if native {
             tokio::task::spawn_blocking(|| {
@@ -1551,15 +1558,17 @@ pub async fn import(
         );
         if native {
             let project = tokio::task::spawn_blocking(|| {
-                std::fs::read_to_string(varyai_backend::gemini_config::get_gemini_dir().join(".env"))
-                    .ok()
-                    .and_then(|text| {
-                        text.lines().find_map(|line| {
-                            line.strip_prefix("GOOGLE_CLOUD_PROJECT=")
-                                .or_else(|| line.strip_prefix("GOOGLE_CLOUD_PROJECT_ID="))
-                                .map(|s| s.trim().trim_matches(['\'', '"']).to_owned())
-                        })
+                std::fs::read_to_string(
+                    varyai_backend::gemini_config::get_gemini_dir().join(".env"),
+                )
+                .ok()
+                .and_then(|text| {
+                    text.lines().find_map(|line| {
+                        line.strip_prefix("GOOGLE_CLOUD_PROJECT=")
+                            .or_else(|| line.strip_prefix("GOOGLE_CLOUD_PROJECT_ID="))
+                            .map(|s| s.trim().trim_matches(['\'', '"']).to_owned())
                     })
+                })
             })
             .await
             .ok()

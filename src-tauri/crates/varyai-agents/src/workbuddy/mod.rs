@@ -105,12 +105,15 @@ impl ClientIntegrationAdapter for WorkBuddyFamilyPlugin {
 
     fn validate_before_build(&self, manager: &Manager) -> Result<(), String> {
         let path = self.edition.config_path()?;
-        if manager.load(self.edition.sibling_str())?.is_some_and(|receipt| {
-            receipt
-                .files
-                .iter()
-                .any(|file| same_native_path(file.path(), &path))
-        }) {
+        if manager
+            .load(self.edition.sibling_str())?
+            .is_some_and(|receipt| {
+                receipt
+                    .files
+                    .iter()
+                    .any(|file| same_native_path(file.path(), &path))
+            })
+        {
             return Err(CONFLICT.into());
         }
         Ok(())

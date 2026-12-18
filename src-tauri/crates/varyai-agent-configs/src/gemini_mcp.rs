@@ -2,8 +2,8 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::fs_io::atomic_write;
 use crate::error::AppError;
+use crate::fs_io::atomic_write;
 use crate::gemini_config::get_gemini_settings_path;
 
 /// 获取 Gemini MCP 配置文件路径（~/.gemini/settings.json）

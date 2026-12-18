@@ -245,9 +245,7 @@ pub fn summary_request(history: &Value) -> Result<Value, &'static str> {
 }
 
 /// Consume only the bounded internal summary response; errors never expose upstream data.
-pub async fn collect_summary(
-    response: Response,
-) -> Result<(String, Option<Value>), &'static str> {
+pub async fn collect_summary(response: Response) -> Result<(String, Option<Value>), &'static str> {
     if !response.status().is_success() {
         return Err(INVALID_SUMMARY);
     }
@@ -714,10 +712,7 @@ impl NativeEvents {
 }
 
 /// Validate official opaque checkpoints without synthesizing or altering their payloads.
-pub async fn validate_native(
-    response: Response,
-    op: Operation,
-) -> Result<Response, &'static str> {
+pub async fn validate_native(response: Response, op: Operation) -> Result<Response, &'static str> {
     if !response.status().is_success() {
         return Err(INVALID_SUMMARY);
     }

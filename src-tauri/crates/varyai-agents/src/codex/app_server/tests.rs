@@ -1,6 +1,6 @@
 use super::*;
-use std::fs;
 use serde_json::json;
+use std::fs;
 
 fn server(pid: i32) -> Instance {
     Instance {
@@ -821,11 +821,13 @@ async fn worker_signals_first_sample_and_stops_without_sampling_subsequent_resto
         "model='synthetic-model'\nmodel_catalog_json='models.json'\n",
     )?;
     let runtime = std::sync::Arc::new(varyai_backend::proxy::intent::Runtime::default());
-    let client = std::sync::Arc::new(varyai_backend::services::intent_routing::client::Manager::new(
-        config.clone(),
-        dir.path().join("receipt.json"),
-        runtime.clone(),
-    ));
+    let client = std::sync::Arc::new(
+        varyai_backend::services::intent_routing::client::Manager::new(
+            config.clone(),
+            dir.path().join("receipt.json"),
+            runtime.clone(),
+        ),
+    );
     let connections = std::sync::Arc::new(varyai_backend::services::agent_connections::Manager {
         root: dir.path().join("agent-connections"),
     });
@@ -878,11 +880,13 @@ async fn stop_before_exit_stops_codex_worker() -> Result<(), Box<dyn std::error:
     );
     let config = dir.path().join("config.toml");
     std::fs::write(&config, "model='synthetic'\n")?;
-    service.intent_client = Arc::new(varyai_backend::services::intent_routing::client::Manager::new(
-        config.clone(),
-        dir.path().join("receipt.json"),
-        service.intent_runtime.clone(),
-    ));
+    service.intent_client = Arc::new(
+        varyai_backend::services::intent_routing::client::Manager::new(
+            config.clone(),
+            dir.path().join("receipt.json"),
+            service.intent_runtime.clone(),
+        ),
+    );
     service.start_codex_app_server_worker();
     service
         .wait_codex_app_server_first_sample(std::time::Duration::from_secs(2))

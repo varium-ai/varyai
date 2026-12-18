@@ -245,11 +245,7 @@ impl Manager {
             .map_err(|_| FAILED.into())
     }
 
-    pub fn sync_model_control(
-        &self,
-        receipt: &Receipt,
-        restore: bool,
-    ) -> Result<(), String> {
+    pub fn sync_model_control(&self, receipt: &Receipt, restore: bool) -> Result<(), String> {
         if !supports(&receipt.app) || !self.model_control_status(&receipt.app)?.authorized {
             return Ok(());
         }

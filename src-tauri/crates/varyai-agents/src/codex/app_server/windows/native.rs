@@ -1,8 +1,8 @@
 //! Native Windows discovery and termination never start a shell or a new app.
+use super::super::Instance;
 use super::{
     descendants, desktop_server, finish_descendants, normalize, selected_home, unix_micros, Process,
 };
-use super::super::Instance;
 use std::{ffi::c_void, mem, path::Path, ptr};
 use windows_sys::{
     Wdk::System::Threading::{

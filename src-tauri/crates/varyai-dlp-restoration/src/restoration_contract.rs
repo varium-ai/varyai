@@ -359,10 +359,7 @@ impl<'native> RequestObservation<'native> {
     ) -> Result<(), ContractError> {
         self.sites.observe(native, source, constraint)
     }
-    pub fn claim_history(
-        &mut self,
-        claim: HistoryClaim<'native>,
-    ) -> Result<(), ContractError> {
+    pub fn claim_history(&mut self, claim: HistoryClaim<'native>) -> Result<(), ContractError> {
         self.history.push(claim)?;
         Ok(())
     }

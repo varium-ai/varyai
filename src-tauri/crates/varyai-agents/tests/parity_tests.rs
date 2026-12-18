@@ -5,14 +5,13 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use varyai_backend::config::atomic_write_private;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::{
     at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
-    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
-    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+    model_wire, models, native, parse, preferred_api, projections, put, read, selection, FileEdit,
+    Manager, Model, ModelVisibility, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
 };
-use varyai_backend::config::atomic_write_private;
-
 
 use std::sync::Arc;
 
@@ -58,61 +57,64 @@ async fn catalog_refresh_retains_selected_alias_across_reload_and_resume(
         let manager = Manager {
             root: dir.path().join(format!("{app}-receipts")),
         };
-        varyai_backend::services::agent_clients::with_test_config(&path, || -> Result<(), String> {
-            manager.install(manager.build(app, &menu, "http://127.0.0.1:1", default)?)?;
-            manager
-                .update(app, &menu, "http://127.0.0.1:1", Some(selected))?
-                .ok_or(FAILED)?;
-            let selected_files = fs::read(&path).map_err(|_| FAILED)?;
-            for _ in 0..3 {
-                let reopened = Manager {
-                    root: manager.root.clone(),
-                };
-                let refreshed = reopened
+        varyai_backend::services::agent_clients::with_test_config(
+            &path,
+            || -> Result<(), String> {
+                manager.install(manager.build(app, &menu, "http://127.0.0.1:1", default)?)?;
+                manager
+                    .update(app, &menu, "http://127.0.0.1:1", Some(selected))?
+                    .ok_or(FAILED)?;
+                let selected_files = fs::read(&path).map_err(|_| FAILED)?;
+                for _ in 0..3 {
+                    let reopened = Manager {
+                        root: manager.root.clone(),
+                    };
+                    let refreshed = reopened
+                        .refresh(app, &menu, "http://127.0.0.1:1")?
+                        .ok_or(FAILED)?;
+                    assert_eq!(&refreshed.model, selected, "{app} refresh");
+                    assert_eq!(
+                        reopened.status(app)?.model.as_ref(),
+                        Some(selected),
+                        "{app} status"
+                    );
+                    assert!(
+                        fs::read(&path).map_err(|_| FAILED)? == selected_files,
+                        "{app} native selection"
+                    );
+                }
+                manager.suspend(app)?;
+                let resumed = manager
                     .refresh(app, &menu, "http://127.0.0.1:1")?
                     .ok_or(FAILED)?;
-                assert_eq!(&refreshed.model, selected, "{app} refresh");
-                assert_eq!(
-                    reopened.status(app)?.model.as_ref(),
-                    Some(selected),
-                    "{app} status"
-                );
+                assert_eq!(&resumed.model, selected, "{app} resume");
+                let format = resumed.files[0].format;
+                let previous = std::str::from_utf8(&selected_files).map_err(|_| FAILED)?;
                 assert!(
-                    fs::read(&path).map_err(|_| FAILED)? == selected_files,
-                    "{app} native selection"
+                    format.parse(read(&path)?.as_deref())? == format.parse(Some(previous))?,
+                    "{app} resumed native configuration"
                 );
-            }
-            manager.suspend(app)?;
-            let resumed = manager
-                .refresh(app, &menu, "http://127.0.0.1:1")?
-                .ok_or(FAILED)?;
-            assert_eq!(&resumed.model, selected, "{app} resume");
-            let format = resumed.files[0].format;
-            let previous = std::str::from_utf8(&selected_files).map_err(|_| FAILED)?;
-            assert!(
-                format.parse(read(&path)?.as_deref())? == format.parse(Some(previous))?,
-                "{app} resumed native configuration"
-            );
 
-            let mut removed = menu.clone();
-            removed.models.retain(|_, model| &model.alias != selected);
-            removed.groups.remove(selected);
-            let fallback = manager
-                .refresh(app, &removed, "http://127.0.0.1:1")?
-                .ok_or(FAILED)?;
-            assert_eq!(fallback.model, default, "{app} removed model fallback");
-            manager
-                .update(app, &menu, "http://127.0.0.1:1", Some(selected))?
-                .ok_or(FAILED)?;
-            removed.default_model = None;
-            let fallback = manager
-                .refresh(app, &removed, "http://127.0.0.1:1")?
-                .ok_or(FAILED)?;
-            assert!(models(&removed)
-                .iter()
-                .any(|model| model.id == fallback.model));
-            manager.disconnect(app)
-        })?;
+                let mut removed = menu.clone();
+                removed.models.retain(|_, model| &model.alias != selected);
+                removed.groups.remove(selected);
+                let fallback = manager
+                    .refresh(app, &removed, "http://127.0.0.1:1")?
+                    .ok_or(FAILED)?;
+                assert_eq!(fallback.model, default, "{app} removed model fallback");
+                manager
+                    .update(app, &menu, "http://127.0.0.1:1", Some(selected))?
+                    .ok_or(FAILED)?;
+                removed.default_model = None;
+                let fallback = manager
+                    .refresh(app, &removed, "http://127.0.0.1:1")?
+                    .ok_or(FAILED)?;
+                assert!(models(&removed)
+                    .iter()
+                    .any(|model| model.id == fallback.model));
+                manager.disconnect(app)
+            },
+        )?;
     }
     Ok(())
 }
@@ -318,7 +320,8 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
     assert_ne!(live, edited);
     fs::write(&jsonc, edited)?;
     manager.disconnect("opencode")?;
-    let restored = varyai_backend::services::agent_connections::jsonc::parse(&fs::read_to_string(&jsonc)?)?;
+    let restored =
+        varyai_backend::services::agent_connections::jsonc::parse(&fs::read_to_string(&jsonc)?)?;
     assert_eq!(restored["theme"], "edited");
     assert!(restored.get("model").is_none());
     assert!(fs::read_to_string(&jsonc)?.contains("// retained comment"));
@@ -432,9 +435,10 @@ async fn parity_native_projection_preserves_stable_ids_picker_and_jsonc(
             "synthetic-user-change"
         );
         assert!(restored["mcpServers"].get("removed").is_none());
-        let profile = desktop_dir
-            .join("Claude-3p/configLibrary")
-            .join(format!("{}.json", varyai_backend::claude_desktop_config::PROFILE_ID));
+        let profile = desktop_dir.join("Claude-3p/configLibrary").join(format!(
+            "{}.json",
+            varyai_backend::claude_desktop_config::PROFILE_ID
+        ));
         fs::write(
             &profile,
             json!({"toolSearchEnabled":false,"customSetting":true}).to_string(),
@@ -497,83 +501,87 @@ async fn qoder_refresh_ages_only_effective_startup_changes(
     let manager = Manager {
         root: dir.path().join("receipts"),
     };
-    varyai_backend::qoder_config::with_test_dir(&dir.path().join("qoder"), || -> Result<(), String> {
-        let mut receipt = manager.build("qoder", &menu, "http://127.0.0.1:1", selected)?;
-        receipt.applied_at_ms = Some(1000);
-        manager.install(receipt)?;
-        let plan_dir = manager.root.join("model-control").join("qoder");
-        atomic_write_private(&plan_dir.join("consent.json"), br#"{"version":1}"#)
+    varyai_backend::qoder_config::with_test_dir(
+        &dir.path().join("qoder"),
+        || -> Result<(), String> {
+            let mut receipt = manager.build("qoder", &menu, "http://127.0.0.1:1", selected)?;
+            receipt.applied_at_ms = Some(1000);
+            manager.install(receipt)?;
+            let plan_dir = manager.root.join("model-control").join("qoder");
+            atomic_write_private(&plan_dir.join("consent.json"), br#"{"version":1}"#)
+                .map_err(|_| FAILED)?;
+            let old = manager.load("qoder")?.ok_or(FAILED)?;
+            manager.sync_model_control(&old, false)?;
+            let plan: Value =
+                serde_json::from_str(&read(&plan_dir.join("plan.json"))?.ok_or(FAILED)?)
+                    .map_err(|_| FAILED)?;
+            atomic_write_private(
+                &plan_dir.join("status.json"),
+                &serde_json::to_vec(&json!({"revision":plan["revision"],"ready":true}))
+                    .map_err(|_| FAILED)?,
+            )
             .map_err(|_| FAILED)?;
-        let old = manager.load("qoder")?.ok_or(FAILED)?;
-        manager.sync_model_control(&old, false)?;
-        let plan: Value = serde_json::from_str(&read(&plan_dir.join("plan.json"))?.ok_or(FAILED)?)
-            .map_err(|_| FAILED)?;
-        atomic_write_private(
-            &plan_dir.join("status.json"),
-            &serde_json::to_vec(&json!({"revision":plan["revision"],"ready":true}))
-                .map_err(|_| FAILED)?,
-        )
-        .map_err(|_| FAILED)?;
-        assert!(!manager.model_control_status("qoder")?.pending);
+            assert!(!manager.model_control_status("qoder")?.pending);
 
-        let mut renamed = menu.clone();
-        for row in renamed.models.values_mut() {
-            row.label = format!("New label {}", row.label);
-        }
-        let refreshed = manager
-            .refresh("qoder", &renamed, "http://127.0.0.1:1")?
-            .ok_or(FAILED)?;
-        assert_eq!(refreshed.applied_at_ms, Some(1000));
-        assert!(!manager.model_control_status("qoder")?.pending);
-        let reopened = Manager {
-            root: manager.root.clone(),
-        };
-        assert_eq!(
-            reopened
+            let mut renamed = menu.clone();
+            for row in renamed.models.values_mut() {
+                row.label = format!("New label {}", row.label);
+            }
+            let refreshed = manager
                 .refresh("qoder", &renamed, "http://127.0.0.1:1")?
-                .ok_or(FAILED)?
-                .applied_at_ms,
-            Some(1000)
-        );
+                .ok_or(FAILED)?;
+            assert_eq!(refreshed.applied_at_ms, Some(1000));
+            assert!(!manager.model_control_status("qoder")?.pending);
+            let reopened = Manager {
+                root: manager.root.clone(),
+            };
+            assert_eq!(
+                reopened
+                    .refresh("qoder", &renamed, "http://127.0.0.1:1")?
+                    .ok_or(FAILED)?
+                    .applied_at_ms,
+                Some(1000)
+            );
 
-        // Upstream-only routing changes do not alter the client-facing configuration.
-        let mut rerouted = renamed.clone();
-        for session in rerouted.groups.values_mut() {
-            for target in &mut Arc::make_mut(session).targets {
-                if let Some(provider) = target.upstream.as_mut() {
-                    provider.settings_config["auth"]["OPENAI_API_KEY"] =
-                        json!("synthetic-upstream-replacement");
+            // Upstream-only routing changes do not alter the client-facing configuration.
+            let mut rerouted = renamed.clone();
+            for session in rerouted.groups.values_mut() {
+                for target in &mut Arc::make_mut(session).targets {
+                    if let Some(provider) = target.upstream.as_mut() {
+                        provider.settings_config["auth"]["OPENAI_API_KEY"] =
+                            json!("synthetic-upstream-replacement");
+                    }
                 }
             }
-        }
-        assert_eq!(
-            manager
-                .refresh("qoder", &rerouted, "http://127.0.0.1:1")?
-                .ok_or(FAILED)?
-                .applied_at_ms,
-            Some(1000)
-        );
-        assert!(!manager.model_control_status("qoder")?.pending);
+            assert_eq!(
+                manager
+                    .refresh("qoder", &rerouted, "http://127.0.0.1:1")?
+                    .ok_or(FAILED)?
+                    .applied_at_ms,
+                Some(1000)
+            );
+            assert!(!manager.model_control_status("qoder")?.pending);
 
-        // Removing a visible model changes the catalog the client reads at startup.
-        let mut fewer = renamed.clone();
-        fewer.models.retain(|_, row| row.alias == selected);
-        fewer.groups.retain(|alias, _| alias == selected);
-        let changed = manager
-            .refresh("qoder", &fewer, "http://127.0.0.1:1")?
-            .ok_or(FAILED)?;
-        assert!(changed.applied_at_ms.is_some_and(|time| time > 1000));
-        assert!(manager.model_control_status("qoder")?.pending);
-        let changed_time = changed.applied_at_ms;
-        assert_eq!(
-            manager
+            // Removing a visible model changes the catalog the client reads at startup.
+            let mut fewer = renamed.clone();
+            fewer.models.retain(|_, row| row.alias == selected);
+            fewer.groups.retain(|alias, _| alias == selected);
+            let changed = manager
                 .refresh("qoder", &fewer, "http://127.0.0.1:1")?
-                .ok_or(FAILED)?
-                .applied_at_ms,
-            changed_time
-        );
-        Ok(())
-    })?;
+                .ok_or(FAILED)?;
+            assert!(changed.applied_at_ms.is_some_and(|time| time > 1000));
+            assert!(manager.model_control_status("qoder")?.pending);
+            let changed_time = changed.applied_at_ms;
+            assert_eq!(
+                manager
+                    .refresh("qoder", &fewer, "http://127.0.0.1:1")?
+                    .ok_or(FAILED)?
+                    .applied_at_ms,
+                changed_time
+            );
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

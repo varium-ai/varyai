@@ -1,7 +1,9 @@
 //! Passive native shell reports. Never infer execution from ordinary message text.
-use varyai_backend::proxy::tool_observation::{native::doubao_report_observation, types::ToolObservation};
 use serde_json::Value;
 use std::collections::HashMap;
+use varyai_backend::proxy::tool_observation::{
+    native::doubao_report_observation, types::ToolObservation,
+};
 
 const MAX_LINE: usize = 1024 * 1024;
 const MAX_BLOCKS: usize = 64;
@@ -197,7 +199,8 @@ mod tests {
                 .is_empty()
         );
         let mut wrong_stage = event.clone();
-        wrong_stage.stage = varyai_backend::proxy::tool_observation::types::ObservationStage::PreExecution;
+        wrong_stage.stage =
+            varyai_backend::proxy::tool_observation::types::ObservationStage::PreExecution;
         assert!(wrong_stage.validate().is_err());
     }
 

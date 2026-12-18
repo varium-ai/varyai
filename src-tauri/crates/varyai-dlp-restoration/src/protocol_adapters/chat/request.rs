@@ -2,14 +2,14 @@
 
 use serde_json::Value;
 
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        payload_budget::PayloadBudget,
-        restoration_contract::{
-            ClientProtocol, ContractError, EditConstraint, HistoryClaim, RequestObservation,
-            SourceClass,
-        },
-    };
+    payload_budget::PayloadBudget,
+    restoration_contract::{
+        ClientProtocol, ContractError, EditConstraint, HistoryClaim, RequestObservation,
+        SourceClass,
+    },
+};
+use varyai_protocol_bridge::Protocol;
 
 /// Borrow exact native sites using the caller's budget; grant no route or history authority.
 /// The shared owner charges retained metadata and drops partial observations on failure.

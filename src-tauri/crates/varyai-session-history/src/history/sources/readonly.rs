@@ -2,10 +2,10 @@
 //! reference includes its Agent, grant root, source path and native ID.
 use super::*;
 use crate::access::is_local_absolute;
+use crate::session_manager::providers::{deepseek_harness, trae};
 use serde_json::Value;
 use std::io::{ErrorKind, Read};
 use std::path::Component;
-use crate::session_manager::providers::{deepseek_harness, trae};
 
 mod deepseek_usage;
 mod desktop_index;

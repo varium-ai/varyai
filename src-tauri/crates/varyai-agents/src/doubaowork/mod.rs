@@ -37,7 +37,9 @@ impl AgentPlugin for DoubaoWorkPlugin {
     }
 
     fn config_status(&self) -> Result<ConfigStatus, String> {
-        Ok(home_subpath_status("Library/Application Support/DoubaoWork"))
+        Ok(home_subpath_status(
+            "Library/Application Support/DoubaoWork",
+        ))
     }
 }
 

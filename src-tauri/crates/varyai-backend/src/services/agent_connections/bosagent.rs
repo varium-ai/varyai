@@ -1,7 +1,5 @@
 //! BosAgent desktop uses a versioned provider registry and encrypted credentials.
-use super::{
-    at, put, read, FileEdit, Format, Receipt, FAILED, INVALID_CONFIG,
-};
+use super::{at, put, read, FileEdit, Format, Receipt, FAILED, INVALID_CONFIG};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 

@@ -556,10 +556,7 @@ impl ProxyService {
         }
         Self {
             pi_routing: Arc::new(super::pi_routing::Manager::new(pi_path)),
-            qoder: super::qoder_proxy::new_controller(
-                db.clone(),
-                intent_runtime.traces.clone(),
-            ),
+            qoder: super::qoder_proxy::new_controller(db.clone(), intent_runtime.traces.clone()),
             intent_runtime,
             agent_connections,
             global_routing_lock,
@@ -1519,7 +1516,10 @@ impl ProxyService {
                     .map_err(|e| e.to_string())?
                 && crate::claude_desktop_config::routing_applied(&self.db).unwrap_or(false),
         );
-        status.set(varyai_agent_spec::AgentId::DoubaoWork, self.doubaowork.active());
+        status.set(
+            varyai_agent_spec::AgentId::DoubaoWork,
+            self.doubaowork.active(),
+        );
         status.set(
             varyai_agent_spec::AgentId::BosAgent,
             self.is_running().await && self.intent_runtime.connections.active("bosagent"),
@@ -15902,5 +15902,4 @@ experimental_bearer_token = "PROXY_MANAGED"
         tokio::time::timeout(std::time::Duration::from_millis(200), blocked).await??;
         Ok(())
     }
-
 }

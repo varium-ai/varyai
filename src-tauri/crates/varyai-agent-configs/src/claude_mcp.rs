@@ -4,9 +4,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::error::AppError;
 use crate::fs_io::atomic_write;
 use crate::host::claude_mcp_path as get_claude_mcp_path;
-use crate::error::AppError;
 
 /// 需要在 Windows 上用 cmd /c 包装的命令
 /// 这些命令在 Windows 上实际是 .cmd 批处理文件，需要通过 cmd /c 来执行

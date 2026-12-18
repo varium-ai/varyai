@@ -1,15 +1,13 @@
 //! Shared open-snapshot and decoded-argument transactions, with synthetic authority only.
 use super::*;
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        payload_text::test_support::{install, Action, Phase},
-        restoration_contract::{
-            ClientProtocol, ContinuityScope, IngressNamespace, UpstreamProtocol,
-        },
-        tokenization::{DlpTokenStore, TokenCategory, TokenFragment},
-    };
+    payload_text::test_support::{install, Action, Phase},
+    restoration_contract::{ClientProtocol, ContinuityScope, IngressNamespace, UpstreamProtocol},
+    tokenization::{DlpTokenStore, TokenCategory, TokenFragment},
+};
 use serde_json::{json, Value};
 use std::{cell::Cell, rc::Rc};
+use varyai_protocol_bridge::Protocol;
 
 type TestResult<T = ()> = Result<T, &'static str>;
 const PRIVATE: &str = "Synthetic transaction private value";

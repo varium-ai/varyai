@@ -51,9 +51,14 @@ pub fn unsupported_native_deletion_still_supports_recycle_restore_and_local_purg
                 "--exact",
                 "unsupported_native_deletion_still_supports_recycle_restore_and_local_purge",
             ])
-            .env(FIXTURE, &root).env("HOME", &root).env("CC_SWITCH_TEST_HOME", &root)
-            .env("XDG_DATA_HOME", root.join("data")).env("APPDATA", root.join("AppData/Roaming"))
-            .env("LOCALAPPDATA", root.join("AppData/Local")).status().unwrap();
+            .env(FIXTURE, &root)
+            .env("HOME", &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("APPDATA", root.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", root.join("AppData/Local"))
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };
@@ -789,8 +794,15 @@ pub fn workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_rece
     let Some(root) = std::env::var_os(FIXTURE) else {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap()).args(["--exact", "workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts"])
-            .env(FIXTURE,&root).env("CC_SWITCH_TEST_HOME",&root).status().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "workbuddy_editions_use_native_archive_restore_delete_and_keep_failed_receipts",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };
@@ -1258,7 +1270,8 @@ pub fn opencode_cleanup_distinguishes_legacy_files_and_databases() {
             .env("CC_SWITCH_TEST_HOME", &root)
             .env("XDG_DATA_HOME", root.join("data"))
             .env_remove("OPENCODE_DB")
-            .status().unwrap();
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };

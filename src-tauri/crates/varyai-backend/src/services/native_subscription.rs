@@ -47,10 +47,7 @@ pub fn register_account_service(service: Arc<dyn NativeSubscriptionAccountServic
     let _ = ACCOUNT_SERVICE.set(service);
 }
 
-pub async fn resolve(
-    provider: SubscriptionProvider,
-    id: &str,
-) -> Result<ResolvedAccount, String> {
+pub async fn resolve(provider: SubscriptionProvider, id: &str) -> Result<ResolvedAccount, String> {
     let Some(service) = ACCOUNT_SERVICE.get() else {
         return Err(FAILED.into());
     };

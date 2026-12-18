@@ -1,5 +1,6 @@
 //! Visible Magpie providers and their backend-only saved authorization.
 use super::*;
+use std::sync::Arc;
 use varyai_backend::{
     proxy::providers::{
         codex_oauth_auth::{imported_identity, CodexOAuthManager},
@@ -8,7 +9,6 @@ use varyai_backend::{
     services::{codex_provider::Settings, routing_upstreams::SubscriptionProvider},
 };
 use varyai_native_subscription::services::native_subscription::provider_import as native;
-use std::sync::Arc;
 
 #[derive(Clone, Serialize)]
 pub(super) enum SavedSubscription {

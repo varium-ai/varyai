@@ -153,7 +153,8 @@ async fn read_at(path: PathBuf) -> Result<Vec<Account>, String> {
 async fn write_at(path: PathBuf, accounts: Vec<Account>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let bytes = serde_json::to_vec(&accounts).map_err(|_| IMPORT_FAILED)?;
-        varyai_backend::config::atomic_write_private(&path, &bytes).map_err(|_| IMPORT_FAILED.into())
+        varyai_backend::config::atomic_write_private(&path, &bytes)
+            .map_err(|_| IMPORT_FAILED.into())
     })
     .await
     .map_err(|_| IMPORT_FAILED)?

@@ -383,8 +383,8 @@ pub(super) fn parse_models(body: &Value) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use varyai_backend::services::routing_upstreams::SubscriptionProvider;
     use axum::{http::HeaderMap, http::StatusCode, routing::get, Router};
+    use varyai_backend::services::routing_upstreams::SubscriptionProvider;
 
     fn fixture_account(generation: &str) -> Account {
         serde_json::from_value(json!({

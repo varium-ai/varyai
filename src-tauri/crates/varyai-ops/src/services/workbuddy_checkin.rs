@@ -1,5 +1,6 @@
 //! Optional daily credits for independently authorized WorkBuddy China accounts.
 //! Kept separate from forwarding, client configuration and synchronized settings.
+use super::checkin_history::CheckinHistory;
 use chrono::{DateTime, FixedOffset, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,7 +14,6 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
-use super::checkin_history::CheckinHistory;
 
 const ENDPOINT: &str = "https://copilot.tencent.com";
 const STATUS_PATH: &str = "/v2/billing/meter/checkin-activity-status";

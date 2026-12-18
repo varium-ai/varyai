@@ -4,8 +4,8 @@
 //! Vary AI only manages explicit provider entries in `models.json`.
 pub mod session;
 
-use crate::fs_io::{atomic_write_private, get_home_dir};
 use crate::error::AppError;
+use crate::fs_io::{atomic_write_private, get_home_dir};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

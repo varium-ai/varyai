@@ -76,8 +76,8 @@ fn timely(turn: &Turn, at: i64, latest_modified: Option<u64>) -> bool {
 }
 
 fn affinity_id_prefix(agent: Agent) -> Option<&'static str> {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
     {
         return plugin.history_read().affinity_id_prefix();
     }
@@ -89,8 +89,8 @@ fn load_affinity_scopes(
     root: &Path,
     dir: &Dir,
 ) -> std::collections::HashMap<String, String> {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
     {
         return plugin.history_read().load_affinity_scopes(root, dir);
     }
@@ -102,17 +102,19 @@ fn load_affinity_scopes(
 }
 
 fn enforce_default_skew_on_undated_turns(agent: Agent) -> bool {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
     {
-        return plugin.history_read().enforce_default_skew_on_undated_turns();
+        return plugin
+            .history_read()
+            .enforce_default_skew_on_undated_turns();
     }
     agent == Agent::Openclaw
 }
 
 fn secondary_redaction_agent(agent: Agent) -> Option<Agent> {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
     {
         return plugin.history_read().secondary_redaction_agent();
     }
@@ -139,9 +141,8 @@ struct Candidates {
 }
 impl Candidates {
     fn attributable_id(&self, index: usize, finding: &Finding) -> Option<&str> {
-        let limit =
-            varyai_backend::agent_plugin::security_audit_for(finding.agent.agent_id())
-                .headerless_skew_ms;
+        let limit = varyai_backend::agent_plugin::security_audit_for(finding.agent.agent_id())
+            .headerless_skew_ms;
         if is_headerless_like(finding) && self.best_delta[index] > limit {
             return None;
         }
@@ -383,8 +384,7 @@ pub fn settle(db: &Database, findings: Vec<Finding>) -> Vec<Finding> {
         // Companion Agents (e.g. Pi and oh-my-pi) can share an endpoint.
         // Search both granted journals and discard a turn that appears in both.
         let secondary_agent = secondary_redaction_agent(agent);
-        let secondary = secondary_agent
-            .and_then(|companion| resolve(companion, &group).ok());
+        let secondary = secondary_agent.and_then(|companion| resolve(companion, &group).ok());
         for (i, finding) in group.into_iter().enumerate() {
             let own_id = own.as_ref().and_then(|c| c.attributable_id(i, &finding));
             let secondary_id = secondary

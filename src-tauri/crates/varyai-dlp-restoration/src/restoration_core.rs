@@ -165,7 +165,6 @@ impl RequestAuthority {
         Self { lease, budget }
     }
 
-
     pub fn fork_bound_attempt(
         &self,
         provider: &str,
@@ -513,10 +512,7 @@ impl<T> ToolBarrier<T> {
             owner,
         })
     }
-    pub fn adopt_deferred(
-        &mut self,
-        deferred: &mut DeferredUnits<T>,
-    ) -> Result<(), TokenError> {
+    pub fn adopt_deferred(&mut self, deferred: &mut DeferredUnits<T>) -> Result<(), TokenError> {
         let matching_owner = self
             .deferred_owner
             .as_ref()
@@ -582,5 +578,8 @@ impl StreamTextState {
 mod lifecycle;
 pub use lifecycle::{FinishedInspection, LifecycleLimits, ResponseLifecycle, TextStreamId};
 
-#[cfg(any(all(test, not(feature = "slim-macos-pr-tests")), feature = "test-support"))]
+#[cfg(any(
+    all(test, not(feature = "slim-macos-pr-tests")),
+    feature = "test-support"
+))]
 pub use lifecycle::LifecycleOperation;

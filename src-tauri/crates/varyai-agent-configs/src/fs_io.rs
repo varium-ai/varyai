@@ -388,7 +388,6 @@ pub fn path_is_within(base: &Path, path: &Path) -> bool {
     path_key.starts_with(&prefix)
 }
 
-
 /// 清理供应商名称，确保文件名安全
 #[allow(dead_code)]
 pub fn sanitize_provider_name(name: &str) -> String {
@@ -400,7 +399,6 @@ pub fn sanitize_provider_name(name: &str) -> String {
         .collect::<String>()
         .to_lowercase()
 }
-
 
 /// 复制文件
 pub fn copy_file(from: &Path, to: &Path) -> Result<(), AppError> {
@@ -418,4 +416,3 @@ pub fn delete_file(path: &Path) -> Result<(), AppError> {
     }
     Ok(())
 }
-

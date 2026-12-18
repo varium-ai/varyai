@@ -1194,8 +1194,11 @@ pub(super) async fn send(
         )
     };
     let wait = varyai_backend::proxy::http_client::UPSTREAM_HEADER_WAIT;
-    let mut response =
-        varyai_backend::proxy::http_client::send_with_header_timeout(send(account, &encoded)?, wait).await?;
+    let mut response = varyai_backend::proxy::http_client::send_with_header_timeout(
+        send(account, &encoded)?,
+        wait,
+    )
+    .await?;
     if response.status() == StatusCode::UNAUTHORIZED {
         let renewed = match accounts::renew_rejected_workbuddy(account).await {
             Ok(renewed) => renewed,
@@ -1206,9 +1209,11 @@ pub(super) async fn send(
                 })
             }
         };
-        response =
-            varyai_backend::proxy::http_client::send_with_header_timeout(send(&renewed, &encoded)?, wait)
-                .await?;
+        response = varyai_backend::proxy::http_client::send_with_header_timeout(
+            send(&renewed, &encoded)?,
+            wait,
+        )
+        .await?;
         if response.status() == StatusCode::UNAUTHORIZED
             && response
                 .headers()
@@ -1281,7 +1286,8 @@ async fn repair_chat(
         if let Some(paused) = pause_refused_openers(&body) {
             let encoded = encode(paused.clone(), protocol, mask).await?;
             let next =
-                varyai_backend::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait).await?;
+                varyai_backend::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait)
+                    .await?;
             if next.status().is_success() && !key.is_empty() {
                 remember_repair(COMMA_SYSTEMS, key.clone());
             }
@@ -1302,7 +1308,8 @@ async fn repair_chat(
             remember_repair(MOVED_SYSTEMS, key);
             let encoded = encode(moved, protocol, mask).await?;
             let next =
-                varyai_backend::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait).await?;
+                varyai_backend::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait)
+                    .await?;
             if next.status() == StatusCode::BAD_REQUEST {
                 bytes = bounded_error_body(next).await;
             } else {
@@ -1319,7 +1326,8 @@ async fn repair_chat(
             remember_repair(TOOL_MODELS, model.to_owned());
             let encoded = encode(separated, protocol, mask).await?;
             response = Some(
-                varyai_backend::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait).await?,
+                varyai_backend::proxy::http_client::send_with_header_timeout(send(&encoded)?, wait)
+                    .await?,
             );
         }
     }

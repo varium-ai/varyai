@@ -259,8 +259,7 @@ fn decode_pi_sync_state(
     let file_size = (encoded_revision >> REVISION_SIZE_SHIFT) & REVISION_SIZE_MASK;
     if file_size > crate::session_manager::providers::pi::MAX_SESSION_BYTES
         || last_line_offset < 0
-        || last_line_offset
-            > crate::session_manager::providers::pi::MAX_TREE_ENTRIES as i64 + 1
+        || last_line_offset > crate::session_manager::providers::pi::MAX_TREE_ENTRIES as i64 + 1
     {
         return None;
     }
@@ -394,8 +393,7 @@ fn parse_pi_file(
             }
         };
         line_number = line_number.saturating_add(1);
-        if line_number > crate::session_manager::providers::pi::MAX_TREE_ENTRIES as i64 + 1
-        {
+        if line_number > crate::session_manager::providers::pi::MAX_TREE_ENTRIES as i64 + 1 {
             return Err(AppError::Config(format!(
                 "Pi 会话超过 {} 条 entry 安全上限",
                 crate::session_manager::providers::pi::MAX_TREE_ENTRIES

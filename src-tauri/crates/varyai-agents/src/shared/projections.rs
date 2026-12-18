@@ -110,18 +110,27 @@ pub fn build(
     }
     receipt.visible_models = Some(projected.iter().map(|model| model.id.clone()).collect());
     let credentials = if app == "deepseek-harness" {
-        Some(varyai_backend::services::agent_connections::harness_credentials::prepare(&path, token)?)
+        Some(
+            varyai_backend::services::agent_connections::harness_credentials::prepare(
+                &path, token,
+            )?,
+        )
     } else {
         None
     };
     let mut file = edit(app, path, &projected, base, token, &chosen)?;
     if app == "deepseek-harness" {
-        varyai_backend::services::agent_connections::harness_credentials::protect_profile(&mut file)?;
+        varyai_backend::services::agent_connections::harness_credentials::protect_profile(
+            &mut file,
+        )?;
     }
     receipt.files.push(file);
     if app == "hermes" {
         // Own each existing local profile separately so restore keeps foreign fields.
-        for path in varyai_backend::services::agent_connections::hermes::config_paths()?.into_iter().skip(1) {
+        for path in varyai_backend::services::agent_connections::hermes::config_paths()?
+            .into_iter()
+            .skip(1)
+        {
             receipt
                 .files
                 .push(edit(app, path, &projected, base, token, &chosen)?);
@@ -230,7 +239,9 @@ fn edit(
                     if !m.reasoning_levels.is_empty() {
                         row["reasoning_efforts"] = json!(m.reasoning_levels);
                     }
-                    if let Some(window) = varyai_backend::services::agent_connections::working_window(m) {
+                    if let Some(window) =
+                        varyai_backend::services::agent_connections::working_window(m)
+                    {
                         row["context_window"] = json!(window);
                     }
                     desired.insert(profile, row);
@@ -386,7 +397,11 @@ fn edit(
                 set(value, &["model", "default"], json!(selected))?;
                 set(value, &["model", "provider"], json!(provider))?;
                 // Hermes resolves the endpoint from the selected provider entry.
-                varyai_backend::services::agent_connections::put(value, &["model".into(), "base_url".into()], None)?;
+                varyai_backend::services::agent_connections::put(
+                    value,
+                    &["model".into(), "base_url".into()],
+                    None,
+                )?;
             }
             "qoder" => {
                 let mut config = client_config(catalog, base, token, selected);
@@ -416,15 +431,19 @@ fn edit(
                 } else {
                     value.to_string()
                 };
-                let mut doc = varyai_backend::services::agent_clients::Document::parse(app, &source)
-                    .map_err(|_| FAILED)?;
+                let mut doc =
+                    varyai_backend::services::agent_clients::Document::parse(app, &source)
+                        .map_err(|_| FAILED)?;
                 let config = client_config(catalog, base, token, selected);
                 doc.apply(app, "shared-catalog", "Vary AI", &config)
                     .map_err(|_| FAILED)?;
                 *value = doc.value;
                 for model in catalog {
                     if app == "kimi" {
-                        crate::shared::reasoning::kimi(&mut value["models"][model.id.clone()], model);
+                        crate::shared::reasoning::kimi(
+                            &mut value["models"][model.id.clone()],
+                            model,
+                        );
                     } else if app == "qwen" {
                         if let Some(rows) = value
                             .pointer_mut("/providers/varyai/models")
@@ -518,7 +537,9 @@ mod tests {
             default_reasoning_level: None,
             images: true,
         }];
-        for path in varyai_backend::services::agent_connections::hermes::config_paths_in(root.path())? {
+        for path in
+            varyai_backend::services::agent_connections::hermes::config_paths_in(root.path())?
+        {
             let file = edit(
                 "hermes",
                 path.clone(),
@@ -693,15 +714,15 @@ mod tests {
         let source = "{\n // Native preference\n \"theme\":\"synthetic\",\n}\n";
         std::fs::write(&path, source).map_err(|_| FAILED)?;
         let config = json!({"baseUrl":"http://127.0.0.1:1/v1","protocol":"openai","apiKey":"synthetic-only","models":[{"model":"shared-model","contextWindow":128000}]});
-        let mut doc =
-            varyai_backend::services::agent_clients::Document::parse("qwen", source).map_err(|_| FAILED)?;
+        let mut doc = varyai_backend::services::agent_clients::Document::parse("qwen", source)
+            .map_err(|_| FAILED)?;
         doc.apply("qwen", "shared-catalog", "Vary AI", &config)
             .map_err(|_| FAILED)?;
         let encoded = doc.encode().map_err(|_| FAILED)?;
         assert!(encoded.contains("// Native preference"));
         assert_eq!(
-            varyai_backend::services::agent_connections::jsonc::parse(&encoded)?["modelProviders"]["openai"][0]
-                ["generationConfig"]["contextWindowSize"],
+            varyai_backend::services::agent_connections::jsonc::parse(&encoded)?["modelProviders"]
+                ["openai"][0]["generationConfig"]["contextWindowSize"],
             128000
         );
         Ok(())
@@ -773,8 +794,9 @@ mod tests {
             json!(["low", "high"])
         );
         file.restore()?;
-        let restored =
-            varyai_backend::services::agent_connections::jsonc::parse(&std::fs::read_to_string(&path).map_err(|_| FAILED)?)?;
+        let restored = varyai_backend::services::agent_connections::jsonc::parse(
+            &std::fs::read_to_string(&path).map_err(|_| FAILED)?,
+        )?;
         assert_eq!(restored, json!({"theme": "synthetic"}));
         Ok(())
     }
@@ -855,7 +877,8 @@ mod tests {
             );
         }
         assert_eq!(
-            varyai_backend::services::agent_connections::pi_model(&catalog[2])["compat"]["forceAdaptiveThinking"],
+            varyai_backend::services::agent_connections::pi_model(&catalog[2])["compat"]
+                ["forceAdaptiveThinking"],
             true
         );
         let mut saved = doc.clone();
@@ -1420,7 +1443,10 @@ mod tests {
                             selection.remove("options");
                         }
                         let mut refreshed = receipt.clone();
-                        varyai_backend::services::agent_connections::selection::preserve(&prior, &mut refreshed)?;
+                        varyai_backend::services::agent_connections::selection::preserve(
+                            &prior,
+                            &mut refreshed,
+                        )?;
                         assert_eq!(
                             refreshed.files[0].installed["config"]["defaultModelSelection"]
                                 ["options"]["reasoningLevel"],

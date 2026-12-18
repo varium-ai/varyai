@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use varyai_backend::database::{Database, ToolRiskActor};
 #[cfg(test)]
 use varyai_backend::database::ToolRiskSettings;
+use varyai_backend::database::{Database, ToolRiskActor};
 use varyai_backend::error::AppError;
 use varyai_backend::services::tool_risk::classifier::{
     validate_pattern, CommandListEntry, CommandListType, CommandMatchKind,
@@ -582,12 +582,14 @@ mod command_list_tests {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod phase1_publication_tests {
     use super::*;
+    use serde_json::json;
     use varyai_backend::proxy::tool_observation::types::*;
-    use varyai_backend::services::tool_risk::engine::{evaluate, EngineInput, RiskDecision, Verdict};
+    use varyai_backend::services::tool_risk::engine::{
+        evaluate, EngineInput, RiskDecision, Verdict,
+    };
     use varyai_backend::services::tool_risk::runtime::{
         get_tool_risk_runtime, set_tool_risk_runtime_for_test,
     };
-    use serde_json::json;
 
     struct RuntimeReset;
 
@@ -921,12 +923,14 @@ mod phase1_publication_tests {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod phase2_publication_tests {
     use super::*;
+    use serde_json::json;
     use varyai_backend::proxy::tool_observation::types::*;
-    use varyai_backend::services::tool_risk::engine::{evaluate, EngineInput, RiskDecision, Verdict};
+    use varyai_backend::services::tool_risk::engine::{
+        evaluate, EngineInput, RiskDecision, Verdict,
+    };
     use varyai_backend::services::tool_risk::runtime::{
         get_tool_risk_runtime, set_tool_risk_runtime_for_test,
     };
-    use serde_json::json;
 
     struct RuntimeReset;
 
@@ -1213,12 +1217,14 @@ mod phase2_publication_tests {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod phase3_p0_4_publication_tests {
     use super::*;
+    use serde_json::json;
     use varyai_backend::proxy::tool_observation::types::*;
-    use varyai_backend::services::tool_risk::engine::{evaluate, EngineInput, RiskDecision, Verdict};
+    use varyai_backend::services::tool_risk::engine::{
+        evaluate, EngineInput, RiskDecision, Verdict,
+    };
     use varyai_backend::services::tool_risk::runtime::{
         get_tool_risk_runtime, set_tool_risk_runtime_for_test,
     };
-    use serde_json::json;
 
     struct RuntimeReset;
 
@@ -1524,9 +1530,9 @@ mod phase3_p0_4_publication_tests {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod policy_receipt_tests {
     use super::*;
+    use serde_json::{json, Value};
     use varyai_backend::error::AppError;
     use varyai_backend::services::tool_risk::runtime::{collection_enabled, get_tool_risk_runtime};
-    use serde_json::{json, Value};
 
     fn rule_input() -> SaveCustomRuleInput {
         let rule = varyai_backend::services::tool_risk::builtin::builtin_rules().remove(0);
@@ -1896,9 +1902,9 @@ mod policy_receipt_tests {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod receipt_boundary_tests {
     use super::*;
+    use serde_json::json;
     use varyai_backend::services::tool_risk::builtin::builtin_rules;
     use varyai_backend::services::tool_risk::runtime::get_tool_risk_runtime;
-    use serde_json::json;
 
     #[test]
     #[serial_test::serial]

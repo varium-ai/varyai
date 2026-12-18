@@ -1,13 +1,13 @@
 //! Exact Chat replay consumer; client tool results never become delivered authority.
 
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        completed_context::ActualAttemptBinding,
-        payload_budget::PayloadBudget,
-        restoration_contract::{ClientProtocol, ContractError, HistoryClaim, RequestObservation},
-        tokenization::{DlpRequestLease, TokenError},
-    };
+    completed_context::ActualAttemptBinding,
+    payload_budget::PayloadBudget,
+    restoration_contract::{ClientProtocol, ContractError, HistoryClaim, RequestObservation},
+    tokenization::{DlpRequestLease, TokenError},
+};
 use serde_json::Value;
+use varyai_protocol_bridge::Protocol;
 
 /// Strict lookup/import only. Optional degradation belongs to HTTP orchestration.
 /// The caller supplies the complete ordered assistant evidence, never result bodies.

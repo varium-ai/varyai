@@ -143,8 +143,8 @@ pub(super) fn is_local_absolute(path: &Path) -> bool {
 }
 
 fn resolve_additional_roots(agent: Agent, primary: &Path) -> Vec<PathBuf> {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
     {
         return plugin.history_read().additional_roots(primary);
     }
@@ -159,8 +159,8 @@ fn resolve_scope_extensions(
     agent: Agent,
     primary: &Path,
 ) -> Option<crate::plugin::HistoryScopeExtensions> {
-    if let Some(plugin) = crate::plugin::global_history_registry()
-        .and_then(|registry| registry.get_for_agent(agent))
+    if let Some(plugin) =
+        crate::plugin::global_history_registry().and_then(|registry| registry.get_for_agent(agent))
     {
         return plugin.history_read().scope_extensions(primary);
     }

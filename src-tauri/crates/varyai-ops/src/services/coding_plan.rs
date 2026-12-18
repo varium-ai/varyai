@@ -3,10 +3,10 @@
 //! 支持 Kimi For Coding、智谱 GLM、MiniMax、ZenMux、火山方舟、OpenCode Go
 //! 的套餐额度查询。复用 subscription 模块的 SubscriptionQuota / QuotaTier 类型。
 
+use std::time::{SystemTime, UNIX_EPOCH};
 use varyai_backend::services::subscription::{
     CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_MONTHLY, TIER_WEEKLY_LIMIT,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
 
 // ── 供应商检测 ──────────────────────────────────────────────
 
@@ -2151,8 +2151,8 @@ mod tests {
     // 三个服务的语义回归锚。
 
     use super::get_coding_plan_quota;
-    use varyai_backend::services::subscription::CredentialStatus;
     use std::io::{Read, Write};
+    use varyai_backend::services::subscription::CredentialStatus;
 
     /// 测试进程内可能有其他用例临时 set_var HTTP_PROXY（http_client 的
     /// loopback 检测测试），NO_PROXY 保证本地回环请求始终直连。

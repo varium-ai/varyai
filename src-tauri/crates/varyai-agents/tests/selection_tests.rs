@@ -4,11 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::selection::{adopt, paths, preserve};
-use varyai_backend::services::agent_connections::{at, put, read, FileEdit, Manager, Receipt, FAILED};
-
-
-
-
+use varyai_backend::services::agent_connections::{
+    at, put, read, FileEdit, Manager, Receipt, FAILED,
+};
 
 #[test]
 fn changed_native_selection_wins_over_an_unchanged_secondary_file() -> Result<(), String> {
@@ -105,16 +103,20 @@ fn routing_group_regression_grok_adopts_managed_profile_instead_of_its_stale_wir
     let wire = "Previous group name";
     let alias = "vary-auto/fixture";
     let token = "synthetic-token";
-    let file = FileEdit::prepare_format(path.clone(), varyai_backend::services::agent_connections::Format::Toml, |config| {
-        *config = json!({
-            "models":{"default":"Native"},
-            "model":{
-                "Native":{"model":"grok-native"},
-                profile:{"model":wire,"api_key":token}
-            }
-        });
-        Ok(())
-    })?;
+    let file = FileEdit::prepare_format(
+        path.clone(),
+        varyai_backend::services::agent_connections::Format::Toml,
+        |config| {
+            *config = json!({
+                "models":{"default":"Native"},
+                "model":{
+                    "Native":{"model":"grok-native"},
+                    profile:{"model":wire,"api_key":token}
+                }
+            });
+            Ok(())
+        },
+    )?;
     let manager = Manager {
         root: dir.path().join("receipts"),
     };
@@ -128,10 +130,14 @@ fn routing_group_regression_grok_adopts_managed_profile_instead_of_its_stale_wir
         suspended: false,
         applied_at_ms: None,
     })?;
-    FileEdit::prepare_format(path, varyai_backend::services::agent_connections::Format::Toml, |config| {
-        config["models"]["default"] = json!(profile);
-        Ok(())
-    })?
+    FileEdit::prepare_format(
+        path,
+        varyai_backend::services::agent_connections::Format::Toml,
+        |config| {
+            config["models"]["default"] = json!(profile);
+            Ok(())
+        },
+    )?
     .write()?;
     let status = manager.status("grokbuild")?;
     assert!(status.enabled);
@@ -268,9 +274,8 @@ fn native_model_switches_keep_connections_active_without_reapply() -> Result<(),
             suspended: false,
             applied_at_ms: None,
         })?;
-        let mut live: Value =
-            serde_json::from_str(&fs::read_to_string(&path).map_err(|_| FAILED)?)
-                .map_err(|_| FAILED)?;
+        let mut live: Value = serde_json::from_str(&fs::read_to_string(&path).map_err(|_| FAILED)?)
+            .map_err(|_| FAILED)?;
         put(&mut live, &choice_path, Some(choice.clone()))?;
         fs::write(&path, live.to_string()).map_err(|_| FAILED)?;
         assert!(
@@ -305,16 +310,15 @@ fn native_model_switches_keep_connections_active_without_reapply() -> Result<(),
         );
         assert_eq!(manager.disconnect(app), Ok(()));
         assert!(manager.load(app)?.is_none());
-        let after: Value = json5::from_str(&fs::read_to_string(&path).map_err(|_| FAILED)?)
-            .map_err(|_| FAILED)?;
+        let after: Value =
+            json5::from_str(&fs::read_to_string(&path).map_err(|_| FAILED)?).map_err(|_| FAILED)?;
         assert_eq!(after["token"], json!("synthetic-external-change"));
     }
     Ok(())
 }
 
 #[test]
-fn qwen_v1_adopts_preserves_and_upgrades_varyai_prefixed_model_selection() -> Result<(), String>
-{
+fn qwen_v1_adopts_preserves_and_upgrades_varyai_prefixed_model_selection() -> Result<(), String> {
     varyai_agents::ensure_installed();
     let dir = tempfile::tempdir().map_err(|_| FAILED)?;
     let manager = Manager {

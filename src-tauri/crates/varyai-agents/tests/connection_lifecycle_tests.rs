@@ -270,8 +270,8 @@ async fn explicit_connections_replace_changed_routes_for_all_native_agents(
 
 #[test]
 #[serial_test::serial]
-fn workbuddy_editions_connect_and_restore_independently(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn workbuddy_editions_connect_and_restore_independently() -> Result<(), Box<dyn std::error::Error>>
+{
     varyai_agents::ensure_installed();
     let dir = tempfile::tempdir()?;
     struct Home(Option<std::ffi::OsString>);
@@ -365,9 +365,7 @@ fn workbuddy_editions_connect_and_restore_independently(
                 .all(|row| {
                     row["apiKey"] == token
                         && row["url"]
-                            == format!(
-                                "http://127.0.0.1:2/connections/{app}/v1/chat/completions"
-                            )
+                            == format!("http://127.0.0.1:2/connections/{app}/v1/chat/completions")
                 }));
             if !array {
                 assert_eq!(live["availableModels"], baseline["availableModels"]);
@@ -418,32 +416,35 @@ fn zcode_reconnect_preserves_version_metadata_and_native_rules() -> Result<(), S
             native["schemaVersion"] = v.clone();
         }
         fs::write(&path, native.to_string()).map_err(|_| FAILED)?;
-        varyai_backend::services::agent_clients::with_test_config(&path, || -> Result<(), String> {
-            manager.install(manager.build("zcode", &menu, origin, model)?)?;
-            manager.suspend("zcode")?;
-            assert_eq!(parse(read(&path)?.as_deref())?, native);
-            manager
-                .update("zcode", &menu, origin, Some(model))?
-                .ok_or(FAILED)?;
-            let live = parse(read(&path)?.as_deref())?;
-            assert_eq!(live.get("schemaVersion"), version.as_ref());
-            for pointer in [
-                "/config/providerConfigRules/providerRules",
-                "/config/modelConfigRules/providerModelRules",
-            ] {
-                let rules = live
-                    .pointer(pointer)
-                    .and_then(Value::as_array)
+        varyai_backend::services::agent_clients::with_test_config(
+            &path,
+            || -> Result<(), String> {
+                manager.install(manager.build("zcode", &menu, origin, model)?)?;
+                manager.suspend("zcode")?;
+                assert_eq!(parse(read(&path)?.as_deref())?, native);
+                manager
+                    .update("zcode", &menu, origin, Some(model))?
                     .ok_or(FAILED)?;
-                assert!(rules.contains(&native.pointer(pointer).ok_or(FAILED)?[0]));
-                assert!(rules
-                    .iter()
-                    .any(|rule| rule["providerId"] == "varyai-shared-catalog"));
-            }
-            manager.disconnect("zcode")?;
-            assert_eq!(parse(read(&path)?.as_deref())?, native);
-            Ok(())
-        })?;
+                let live = parse(read(&path)?.as_deref())?;
+                assert_eq!(live.get("schemaVersion"), version.as_ref());
+                for pointer in [
+                    "/config/providerConfigRules/providerRules",
+                    "/config/modelConfigRules/providerModelRules",
+                ] {
+                    let rules = live
+                        .pointer(pointer)
+                        .and_then(Value::as_array)
+                        .ok_or(FAILED)?;
+                    assert!(rules.contains(&native.pointer(pointer).ok_or(FAILED)?[0]));
+                    assert!(rules
+                        .iter()
+                        .any(|rule| rule["providerId"] == "varyai-shared-catalog"));
+                }
+                manager.disconnect("zcode")?;
+                assert_eq!(parse(read(&path)?.as_deref())?, native);
+                Ok(())
+            },
+        )?;
     }
     Ok(())
 }

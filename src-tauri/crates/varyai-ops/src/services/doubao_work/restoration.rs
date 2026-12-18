@@ -1,7 +1,7 @@
 //! Buffered native SSE text projection. Metadata and executable carriers are never restored.
-use varyai_backend::proxy::security::doubao_restoration::DoubaoTurn;
 use serde_json::Value;
 use std::collections::HashMap;
+use varyai_backend::proxy::security::doubao_restoration::DoubaoTurn;
 
 pub(super) const MAX_BODY: usize = 8 * 1024 * 1024;
 
@@ -327,8 +327,8 @@ pub(super) fn restore_sse(body: &str, turn: &DoubaoTurn) -> Result<String, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use varyai_backend::proxy::security::{types::AuditAction, SecurityRuntimeConfig};
     use serde_json::json;
+    use varyai_backend::proxy::security::{types::AuditAction, SecurityRuntimeConfig};
 
     fn fixture() -> (DoubaoTurn, String) {
         let mut policy = SecurityRuntimeConfig::default();

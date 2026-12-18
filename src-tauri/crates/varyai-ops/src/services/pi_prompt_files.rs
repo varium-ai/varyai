@@ -1,14 +1,14 @@
 //! Pi-native instruction files and slash-command templates.
 
-use varyai_backend::config::atomic_write;
-use varyai_backend::error::AppError;
-use varyai_backend::pi_config::get_pi_agent_dir;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
+use varyai_backend::config::atomic_write;
+use varyai_backend::error::AppError;
+use varyai_backend::pi_config::get_pi_agent_dir;
 
 const MAX_PROMPT_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_TEMPLATE_SLUG_BYTES: usize = 128;
@@ -390,8 +390,8 @@ fn validate_template_slug(slug: &str) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use varyai_backend::pi_config::test_support::TestAgentDir;
     use serial_test::serial;
+    use varyai_backend::pi_config::test_support::TestAgentDir;
 
     #[test]
     fn template_names_are_single_portable_tokens() {

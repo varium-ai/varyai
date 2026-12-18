@@ -2,10 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub fn request_kind(
-    headers: &http::HeaderMap,
-    compact: bool,
-) -> Option<&'static str> {
+pub fn request_kind(headers: &http::HeaderMap, compact: bool) -> Option<&'static str> {
     if compact {
         return Some("compact");
     }

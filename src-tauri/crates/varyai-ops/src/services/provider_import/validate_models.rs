@@ -1,14 +1,14 @@
 //! Validate CC Switch imported models against the provider's live `/models` catalog.
 use super::Selected;
-use varyai_backend::services::{
-    model_fetch::{fetch_models, FetchedModel},
-    routing_upstreams::{model_id, RoutingUpstream, UpstreamSource},
-};
 use futures::stream::{self, StreamExt};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     time::Duration,
+};
+use varyai_backend::services::{
+    model_fetch::{fetch_models, FetchedModel},
+    routing_upstreams::{model_id, RoutingUpstream, UpstreamSource},
 };
 
 const VALIDATION_TIMEOUT: Duration = Duration::from_secs(8);

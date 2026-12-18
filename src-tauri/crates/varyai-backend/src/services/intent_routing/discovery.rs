@@ -1,8 +1,8 @@
 //! Vendor spelling normalization for discovery only. Wire model IDs remain exact.
 use super::{valid_target, Member, RoutingGroup, RoutingStrategy};
 use crate::provider::Provider;
-use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 pub use varyai_intent_core::routing::types::{same_model, snapshot, valid_alias};
 
 pub fn discover_groups(providers: impl IntoIterator<Item = Provider>) -> Vec<RoutingGroup> {

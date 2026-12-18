@@ -10,6 +10,13 @@ pub use subscriptions::{import_with_managers, preview_with_managers};
 #[cfg(test)]
 mod tests;
 
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
 pub use varyai_backend::services::provider_import::{
     already_added, endpoints, join_keys, keys, protocol_endpoints, same_vendor, FilteredModels,
     ImportResult, Selected,
@@ -19,13 +26,6 @@ use varyai_backend::{
     services::routing_upstreams::{
         ImportedKey, ImportedTransport, RoutingUpstream, UpstreamSource,
     },
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
 };
 
 const FAILED: &str = "providerImport.failed";
@@ -226,10 +226,9 @@ fn models(value: &Value) -> Vec<Value> {
         let Some(id) = varyai_backend::services::routing_upstreams::model_id(&row) else {
             continue;
         };
-        if let Some(previous) = normalized
-            .iter_mut()
-            .find(|previous| varyai_backend::services::routing_upstreams::model_id(previous) == Some(id))
-        {
+        if let Some(previous) = normalized.iter_mut().find(|previous| {
+            varyai_backend::services::routing_upstreams::model_id(previous) == Some(id)
+        }) {
             if let (Some(previous), Some(row)) = (previous.as_object_mut(), row.as_object()) {
                 for (key, value) in row {
                     previous.entry(key).or_insert_with(|| value.clone());

@@ -8,10 +8,10 @@ mod probe_cache;
 
 pub use expiry::observe as observe_expiry;
 
-use varyai_backend::services::subscription::QuotaTier;
 use serde::Serialize;
 use serde_json::Value;
 use std::{sync::LazyLock, time::Duration};
+use varyai_backend::services::subscription::QuotaTier;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -211,8 +211,8 @@ async fn fetch_json(
     key: &str,
     auth: Auth,
 ) -> Result<Result<Value, Status>, String> {
-    let client =
-        varyai_backend::proxy::http_client::get_without_redirects().map_err(|_| FAILED.to_owned())?;
+    let client = varyai_backend::proxy::http_client::get_without_redirects()
+        .map_err(|_| FAILED.to_owned())?;
     let request = client.get(url).header("Accept", "application/json");
     let request = match auth {
         Auth::Bearer => request.bearer_auth(key),

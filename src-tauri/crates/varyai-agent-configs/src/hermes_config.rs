@@ -30,10 +30,13 @@
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
 
+use crate::error::AppError;
 use crate::fs_io::atomic_write;
 use crate::host::app_config_dir as get_app_config_dir;
-use crate::error::AppError;
-use crate::host::{backup_retain_count as effective_backup_retain_count, hermes_override_dir as get_hermes_override_dir};
+use crate::host::{
+    backup_retain_count as effective_backup_retain_count,
+    hermes_override_dir as get_hermes_override_dir,
+};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -2387,15 +2390,16 @@ user_profile_enabled: false
 
                 let dir = get_hermes_dir();
 
-            if let Some(v) = old {
-                std::env::set_var("HERMES_HOME", v);
-            }
+                if let Some(v) = old {
+                    std::env::set_var("HERMES_HOME", v);
+                }
 
-            #[cfg(target_os = "windows")]
-            assert!(
-                dir.ends_with("hermes") && dir.to_string_lossy().to_lowercase().contains("local"),
-                "Windows default should be %LOCALAPPDATA%\\hermes, got {dir:?}"
-            );
+                #[cfg(target_os = "windows")]
+                assert!(
+                    dir.ends_with("hermes")
+                        && dir.to_string_lossy().to_lowercase().contains("local"),
+                    "Windows default should be %LOCALAPPDATA%\\hermes, got {dir:?}"
+                );
                 #[cfg(not(target_os = "windows"))]
                 assert!(
                     dir.ends_with(".hermes"),

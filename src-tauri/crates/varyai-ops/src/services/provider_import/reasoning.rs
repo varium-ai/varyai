@@ -89,9 +89,9 @@ pub(super) fn normalize(row: &mut Value) {
 }
 
 pub(super) fn selected(row: &mut Value, effort: Option<&str>) {
-    if let Some(effort) =
-        effort.filter(|effort| varyai_backend::services::intent_routing::effort::valid_member_level(effort))
-    {
+    if let Some(effort) = effort.filter(|effort| {
+        varyai_backend::services::intent_routing::effort::valid_member_level(effort)
+    }) {
         row["defaultReasoningLevel"] = json!(effort);
     }
 }

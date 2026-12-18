@@ -173,7 +173,6 @@ impl SubscriptionQuota {
     }
 }
 
-
 /// Claude OAuth 用量 API 响应中的单个窗口
 #[derive(Deserialize)]
 struct ApiUsageWindow {
@@ -239,7 +238,6 @@ const KNOWN_TIERS: &[&str] = &[
     TIER_SEVEN_DAY_OPUS,
     TIER_SEVEN_DAY_SONNET,
 ];
-
 
 /// 兼容旧顶层窗口与新版模型专属周限额，保持查询、缓存和 UI 共用 QuotaTier。
 pub fn parse_claude_quota(body: &serde_json::Value) -> SubscriptionQuota {
@@ -362,7 +360,6 @@ pub fn parse_claude_quota(body: &serde_json::Value) -> SubscriptionQuota {
     }
 }
 
-
 #[derive(Deserialize)]
 pub struct CodexRateLimitWindow {
     pub used_percent: Option<f64>,
@@ -405,11 +402,9 @@ pub const GEMINI_OAUTH_CLIENT_ID: &str =
     "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com";
 pub const GEMINI_OAUTH_CLIENT_SECRET: &str = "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";
 
-
 pub fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
 }
-

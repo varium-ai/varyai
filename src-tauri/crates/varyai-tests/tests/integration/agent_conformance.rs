@@ -208,9 +208,9 @@ fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
                 );
             }
             _ => {
-                let dir = plugin.config_dir().unwrap_or_else(|err| {
-                    panic!("{} config_dir() failed: {err}", spec.id)
-                });
+                let dir = plugin
+                    .config_dir()
+                    .unwrap_or_else(|err| panic!("{} config_dir() failed: {err}", spec.id));
                 assert!(
                     !dir.as_os_str().is_empty(),
                     "{} config_dir() returned empty path",
@@ -702,10 +702,7 @@ fn history_registry_installed_with_22_agent_parity_and_dual_delete_contracts() {
             "claude-code-sessions/acct/org/local_demo.json",
         ),
         (varyai_agent_spec::AgentId::WorkBuddy, "workbuddy.db"),
-        (
-            varyai_agent_spec::AgentId::WorkBuddy,
-            "projects/p/id.jsonl",
-        ),
+        (varyai_agent_spec::AgentId::WorkBuddy, "projects/p/id.jsonl"),
         (varyai_agent_spec::AgentId::WorkBuddyAi, "workbuddy.db"),
         (
             varyai_agent_spec::AgentId::Qoder,
@@ -852,7 +849,8 @@ fn security_audit_spec_matches_tool_risk_catalog_and_hot_path_policies() {
             }
         }]
     });
-    let schemas = varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&body, "hermes");
+    let schemas =
+        varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&body, "hermes");
     assert_eq!(schemas.len(), 1);
     assert_eq!(schemas[0].name, "terminal");
     assert_eq!(
@@ -860,7 +858,10 @@ fn security_audit_spec_matches_tool_risk_catalog_and_hot_path_policies() {
         varyai_backend::services::tool_risk::adapters::HERMES_TOOLS_SCHEMA
     );
     // Non-agent "openai" client has no built-in client-side schemas.
-    assert!(varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&body, "openai").is_empty());
+    assert!(
+        varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&body, "openai")
+            .is_empty()
+    );
 
     // 7. Native-hook-only Agents (TRAE / Doubao Work) expose semantic tool adapters
     //    without enabling generic proxy tools[] collection.
@@ -892,14 +893,19 @@ fn security_audit_spec_matches_tool_risk_catalog_and_hot_path_policies() {
             }]
         });
         assert!(
-            varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&hook_body, id.as_str())
-                .is_empty(),
+            varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(
+                &hook_body,
+                id.as_str()
+            )
+            .is_empty(),
             "{id} must not collect proxy tool schemas from outbound tools[]"
         );
     }
-    assert!(varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::DoubaoWork)
-        .report_tool_schema
-        .is_some());
+    assert!(varyai_backend::agent_plugin::security_audit_for(
+        varyai_agent_spec::AgentId::DoubaoWork
+    )
+    .report_tool_schema
+    .is_some());
     assert_eq!(
         varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::Codex)
             .find_tool_semantic("apply_patch"),
@@ -916,8 +922,10 @@ fn security_audit_spec_matches_tool_risk_catalog_and_hot_path_policies() {
         varyai_agent_spec::RuntimeNoticePolicy::OpenClawContext
     );
     assert_eq!(
-        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::DeepSeekHarness)
-            .runtime_notice_policy,
+        varyai_backend::agent_plugin::security_audit_for(
+            varyai_agent_spec::AgentId::DeepSeekHarness
+        )
+        .runtime_notice_policy,
         varyai_agent_spec::RuntimeNoticePolicy::DeepSeekHarness
     );
     assert_eq!(

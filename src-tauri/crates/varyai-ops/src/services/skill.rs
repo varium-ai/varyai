@@ -298,7 +298,9 @@ fn parse_branch_from_source_url(source_url: Option<&str>) -> Option<String> {
 
 /// 获取 `~/.agents/skills/` 目录（存在时返回）
 fn get_agents_skills_dir() -> Option<PathBuf> {
-    let dir = varyai_backend::config::get_home_dir().join(".agents").join("skills");
+    let dir = varyai_backend::config::get_home_dir()
+        .join(".agents")
+        .join("skills");
     dir.exists().then_some(dir)
 }
 
@@ -414,9 +416,9 @@ impl SkillService {
         let location = varyai_backend::settings::get_skill_storage_location();
         let dir = match location {
             SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
-            SkillStorageLocation::Unified => {
-                varyai_backend::config::get_home_dir().join(".agents").join("skills")
-            }
+            SkillStorageLocation::Unified => varyai_backend::config::get_home_dir()
+                .join(".agents")
+                .join("skills"),
         };
         fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -1519,9 +1521,9 @@ impl SkillService {
         let old_dir = Self::get_ssot_dir()?;
         let new_dir = match target {
             SkillStorageLocation::CcSwitch => get_app_config_dir().join("skills"),
-            SkillStorageLocation::Unified => {
-                varyai_backend::config::get_home_dir().join(".agents").join("skills")
-            }
+            SkillStorageLocation::Unified => varyai_backend::config::get_home_dir()
+                .join(".agents")
+                .join("skills"),
         };
         fs::create_dir_all(&new_dir)?;
         Self::validate_skill_storage_destination(&new_dir)?;

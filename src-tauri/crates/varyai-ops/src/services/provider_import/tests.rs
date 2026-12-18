@@ -203,7 +203,8 @@ fn magpie_advanced_settings_do_not_block_usable_api_imports(
             variants.len(),
             if advanced.get("keys").is_some() { 2 } else { 1 }
         );
-        let (base, key) = variants[0].resolve_usage_credentials(&varyai_backend::app_config::AppType::Codex);
+        let (base, key) =
+            variants[0].resolve_usage_credentials(&varyai_backend::app_config::AppType::Codex);
         assert_eq!(base, "https://synthetic.invalid/v1");
         assert!(key == "synthetic-only");
         assert_eq!(
@@ -613,7 +614,8 @@ fn backup_keys_use_their_own_protocol_endpoint_and_do_not_copy_pool_secrets(
         })
         .ok_or("missing backup variant")?;
     assert_eq!(backup.settings_config["apiFormat"], "anthropic");
-    let (base, token) = backup.resolve_usage_credentials(&varyai_backend::app_config::AppType::Codex);
+    let (base, token) =
+        backup.resolve_usage_credentials(&varyai_backend::app_config::AppType::Codex);
     assert_eq!(base, "https://relay.example/anthropic");
     assert!(token == "synthetic-backup");
     Ok(())
@@ -681,8 +683,8 @@ fn subscription_auth(subject: &str, workspace: &str) -> Value {
 #[tokio::test]
 async fn magpie_missing_api_endpoints_remain_visible_but_unimportable_and_distinct_from_empty_files(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     let (dir, paths) = fixture()?;
     let db = Arc::new(Database::memory()?);
     let manager = Arc::new(CodexOAuthManager::new(dir.path().join("accounts")));
@@ -794,10 +796,10 @@ fn magpie_visible_subscriptions_replace_policy_rows_and_hide_unlisted_history(
 #[tokio::test]
 async fn magpie_native_subscriptions_import_with_bound_accounts_models_and_no_source_writes(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
     use varyai_backend::proxy::providers::{
         codex_oauth_auth::CodexOAuthManager, copilot_auth::CopilotAuthManager,
     };
-    use std::sync::Arc;
     let (dir, paths) = fixture()?;
     write(
         &paths.provider_backup,
@@ -934,10 +936,10 @@ fn provider_backup_backup_endpoints_cannot_point_back_into_the_local_gateway(
 #[tokio::test]
 async fn mixed_subscription_batch_rejects_changed_visibility_and_rolls_back_all_account_stores(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
     use varyai_backend::proxy::providers::{
         codex_oauth_auth::CodexOAuthManager, copilot_auth::CopilotAuthManager,
     };
-    use std::sync::Arc;
     let (dir, paths) = fixture()?;
     let providers = json!({"providers":[{"id":"antigravity","models":["google-fixture"]},{"id":"codex"},{"id":"copilot"}]});
     write(&paths.provider_backup, providers.clone())?;
@@ -1045,8 +1047,8 @@ async fn mixed_subscription_batch_rejects_changed_visibility_and_rolls_back_all_
 #[tokio::test]
 async fn provider_backup_codex_subscriptions_import_into_managed_accounts_without_touching_sources(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     let (dir, paths) = fixture()?;
     write(
         &paths.provider_backup,
@@ -1120,8 +1122,8 @@ async fn provider_backup_codex_subscriptions_import_into_managed_accounts_withou
 #[tokio::test]
 async fn provider_backup_subscription_rejects_stale_auth_and_failed_batches_leave_no_managed_accounts(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     let (dir, paths) = fixture()?;
     let logins = paths.provider_backup.with_file_name("logins.json");
     write(
@@ -1461,8 +1463,8 @@ fn provider_import_excludes_takeover_markers_across_native_and_saved_clients(
 #[tokio::test]
 async fn provider_import_rechecks_current_application_listener_on_confirmation(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     let (dir, paths) = fixture()?;
     write(
         &paths.claude,
@@ -1510,11 +1512,11 @@ async fn provider_import_rechecks_current_application_listener_on_confirmation(
 #[tokio::test]
 async fn provider_backup_imports_saved_reasoning_preferences_into_shared_agent_catalogs(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
     use varyai_backend::{
         proxy::providers::codex_oauth_auth::CodexOAuthManager,
         services::intent_routing::{effort::Capability, menu},
     };
-    use std::sync::Arc;
     let (dir, paths) = fixture()?;
     write(
         &paths.provider_backup,
@@ -1622,7 +1624,8 @@ fn codex_import_keeps_catalog_levels_when_the_selected_model_is_also_listed(
         return Err("API fixture".into());
     };
     assert_eq!(models.len(), 1);
-    let capability = varyai_backend::services::intent_routing::effort::Capability::parse(&models[0]);
+    let capability =
+        varyai_backend::services::intent_routing::effort::Capability::parse(&models[0]);
     assert_eq!(capability.levels, ["low", "high", "max"]);
     assert_eq!(models[0]["defaultReasoningLevel"], "max");
     assert_eq!(capability.default_level.as_deref(), Some("max"));
@@ -1906,8 +1909,8 @@ async fn spawn_mock_models_server(
 #[tokio::test]
 async fn cc_switch_import_filters_models_absent_from_vendor_list_and_preserves_valid_preferences(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 
     let (base_url, server) = spawn_mock_models_server(
         axum::http::StatusCode::OK,
@@ -2010,8 +2013,8 @@ async fn cc_switch_import_filters_models_absent_from_vendor_list_and_preserves_v
 #[tokio::test]
 async fn cc_switch_import_clears_selected_models_when_none_exist_in_vendor_list(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 
     let (base_url, server) = spawn_mock_models_server(
         axum::http::StatusCode::OK,
@@ -2088,8 +2091,8 @@ async fn cc_switch_import_clears_selected_models_when_none_exist_in_vendor_list(
 #[tokio::test]
 async fn cc_switch_import_keeps_models_when_vendor_catalog_is_unavailable_or_empty(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 
     for (status, body) in [
         (axum::http::StatusCode::NOT_FOUND, json!({"error": "none"})),

@@ -1,13 +1,10 @@
 //! Device-local quota history and explicit, identity-bound Codex controls.
 pub mod core;
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
+mod expiry_matrix_tests;
 pub mod network;
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
-mod expiry_matrix_tests;
-use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
-use varyai_backend::services::intent_routing::catalog::ExecutionCredentials;
-use varyai_backend::services::subscription::SubscriptionQuota;
 pub use core::{CreditsMode, Point, Policy, ResetCard};
 use core::{Entry, Store};
 use sha2::{Digest, Sha256};
@@ -20,6 +17,9 @@ use std::{
     },
 };
 use tokio::sync::Mutex;
+use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+use varyai_backend::services::intent_routing::catalog::ExecutionCredentials;
+use varyai_backend::services::subscription::SubscriptionQuota;
 
 const FAILED: &str = "quotaPanel.failed";
 const STORAGE: &str = "quotaPanel.storage";
@@ -90,10 +90,12 @@ impl FileStore {
             return Err(STORAGE.into());
         }
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || varyai_backend::config::atomic_write_private(&path, &bytes))
-            .await
-            .map_err(|_| STORAGE)?
-            .map_err(|_| STORAGE)?;
+        tokio::task::spawn_blocking(move || {
+            varyai_backend::config::atomic_write_private(&path, &bytes)
+        })
+        .await
+        .map_err(|_| STORAGE)?
+        .map_err(|_| STORAGE)?;
         *guard = Some(next);
         Ok(result)
     }
@@ -681,7 +683,8 @@ impl varyai_backend::services::quota_panel::QuotaPanelRuntime for OpsQuotaPanelR
         credit: &'a str,
         automatic: bool,
         week: bool,
-    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Result<network::Outcome, String>> {
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Result<network::Outcome, String>>
+    {
         Box::pin(self.0.consume(account, identity, credit, automatic, week))
     }
 }

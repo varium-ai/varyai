@@ -151,9 +151,17 @@ pub fn paginated_codex_recycle_restore_and_purge_own_every_page_not_neighbor() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "paginated_codex_recycle_restore_and_purge_own_every_page_not_neighbor"])
-            .env(FIXTURE, &root).env("CC_SWITCH_TEST_HOME", &root).env("HOME", &root)
-            .env("CODEX_HOME", root.join("codex")).env_remove("CODEX_SQLITE_HOME").status().unwrap();
+            .args([
+                "--exact",
+                "paginated_codex_recycle_restore_and_purge_own_every_page_not_neighbor",
+            ])
+            .env(FIXTURE, &root)
+            .env("CC_SWITCH_TEST_HOME", &root)
+            .env("HOME", &root)
+            .env("CODEX_HOME", root.join("codex"))
+            .env_remove("CODEX_SQLITE_HOME")
+            .status()
+            .unwrap();
         assert!(status.success());
         return;
     };

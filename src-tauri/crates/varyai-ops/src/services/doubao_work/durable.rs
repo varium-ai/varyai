@@ -1,11 +1,11 @@
 //! Encrypted native history mappings, scoped to the official conversation identity.
-use varyai_backend::proxy::intent::checkpoint::{Context, Store as Cipher};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Mutex,
 };
+use varyai_backend::proxy::intent::checkpoint::{Context, Store as Cipher};
 
 pub(super) struct Store {
     directory: PathBuf,

@@ -257,8 +257,10 @@ pub(super) fn cc_switch(path: &Path) -> Result<Vec<Candidate>, String> {
                         text(provider, &["name"]),
                         &provider["settingsConfig"],
                     );
-                    c.record.icon =
-                        varyai_backend::services::provider_icons::imported(&text(provider, &["icon"]), None);
+                    c.record.icon = varyai_backend::services::provider_icons::imported(
+                        &text(provider, &["icon"]),
+                        None,
+                    );
                     apply_meta(&mut c, &provider["meta"]);
                     out.push(c);
                 }
@@ -526,7 +528,9 @@ fn magpie_key_models(provider: &Value, key: &str) -> Option<Vec<String>> {
                     .as_array()
                     .is_some_and(|keys| keys.iter().any(|key| key.as_str() == Some(&reference)))
             })
-            .filter_map(|row| varyai_backend::services::routing_upstreams::model_id(row).map(str::to_owned))
+            .filter_map(|row| {
+                varyai_backend::services::routing_upstreams::model_id(row).map(str::to_owned)
+            })
             .collect()
     })
 }

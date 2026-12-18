@@ -103,11 +103,7 @@ impl OriginalEvidence {
         )
     }
 
-    pub fn observe_xai_original_end(
-        &mut self,
-        unfinished_frame: bool,
-        unfinished_utf8: bool,
-    ) {
+    pub fn observe_xai_original_end(&mut self, unfinished_frame: bool, unfinished_utf8: bool) {
         let end = CompletionObservation::EntityEnd {
             reached_eof: true,
             unfinished_frame,
@@ -361,10 +357,7 @@ pub struct VerifiedCompletion {
 }
 
 impl VerifiedCompletion {
-    pub fn validate_sse(
-        self,
-        state: &SseRestorationState,
-    ) -> Result<(), RestoreError> {
+    pub fn validate_sse(self, state: &SseRestorationState) -> Result<(), RestoreError> {
         let same_attempt = state
             .completion_attempt()
             .is_some_and(|actual| self.attempt.matches(actual));
@@ -471,13 +464,12 @@ impl JsonCompletionVerifier {
         let evidence = if matches_protocol && completion.permits_completion() {
             (|| {
                 let parsed = parsed.ok_or(RestoreError::RestoreFailed)?;
-                let original =
-                    crate::restoration_contract::OriginalResponseObservation::json(
-                        parsed.as_value(),
-                        pair.upstream(),
-                        attempt.clone(),
-                        budget.clone(),
-                    )?;
+                let original = crate::restoration_contract::OriginalResponseObservation::json(
+                    parsed.as_value(),
+                    pair.upstream(),
+                    attempt.clone(),
+                    budget.clone(),
+                )?;
                 let mut inspection = crate::response_restoration::ResponsesJsonInspection::begin(
                     lease,
                     binding,
@@ -1365,16 +1357,16 @@ fn native_json_digest(source: &Value) -> Result<[u8; 32], RestoreError> {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod c5_native_completion_tests {
     use super::*;
-    use varyai_protocol_bridge::Protocol;
-use crate::{
-            restoration_contract::{ContinuityScope, IngressNamespace, UpstreamProtocol},
-            tokenization::{DlpRequestLease, DlpTokenStore},
-        };
+    use crate::{
+        restoration_contract::{ContinuityScope, IngressNamespace, UpstreamProtocol},
+        tokenization::{DlpRequestLease, DlpTokenStore},
+    };
     use std::{
         cell::Cell,
         io::{Cursor, Read},
         rc::Rc,
     };
+    use varyai_protocol_bridge::Protocol;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -2290,11 +2282,16 @@ impl UpstreamSseEvidenceTracker {
         self.state.take().ok_or(RestoreError::RestoreFailed)
     }
 
-    pub fn set_inspection(&mut self, inspection: Option<crate::response_restoration::ResponsesSseInspection>) {
+    pub fn set_inspection(
+        &mut self,
+        inspection: Option<crate::response_restoration::ResponsesSseInspection>,
+    ) {
         self.inspection = inspection;
     }
 
-    pub fn take_inspection(&mut self) -> Option<crate::response_restoration::ResponsesSseInspection> {
+    pub fn take_inspection(
+        &mut self,
+    ) -> Option<crate::response_restoration::ResponsesSseInspection> {
         self.inspection.take()
     }
 
@@ -2316,4 +2313,3 @@ impl UpstreamSseEvidenceTracker {
         self.state.is_some()
     }
 }
-

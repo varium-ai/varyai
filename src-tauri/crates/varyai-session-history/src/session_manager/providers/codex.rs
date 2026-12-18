@@ -525,8 +525,8 @@ fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
-    use varyai_backend::codex_state_db::CODEX_STATE_DB_FILENAME;
     use tempfile::tempdir;
+    use varyai_backend::codex_state_db::CODEX_STATE_DB_FILENAME;
 
     fn write_codex_session(path: &Path, session_id: &str, message: &str) {
         std::fs::write(

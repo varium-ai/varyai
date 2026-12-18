@@ -634,13 +634,15 @@ pub(super) async fn quota(account: &Account) -> Result<QuotaObservation, String>
     if let Some((used, total)) =
         amounts.filter(|(used, total)| used.is_finite() && total.is_finite() && *total > 0.0)
     {
-        quota.tiers.push(varyai_backend::services::subscription::QuotaTier {
-            name: "credits".into(),
-            utilization: (used / total * 100.0).clamp(0.0, 100.0),
-            resets_at: reset_at,
-            used_value_usd: None,
-            max_value_usd: None,
-        });
+        quota
+            .tiers
+            .push(varyai_backend::services::subscription::QuotaTier {
+                name: "credits".into(),
+                utilization: (used / total * 100.0).clamp(0.0, 100.0),
+                resets_at: reset_at,
+                used_value_usd: None,
+                max_value_usd: None,
+            });
     }
     Ok(QuotaObservation {
         quota,

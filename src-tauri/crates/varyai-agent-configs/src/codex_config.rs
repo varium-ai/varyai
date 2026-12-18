@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::error::AppError;
 use crate::fs_io::{
     atomic_write, delete_file, get_home_dir, path_is_within, read_json_file,
     sanitize_provider_name, write_json_file, write_text_file,
 };
-use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use once_cell::sync::OnceCell;
@@ -1619,10 +1619,7 @@ fn codex_catalog_model_entry(
     entry_obj.insert("context_window".to_string(), json!(context_window));
     entry_obj.insert("max_context_window".to_string(), json!(context_window));
     entry_obj.insert("priority".to_string(), json!(1000 + priority));
-    let tiers = crate::speed::for_model(
-        spec.service_tiers.as_deref(),
-        &spec.model,
-    );
+    let tiers = crate::speed::for_model(spec.service_tiers.as_deref(), &spec.model);
     let mut speeds = json!({});
     crate::speed::advertise(&mut speeds, &tiers);
     if let Some(speeds) = speeds.as_object() {

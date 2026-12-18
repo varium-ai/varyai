@@ -266,7 +266,6 @@ async fn query_claude_quota(access_token: &str) -> Result<SubscriptionQuota, Str
     Ok(parse_claude_quota(&body))
 }
 
-
 // ── Codex 凭据读取 ──────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -293,8 +292,8 @@ type CodexCredentials = (
 /// Read the credential store selected by Codex, following Magpie's readCodexLogin.
 /// File mode never consults the keychain; auto alone may fall back to the file.
 pub fn read_codex_credentials() -> Result<CodexCredentials, String> {
-    let config =
-        std::fs::read_to_string(varyai_backend::codex_config::get_codex_config_path()).unwrap_or_default();
+    let config = std::fs::read_to_string(varyai_backend::codex_config::get_codex_config_path())
+        .unwrap_or_default();
     read_codex_credentials_for_store(
         &config,
         cfg!(target_os = "macos"),
@@ -582,7 +581,9 @@ pub async fn query_codex_quota_at(
         )
         .header(
             "User-Agent",
-            varyai_backend::codex_client::user_agent(&varyai_backend::codex_client::current_version()),
+            varyai_backend::codex_client::user_agent(
+                &varyai_backend::codex_client::current_version(),
+            ),
         )
         .header("Accept", "application/json");
 

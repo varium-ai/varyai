@@ -958,10 +958,7 @@ impl<'native> NativeSseObservation<'native> {
         self.frames.len()
     }
 
-    pub fn frame(
-        &self,
-        index: usize,
-    ) -> Option<&'native NativeSseFrameObservation<'native>> {
+    pub fn frame(&self, index: usize) -> Option<&'native NativeSseFrameObservation<'native>> {
         self.frames.as_slice().get(index).copied()
     }
 
@@ -993,10 +990,7 @@ impl<'native> NativeSseSnapshotSelection<'native> {
         }
     }
     /// Explicit native Chat choice selection; carries no completion authority.
-    pub fn chat_choice(
-        frame_index: usize,
-        native: &'native Value,
-    ) -> Self {
+    pub fn chat_choice(frame_index: usize, native: &'native Value) -> Self {
         Self {
             chat_choice: true,
             ..Self::new(frame_index, native)
@@ -1139,10 +1133,7 @@ impl<'native> NativeSseTextStream<'native> {
     }
 
     /// One explicit policy for the entire decoded stream, including split references.
-    pub fn with_policy(
-        fragments: &'native [&'native Value],
-        policy: TextPolicy,
-    ) -> Self {
+    pub fn with_policy(fragments: &'native [&'native Value], policy: TextPolicy) -> Self {
         Self {
             fragments,
             policy: Some(policy),
@@ -1818,8 +1809,7 @@ pub fn stage_native_sse<'native>(
 ) -> Result<StagedNativeSse<'native>, RestoreError> {
     if matches!(
         observed.client().protocol(),
-        varyai_protocol_bridge::Protocol::Anthropic
-            | varyai_protocol_bridge::Protocol::Gemini
+        varyai_protocol_bridge::Protocol::Anthropic | varyai_protocol_bridge::Protocol::Gemini
     ) {
         return Err(RestoreError::RestoreUnsupported);
     }

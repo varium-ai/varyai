@@ -340,10 +340,7 @@ pub fn provider_binding_digest(
     )
 }
 
-pub fn response_id_digest(
-    key: &[u8; 32],
-    response_id: &str,
-) -> Result<[u8; 32], TokenError> {
+pub fn response_id_digest(key: &[u8; 32], response_id: &str) -> Result<[u8; 32], TokenError> {
     keyed_digest(key, b"vary-dlp-response-id-v1\0", &[response_id.as_bytes()])
 }
 
@@ -398,8 +395,8 @@ pub fn native_delivered_evidence(
     delivered: &serde_json::Value,
     fragment_limit: usize,
 ) -> Result<CompletedEvidence, TokenError> {
-    use varyai_protocol_bridge::Protocol;
     use std::io::{self, Write};
+    use varyai_protocol_bridge::Protocol;
 
     struct DigestWriter<'a> {
         mac: Option<&'a mut Hmac<Sha256>>,

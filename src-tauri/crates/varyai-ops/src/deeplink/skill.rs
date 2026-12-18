@@ -39,12 +39,13 @@ pub fn import_skill_from_deeplink(
     // `../../../releases/download/v1/evil` 之类会把落点改写成攻击者可上传的
     // release asset。主防线在 SkillService::download_repo，这里是入库前的纵深拦截，
     // 让用户当场看到错误而不是让脏数据沉淀进 skill_repos 表。
-    crate::services::skill::SkillService::validate_repo_ref(&owner, &name, &branch)
-        .map_err(|_| {
+    crate::services::skill::SkillService::validate_repo_ref(&owner, &name, &branch).map_err(
+        |_| {
             AppError::InvalidInput(format!(
                 "Invalid skill repository reference: '{owner}/{name}' branch '{branch}'"
             ))
-        })?;
+        },
+    )?;
 
     // Create SkillRepo
     let repo = SkillRepo {

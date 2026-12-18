@@ -970,4 +970,3 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_request_counts: Option<BTreeMap<String, u64>>,
 }
-

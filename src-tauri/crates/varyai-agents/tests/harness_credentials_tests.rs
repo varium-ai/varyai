@@ -5,15 +5,13 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use varyai_backend::config::atomic_write_private;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::{
     at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
-    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
-    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+    model_wire, models, native, parse, preferred_api, projections, put, read, selection, FileEdit,
+    Manager, Model, ModelVisibility, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
 };
-use varyai_backend::config::atomic_write_private;
-
-
 
 const KEY: &str = "VARYAI_HARNESS_GATEWAY_KEY";
 
@@ -56,7 +54,8 @@ fn deepseek_native_credentials_follow_the_connection_lifecycle() -> Result<(), S
         assert!(stored["refs"][KEY].as_str() == Some(token.as_str()));
         assert!(stored["refs"]["NATIVE_API_KEY"] == "synthetic-native");
         assert!(stored["refs"]["MAGPIE_GATEWAY_KEY"] == "synthetic-other-manager");
-        let doc = varyai_backend::services::deepseek_harness::parse(&read(&profile)?.ok_or(FAILED)?)?;
+        let doc =
+            varyai_backend::services::deepseek_harness::parse(&read(&profile)?.ok_or(FAILED)?)?;
         let route = &doc["providers"]["varyai-provider-shared-catalog"]["config"]["providers"]
             ["varyai-shared-catalog"];
         assert_eq!(route["apiKeyEnv"], KEY);
@@ -138,18 +137,21 @@ fn deepseek_native_credentials_upgrade_header_receipts_and_restore_the_original_
         applied_at_ms: None,
     })?;
     assert!(!credentials.exists());
-    varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
-        let next = manager
-            .refresh("deepseek-harness", &menu, "http://127.0.0.1:1")?
-            .ok_or(FAILED)?;
-        assert_eq!(next.files.len(), 2);
-        assert!(manager.status("deepseek-harness")?.configured);
-        let source = read(&profile)?.ok_or(FAILED)?;
-        assert!(source.contains("apiKeyEnv: VARYAI_HARNESS_GATEWAY_KEY"));
-        assert!(!source.contains("Bearer synthetic-only"));
-        manager.refresh("deepseek-harness", &menu, "http://127.0.0.1:1")?;
-        manager.disconnect("deepseek-harness")
-    })?;
+    varyai_backend::services::agent_clients::with_test_config(
+        &profile,
+        || -> Result<(), String> {
+            let next = manager
+                .refresh("deepseek-harness", &menu, "http://127.0.0.1:1")?
+                .ok_or(FAILED)?;
+            assert_eq!(next.files.len(), 2);
+            assert!(manager.status("deepseek-harness")?.configured);
+            let source = read(&profile)?.ok_or(FAILED)?;
+            assert!(source.contains("apiKeyEnv: VARYAI_HARNESS_GATEWAY_KEY"));
+            assert!(!source.contains("Bearer synthetic-only"));
+            manager.refresh("deepseek-harness", &menu, "http://127.0.0.1:1")?;
+            manager.disconnect("deepseek-harness")
+        },
+    )?;
     assert!(!profile.exists());
     assert!(!credentials.exists());
     Ok(())
@@ -204,55 +206,59 @@ fn deepseek_native_credentials_detect_external_changes_and_recover_on_refresh() 
         };
         let menu = support::fixture_menu();
         let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-        varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
-            manager.install(manager.build(
-                "deepseek-harness",
-                &menu,
-                "http://127.0.0.1:1",
-                selected,
-            )?)?;
-            if change == "auth-header" {
-                let source = read(&profile)?.ok_or(FAILED)?;
-                let mut doc = varyai_backend::services::deepseek_harness::parse(&source)?;
-                doc["providers"]["varyai-provider-shared-catalog"]["config"]["providers"]
-                    ["varyai-shared-catalog"]["headers"]["authorization"] =
-                    json!("Bearer synthetic-external");
-                fs::write(
-                    &profile,
-                    varyai_backend::services::deepseek_harness::encode(&source, &doc)?,
-                )
-                .map_err(|_| FAILED)?;
-            } else if change == "reference" {
-                let source = read(&profile)?
-                    .ok_or(FAILED)?
-                    .replace(KEY, "SYNTHETIC_OTHER_KEY");
-                fs::write(&profile, source).map_err(|_| FAILED)?;
-            } else if change == "missing-store" {
-                fs::remove_file(&credentials).map_err(|_| FAILED)?;
-            } else {
-                let mut stored: Value = serde_yaml::from_str(&read(&credentials)?.ok_or(FAILED)?)
+        varyai_backend::services::agent_clients::with_test_config(
+            &profile,
+            || -> Result<(), String> {
+                manager.install(manager.build(
+                    "deepseek-harness",
+                    &menu,
+                    "http://127.0.0.1:1",
+                    selected,
+                )?)?;
+                if change == "auth-header" {
+                    let source = read(&profile)?.ok_or(FAILED)?;
+                    let mut doc = varyai_backend::services::deepseek_harness::parse(&source)?;
+                    doc["providers"]["varyai-provider-shared-catalog"]["config"]["providers"]
+                        ["varyai-shared-catalog"]["headers"]["authorization"] =
+                        json!("Bearer synthetic-external");
+                    fs::write(
+                        &profile,
+                        varyai_backend::services::deepseek_harness::encode(&source, &doc)?,
+                    )
                     .map_err(|_| FAILED)?;
-                stored["refs"][KEY] = json!("synthetic-edited");
-                stored["refs"]["NATIVE_API_KEY"] = json!("synthetic-added");
-                fs::write(
-                    &credentials,
-                    serde_yaml::to_string(&stored).map_err(|_| FAILED)?,
-                )
-                .map_err(|_| FAILED)?;
-            }
-            assert!(manager.status("deepseek-harness")?.recovery_pending);
-            // External edits are silently merged back on refresh — no conflict.
-            manager.refresh("deepseek-harness", &menu, "http://127.0.0.1:1")?;
-            assert!(manager.status("deepseek-harness")?.configured);
-            manager.disconnect("deepseek-harness")?;
-            if change == "credential" {
-                let stored: Value = serde_yaml::from_str(&read(&credentials)?.ok_or(FAILED)?)
+                } else if change == "reference" {
+                    let source = read(&profile)?
+                        .ok_or(FAILED)?
+                        .replace(KEY, "SYNTHETIC_OTHER_KEY");
+                    fs::write(&profile, source).map_err(|_| FAILED)?;
+                } else if change == "missing-store" {
+                    fs::remove_file(&credentials).map_err(|_| FAILED)?;
+                } else {
+                    let mut stored: Value =
+                        serde_yaml::from_str(&read(&credentials)?.ok_or(FAILED)?)
+                            .map_err(|_| FAILED)?;
+                    stored["refs"][KEY] = json!("synthetic-edited");
+                    stored["refs"]["NATIVE_API_KEY"] = json!("synthetic-added");
+                    fs::write(
+                        &credentials,
+                        serde_yaml::to_string(&stored).map_err(|_| FAILED)?,
+                    )
                     .map_err(|_| FAILED)?;
-                assert!(stored["refs"].get(KEY).is_none());
-                assert!(stored["refs"]["NATIVE_API_KEY"] == "synthetic-added");
-            }
-            Ok(())
-        })?;
+                }
+                assert!(manager.status("deepseek-harness")?.recovery_pending);
+                // External edits are silently merged back on refresh — no conflict.
+                manager.refresh("deepseek-harness", &menu, "http://127.0.0.1:1")?;
+                assert!(manager.status("deepseek-harness")?.configured);
+                manager.disconnect("deepseek-harness")?;
+                if change == "credential" {
+                    let stored: Value = serde_yaml::from_str(&read(&credentials)?.ok_or(FAILED)?)
+                        .map_err(|_| FAILED)?;
+                    assert!(stored["refs"].get(KEY).is_none());
+                    assert!(stored["refs"]["NATIVE_API_KEY"] == "synthetic-added");
+                }
+                Ok(())
+            },
+        )?;
     }
     Ok(())
 }
@@ -327,18 +333,21 @@ fn deepseek_native_credentials_accept_empty_native_documents() -> Result<(), Str
         };
         let menu = support::fixture_menu();
         let selected = menu.default_model.as_deref().ok_or(FAILED)?;
-        varyai_backend::services::agent_clients::with_test_config(&profile, || -> Result<(), String> {
-            manager.install(manager.build(
-                "deepseek-harness",
-                &menu,
-                "http://127.0.0.1:1",
-                selected,
-            )?)?;
-            assert!(manager.status("deepseek-harness")?.configured);
-            manager.disconnect("deepseek-harness")?;
-            assert!(read(&credentials)?.as_deref() == Some(original));
-            Ok(())
-        })?;
+        varyai_backend::services::agent_clients::with_test_config(
+            &profile,
+            || -> Result<(), String> {
+                manager.install(manager.build(
+                    "deepseek-harness",
+                    &menu,
+                    "http://127.0.0.1:1",
+                    selected,
+                )?)?;
+                assert!(manager.status("deepseek-harness")?.configured);
+                manager.disconnect("deepseek-harness")?;
+                assert!(read(&credentials)?.as_deref() == Some(original));
+                Ok(())
+            },
+        )?;
     }
     Ok(())
 }

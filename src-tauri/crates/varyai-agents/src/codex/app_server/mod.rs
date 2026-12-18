@@ -305,9 +305,7 @@ impl varyai_backend::services::codex_app_server::CodexAppServerWorker for Worker
         Worker::first_sample_receiver(self)
     }
 
-    fn stop(
-        self: Box<Self>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    fn stop(self: Box<Self>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin((*self).stop())
     }
 }
@@ -453,13 +451,18 @@ pub fn start(
                                 let home = config
                                     .parent()
                                     .ok_or_else(|| "agentConnections.restartFailed".to_owned())?;
-                                varyai_backend::services::agent_connections::desktop::recover_codex(|| {
-                                    files_unchanged(&config, route, catalog.map(|sample| sample.0))
-                                        && !recovery_requests.busy()
-                                        && !activity::busy(home, 0).unwrap_or(true)
-                                        && platform::instances(home)
-                                            .is_ok_and(|servers| servers.is_empty())
-                                })
+                                varyai_backend::services::agent_connections::desktop::recover_codex(
+                                    || {
+                                        files_unchanged(
+                                            &config,
+                                            route,
+                                            catalog.map(|sample| sample.0),
+                                        ) && !recovery_requests.busy()
+                                            && !activity::busy(home, 0).unwrap_or(true)
+                                            && platform::instances(home)
+                                                .is_ok_and(|servers| servers.is_empty())
+                                    },
+                                )
                             })
                             .await;
                             if matches!(recovery, Ok(Ok(()))) {

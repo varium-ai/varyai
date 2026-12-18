@@ -36,10 +36,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn with_test_hermes_override<T>(
-    dir: Option<PathBuf>,
-    run: impl FnOnce() -> T,
-) -> T {
+pub(crate) fn with_test_hermes_override<T>(dir: Option<PathBuf>, run: impl FnOnce() -> T) -> T {
     struct Reset(Option<Option<PathBuf>>);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -54,7 +51,9 @@ pub(crate) fn with_test_hermes_override<T>(
 pub fn app_config_dir() -> PathBuf {
     CONFIG_HOST
         .get()
-        .map_or_else(crate::fs_io::get_device_config_dir, |h| (h.app_config_dir)())
+        .map_or_else(crate::fs_io::get_device_config_dir, |h| {
+            (h.app_config_dir)()
+        })
 }
 
 pub fn backup_retain_count() -> usize {

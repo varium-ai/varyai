@@ -5,14 +5,13 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use varyai_backend::config::atomic_write_private;
 use varyai_backend::services::agent_connections::document::Format;
 use varyai_backend::services::agent_connections::{
     at, build, build_with_token, desktop, desktop_config, harness_credentials, hermes, jsonc,
-    models, native, projections, put, read, selection, FileEdit, Manager, Model, ModelVisibility,
-    model_wire, parse, preferred_api, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
+    model_wire, models, native, parse, preferred_api, projections, put, read, selection, FileEdit,
+    Manager, Model, ModelVisibility, Receipt, APPS, CONFLICT, EMPTY, FAILED, INVALID_CONFIG,
 };
-use varyai_backend::config::atomic_write_private;
-
 
 use std::sync::Arc;
 
@@ -128,164 +127,167 @@ async fn source_suffix_reaches_every_agent_projection_and_existing_connections(
             continue;
         }
         let config = root.path().join(app).join("config");
-        varyai_backend::services::agent_clients::with_test_config(&config, || -> Result<(), String> {
-            let initial = build(app, &menu, "http://127.0.0.1:1", selected)?;
-            let mut prior_menu = legacy.clone();
-            if app == "pi" {
-                for (key, entry) in &mut prior_menu.models {
-                    entry.label = format!("{} (old)", menu.models[key].label);
-                }
-            }
-            if matches!(app, "workbuddy" | "workbuddy-ai") {
-                for entry in prior_menu.models.values_mut() {
-                    entry.label = format!("{} · legacy:{} · Relay", entry.label, entry.label);
-                }
-            }
-            let mut previous = build(app, &prior_menu, "http://127.0.0.1:1", selected)?;
-            if app == "pi" {
-                let old = previous.files[1].installed["defaultModel"]
-                    .as_str()
-                    .ok_or(FAILED)?;
-                previous.files[1].installed["enabledModels"] =
-                    json!(["native/keep", format!("varyai/{old}")]);
-                previous.files[1].write()?;
-            }
-            if matches!(app, "workbuddy" | "workbuddy-ai") {
-                for file in &previous.files {
-                    file.write()?;
-                }
-            }
-            let mut refreshed = build_with_token(
-                app,
-                &menu,
-                "http://127.0.0.1:1",
-                selected,
-                previous.token.clone(),
-                &ModelVisibility::default(),
-                Some(&previous),
-            )?;
-            if app == "pi" {
-                selection::preserve(&previous, &mut refreshed)?;
-                let current = &catalog[0].name;
-                assert_eq!(refreshed.files[1].installed["defaultModel"], *current);
-                assert_eq!(
-                    refreshed.files[1].installed["enabledModels"],
-                    json!(["native/keep", format!("varyai/{current}")])
-                );
-            }
-            for receipt in [&initial, &refreshed] {
+        varyai_backend::services::agent_clients::with_test_config(
+            &config,
+            || -> Result<(), String> {
+                let initial = build(app, &menu, "http://127.0.0.1:1", selected)?;
+                let mut prior_menu = legacy.clone();
                 if app == "pi" {
-                    let rows = receipt.files[0].installed["providers"]["varyai"]["models"]
-                        .as_array()
-                        .ok_or(FAILED)?;
-                    assert_eq!(rows.len(), 4);
-                    assert_ne!(catalog[0].group, catalog[2].group);
-                    assert_eq!(catalog[0].group, catalog[1].group);
-                    assert_eq!(catalog[2].group, catalog[3].group);
-                    for (row, model) in rows.iter().zip(&catalog) {
-                        assert_eq!(
-                            row["id"], model.name,
-                            "Pi must show only the current supplier"
-                        );
-                        assert_eq!(row["name"], row["id"]);
-                        assert_eq!(receipt.model_map[&model.name], model.id);
-                        assert_eq!(
-                            model_wire(
-                                &receipt.model_map,
-                                receipt.visible_models.as_deref(),
-                                &model.id
-                            ),
-                            model.name
-                        );
-                    }
-                }
-                for row in &catalog {
-                    // Gemini reads display names from the shared discovery endpoint.
-                    if app != "gemini" {
-                        assert!(
-                            receipt
-                                .files
-                                .iter()
-                                .any(|file| contains_label(&file.installed, &row.name)),
-                            "{app} source label missing"
-                        );
+                    for (key, entry) in &mut prior_menu.models {
+                        entry.label = format!("{} (old)", menu.models[key].label);
                     }
                 }
                 if matches!(app, "workbuddy" | "workbuddy-ai") {
-                    let document = &receipt.files.first().ok_or(FAILED)?.installed;
-                    let rows = document
-                        .as_array()
-                        .or_else(|| document["models"].as_array())
-                        .ok_or(FAILED)?;
-                    for model in &catalog {
-                        let row = rows
-                            .iter()
-                            .find(|row| row["name"] == model.name)
-                            .ok_or(FAILED)?;
-                        assert_eq!(
-                            row["id"], model.name,
-                            "{app} publishes a historical picker ID"
-                        );
-                        assert_eq!(
-                            model_wire(
-                                &receipt.model_map,
-                                receipt.visible_models.as_deref(),
-                                &model.id
-                            ),
-                            model.name,
-                            "{app} discovery must publish the current picker ID"
-                        );
+                    for entry in prior_menu.models.values_mut() {
+                        entry.label = format!("{} · legacy:{} · Relay", entry.label, entry.label);
                     }
-                    assert_eq!(
-                        rows.len(),
-                        catalog.len(),
-                        "{app} exposes historical aliases as extra rows"
-                    );
                 }
-            }
-            for (wire, alias) in &previous.model_map {
-                assert_eq!(
-                    refreshed.model_map.get(wire),
-                    Some(alias),
-                    "{app} lost a historical request alias"
-                );
-            }
-            if matches!(app, "workbuddy" | "workbuddy-ai") {
-                for file in &refreshed.files {
-                    file.write()?;
+                let mut previous = build(app, &prior_menu, "http://127.0.0.1:1", selected)?;
+                if app == "pi" {
+                    let old = previous.files[1].installed["defaultModel"]
+                        .as_str()
+                        .ok_or(FAILED)?;
+                    previous.files[1].installed["enabledModels"] =
+                        json!(["native/keep", format!("varyai/{old}")]);
+                    previous.files[1].write()?;
                 }
-                let repeated = build_with_token(
+                if matches!(app, "workbuddy" | "workbuddy-ai") {
+                    for file in &previous.files {
+                        file.write()?;
+                    }
+                }
+                let mut refreshed = build_with_token(
                     app,
                     &menu,
                     "http://127.0.0.1:1",
                     selected,
-                    refreshed.token.clone(),
+                    previous.token.clone(),
                     &ModelVisibility::default(),
-                    Some(&refreshed),
+                    Some(&previous),
                 )?;
-                assert_eq!(repeated.model_map, refreshed.model_map);
-                assert_eq!(repeated.visible_models, refreshed.visible_models);
-                assert_eq!(repeated.files[0].installed, refreshed.files[0].installed);
-            }
-            if app == "deepseek-harness" {
-                let file = refreshed
-                    .files
-                    .iter()
-                    .find(|file| matches!(file.format, Format::Cordis))
-                    .ok_or(FAILED)?;
-                let encoded = file
-                    .format
-                    .encode(file.original.as_deref(), &file.installed)?;
-                let actual = varyai_backend::services::deepseek_harness::parse(&encoded)?;
-                for row in &catalog {
-                    assert!(
-                        contains_label(&actual, &row.name),
-                        "Harness serialized source label missing"
+                if app == "pi" {
+                    selection::preserve(&previous, &mut refreshed)?;
+                    let current = &catalog[0].name;
+                    assert_eq!(refreshed.files[1].installed["defaultModel"], *current);
+                    assert_eq!(
+                        refreshed.files[1].installed["enabledModels"],
+                        json!(["native/keep", format!("varyai/{current}")])
                     );
                 }
-            }
-            Ok(())
-        })?;
+                for receipt in [&initial, &refreshed] {
+                    if app == "pi" {
+                        let rows = receipt.files[0].installed["providers"]["varyai"]["models"]
+                            .as_array()
+                            .ok_or(FAILED)?;
+                        assert_eq!(rows.len(), 4);
+                        assert_ne!(catalog[0].group, catalog[2].group);
+                        assert_eq!(catalog[0].group, catalog[1].group);
+                        assert_eq!(catalog[2].group, catalog[3].group);
+                        for (row, model) in rows.iter().zip(&catalog) {
+                            assert_eq!(
+                                row["id"], model.name,
+                                "Pi must show only the current supplier"
+                            );
+                            assert_eq!(row["name"], row["id"]);
+                            assert_eq!(receipt.model_map[&model.name], model.id);
+                            assert_eq!(
+                                model_wire(
+                                    &receipt.model_map,
+                                    receipt.visible_models.as_deref(),
+                                    &model.id
+                                ),
+                                model.name
+                            );
+                        }
+                    }
+                    for row in &catalog {
+                        // Gemini reads display names from the shared discovery endpoint.
+                        if app != "gemini" {
+                            assert!(
+                                receipt
+                                    .files
+                                    .iter()
+                                    .any(|file| contains_label(&file.installed, &row.name)),
+                                "{app} source label missing"
+                            );
+                        }
+                    }
+                    if matches!(app, "workbuddy" | "workbuddy-ai") {
+                        let document = &receipt.files.first().ok_or(FAILED)?.installed;
+                        let rows = document
+                            .as_array()
+                            .or_else(|| document["models"].as_array())
+                            .ok_or(FAILED)?;
+                        for model in &catalog {
+                            let row = rows
+                                .iter()
+                                .find(|row| row["name"] == model.name)
+                                .ok_or(FAILED)?;
+                            assert_eq!(
+                                row["id"], model.name,
+                                "{app} publishes a historical picker ID"
+                            );
+                            assert_eq!(
+                                model_wire(
+                                    &receipt.model_map,
+                                    receipt.visible_models.as_deref(),
+                                    &model.id
+                                ),
+                                model.name,
+                                "{app} discovery must publish the current picker ID"
+                            );
+                        }
+                        assert_eq!(
+                            rows.len(),
+                            catalog.len(),
+                            "{app} exposes historical aliases as extra rows"
+                        );
+                    }
+                }
+                for (wire, alias) in &previous.model_map {
+                    assert_eq!(
+                        refreshed.model_map.get(wire),
+                        Some(alias),
+                        "{app} lost a historical request alias"
+                    );
+                }
+                if matches!(app, "workbuddy" | "workbuddy-ai") {
+                    for file in &refreshed.files {
+                        file.write()?;
+                    }
+                    let repeated = build_with_token(
+                        app,
+                        &menu,
+                        "http://127.0.0.1:1",
+                        selected,
+                        refreshed.token.clone(),
+                        &ModelVisibility::default(),
+                        Some(&refreshed),
+                    )?;
+                    assert_eq!(repeated.model_map, refreshed.model_map);
+                    assert_eq!(repeated.visible_models, refreshed.visible_models);
+                    assert_eq!(repeated.files[0].installed, refreshed.files[0].installed);
+                }
+                if app == "deepseek-harness" {
+                    let file = refreshed
+                        .files
+                        .iter()
+                        .find(|file| matches!(file.format, Format::Cordis))
+                        .ok_or(FAILED)?;
+                    let encoded = file
+                        .format
+                        .encode(file.original.as_deref(), &file.installed)?;
+                    let actual = varyai_backend::services::deepseek_harness::parse(&encoded)?;
+                    for row in &catalog {
+                        assert!(
+                            contains_label(&actual, &row.name),
+                            "Harness serialized source label missing"
+                        );
+                    }
+                }
+                Ok(())
+            },
+        )?;
     }
     Ok(())
 }

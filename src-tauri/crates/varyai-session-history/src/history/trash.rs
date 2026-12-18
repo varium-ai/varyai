@@ -575,8 +575,10 @@ fn finish_at(
         stage.set("phase");
         let mut hash = deleted.manifest.clone();
         let trash_adapter = adapter(grant.agent);
-        let recover_purging =
-            !purge && trash_adapter.supports_purging_recovery() && phase == Phase::Purging && hash.is_some();
+        let recover_purging = !purge
+            && trash_adapter.supports_purging_recovery()
+            && phase == Phase::Purging
+            && hash.is_some();
         if !trash_adapter.is_vary_only()
             && ((purge && phase == Phase::Restored)
                 || (!purge

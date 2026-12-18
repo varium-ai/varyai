@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
-use varyai_backend::error::AppError;
 use crate::services::skill::{skill_state_read_guard, skill_state_write_guard};
+use varyai_backend::error::AppError;
 
 // Re-export archive functions for use by transport layers.
 pub use super::webdav_sync_archive::{
@@ -142,7 +142,9 @@ impl RemoteLayout {
 
 // ─── Snapshot building ───────────────────────────────────────
 
-pub fn build_local_snapshot(db: &varyai_backend::database::Database) -> Result<LocalSnapshot, AppError> {
+pub fn build_local_snapshot(
+    db: &varyai_backend::database::Database,
+) -> Result<LocalSnapshot, AppError> {
     // Keep the DB's skill rows and the filesystem SSOT at one logical point in
     // time. Skill writers take the matching write guard around both mutations.
     let _skill_state_guard = skill_state_read_guard();
@@ -728,12 +730,12 @@ mod tests {
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod security_publication_test_support {
+    use std::path::PathBuf;
     use varyai_backend::database::{CustomSecurityRule, Database, SecurityAuditSettings};
     use varyai_backend::proxy::security::runtime::{
         get_security_runtime, reload_security_runtime, set_security_runtime_for_test,
         SecurityRuntimeConfig,
     };
-    use std::path::PathBuf;
 
     pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -908,10 +910,7 @@ pub mod security_publication_test_support {
             &mut body,
         )?
         .ok_or("closed policy must reject HTTP admission")?;
-        assert_eq!(
-            response.status(),
-            http::StatusCode::SERVICE_UNAVAILABLE
-        );
+        assert_eq!(response.status(), http::StatusCode::SERVICE_UNAVAILABLE);
         Ok(())
     }
 

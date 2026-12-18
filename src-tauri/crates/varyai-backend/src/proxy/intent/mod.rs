@@ -7,9 +7,6 @@ mod catalog_continuation_http_tests;
 mod catalog_continuation_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod chat_usage_tests;
-mod trae;
-#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
-mod trae_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod codex_replay_tests;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
@@ -18,12 +15,15 @@ pub(super) mod identity;
 mod legacy_codex;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod legacy_codex_tests;
-pub use varyai_intent_core::proxy::{
-    chat_usage, checkpoint, codex_replay, compaction, continuation, length, replay_recovery,
-};
+mod trae;
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
+mod trae_tests;
 pub use codex_replay::{is_instruction_message, is_page_context as is_codex_page_context};
 pub use compaction::is_anthropic_compaction;
 pub use length::{empty_reasoning, visible_reasoning};
+pub use varyai_intent_core::proxy::{
+    chat_usage, checkpoint, codex_replay, compaction, continuation, length, replay_recovery,
+};
 pub mod native;
 mod native_gateway;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]

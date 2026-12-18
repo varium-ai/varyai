@@ -215,11 +215,9 @@ impl<'a> TrashPlanContext<'a> {
         let file = crate::history::trash::files::open_regular_at(self.home, rel)?;
         let len = file.metadata().map_err(|_| crate::history::STALE)?.len();
         let mut line = Vec::new();
-        BufReader::new(
-            crate::history::compression::reader(file, rel, len)?.take(max_bytes as u64),
-        )
-        .read_until(b'\n', &mut line)
-        .map_err(|_| crate::history::FAILED)?;
+        BufReader::new(crate::history::compression::reader(file, rel, len)?.take(max_bytes as u64))
+            .read_until(b'\n', &mut line)
+            .map_err(|_| crate::history::FAILED)?;
         let raw_len = line.len();
         let value = serde_json::from_slice(&line).map_err(|_| crate::history::UNSUPPORTED)?;
         Ok((value, raw_len))

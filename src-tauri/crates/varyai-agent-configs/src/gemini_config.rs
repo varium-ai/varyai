@@ -1,5 +1,5 @@
-use crate::fs_io::{get_home_dir, write_text_file};
 use crate::error::AppError;
+use crate::fs_io::{get_home_dir, write_text_file};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;

@@ -5,8 +5,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter,
-    ProjectionContext,
+    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter, ProjectionContext,
 };
 use varyai_backend::app_config::MultiAppConfig;
 use varyai_backend::config::ConfigStatus;
@@ -94,7 +93,11 @@ impl ClientIntegrationAdapter for OpenCodePlugin {
                         "models": models,
                     })),
                 )?;
-                put(value, &["model".into()], Some(json!(format!("varyai/{selected}"))))
+                put(
+                    value,
+                    &["model".into()],
+                    Some(json!(format!("varyai/{selected}"))),
+                )
             },
         )?);
         Ok(())

@@ -163,7 +163,8 @@ impl Capability {
     }
 
     pub fn for_provider(provider: &impl SettingsProvider, model: &str) -> Self {
-        let mut resolved = provider.settings_config()
+        let mut resolved = provider
+            .settings_config()
             .pointer("/modelCatalog/models")
             .and_then(Value::as_array)
             .and_then(|entries| {
@@ -174,7 +175,8 @@ impl Capability {
             .cloned()
             .unwrap_or_else(|| json!({"model":model}));
         for field in ["routingModelCapabilities", "routingPublicCapabilities"] {
-            if let Some(fallback) = provider.settings_config()
+            if let Some(fallback) = provider
+                .settings_config()
                 .get(field)
                 .and_then(|map| map.get(model))
             {
@@ -631,10 +633,10 @@ mod tests {
     #[test]
     fn vendor_declarations_take_precedence_over_public_fallbacks() {
         let provider = serde_json::json!({
-                "modelCatalog":{"models":[{"model":"known"},{"model":"disabled","supportsReasoning":false},{"model":"limited","reasoningLevels":[]}]},
-                "routingModelCapabilities":{"known":{"reasoningLevels":["low","high"]}},
-                "routingPublicCapabilities":{"known":{"reasoningLevels":["medium","max"]},"disabled":{"reasoningLevels":["high"]},"limited":{"reasoningLevels":["high"]}}
-            });
+            "modelCatalog":{"models":[{"model":"known"},{"model":"disabled","supportsReasoning":false},{"model":"limited","reasoningLevels":[]}]},
+            "routingModelCapabilities":{"known":{"reasoningLevels":["low","high"]}},
+            "routingPublicCapabilities":{"known":{"reasoningLevels":["medium","max"]},"disabled":{"reasoningLevels":["high"]},"limited":{"reasoningLevels":["high"]}}
+        });
         assert_eq!(
             super::Capability::for_provider(&provider, "known").levels,
             ["low", "high"]

@@ -1,13 +1,13 @@
 //! Exact Anthropic block replay; tool-result bodies never become delivered authority.
 use serde_json::Value;
 
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        completed_context::ActualAttemptBinding,
-        payload_budget::PayloadBudget,
-        restoration_contract::{ClientProtocol, ContractError, HistoryClaim, RequestObservation},
-        tokenization::{DlpRequestLease, TokenError},
-    };
+    completed_context::ActualAttemptBinding,
+    payload_budget::PayloadBudget,
+    restoration_contract::{ClientProtocol, ContractError, HistoryClaim, RequestObservation},
+    tokenization::{DlpRequestLease, TokenError},
+};
+use varyai_protocol_bridge::Protocol;
 
 /// Strict shared lookup/import only; the caller supplies complete delivered blocks.
 pub fn import_delivered(

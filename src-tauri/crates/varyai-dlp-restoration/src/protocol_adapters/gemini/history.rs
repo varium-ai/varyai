@@ -2,14 +2,14 @@
 use http::{Method, Uri};
 use serde_json::Value;
 
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        completed_context::ActualAttemptBinding,
-        payload_budget::PayloadBudget,
-        request_plan::PlanError,
-        restoration_contract::{ClientProtocol, ContractError, HistoryClaim, RequestObservation},
-        tokenization::{DlpRequestLease, TokenError},
-    };
+    completed_context::ActualAttemptBinding,
+    payload_budget::PayloadBudget,
+    request_plan::PlanError,
+    restoration_contract::{ClientProtocol, ContractError, HistoryClaim, RequestObservation},
+    tokenization::{DlpRequestLease, TokenError},
+};
+use varyai_protocol_bridge::Protocol;
 
 /// Consume only the shared exact delivered lookup and import authority.
 pub fn import_delivered(

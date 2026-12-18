@@ -8,8 +8,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};
 use varyai_backend::agent_plugin::{
-    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter,
-    ProjectionContext,
+    AgentPlugin, ClientIntegrationAdapter, DefaultModelAdapter, McpConfigAdapter, ProjectionContext,
 };
 use varyai_backend::app_config::MultiAppConfig;
 use varyai_backend::config::{self, ConfigStatus};
@@ -147,8 +146,9 @@ impl ClientIntegrationAdapter for ClaudePlugin {
             if let Some(available) = value.get_mut("availableModels") {
                 let available = available.as_array_mut().ok_or(FAILED)?;
                 available.retain(|id| {
-                    !id.as_str()
-                        .is_some_and(|id| previous.is_some_and(|old| old.model_map.contains_key(id)))
+                    !id.as_str().is_some_and(|id| {
+                        previous.is_some_and(|old| old.model_map.contains_key(id))
+                    })
                 });
                 for model in &catalog {
                     let id = json!(model.id);

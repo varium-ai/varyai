@@ -8,8 +8,8 @@ use tempfile::TempDir;
 use varyai_backend::database::Database;
 use varyai_backend::provider::Provider;
 use varyai_backend::services::agent_connections;
-use varyai_ops::services::profile_bundle;
 use varyai_backend::services::proxy::ProxyService;
+use varyai_ops::services::profile_bundle;
 
 struct TempHome {
     #[allow(dead_code)]
@@ -159,8 +159,9 @@ async fn queued_resource_edits_reach_other_agents_while_codex_is_busy(
     let held = service.lock_switch_for_app("codex").await;
     let ready = async {
         for model in ["synthetic-first-edit", "synthetic-newest-edit"] {
-            if let varyai_backend::services::routing_upstreams::UpstreamSource::Api { models, .. } =
-                &mut record.source
+            if let varyai_backend::services::routing_upstreams::UpstreamSource::Api {
+                models, ..
+            } = &mut record.source
             {
                 *models = vec![json!({"model":model})];
             }
@@ -357,7 +358,6 @@ async fn slow_agent_restore_does_not_delay_other_agent_restoration(
     Ok(())
 }
 
-
 #[tokio::test]
 #[serial]
 #[cfg(target_os = "macos")]
@@ -422,9 +422,7 @@ async fn desktop_model_visibility_survives_refresh_resume_and_reapply(
     assert_eq!(
         receipt
             .model_map
-            .get(&varyai_backend::claude_desktop_config::shared_plain_model_name(
-                &catalog[1].id
-            )),
+            .get(&varyai_backend::claude_desktop_config::shared_plain_model_name(&catalog[1].id)),
         Some(&catalog[1].id)
     );
     assert_eq!(
@@ -598,7 +596,6 @@ async fn desktop_model_visibility_survives_refresh_resume_and_reapply(
     Ok(())
 }
 
-
 #[tokio::test]
 #[serial]
 async fn shared_catalog_profiles_capture_apply_and_undo_without_legacy_providers(
@@ -716,15 +713,14 @@ async fn shared_catalog_profiles_capture_apply_and_undo_without_legacy_providers
         }
         let preview = profile_bundle::ProfileBundleService::preview(&state, &saved.id)?;
         assert_eq!(preview.changes.len(), apps.len());
-        let harness_path = varyai_backend::services::agent_clients::config_path("deepseek-harness")?;
+        let harness_path =
+            varyai_backend::services::agent_clients::config_path("deepseek-harness")?;
         let live = std::fs::read_to_string(&harness_path)?;
         std::fs::write(&harness_path, format!("# Synthetic external edit\n{live}"))?;
-        assert!(profile_bundle::ProfileBundleService::apply(
-            &state,
-            &saved.id,
-            &preview.revision
-        )
-        .is_err());
+        assert!(
+            profile_bundle::ProfileBundleService::apply(&state, &saved.id, &preview.revision)
+                .is_err()
+        );
         let preview = profile_bundle::ProfileBundleService::preview(&state, &saved.id)?;
         let result =
             profile_bundle::ProfileBundleService::apply(&state, &saved.id, &preview.revision)?;
@@ -1129,9 +1125,10 @@ async fn explicit_agent_reapply_preserves_external_settings_and_does_not_require
     std::fs::OpenOptions::new()
         .write(true)
         .open(&rollout)?
-        .set_times(std::fs::FileTimes::new().set_modified(
-            std::time::SystemTime::now() - std::time::Duration::from_secs(120),
-        ))?;
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)),
+        )?;
     service.stop_with_restore().await?;
     let restored: toml::Value = std::fs::read_to_string(&codex)?.parse()?;
     assert_eq!(restored["model"].as_str(), Some("external-choice"));
@@ -1146,7 +1143,6 @@ async fn explicit_agent_reapply_preserves_external_settings_and_does_not_require
     assert_eq!(restored_provider, "external");
     Ok(())
 }
-
 
 #[tokio::test]
 #[serial]
@@ -1184,7 +1180,10 @@ async fn automatic_groups_reach_global_execution_and_reseat_clients_when_discove
             },
         })?);
     }
-    let group = db.intent_routing_catalog_with_providers(None)?.groups.remove(0);
+    let group = db
+        .intent_routing_catalog_with_providers(None)?
+        .groups
+        .remove(0);
     let alias = group.alias();
     let first = group.members[0].provider_id.clone();
     assert_eq!(first, upstreams[0].id);
@@ -1194,7 +1193,8 @@ async fn automatic_groups_reach_global_execution_and_reseat_clients_when_discove
     assert_eq!(menu.groups[&alias].targets.len(), 2);
     assert!(menu.listed_aliases().any(|model| model == &alias));
     let origin = "http://127.0.0.1:1234";
-    let receipt = varyai_backend::services::agent_connections::build("claude", &menu, origin, &alias)?;
+    let receipt =
+        varyai_backend::services::agent_connections::build("claude", &menu, origin, &alias)?;
     service.agent_connections.install(receipt)?;
     let config = _home.dir.path().join("codex-fixture.toml");
     let codex = varyai_backend::services::intent_routing::client::Manager::new(
@@ -1265,4 +1265,3 @@ async fn automatic_groups_reach_global_execution_and_reseat_clients_when_discove
     assert!(!service.is_running().await);
     Ok(())
 }
-

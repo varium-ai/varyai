@@ -165,9 +165,10 @@ impl ProbeCache {
         };
         let path = self.path.clone();
         // Cache failures remain auxiliary. Private atomic replacement is shared by macOS and Windows.
-        let _ =
-            tokio::task::spawn_blocking(move || varyai_backend::config::atomic_write_private(&path, &bytes))
-                .await;
+        let _ = tokio::task::spawn_blocking(move || {
+            varyai_backend::config::atomic_write_private(&path, &bytes)
+        })
+        .await;
     }
 
     pub(super) async fn query(

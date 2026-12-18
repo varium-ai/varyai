@@ -1,7 +1,7 @@
 //! Scheme mode changes use the existing guarded disconnect and native switch paths.
 use super::*;
-use varyai_backend::proxy::intent::{Menu, MenuModel, Session, Target};
 use std::{collections::HashMap, sync::Arc, time::Instant};
+use varyai_backend::proxy::intent::{Menu, MenuModel, Session, Target};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -35,12 +35,13 @@ fn setup() -> Result<(Home, AppState, Profile), Box<dyn std::error::Error>> {
     let home = Home::new()?;
     let mut state = AppState::new(Arc::new(varyai_backend::database::Database::memory()?));
     // Match production: routing and native suppliers own the same client file.
-    state.proxy_service.intent_client =
-        Arc::new(varyai_backend::services::intent_routing::client::Manager::new(
+    state.proxy_service.intent_client = Arc::new(
+        varyai_backend::services::intent_routing::client::Manager::new(
             varyai_backend::codex_config::get_codex_config_path(),
             varyai_backend::config::get_app_config_dir().join("intent-routing-client.json"),
             state.proxy_service.intent_runtime.clone(),
-        ));
+        ),
+    );
     for (id, name, model) in [
         ("native-a", "Vendor A", "model-a"),
         ("native-b", "Vendor B", "model-b"),
@@ -78,12 +79,14 @@ fn setup() -> Result<(Home, AppState, Profile), Box<dyn std::error::Error>> {
     )?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let group = serde_json::from_value::<varyai_backend::services::intent_routing::RoutingGroup>(json!({
-        "id":"synthetic-group","name":"Shared route","revision":0,"client":"codex","enabled":true,
-        "members":[{"id":"member","providerId":"native-a","modelId":"model-a"}],
-        "defaultMemberId":"member","fallbackMemberIds":[],"intentRecognitionEnabled":false,
-        "classifierTarget":null,"classificationBudgetMs":2000,"rules":[],"levels":[]
-    }))?;
+    let group = serde_json::from_value::<varyai_backend::services::intent_routing::RoutingGroup>(
+        json!({
+            "id":"synthetic-group","name":"Shared route","revision":0,"client":"codex","enabled":true,
+            "members":[{"id":"member","providerId":"native-a","modelId":"model-a"}],
+            "defaultMemberId":"member","fallbackMemberIds":[],"intentRecognitionEnabled":false,
+            "classifierTarget":null,"classificationBudgetMs":2000,"rules":[],"levels":[]
+        }),
+    )?;
     let alias = group.alias();
     let menu = Arc::new(Menu {
         token: "synthetic-token".into(),
@@ -431,8 +434,8 @@ fn native_scheme_undo_restores_existing_codex_conversation_provider() -> TestRes
 }
 
 mod proxy_roundtrip_test {
-    use serial_test::serial;
     use serde_json::json;
+    use serial_test::serial;
     use std::sync::Arc;
     use varyai_backend::{AppType, Database};
 
@@ -454,7 +457,9 @@ mod proxy_roundtrip_test {
             futures::executor::block_on(async {
                 let mut cfg = db.get_proxy_config().await.expect("get test proxy config");
                 cfg.listen_port = 0;
-                db.update_proxy_config(cfg).await.expect("set ephemeral port");
+                db.update_proxy_config(cfg)
+                    .await
+                    .expect("set ephemeral port");
             });
             db.save_routing_upstream(RoutingUpstream {
                 notes: None,

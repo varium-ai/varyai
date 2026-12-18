@@ -41,7 +41,7 @@ pub use varyai_ops::{
 };
 pub use varyai_session_history::session_manager;
 pub mod services {
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", windows))]
     pub use varyai_agents::codex::app_server as codex_app_server;
     pub use varyai_agents::codex::proxy_diagnostic as codex_proxy_diagnostic;
     #[allow(unused_imports)]

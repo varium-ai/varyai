@@ -160,7 +160,11 @@ impl QuotaPanelRuntime for NoopRuntime {
         Box::pin(async { Err(FAILED.into()) })
     }
 
-    fn note<'a>(&'a self, _key: &'a str, _point: Point) -> BoxFuture<'a, Result<Vec<Point>, String>> {
+    fn note<'a>(
+        &'a self,
+        _key: &'a str,
+        _point: Point,
+    ) -> BoxFuture<'a, Result<Vec<Point>, String>> {
         Box::pin(async { Err(FAILED.into()) })
     }
 

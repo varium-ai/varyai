@@ -1,8 +1,8 @@
 use super::{error, AppError, AppState, AppType};
 use crate::services::skill::SkillService;
-use varyai_backend::services::McpService;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use varyai_backend::services::McpService;
 
 pub fn mcp(app: &AppType) -> bool {
     matches!(

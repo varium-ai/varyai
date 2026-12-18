@@ -31,8 +31,8 @@ pub(super) async fn prepare(providers: &mut [Provider], refresh: bool) {
 
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
-    use super::*;
     use super::super::context::Metadata;
+    use super::*;
 
     #[test]
     fn normalized_lookups_preserve_exact_facts_and_conservative_capacity_collisions() {

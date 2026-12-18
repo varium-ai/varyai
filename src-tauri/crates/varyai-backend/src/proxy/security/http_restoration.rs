@@ -61,8 +61,8 @@ pub(in crate::proxy::security) use completion_verifier::{
 
 #[cfg(test)]
 use super::{
-    completion_evidence::CompletionObservation,
-    completed_context::CompletionWitness, protocol_adapters::responses::stage_json_response,
+    completed_context::CompletionWitness, completion_evidence::CompletionObservation,
+    protocol_adapters::responses::stage_json_response,
 };
 
 struct GatewayState {

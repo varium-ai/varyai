@@ -4,7 +4,7 @@ use serde_json::Value;
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 mod tests {
     use super::*;
-        use serde_json::json;
+    use serde_json::json;
 
     #[test]
     fn native_protocols_project_closed_tool_rounds_for_shared_classification() {

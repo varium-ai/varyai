@@ -490,10 +490,7 @@ mod tests {
                 .get(AgentId::DeepSeekHarness)
                 .unwrap()
                 .session_trash()
-                .classify_effect(
-                    temp.path(),
-                    Path::new("sessions/p/session-1/session.jsonl")
-                ),
+                .classify_effect(temp.path(), Path::new("sessions/p/session-1/session.jsonl")),
             TrashEffect::NativeRecycle
         );
 

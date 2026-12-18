@@ -1,12 +1,12 @@
-use crate::parsers::{
-    bounded_string, source_index, termination, PROTOCOL_ANTHROPIC, PROTOCOL_GEMINI,
-    PROTOCOL_OPENAI_CHAT, PROTOCOL_OPENAI_RESPONSES,
-};
 use crate::observation_types::{
     bounded_input_size, Correlation, ExecutionScope, IdentityQuality, InputEncoding, InputFidelity,
     InputStatus, ObservationContext, ObservationQuality, ObservationSource, ObservationStage,
     QualityOrigin, SourceTermination, ToolIdentity, ToolIdentityQuality, ToolInput,
     ToolObservation, MAX_ID_BYTES, MAX_INPUT_BYTES, MAX_NAME_BYTES,
+};
+use crate::parsers::{
+    bounded_string, source_index, termination, PROTOCOL_ANTHROPIC, PROTOCOL_GEMINI,
+    PROTOCOL_OPENAI_CHAT, PROTOCOL_OPENAI_RESPONSES,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};

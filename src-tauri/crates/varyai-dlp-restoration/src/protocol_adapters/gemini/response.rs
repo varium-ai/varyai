@@ -2,22 +2,22 @@
 
 use serde_json::Value;
 
-use varyai_protocol_bridge::Protocol;
 use crate::{
-        completed_context::ActualAttemptBinding,
-        payload_budget::PayloadBudget,
-        payload_metadata::PayloadVec,
-        response_restoration::RestoreError,
-        restoration_contract::{
-            ClientProtocol, EditConstraint, ProtocolPair, SourceClass, TextPolicy, TextSites,
-            UpstreamProtocol,
-        },
-        restoration_core::{
-            stage_native_json_with_lifecycle, AttemptProvenance, NativeJsonObservation,
-            StagedNativeJson,
-        },
-        tokenization::{DlpRequestLease, TokenError},
-    };
+    completed_context::ActualAttemptBinding,
+    payload_budget::PayloadBudget,
+    payload_metadata::PayloadVec,
+    response_restoration::RestoreError,
+    restoration_contract::{
+        ClientProtocol, EditConstraint, ProtocolPair, SourceClass, TextPolicy, TextSites,
+        UpstreamProtocol,
+    },
+    restoration_core::{
+        stage_native_json_with_lifecycle, AttemptProvenance, NativeJsonObservation,
+        StagedNativeJson,
+    },
+    tokenization::{DlpRequestLease, TokenError},
+};
+use varyai_protocol_bridge::Protocol;
 
 fn client() -> ClientProtocol {
     ClientProtocol::new(Protocol::Gemini)
@@ -276,17 +276,14 @@ pub fn finalize_sse(
                     .map_err(RestoreError::capacity)?;
                 if let Some(content) = candidate.get("content") {
                     let mut unsupported = false;
-                    crate::completion_json::validate_gemini_content(
-                        content,
-                        &mut unsupported,
-                    )
-                    .map_err(|_| {
-                        if unsupported {
-                            RestoreError::RestoreUnsupported
-                        } else {
-                            RestoreError::RestoreFailed
-                        }
-                    })?;
+                    crate::completion_json::validate_gemini_content(content, &mut unsupported)
+                        .map_err(|_| {
+                            if unsupported {
+                                RestoreError::RestoreUnsupported
+                            } else {
+                                RestoreError::RestoreFailed
+                            }
+                        })?;
                     let parts = content
                         .get("parts")
                         .and_then(Value::as_array)

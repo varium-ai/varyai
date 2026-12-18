@@ -134,10 +134,8 @@ impl QoderProxyController for NoopController {
     }
 }
 
-pub type ControllerFactory = fn(
-    Arc<Database>,
-    Arc<crate::proxy::intent::trace::Store>,
-) -> Arc<dyn QoderProxyController>;
+pub type ControllerFactory =
+    fn(Arc<Database>, Arc<crate::proxy::intent::trace::Store>) -> Arc<dyn QoderProxyController>;
 
 static CONTROLLER_FACTORY: OnceLock<ControllerFactory> = OnceLock::new();
 

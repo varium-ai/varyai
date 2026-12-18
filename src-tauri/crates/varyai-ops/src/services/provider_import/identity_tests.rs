@@ -21,8 +21,8 @@ fn relay(id: &str, name: &str, host: &str, key: &str) -> Value {
 #[tokio::test]
 async fn production_import_skips_existing_magpie_configuration_and_allows_import_after_delete(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     let (dir, paths) = fixture()?;
     write(
         &paths.provider_backup,
@@ -154,8 +154,8 @@ fn magpie_ids_are_kept_verbatim_at_the_utf8_byte_limit() -> Result<(), Box<dyn s
 #[tokio::test]
 async fn every_source_blocks_duplicate_imports_without_changing_saved_configuration_and_allows_reimport_after_delete(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     use std::sync::Arc;
+    use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
     for source in ["magpie", "cc-switch", "claude-code", "codex", "opencode"] {
         let (dir, paths) = fixture()?;
         let config = json!({"env":{"ANTHROPIC_BASE_URL":"https://fixture.invalid/anthropic","ANTHROPIC_AUTH_TOKEN":"synthetic-key","ANTHROPIC_MODEL":"synthetic-model"}});

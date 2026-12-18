@@ -142,7 +142,8 @@ impl Manager {
         let path = self.path.clone();
         let bytes = serde_json::to_vec(store).map_err(|_| STORAGE_ERROR.to_owned())?;
         tokio::task::spawn_blocking(move || {
-            varyai_backend::config::atomic_write_private(&path, &bytes).map_err(|_| STORAGE_ERROR.to_owned())
+            varyai_backend::config::atomic_write_private(&path, &bytes)
+                .map_err(|_| STORAGE_ERROR.to_owned())
         })
         .await
         .map_err(|_| STORAGE_ERROR.to_owned())?

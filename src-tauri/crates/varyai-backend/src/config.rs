@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::AppError;
 
-
 /// 获取 Claude Code 配置目录路径
 pub fn get_claude_config_dir() -> PathBuf {
     if let Some(custom) = crate::settings::get_claude_override_dir() {
@@ -118,7 +117,6 @@ pub fn get_app_config_dir() -> PathBuf {
     get_device_config_dir()
 }
 
-
 pub fn validate_independent_data_dir(path: &Path) -> Result<(), AppError> {
     if !path.is_absolute() {
         return Err(AppError::Message("storage.invalidTarget".into()));
@@ -172,7 +170,6 @@ pub fn get_provider_config_path(provider_id: &str, provider_name: Option<&str>) 
 
     get_claude_config_dir().join(format!("settings-{base_name}.json"))
 }
-
 
 #[cfg(test)]
 mod tests {
