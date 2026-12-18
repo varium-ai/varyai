@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use serde_json::json;
 
 fn server(pid: i32) -> Instance {
@@ -819,16 +820,16 @@ async fn worker_signals_first_sample_and_stops_without_sampling_subsequent_resto
         &config,
         "model='synthetic-model'\nmodel_catalog_json='models.json'\n",
     )?;
-    let runtime = std::sync::Arc::new(crate::proxy::intent::Runtime::default());
-    let client = std::sync::Arc::new(crate::services::intent_routing::client::Manager::new(
+    let runtime = std::sync::Arc::new(varyai_backend::proxy::intent::Runtime::default());
+    let client = std::sync::Arc::new(varyai_backend::services::intent_routing::client::Manager::new(
         config.clone(),
         dir.path().join("receipt.json"),
         runtime.clone(),
     ));
-    let connections = std::sync::Arc::new(crate::services::agent_connections::Manager {
+    let connections = std::sync::Arc::new(varyai_backend::services::agent_connections::Manager {
         root: dir.path().join("agent-connections"),
     });
-    let locks = crate::proxy::switch_lock::SwitchLockManager::new();
+    let locks = varyai_backend::proxy::switch_lock::SwitchLockManager::new();
     let worker = start(
         std::sync::Arc::downgrade(&client),
         locks,
@@ -857,5 +858,40 @@ async fn worker_signals_first_sample_and_stops_without_sampling_subsequent_resto
         .map_err(|_| "load freshness")?
         .ok_or("missing freshness snapshot after stop")?;
     assert_eq!(after, before);
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+async fn stop_before_exit_stops_codex_worker() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use varyai_backend::{
+        database::Database,
+        proxy::providers::codex_oauth_auth::CodexOAuthManager,
+        services::{codex_app_server::register_worker_starter, proxy::ProxyService},
+    };
+    register_worker_starter(start_boxed);
+    let dir = tempfile::tempdir()?;
+    let mut service = ProxyService::new_with_codex_oauth_manager(
+        Arc::new(Database::memory()?),
+        Arc::new(CodexOAuthManager::new(dir.path().join("oauth"))),
+    );
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "model='synthetic'\n")?;
+    service.intent_client = Arc::new(varyai_backend::services::intent_routing::client::Manager::new(
+        config.clone(),
+        dir.path().join("receipt.json"),
+        service.intent_runtime.clone(),
+    ));
+    service.start_codex_app_server_worker();
+    service
+        .wait_codex_app_server_first_sample(std::time::Duration::from_secs(2))
+        .await;
+    assert!(service.codex_reload_state().is_some());
+
+    let _ = service.stop_before_exit().await;
+    assert!(service.codex_reload_state().is_none());
+    // Calling again is a safe no-op.
+    service.stop_codex_app_server_worker().await;
     Ok(())
 }

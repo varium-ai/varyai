@@ -5,11 +5,9 @@ use varyai_backend::{
         codex_oauth_auth::{imported_identity, CodexOAuthManager},
         copilot_auth::{provider_import::ImportedAccount as CopilotAccount, CopilotAuthManager},
     },
-    services::{
-        codex_provider::Settings, native_subscription::provider_import as native,
-        routing_upstreams::SubscriptionProvider,
-    },
+    services::{codex_provider::Settings, routing_upstreams::SubscriptionProvider},
 };
+use varyai_native_subscription::services::native_subscription::provider_import as native;
 use std::sync::Arc;
 
 #[derive(Clone, Serialize)]

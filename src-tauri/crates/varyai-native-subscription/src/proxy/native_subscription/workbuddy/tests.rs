@@ -39,7 +39,7 @@ async fn workbuddy_chat_wire_preserves_tools_and_model() -> Result<(), Box<dyn s
 
 #[test]
 fn workbuddy_chat_keeps_codex_tool_reasoning_with_its_call() -> Result<(), ProxyError> {
-    use crate::proxy::protocol_bridge::ir;
+    use varyai_backend::proxy::protocol_bridge::ir;
 
     let body = json!({"model":"deepseek-v4-pro","input":[
         {"role":"user","content":"Synthetic question"},
@@ -104,24 +104,24 @@ fn workbuddy_tool_continuation_keeps_the_account_scoped_turn() -> Result<(), Pro
 #[serial_test::serial]
 async fn regional_http_transport_delivers_structured_streamed_tool_calls(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::services::routing_upstreams::SubscriptionProvider;
+    use varyai_backend::services::routing_upstreams::SubscriptionProvider;
     use axum::{extract::Request, routing::post, Router};
 
-    use crate::proxy::security::{
+    use varyai_backend::proxy::security::{
         get_security_runtime,
         http_restoration::{admit_routed_http_request, RestorationAdmission, RestorationGateway},
         runtime::set_security_runtime_for_test,
         AuditAction,
     };
     let previous = (*get_security_runtime()).clone();
-    let mut policy = crate::proxy::security::SecurityRuntimeConfig::default();
+    let mut policy = varyai_backend::proxy::security::SecurityRuntimeConfig::default();
     policy
         .builtin_action_overrides
         .insert("chinese_phone_number".into(), AuditAction::RedactRestore);
     set_security_runtime_for_test(policy);
     let admission = admit_routed_http_request(
         &RestorationGateway::new_default(),
-        &crate::app_config::AppType::Codex,
+        &varyai_backend::app_config::AppType::Codex,
         Protocol::Responses,
         "/v1/responses",
         &mut json!({"model":"deepseek-fixture","input":"13800001234"}),

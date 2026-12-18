@@ -13,6 +13,7 @@ members = [
     "crates/varyai-proxy-core",
     "crates/varyai-usage-script",
     "crates/varyai-backend",
+    "crates/varyai-native-subscription",
     "crates/varyai-session-history",
     "crates/varyai-ops",
     "crates/varyai-tests",
@@ -31,6 +32,7 @@ default-members = [
     "crates/varyai-proxy-core",
     "crates/varyai-usage-script",
     "crates/varyai-backend",
+    "crates/varyai-native-subscription",
     "crates/varyai-session-history",
     "crates/varyai-ops",
     "crates/varyai-tests",
@@ -69,6 +71,7 @@ tauri-build = { version = "2.4.0", features = [] }
 varyai-agent-spec = { path = "crates/varyai-agent-spec" }
 varyai-agents = { path = "crates/varyai-agents" }
 varyai-backend = { path = "crates/varyai-backend" }
+varyai-native-subscription = { path = "crates/varyai-native-subscription" }
 varyai-session-history = { path = "crates/varyai-session-history" }
 varyai-ops = { path = "crates/varyai-ops" }
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }

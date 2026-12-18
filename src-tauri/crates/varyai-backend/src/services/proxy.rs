@@ -424,7 +424,8 @@ pub struct ProxyService {
     native_checkpoint_key: std::path::PathBuf,
     codex_thread_worker: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
     #[cfg(any(target_os = "macos", windows))]
-    codex_app_server_worker: Arc<std::sync::Mutex<Option<super::codex_app_server::Worker>>>,
+    codex_app_server_worker:
+        Arc<std::sync::Mutex<Option<Box<dyn super::codex_app_server::CodexAppServerWorker>>>>,
     startup_restore: Arc<tokio::sync::watch::Sender<bool>>,
     upstream_protocol_backfill_inflight:
         Arc<std::sync::Mutex<std::collections::HashSet<(String, String)>>>,
@@ -1124,12 +1125,12 @@ impl ProxyService {
         #[cfg(any(target_os = "macos", windows))]
         if let Ok(mut worker) = self.codex_app_server_worker.lock() {
             if worker.is_none() {
-                *worker = Some(super::codex_app_server::start(
+                *worker = super::codex_app_server::start(
                     Arc::downgrade(&self.intent_client),
                     self.switch_locks.clone(),
                     self.intent_runtime.codex_activity.clone(),
                     self.agent_connections.clone(),
-                ));
+                );
             }
         }
     }
@@ -15846,40 +15847,4 @@ experimental_bearer_token = "PROXY_MANAGED"
         Ok(())
     }
 
-    #[tokio::test]
-    async fn stop_before_exit_stops_codex_worker() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let mut service = ProxyService::new_with_codex_oauth_manager(
-            Arc::new(Database::memory()?),
-            Arc::new(CodexOAuthManager::new(dir.path().join("oauth"))),
-        );
-        let config = dir.path().join("config.toml");
-        std::fs::write(&config, "model='synthetic'\n")?;
-        service.intent_client = Arc::new(super::super::intent_routing::client::Manager::new(
-            config.clone(),
-            dir.path().join("receipt.json"),
-            service.intent_runtime.clone(),
-        ));
-        service.start_codex_app_server_worker();
-        service
-            .wait_codex_app_server_first_sample(std::time::Duration::from_secs(2))
-            .await;
-        #[cfg(any(target_os = "macos", windows))]
-        assert!(service
-            .codex_app_server_worker
-            .lock()
-            .expect("worker lock")
-            .is_some());
-
-        let _ = service.stop_before_exit().await;
-        #[cfg(any(target_os = "macos", windows))]
-        assert!(service
-            .codex_app_server_worker
-            .lock()
-            .expect("worker lock")
-            .is_none());
-        // Calling again is a safe no-op.
-        service.stop_codex_app_server_worker().await;
-        Ok(())
-    }
 }

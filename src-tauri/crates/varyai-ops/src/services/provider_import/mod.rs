@@ -49,7 +49,8 @@ impl ImportPaths {
     pub fn local(source_path: Option<String>, cc_switch_path: Option<String>) -> Self {
         let home = varyai_backend::config::get_home_dir();
         let mut paths = Self::at(&home);
-        paths.subscription_store = varyai_backend::services::native_subscription::store_path();
+        paths.subscription_store =
+            varyai_native_subscription::services::native_subscription::store_path();
         paths.claude = varyai_backend::config::get_claude_settings_path();
         paths.codex = varyai_backend::codex_config::get_codex_config_path();
         paths.opencode = varyai_backend::opencode_config::get_opencode_config_path();

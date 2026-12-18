@@ -403,7 +403,7 @@ pub(super) async fn refresh(account: &Account) -> Result<Value, &'static str> {
     {
         return Err(EXPIRED);
     }
-    let client = crate::proxy::http_client::get_without_redirects().map_err(|_| FAILED)?;
+    let client = varyai_backend::proxy::http_client::get_without_redirects().map_err(|_| FAILED)?;
     call(
         client
             .post(endpoint(
@@ -426,7 +426,7 @@ async fn account_request(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    let client = crate::proxy::http_client::get_without_redirects().map_err(|_| FAILED)?;
+    let client = varyai_backend::proxy::http_client::get_without_redirects().map_err(|_| FAILED)?;
     let request = |account: &Account| -> Result<_, String> {
         let request = client
             .request(method.clone(), endpoint(&account_origin(account), path))
@@ -634,7 +634,7 @@ pub(super) async fn quota(account: &Account) -> Result<QuotaObservation, String>
     if let Some((used, total)) =
         amounts.filter(|(used, total)| used.is_finite() && total.is_finite() && *total > 0.0)
     {
-        quota.tiers.push(crate::services::subscription::QuotaTier {
+        quota.tiers.push(varyai_backend::services::subscription::QuotaTier {
             name: "credits".into(),
             utilization: (used / total * 100.0).clamp(0.0, 100.0),
             resets_at: reset_at,

@@ -100,7 +100,7 @@ pub fn parse(provider: SubscriptionProvider, row: &Value) -> Result<ImportedAcco
         credentials = Some(auth.clone());
         profile = Some(json!({"hasCompletedOnboarding":true,"oauthAccount":row["profile"]}));
     }
-    if !crate::services::routing_upstreams::valid_identity(&account.login)
+    if !varyai_backend::services::routing_upstreams::valid_identity(&account.login)
         || account.project.len() > 1024
         || account.project.chars().any(char::is_control)
         || (!account.access.is_empty() && !token(&account.access))
@@ -153,7 +153,7 @@ async fn read_at(path: PathBuf) -> Result<Vec<Account>, String> {
 async fn write_at(path: PathBuf, accounts: Vec<Account>) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let bytes = serde_json::to_vec(&accounts).map_err(|_| IMPORT_FAILED)?;
-        crate::config::atomic_write_private(&path, &bytes).map_err(|_| IMPORT_FAILED.into())
+        varyai_backend::config::atomic_write_private(&path, &bytes).map_err(|_| IMPORT_FAILED.into())
     })
     .await
     .map_err(|_| IMPORT_FAILED)?
@@ -213,12 +213,12 @@ where
             directories.push(dir.clone());
             account.claude_home = Some(home);
             let result = tokio::task::spawn_blocking(move || {
-                crate::config::atomic_write_private(
+                varyai_backend::config::atomic_write_private(
                     &dir.join(".credentials.json"),
                     credentials.to_string().as_bytes(),
                 )
                 .and_then(|_| {
-                    crate::config::atomic_write_private(
+                    varyai_backend::config::atomic_write_private(
                         &dir.join(".claude.json"),
                         value
                             .profile

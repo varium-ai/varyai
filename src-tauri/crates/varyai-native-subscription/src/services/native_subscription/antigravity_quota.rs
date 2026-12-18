@@ -1,6 +1,6 @@
 //! Merge Antigravity's shared windows and independent model allowances for display.
 
-use crate::services::subscription::QuotaTier;
+use varyai_backend::services::subscription::QuotaTier;
 use serde_json::Value;
 
 struct Pool {

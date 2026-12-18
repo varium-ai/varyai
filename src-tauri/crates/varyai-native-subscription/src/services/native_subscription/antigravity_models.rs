@@ -147,7 +147,7 @@ async fn resolve_version_from(url: &str) -> String {
 
 #[cfg(not(any(test, feature = "test-support")))]
 async fn fetch_version_from(url: &str) -> Option<String> {
-    let client = crate::proxy::http_client::get_without_redirects().ok()?;
+    let client = varyai_backend::proxy::http_client::get_without_redirects().ok()?;
     fetch_version_with_client(&client, url).await
 }
 
@@ -383,7 +383,7 @@ pub(super) fn parse_models(body: &Value) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::routing_upstreams::SubscriptionProvider;
+    use varyai_backend::services::routing_upstreams::SubscriptionProvider;
     use axum::{http::HeaderMap, http::StatusCode, routing::get, Router};
 
     fn fixture_account(generation: &str) -> Account {
