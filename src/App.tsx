@@ -8,6 +8,7 @@ import {
 } from "@/components/layout/WorkspaceNavigation";
 import { AgentConnectionsPage } from "@/components/agents/AgentConnectionsPage";
 import { AgentUpdatesFooter } from "@/components/agents/AgentUpdatePanel";
+import { updatePromptState } from "@/components/agents/updatePrompts";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
 import { GatewayRuntimeStatus } from "@/components/GatewayRuntimeStatus";
@@ -216,7 +217,9 @@ export default function App({ updateOpen = false }: { updateOpen?: boolean }) {
             running={gateway.data?.running}
             unavailable={gateway.isError}
           />
-          <AgentUpdatesFooter disabled={editor.busy} />
+          {updatePromptState.visible && (
+            <AgentUpdatesFooter disabled={editor.busy} />
+          )}
         </div>
       </footer>
       <StarInvitation

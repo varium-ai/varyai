@@ -70,6 +70,28 @@ acceptance remain pending. See [details](2026-12-18-bosagent-transcript.md).
 
 ## Footer Agent update panel (2026-12-18)
 
+Temporary visibility follow-up before implementation: the user requested hiding
+the footer update entry. Every Agent in the complete matrix below shares this
+workspace entry on macOS/Windows/Linux. Gate the footer component with the existing
+disabled update-prompt flag, retaining implementation and shared lifecycle guards.
+The hidden component must not mount or expose a trigger/popover. Add a hidden-entry
+regression; tests remain unexecuted per user instruction. Native adapters are unchanged.
+
+OpenClaw local-prefix follow-up assessment: the same full inventory below applies.
+Read-only native update preview returned unmanaged-package-install for a validated
+standalone Node/OpenClaw prefix launcher. For this layout only, update the installed
+prefix using its own Node/npm entry; keep the launcher and avoid global installation
+or channel switching. Validate the complete launcher shape and package identities.
+macOS/Linux shell and Windows batch adapters must be assessed separately. All other
+Agent and OpenClaw package-manager paths retain existing planning. Native acceptance
+and synthetic execution remain pending; tests are not run per user instruction.
+Result: native read-only preview confirmed unmanaged-package-install. Validated
+local-prefix Node/npm command planning is implemented with separate POSIX/Windows
+launcher parsing, retaining existing command serialization and version verification.
+macOS all-target compilation passed; synthetic regressions were added but not run.
+Actual update, native health, Windows and WSL acceptance remain unverified. See
+the standalone-prefix section in the update panel implementation record.
+
 Row/failure follow-up before implementation: every managed Agent in this matrix
 must suppress row-level update controls and progress in the workspace, retaining
 the footer panel as the update owner. Standalone/tray behavior remains unchanged.

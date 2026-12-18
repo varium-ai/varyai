@@ -20,6 +20,7 @@ mod agent_packages;
 mod agent_updates;
 mod agent_versions;
 mod codex_cli;
+mod openclaw_local;
 #[cfg(not(target_os = "windows"))]
 mod homebrew;
 mod tool_lifecycle;
@@ -3095,6 +3096,11 @@ fn run_wsl_tool_command(
 /// Windows 三分支),这里只负责取默认那处 + 转发。
 fn installs_anchored_command(tool: &str, installs: &[ToolInstallation]) -> Option<String> {
     let inst = default_install(installs)?;
+    if tool == "openclaw" {
+        if let Some(command) = openclaw_local::command(Path::new(&inst.path)) {
+            return Some(command);
+        }
+    }
     let real = inst.real.to_string_lossy();
     // Codex 平台分发包损坏自愈：主包在但平台二进制缺失时 codex 跑不起来
     // （runnable=false），此时正常锚定的 `npm i -g @latest` 是 no-op 修不好——改用

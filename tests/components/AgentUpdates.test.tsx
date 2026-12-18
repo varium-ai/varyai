@@ -168,6 +168,26 @@ beforeEach(() => {
   vi.mocked(settingsApi.installDesktopAgent).mockResolvedValue();
 });
 describe("Agent versions and updates", () => {
+  it("hides the footer update entry and popover while product prompts are disabled", () => {
+    updatePromptState.visible = false;
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <App />
+        </QueryClientProvider>,
+      );
+      expect(
+        screen.queryByRole("button", { name: "agentUpdates.panel.trigger" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "agentUpdates.panel.title" }),
+      ).not.toBeInTheDocument();
+      expect(settingsApi.runToolLifecycleAction).not.toHaveBeenCalled();
+      expect(settingsApi.updateDesktopAgent).not.toHaveBeenCalled();
+    } finally {
+      updatePromptState.visible = true;
+    }
+  });
   it("keeps the existing Hermes display when Desktop is discovered", async () => {
     vi.mocked(proxyApi.getAgentInstallations).mockResolvedValue({
       hermes: true,

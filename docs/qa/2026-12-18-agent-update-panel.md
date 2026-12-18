@@ -1,5 +1,13 @@
 # Footer Agent update panel
 
+Product visibility: temporarily hidden at the user's request. App gates the footer
+component with updatePromptState.visible, which defaults to false. The trigger,
+count and popover are not mounted for users. The implementation stays available
+for later restoration; update-flow tests explicitly enable the flag. A regression
+covers the hidden workspace entry without executing updates. Tests were not run.
+Visibility follow-up typecheck, renderer build and whitespace inspection passed
+on macOS over 299caff3e plus this working tree. Logs: /tmp/varyai-hide-updates-*.log.
+
 The workspace footer shows a download symbol and the number of available Agent
 updates. Its popover opens above the bottom-right trigger, lists installed tools
 with known newer versions, and keeps active, deferred and completed update rows
@@ -126,3 +134,33 @@ agentUiExtensions.test.tsx importing a missing setLoadedAgentManifests export.
 Those changes are outside this feedback fix; final shared-tree typecheck is not
 accepted. See /tmp/varyai-update-feedback-typecheck-final.log.
 
+## OpenClaw standalone local-prefix updates
+
+The installed OpenClaw is a four-line shell launcher with an explicit
+OPENCLAW_LOCAL_RUNTIME path to a locally installed Node and OpenClaw package.
+Its prefix manifest references a local package tarball rather than a global npm
+installation. The official updater with --yes --dry-run --json returned status
+skipped, reason unmanaged-package-install and failure code installation-unclassified.
+No update or installer was executed for diagnosis.
+
+Planning now recognizes only the complete literal launcher layout, validates
+the prefix manifest and installed node/npm/openclaw package names, and builds
+an in-place npm install --prefix command using that prefix Node and npm-cli.js.
+The launcher stays unchanged and the command does not install globally. Existing
+preflight, tool reservation, package writer guard, sanitized errors and post-update
+version verification remain in effect. Unknown layouts retain existing planning.
+A matching Windows batch launcher has separate parsing and quoting; Windows-to-WSL
+retains its existing path. Other Agent updaters are unchanged.
+
+The command preserves the existing npm latest-target behavior and does not switch
+a configured update channel. Native updater-specific migrations, service restart
+or plugin reconciliation are not invoked by the prefix npm update. An actual
+update and follow-up OpenClaw health acceptance remain unverified.
+
+Added synthetic regression sources cover POSIX/Windows launcher shapes, mismatched
+entry paths, extra commands, variable injection, missing npm, prefix construction
+and launcher preservation. Tests were not run per user instruction. macOS cargo
+check -p varyai-ops --all-targets passed in the shared tree over f4c5171ec. Native
+Windows and actual updated-client acceptance remain pending. Preview data is stored
+locally in /tmp/varyai-openclaw-update-preview*; do not publish raw preview output.
+Compile logs: /tmp/varyai-openclaw-local-check*.log.
