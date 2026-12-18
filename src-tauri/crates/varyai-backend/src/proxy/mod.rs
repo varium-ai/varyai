@@ -36,7 +36,6 @@ pub mod provider_router;
 pub mod providers;
 pub mod qoder;
 pub mod qoder_codec;
-pub mod qoder_tls;
 pub mod qoder_usage;
 pub mod request_diagnostics;
 pub mod response_processor;

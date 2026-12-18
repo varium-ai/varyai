@@ -45,13 +45,13 @@ pub mod services {
         agent_clients, agent_connections, codex_oauth_models, codex_provider, config,
         deepseek_harness, env_checker, grok_subscription, intent_routing, mcp, model_fetch,
         model_pricing, omo, pi_routing, pi_state, provider, provider_icons,
-        provider_protocol_detection, proxy, qoder_certificate, qoder_proxy, quota_panel,
-        routing_provider_quota, routing_upstreams, sql_helpers, stream_check,
-        subscription_login_page, subscription_plan, subscription_provider, sync_hooks, tool_risk,
-        trae_bridge, upstream_protocol, usage_cache, usage_model_labels, usage_stats,
-        workbuddy_proxy, ConfigService, DailyStats, LogFilters, McpService, ModelStats, OmoService,
-        PaginatedLogs, ProviderLimitStatus, ProviderService, ProviderSortUpdate, ProviderStats,
-        ProxyService, RequestLogDetail, SwitchResult, UsageCache, UsageSummary, UsageSummaryByApp,
+        provider_protocol_detection, proxy, quota_panel, routing_provider_quota, routing_upstreams,
+        sql_helpers, stream_check, subscription_login_page, subscription_plan,
+        subscription_provider, sync_hooks, tool_risk, trae_bridge, upstream_protocol, usage_cache,
+        usage_model_labels, usage_stats, workbuddy_proxy, ConfigService, DailyStats, LogFilters,
+        McpService, ModelStats, OmoService, PaginatedLogs, ProviderLimitStatus, ProviderService,
+        ProviderSortUpdate, ProviderStats, ProxyService, RequestLogDetail, SwitchResult,
+        UsageCache, UsageSummary, UsageSummaryByApp,
     };
     #[allow(unused_imports)]
     pub use varyai_native_subscription::services::native_subscription;
@@ -61,11 +61,11 @@ pub mod services {
     pub use varyai_ops::services::{
         agent_rewards, balance, checkin_history, codex_proxy_diagnostic, coding_plan, diagnostics,
         doubao_checkin, doubao_work, env_manager, pi_prompt_files, profile, profile_bundle, prompt,
-        provider_import, s3, s3_auto_sync, s3_sync, session_usage, session_usage_codex,
-        session_usage_gemini, session_usage_grokbuild, session_usage_opencode, session_usage_pi,
-        skill, speedtest, subscription, subscription_grok, sync_protocol, webdav, webdav_auto_sync,
-        webdav_sync, webdav_sync_archive, workbuddy_checkin, DiscoverableSkill, EndpointLatency,
-        PromptService, Skill, SkillRepo, SkillService, SpeedtestService,
+        provider_import, qoder_certificate, qoder_proxy, s3, s3_auto_sync, s3_sync, session_usage,
+        session_usage_codex, session_usage_gemini, session_usage_grokbuild, session_usage_opencode,
+        session_usage_pi, skill, speedtest, subscription, subscription_grok, sync_protocol, webdav,
+        webdav_auto_sync, webdav_sync, webdav_sync_archive, workbuddy_checkin, DiscoverableSkill,
+        EndpointLatency, PromptService, Skill, SkillRepo, SkillService, SpeedtestService,
     };
 }
 pub use commands::open_provider_terminal;
@@ -872,6 +872,9 @@ pub fn run() {
     );
     varyai_backend::services::doubao_work::register_controller_factory(
         varyai_ops::services::doubao_work::new_controller,
+    );
+    varyai_backend::services::qoder_proxy::register_controller_factory(
+        varyai_ops::services::qoder_proxy::new_controller,
     );
     varyai_backend::services::skill::register_sync_to_app_handler(
         varyai_ops::services::skill::SkillService::sync_to_app,

@@ -1,8 +1,8 @@
-use super::parsers::{
+use crate::parsers::{
     bounded_string, source_index, termination, PROTOCOL_ANTHROPIC, PROTOCOL_GEMINI,
     PROTOCOL_OPENAI_CHAT, PROTOCOL_OPENAI_RESPONSES,
 };
-use super::types::{
+use crate::observation_types::{
     bounded_input_size, Correlation, ExecutionScope, IdentityQuality, InputEncoding, InputFidelity,
     InputStatus, ObservationContext, ObservationQuality, ObservationSource, ObservationStage,
     QualityOrigin, SourceTermination, ToolIdentity, ToolIdentityQuality, ToolInput,

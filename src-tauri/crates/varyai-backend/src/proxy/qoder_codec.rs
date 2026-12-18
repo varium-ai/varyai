@@ -88,20 +88,6 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    #[ignore = "opt-in: requires a locally installed Qoder CN app on macOS"]
-    async fn qoder_runtime_does_not_trust_an_uninstalled_synthetic_root() {
-        installation().expect("installed Qoder CN.app");
-        let temp = tempfile::tempdir().expect("directory");
-        let certificate = crate::services::qoder_certificate::create_at(temp.path().join("cert"))
-            .expect("synthetic certificate");
-        let result = call(json!({"operation": "trust", "ca": certificate.pem}))
-            .await
-            .expect("runtime trust probe");
-        assert_eq!(result, json!({"trusted": false}));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
     #[ignore = "opt-in: requires a supported locally installed Qoder CN SDK on macOS"]
     async fn qoder_installed_runtime_decodes_redacts_and_resigns_large_native_payload() {
         installation().expect("installed Qoder CN.app");

@@ -1,4 +1,4 @@
-use super::types::{
+use crate::observation_types::{
     bounded_input_size, Correlation, ExecutionScope, IdentityQuality, InputEncoding, InputFidelity,
     InputStatus, ObservationContext, ObservationQuality, ObservationSource, ObservationStage,
     QualityOrigin, SourceTermination, ToolIdentity, ToolIdentityQuality, ToolInput,

@@ -9,9 +9,11 @@ pub mod detectors;
 pub mod download_semantics;
 pub mod engine;
 pub mod observation_types;
+pub mod parsers;
 pub mod patterns;
 pub mod runtime;
 pub mod shell;
+pub mod stream;
 pub mod transfer_semantics;
 pub mod types;
 

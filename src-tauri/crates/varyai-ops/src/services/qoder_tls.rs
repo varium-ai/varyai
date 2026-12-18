@@ -1,5 +1,5 @@
 //! Loopback-only TLS listener for the Qoder official SDK.
-use super::qoder::OfficialState;
+use varyai_backend::proxy::qoder::OfficialState;
 use axum::{routing::any, Router};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{path::Path, sync::Arc};
@@ -49,11 +49,11 @@ impl Server {
         .map_err(|_| failure())?;
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let router = Router::new()
-            .fallback(any(super::qoder::handle_official))
+            .fallback(any(varyai_backend::proxy::qoder::handle_official))
             .layer(axum::extract::DefaultBodyLimit::disable())
             .layer(axum::middleware::from_fn_with_state(
-                super::request_diagnostics::RequestDiagnosticsRegistry::new(),
-                super::request_diagnostics::observe,
+                varyai_backend::proxy::request_diagnostics::RequestDiagnosticsRegistry::new(),
+                varyai_backend::proxy::request_diagnostics::observe,
             ))
             .with_state(state);
         let (tx, mut rx) = oneshot::channel();

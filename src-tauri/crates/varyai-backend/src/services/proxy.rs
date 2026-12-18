@@ -413,7 +413,7 @@ pub struct ProxyService {
     /// Reconnection may wait for a closed client; it must not queue local configuration writes.
     trae_audit_lock: Arc<tokio::sync::Mutex<()>>,
     trae_refresh: Arc<[tokio::sync::Notify; 2]>,
-    qoder: Arc<super::qoder_proxy::Manager>,
+    qoder: Arc<dyn super::qoder_proxy::QoderProxyController>,
     doubaowork: Arc<dyn super::doubao_work::DoubaoWorkController>,
     pub pi_routing: Arc<super::pi_routing::Manager>,
     pub intent_runtime: Arc<crate::proxy::intent::Runtime>,
@@ -556,10 +556,10 @@ impl ProxyService {
         }
         Self {
             pi_routing: Arc::new(super::pi_routing::Manager::new(pi_path)),
-            qoder: Arc::new(super::qoder_proxy::Manager::with_traces(
+            qoder: super::qoder_proxy::new_controller(
                 db.clone(),
                 intent_runtime.traces.clone(),
-            )),
+            ),
             intent_runtime,
             agent_connections,
             global_routing_lock,

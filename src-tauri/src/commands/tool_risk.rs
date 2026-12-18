@@ -6,13 +6,12 @@ use crate::services::tool_risk::builtin::BUILTIN_RULES_VERSION;
 use crate::services::tool_risk::classifier::{CommandListEntry, CommandMatchKind};
 use crate::services::tool_risk::engine::{evaluate, DetectionScope, EngineInput, Verdict};
 use crate::services::tool_risk::runtime::get_tool_risk_runtime;
-use crate::services::tool_risk::service;
-pub use crate::services::tool_risk::service::SaveCustomRuleInput;
-pub use crate::services::tool_risk::service::{
-    CommandPatternPreview, SaveCommandListInput, ToolRiskMutationReceipt,
-};
 use crate::services::tool_risk::types::{RuleCondition, RuleOrigin, RuleTarget, ToolRiskRule};
 use crate::store::AppState;
+use varyai_ops::services::tool_risk_service as service;
+pub use varyai_ops::services::tool_risk_service::{
+    CommandPatternPreview, SaveCommandListInput, SaveCustomRuleInput, ToolRiskMutationReceipt,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

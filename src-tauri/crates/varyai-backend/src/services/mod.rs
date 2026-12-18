@@ -19,7 +19,6 @@ pub mod profile_bundle;
 pub mod provider;
 pub mod provider_protocol_detection;
 pub mod proxy;
-pub mod qoder_certificate;
 pub mod qoder_proxy;
 pub mod session_usage_shared;
 pub mod session_usage {

@@ -1,5 +1,5 @@
 //! Thirty-day, name-constrained local trust retained until explicitly cleared or replaced.
-use crate::config::atomic_write_private;
+use varyai_backend::config::atomic_write_private;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -99,7 +99,7 @@ pub async fn trusted(certificate: &Certificate) -> Result<bool, String> {
     }
     // Qoder loads its own runtime CA store. Supplying a root to verify-cert can
     // succeed even when that root is missing from the keychain/runtime store.
-    crate::proxy::qoder_codec::call(serde_json::json!({
+    varyai_backend::proxy::qoder_codec::call(serde_json::json!({
         "operation": "trust", "ca": certificate.pem,
     }))
     .await
@@ -138,7 +138,7 @@ pub async fn create() -> Result<Certificate, String> {
     }
     tokio::task::spawn_blocking(|| {
         create_at_with_lifetime(
-            crate::config::get_device_config_dir()
+            varyai_backend::config::get_device_config_dir()
                 .join("qoder-certificates")
                 .join(uuid::Uuid::new_v4().to_string()),
             lifetime_seconds(
@@ -332,14 +332,14 @@ async fn security(args: &[&std::ffi::OsStr]) -> Result<std::process::Output, Str
     .map_err(|_| stage_failure(stage, "failed"))
 }
 fn keychain() -> PathBuf {
-    crate::config::get_home_dir().join("Library/Keychains/login.keychain-db")
+    varyai_backend::config::get_home_dir().join("Library/Keychains/login.keychain-db")
 }
 async fn explain_auth(app: Option<&tauri::AppHandle>, operation: &str) -> Result<(), String> {
     let Some(app) = app else {
         return Ok(());
     };
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let language = crate::settings::get_settings()
+    let language = varyai_backend::settings::get_settings()
         .language
         .unwrap_or_else(|| "en".into());
     let source = match language.as_str() {
@@ -395,7 +395,7 @@ pub async fn remove(
     app: Option<&tauri::AppHandle>,
 ) -> Result<(), String> {
     use std::ffi::OsStr;
-    let root = crate::config::get_device_config_dir().join("qoder-certificates");
+    let root = varyai_backend::config::get_device_config_dir().join("qoder-certificates");
     if directory.parent() != Some(root.as_path())
         || sha1.len() != 40
         || !sha1.chars().all(|c| c.is_ascii_hexdigit())
@@ -627,8 +627,8 @@ mod tests {
         let upstream = tokio::spawn(async move {
             axum::serve(listener, app).await.expect("upstream");
         });
-        let db = std::sync::Arc::new(crate::database::Database::memory().expect("db"));
-        db.set_setting(crate::services::qoder_proxy::ENABLED_KEY, "true")
+        let db = std::sync::Arc::new(varyai_backend::database::Database::memory().expect("db"));
+        db.set_setting(varyai_backend::services::qoder_proxy::ENABLED_KEY, "true")
             .expect("enabled");
         let listener = std::sync::Arc::new(
             tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -637,10 +637,10 @@ mod tests {
         );
         let listener_owner = std::sync::Arc::downgrade(&listener);
         let local = listener.local_addr().expect("addr");
-        let server = crate::proxy::qoder_tls::Server::start(
+        let server = crate::services::qoder_tls::Server::start(
             listener,
             &certificate.directory,
-            crate::proxy::qoder::OfficialState {
+            varyai_backend::proxy::qoder::OfficialState {
                 traces: Default::default(),
                 db,
                 upstream: format!("http://{address}"),
@@ -713,5 +713,21 @@ mod tests {
             }
         }
         upstream.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "opt-in: requires a locally installed Qoder CN app on macOS"]
+    async fn qoder_runtime_does_not_trust_an_uninstalled_synthetic_root() {
+        varyai_backend::proxy::qoder_codec::check()
+            .await
+            .expect("installed Qoder CN.app");
+        let temp = tempfile::tempdir().expect("directory");
+        let certificate = create_at(temp.path().join("cert")).expect("synthetic certificate");
+        let result = varyai_backend::proxy::qoder_codec::call(
+            serde_json::json!({"operation": "trust", "ca": certificate.pem}),
+        )
+        .await
+        .expect("runtime trust probe");
+        assert_eq!(result, serde_json::json!({"trusted": false}));
     }
 }

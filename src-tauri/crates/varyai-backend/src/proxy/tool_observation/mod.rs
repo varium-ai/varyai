@@ -8,9 +8,8 @@
 pub mod channel;
 pub mod mount;
 pub mod native;
-pub mod parsers;
-pub mod stream;
 pub use varyai_tool_risk_core::observation_types as types;
+pub use varyai_tool_risk_core::{parsers, stream};
 
 #[cfg(test)]
 mod gemini_schema_tests;
