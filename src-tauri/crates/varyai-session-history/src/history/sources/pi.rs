@@ -1,10 +1,10 @@
 //! Pi and oh-my-pi JSONL sessions. The active leaf, edits and compaction determine visible history.
 use super::*;
+use crate::session_manager::providers::pi::is_valid_tree_id;
 use native::field;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::path::Component;
-use crate::session_manager::providers::pi::is_valid_tree_id;
 
 pub(in crate::history) fn modified(meta: &cap_std::fs::Metadata) -> u64 {
     meta.modified()
@@ -486,6 +486,7 @@ pub(super) fn load(
     let mut parents = Vec::new();
     let mut ids = HashMap::new();
     let mut linear = version == 1;
+    let mut active_leaf = None;
     for row in rows {
         let row = row?;
         if !row.is_object() || row["type"] == "session" || row["type"] == "title" {
@@ -499,7 +500,7 @@ pub(super) fn load(
         {
             linear = true;
         }
-        let parent = if linear {
+        let mut parent = if linear {
             if version > 1 && !field(&row, "id").is_empty() {
                 return Err(UNSUPPORTED);
             }
@@ -522,6 +523,20 @@ pub(super) fn load(
             ids.insert(id.to_owned(), i);
             parent
         };
+        if agent == Agent::Bosagent && row["type"] == "model_usage" {
+            // Usage events can point back to the requesting user rather than
+            // the assistant they measured. They must not select a new branch.
+            if !row["activeLeafId"].is_null() {
+                let declared = row["activeLeafId"]
+                    .as_str()
+                    .and_then(|id| ids.get(id).copied())
+                    .filter(|index| *index < i);
+                out.complete &= declared.is_some() && declared == active_leaf;
+            }
+            parent = active_leaf;
+        } else {
+            active_leaf = Some(i);
+        }
         if !slot {
             let title = match field(&row, "type") {
                 "session_info" => label(&row["name"]),
@@ -537,13 +552,22 @@ pub(super) fn load(
     }
     out.records = entries.len() + 1;
     let mut path = Vec::new();
-    let mut leaf = entries.len().checked_sub(1);
+    let mut leaf = active_leaf;
     while let Some(i) = leaf {
         path.push(i);
         leaf = parents[i];
     }
     path.reverse();
-    let mut countable = path.len() == entries.len() && h["parentSession"].is_null();
+    let semantic_records = entries
+        .iter()
+        .filter(|row| agent != Agent::Bosagent || row["type"] != "model_usage")
+        .count();
+    let mut countable = path
+        .iter()
+        .filter(|index| agent != Agent::Bosagent || entries[**index]["type"] != "model_usage")
+        .count()
+        == semantic_records
+        && h["parentSession"].is_null();
     if let Some(pos) = path
         .iter()
         .rposition(|i| matches!(field(&entries[*i], "type"), "compaction" | "reset_boundary"))
@@ -627,7 +651,12 @@ pub(super) fn load(
                 if agent == Agent::Bosagent && msg["role"] == "user" {
                     for turn in &mut out.turns[start..] {
                         if turn.role == "user" {
-                            turn.text = super::bosagent::current_input(&turn.text).to_owned();
+                            turn.text = if export.is_none() {
+                                super::bosagent::display_input(&turn.text)
+                            } else {
+                                super::bosagent::current_input(&turn.text)
+                            }
+                            .to_owned();
                         }
                     }
                 }

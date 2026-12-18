@@ -251,6 +251,13 @@ function GrantedTranscript({
     queryFn: ({ pageParam }) => nativeHistoryApi.read(row.reference, pageParam),
     initialPageParam: 0,
     getNextPageParam: (p) => p.next,
+    refetchInterval: (query) =>
+      row.reference.agent === "bosagent" && !query.state.error
+        ? (query.state.data?.pages.length ?? 1) > 1
+          ? 30000
+          : 5000
+        : false,
+    refetchIntervalInBackground: false,
     retry: false,
     gcTime: 0,
   });

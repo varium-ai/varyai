@@ -108,6 +108,37 @@ const fixture: HistoryDetail = {
   project: "/fixture",
 };
 
+it("refreshes an open BosAgent detail after its assistant is written without another prompt", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let completed = false;
+  const read = vi
+    .spyOn(nativeHistoryApi, "read")
+    .mockImplementation(async () => ({
+      ...fixture,
+      revision: completed ? "completed-revision" : "pending-revision",
+      messages: [
+        ...fixture.messages,
+        ...(completed
+          ? [
+              {
+                role: "assistant" as const,
+                text: "Synthetic completed reply",
+                images: 0,
+              },
+            ]
+          : []),
+      ],
+    }));
+  mountTranscript("bosagent");
+  await screen.findByText("Synthetic question");
+  completed = true;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  expect(await screen.findByText("Synthetic completed reply")).toBeVisible();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 function mountTranscript(
   agent: HistoryAgent,
   term?: string,

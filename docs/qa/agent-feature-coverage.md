@@ -1,5 +1,57 @@
 # Agent feature coverage
 
+## BosAgent completed-turn projection (2026-12-18)
+
+Pre-implementation inventory: frontend APP_IDS and backend connection APPS, plus
+native-only OMP. BosAgent legacy/CN/global JSONL adapters run on macOS and Windows.
+Read-only native schema inspection found model_usage entries whose parentId is
+the user while activeLeafId points to the completed assistant. Following only
+parentId drops that assistant until a later semantic entry rejoins its branch.
+BosAgent usage-only records must preserve the active transcript and validate any
+explicit activeLeafId against known prior entries and ancestry. Other tree readers
+retain their native branch semantics. A complete native trailing attachment
+envelope is projected to the composer text for display; malformed/literal wrappers
+retain their text. Forwarding, audit inspection, raw files and image blocks remain
+unchanged. The granted BosAgent detail view also uses bounded foreground refresh so a
+completed write can appear without sending another prompt.
+
+| Agent ID | Entry / adapters | Runtime / UI state | Verification |
+| --- | --- | --- | --- |
+| `claude` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `claude-desktop` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `codex` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `gemini` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `grokbuild` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `opencode` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `openclaw` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `hermes` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `pi` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `workbuddy` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `workbuddy-ai` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `qoder` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `doubaowork` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `trae` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `trae-intl` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `kimi` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `qwen` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `zcode` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `deepseek-harness` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `glm` | Existing native/protocol adapters | Gateway-only identity; native detail not applicable | Synthetic regressions added, not run; native acceptance pending |
+| `t3code` | Existing native/protocol adapters | Existing native branch/content/refresh behavior preserved | Synthetic regressions added, not run; native acceptance pending |
+| `bosagent` | Legacy/CN/global OMP journals; macOS/Windows shared reader | Completed reply and original input presentation; bounded detail refresh | Synthetic regressions added, not run; native acceptance pending |
+
+Native-only OMP retains its existing branch semantics. Native fixture inspection
+establishes format evidence only; no private transcript content is logged.
+
+
+
+Verification: frontend typecheck/build/format and history all-target compile checks
+passed on macOS arm64. Strict Clippy was blocked by the existing TestAgentDir
+new_without_default lint in varyai-agent-configs. No tests were executed, following
+the user instruction. Native schema inspection confirmed the parent/activeLeafId
+pattern without logging transcript text. Native repaired-client and Windows/Linux
+acceptance remain pending. See [details](2026-12-18-bosagent-transcript.md).
+
 ## Footer Agent update panel (2026-12-18)
 
 Pre-implementation inventory: APP_IDS and backend connection APPS. A persistent
