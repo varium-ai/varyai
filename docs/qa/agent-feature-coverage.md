@@ -9783,3 +9783,34 @@ Pre-implementation inventory: frontend APP_IDS and backend connection APPS inclu
 | `bosagent` | Legacy/CN/global native runtime model catalogs; macOS and Windows shared adapter | Planned: tolerate validated native reasoning metadata across status/refresh/disconnect while retaining ownership checks | Test-first regression pending for each profile; native live acceptance pending |
 
 The backend-only legacy omp alias retains the Pi/OMP history adapter. Native acceptance is unverified. Separate adapters are assessed explicitly, not accepted through Claude protocol compatibility.
+
+## Shared streaming waits and timeout visibility during retries
+
+The shared streaming route delegates response timing to the upstream, caller cancellation and explicit group failover policy. The converted path includes both pooled and exact-header transports. The direct path includes protocol fallback. Dedicated native executors require separate verification.
+
+On macOS and Windows, each supported entry point uses its existing protocol adapter. The shared dispatcher records a typed upstream timeout with the terminal HTTP status even when request diagnostics are disabled. The routing page distinguishes pending attempts from streaming and keeps a recent failure visible during the next matching request. The tests use synthetic snapshots for each ID. Native acceptance remains pending for each platform and edition. The historical OMP alias uses Pi history only.
+
+| Agent ID | Entry point and native adapter | Runtime and UI | Verification |
+|---|---|---|---|
+| `claude` | Claude Code CLI | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `claude-desktop` | Claude Desktop | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `codex` | Codex CLI and desktop Responses | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `gemini` | Gemini CLI | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `grokbuild` | Grok Build CLI | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `opencode` | OpenCode CLI and desktop | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `openclaw` | OpenClaw gateway | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `hermes` | Hermes CLI and gateway | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `pi` | Pi CLI | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `workbuddy` | WorkBuddy domestic desktop | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `workbuddy-ai` | WorkBuddy international desktop | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `qoder` | Qoder desktop and CLI | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `doubaowork` | Doubao Work audit-only records | Render supplied traces only | Synthetic renderer passed, native unverified |
+| `trae` | Trae domestic desktop | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `trae-intl` | Trae international desktop | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `kimi` | Kimi CLI | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `qwen` | Qwen CLI | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `zcode` | Z Code desktop | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `deepseek-harness` | DeepSeek Harness | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `glm` | GLM legacy records | Render supplied traces only | Synthetic renderer passed, native unverified |
+| `t3code` | T3 Code Responses | Shared dispatch and route card | Synthetic renderer passed, native unverified |
+| `bosagent` | BosAgent legacy, domestic and global | Shared dispatch and route card | Synthetic renderer passed, native unverified |

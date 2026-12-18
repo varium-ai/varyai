@@ -2,6 +2,30 @@ use super::trace::*;
 use std::{sync::Arc, time::Instant};
 
 #[test]
+fn route_timeout_reason_is_bounded_and_keeps_the_terminal_http_status(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::proxy::ProxyError;
+    let store = Arc::new(Store::default());
+    for (error, expected) in [
+        (
+            ProxyError::Timeout("synthetic-private".into()),
+            Some("upstream_timeout"),
+        ),
+        (ProxyError::ForwardFailed("synthetic-private".into()), None),
+    ] {
+        let request = store.begin("codex", "fixture", "Fixture", "ordered", Instant::now());
+        request.step(Kind::Attempt, Some(0), None);
+        request.finish_failure(502, FailureReason::from_dispatch(&error));
+        let row = serde_json::to_value(&store.snapshot()[0])?;
+        assert_eq!(row["status"], 502);
+        assert_eq!(row["failureReason"].as_str(), expected);
+        assert!(!row.to_string().contains("synthetic-private"));
+        let _: Route = serde_json::from_value(row)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn zcode_live_title_requires_one_local_native_session_header() {
     let body = serde_json::json!({"metadata": {"session_id": "synthetic-session"}});
     let mut headers = http::HeaderMap::new();

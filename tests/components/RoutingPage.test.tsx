@@ -527,7 +527,7 @@ it("keeps pinned reason on pinned compaction while still showing compaction badg
   );
   expect(
     await screen.findByText(
-      "routingPage.state.routing · routingPage.compactionActive",
+      "routingPage.awaitingUpstream · routingPage.compactionActive",
     ),
   ).toBeInTheDocument();
 });
@@ -901,6 +901,96 @@ function sourceRequest(agent: string, overrides: Partial<RoutingTrace> = {}) {
     ...overrides,
   };
 }
+
+function retryPair(agent: string): [RoutingTrace, RoutingTrace] {
+  const current = sourceRequest(agent, {
+    state: "routing",
+    startedAt: Date.now() - 30_000,
+    firstTokenMs: null,
+    status: null,
+    durationMs: 30_000,
+    steps: [
+      { kind: "pinned", atMs: 1 },
+      { kind: "attempt", candidate: 0, atMs: 2 },
+    ],
+  });
+  return [
+    current,
+    {
+      ...current,
+      id: "previous",
+      startedAt: current.startedAt - 92_000,
+      state: "failed",
+      status: 502,
+      failureReason: "upstream_timeout",
+      durationMs: 90_000,
+      steps: [
+        ...current.steps,
+        { kind: "failed", candidate: 0, atMs: 90_000, status: 502 },
+      ],
+    },
+  ];
+}
+
+it.each(APP_IDS)(
+  "keeps the previous timeout visible while %s awaits a response",
+  async (agent) => {
+    snapshot(retryPair(agent));
+    show();
+    await screen.findByText("Synthetic primary");
+    const card = screen.getByText("Synthetic primary").closest("li");
+    expect(card).toHaveTextContent("routingPage.awaitingUpstream");
+    expect(card).not.toHaveTextContent("routingPage.seatAnswering");
+    expect(card).toHaveTextContent("routingPage.previousFailure");
+    expect(card).toHaveTextContent("502");
+    expect(card).toHaveTextContent("routingPage.upstreamTimeout");
+    expect(document.querySelector(".rt-cap")).toHaveTextContent(
+      "routingPage.awaitingUpstream",
+    );
+  },
+);
+
+it("distinguishes a terminal timeout from an ordinary 502 and clears it after success", async () => {
+  const [current, previous] = retryPair("codex");
+  snapshot([previous]);
+  const client = new QueryClient();
+  show(client);
+  await screen.findByText("Synthetic primary");
+  const card = () => screen.getByText("Synthetic primary").closest("li");
+  expect(card()).toHaveTextContent("routingPage.upstreamTimeout");
+  expect(card()).toHaveTextContent("502");
+  snapshot([current, { ...previous, failureReason: undefined }]);
+  await client.invalidateQueries({ queryKey: ["routing-trace"] });
+  await waitFor(() =>
+    expect(card()).toHaveTextContent("routingPage.previousFailure"),
+  );
+  expect(card()).toHaveTextContent("502");
+  expect(card()).not.toHaveTextContent("routingPage.upstreamTimeout");
+  snapshot([{ ...current, state: "completed", status: 200 }, previous]);
+  await client.invalidateQueries({ queryKey: ["routing-trace"] });
+  await waitFor(() =>
+    expect(card()).toHaveTextContent("routingPage.seatAnswered"),
+  );
+  expect(card()).not.toHaveTextContent("502");
+});
+
+it.each<Partial<RoutingTrace>>([
+  { session: "other" },
+  { agent: "gemini" },
+  { kind: "compact" },
+  { candidates: [route.candidates[1]] },
+  { steps: [{ kind: "attempt", atMs: 1, candidate: 99 }] },
+  { durationMs: 100_000 },
+  { startedAt: Date.now() - 3_600_000 },
+])("ignores unrelated or invalid previous failures (%#)", async (changes) => {
+  const [current, previous] = retryPair("codex");
+  snapshot([current, { ...previous, ...changes }]);
+  show();
+  await screen.findByText("Synthetic primary");
+  expect(
+    screen.getByText("Synthetic primary").closest("li"),
+  ).not.toHaveTextContent("routingPage.previousFailure");
+});
 
 it("shows the latest finished request on a seat shared with an earlier flight", async () => {
   const now = Date.now();

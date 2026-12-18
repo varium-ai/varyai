@@ -141,13 +141,14 @@ pub async fn forward(
         String::new(),
         session_id.unwrap_or_default().to_owned(),
         session_id.is_some(),
-        config.streaming_first_byte_timeout,
+        0,
         config.streaming_idle_timeout,
         Default::default(),
         Default::default(),
         Default::default(),
         0,
-    );
+    )
+    .with_routed_stream_wait();
     if let Some(routed) = extensions.get::<RoutedRestoration>() {
         return dlp::forward(
             state, forwarder, routed, protocol, &upstream, method, endpoint, body, headers,
@@ -749,6 +750,73 @@ mod tests {
         assert_eq!(sent["model"], "exact-subscription-model");
         assert!(!headers.contains_key("x-api-key"));
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn routed_stream_waits_past_legacy_header_and_body_deadlines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use axum::body::Body;
+        use std::time::Duration;
+        let state = state();
+        {
+            let mut config = state.config.write().await;
+            config.streaming_first_byte_timeout = 1;
+            config.non_streaming_timeout = 1;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let app = Router::new().route(
+            "/*path",
+            post(|OriginalUri(uri): OriginalUri| async move {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                let body = Body::from_stream(futures::stream::once(async move {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    let data = if uri.path().ends_with("/messages") {
+                        let start = json!({"type":"message_start","message":{"id":"msg_fixture","role":"assistant","type":"message","model":"fixture","content":[],"usage":{"input_tokens":1,"output_tokens":0}}});
+                        let block = json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}});
+                        let delta = json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"delayed"}});
+                        let stop = json!({"type":"content_block_stop","index":0});
+                        let end = json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}});
+                        let done = json!({"type":"message_stop"});
+                        [start, block, delta, stop, end, done].iter().map(|event| format!("event: {}\ndata: {event}\n\n",event["type"].as_str().unwrap_or_default())).collect::<String>()
+                    } else {
+                        let chunk = json!({"id":"fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"delayed"},"finish_reason":null}]});
+                        let done = json!({"id":"fixture","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
+                        format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n")
+                    };
+                    Ok::<_, std::io::Error>(Bytes::from(data))
+                }));
+                ([(http::header::CONTENT_TYPE, "text/event-stream")], body)
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, app).await });
+        for output in [Protocol::Chat, Protocol::Anthropic] {
+            let response = forward(
+                &state,
+                Protocol::Responses,
+                &provider(&base, output),
+                &http::Method::POST,
+                "/v1/responses",
+                &json!({"model":"fixture","stream":true,"input":"synthetic"}),
+                &HeaderMap::new(),
+                &http::Extensions::new(),
+                None,
+                Arc::default(),
+                Arc::default(),
+            )
+            .await?;
+            assert!(response.status().is_success());
+            let bytes = response.bytes_with_limit(64 * 1024).await?;
+            let text = std::str::from_utf8(&bytes)?;
+            assert!(
+                text.contains("delayed"),
+                "{} missing delayed content",
+                output.format()
+            );
+            assert!(text.contains("response.completed"));
+        }
+        task.abort();
+        Ok(())
     }
 
     #[tokio::test]

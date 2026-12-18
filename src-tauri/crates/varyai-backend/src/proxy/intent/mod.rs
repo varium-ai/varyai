@@ -2557,15 +2557,24 @@ async fn execute(
             streaming,
         );
     };
-    let fail_with = |failed: Option<&FailedAttempt>, status: StatusCode, code: &'static str| {
+    let fail_with = |failed: Option<&FailedAttempt>,
+                     status: StatusCode,
+                     code: &'static str,
+                     reason: Option<trace::FailureReason>| {
         if let Some(diag) = &diag {
             diag.record_error_if_unset("intent_execute", code);
         }
         emit_failure(failed, status, code);
-        trace.finish(status.as_u16(), trace::State::Failed);
+        let reason = reason.or_else(
+            || match failed.and_then(|attempt| attempt.upstream_status) {
+                Some(408 | 504) => Some(trace::FailureReason::UpstreamTimeout),
+                _ => None,
+            },
+        );
+        trace.finish_failure(status.as_u16(), reason);
         error(status, code)
     };
-    let fail = |status: StatusCode, code: &'static str| fail_with(None, status, code);
+    let fail = |status: StatusCode, code: &'static str| fail_with(None, status, code, None);
     let group_policy = parts.extensions.get::<super::gateway::GroupMemberPolicy>();
     if group_policy.is_some_and(|policy| !policy.current(state.db.routing_generation())) {
         return fail(StatusCode::SERVICE_UNAVAILABLE, "routing_catalog_stale");
@@ -3794,7 +3803,7 @@ async fn execute(
     let mut last_failed: Option<FailedAttempt> = None;
     let mut rejected_protocol_variants: Vec<(String, String, &'static str)> = Vec::new();
     let fail = |failed: Option<&FailedAttempt>, status: StatusCode, code: &'static str| {
-        fail_with(failed, status, code)
+        fail_with(failed, status, code, None)
     };
     'attempts: loop {
         if retry_deadline.is_some_and(|at| Instant::now() >= at) {
@@ -4731,22 +4740,16 @@ async fn execute(
                                 &parts.headers,
                                 &mut native_headers,
                             );
-                            let mut req = session
+                            let req = session
                                 .resolve_client()
                                 .post(native_url)
                                 .headers(native_headers)
                                 .body(payload.clone());
-                            if !streaming {
-                                req = req.timeout(super::http_client::UPSTREAM_HEADER_WAIT);
-                            }
-                            super::http_client::send_with_header_timeout(
-                                req,
-                                super::http_client::UPSTREAM_HEADER_WAIT,
-                            )
-                            .await
-                            .ok()
-                            .map(super::hyper_client::ProxyResponse::Reqwest)
-                            .filter(|r| r.status().is_success())
+                            super::http_client::send_routed(req, streaming)
+                                .await
+                                .ok()
+                                .map(super::hyper_client::ProxyResponse::Reqwest)
+                                .filter(|r| r.status().is_success())
                         }
                     } else {
                         None
@@ -5066,10 +5069,11 @@ async fn execute(
                         model: target.model.clone(),
                         upstream_status: None,
                     });
-                    return fail(
+                    return fail_with(
                         last_failed.as_ref(),
                         StatusCode::BAD_GATEWAY,
                         "routing_upstream_connection_failed",
+                        trace::FailureReason::from_dispatch(err),
                     );
                 }
             }
@@ -5238,17 +5242,11 @@ async fn execute(
                     Ok(client) => client,
                     Err(error) => return reject_mask(&mut speculative_bind, error),
                 };
-                let mut request = client
+                let request = client
                     .post(url.clone())
                     .headers(headers.clone())
                     .body(payload.clone());
-                if !streaming {
-                    request = request.timeout(super::http_client::UPSTREAM_HEADER_WAIT);
-                }
-                let dispatch = super::http_client::send_with_header_timeout(
-                    request,
-                    super::http_client::UPSTREAM_HEADER_WAIT,
-                );
+                let dispatch = super::http_client::send_routed(request, streaming);
                 let dispatched = match wait_for_attempt(attempt_deadline, dispatch).await {
                     Ok(result) => result,
                     Err(AttemptWait::Deadline) => {
@@ -5330,10 +5328,11 @@ async fn execute(
                             model: target.model.clone(),
                             upstream_status: None,
                         });
-                        return fail(
+                        return fail_with(
                             last_failed.as_ref(),
                             StatusCode::BAD_GATEWAY,
                             "routing_upstream_connection_failed",
+                            trace::FailureReason::from_dispatch(err),
                         );
                     }
                 };

@@ -1588,7 +1588,7 @@ impl Manager {
         self.root.join("codex-desktop-freshness.json")
     }
 
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
     pub fn codex_startup_freshness(
         &self,
         config: &Path,
@@ -1601,9 +1601,9 @@ impl Manager {
     }
 
     pub fn record_codex_desktop_application(&self) -> Result<(), String> {
-        #[cfg(any(target_os = "macos", windows, test))]
+        #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
         self.codex_startup_freshness(&crate::codex_config::get_codex_config_path())?;
-        #[cfg(not(any(target_os = "macos", windows, test)))]
+        #[cfg(not(any(target_os = "macos", windows, test, feature = "test-support")))]
         {
             let freshness = DesktopFreshness {
                 app: "codex".into(),
@@ -1623,7 +1623,7 @@ impl Manager {
 
     fn codex_applied_at_ms(&self) -> Result<Option<i64>, String> {
         // Preserve legacy receipts as a fallback until a semantic snapshot exists.
-        #[cfg(any(target_os = "macos", windows, test))]
+        #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
         if let Some(snapshot) = super::codex_app_server::freshness::load(
             &self.root.join("codex-startup-freshness.json"),
         )
@@ -1658,13 +1658,13 @@ impl Manager {
         if status.recovery_pending {
             return Ok(false);
         }
-        #[cfg(any(target_os = "macos", windows, test))]
+        #[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
         let applied = super::codex_app_server::freshness::load(
             &self.root.join("codex-startup-freshness.json"),
         )
         .map_err(|_| FAILED)?
         .and_then(|snapshot| snapshot.model_applied_ms());
-        #[cfg(not(any(target_os = "macos", windows, test)))]
+        #[cfg(not(any(target_os = "macos", windows, test, feature = "test-support")))]
         let applied: Option<i64> = None;
         Ok(applied.is_some_and(|applied| {
             desktop::state("codex", Some(applied)) == Some(desktop::State::RestartRequired)

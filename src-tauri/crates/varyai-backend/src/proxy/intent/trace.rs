@@ -98,6 +98,18 @@ pub struct Step {
     pub status: Option<u16>,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureReason {
+    UpstreamTimeout,
+}
+
+impl FailureReason {
+    pub(super) fn from_dispatch(error: &crate::proxy::ProxyError) -> Option<Self> {
+        matches!(error, crate::proxy::ProxyError::Timeout(_)).then_some(Self::UpstreamTimeout)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Route {
@@ -129,6 +141,8 @@ pub struct Route {
     pub candidates: Vec<Candidate>,
     pub steps: Vec<Step>,
     pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<FailureReason>,
     pub status: Option<u16>,
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
@@ -441,6 +455,7 @@ impl Store {
                 candidates: Vec::new(),
                 steps: Vec::new(),
                 state: State::Routing,
+                failure_reason: None,
                 status: None,
                 duration_ms: 0,
                 first_token_ms: None,
@@ -858,6 +873,14 @@ impl Request {
     }
 
     pub fn finish(&self, status: u16, state: State) {
+        self.finish_with_reason(status, state, None);
+    }
+
+    pub(super) fn finish_failure(&self, status: u16, reason: Option<FailureReason>) {
+        self.finish_with_reason(status, State::Failed, reason);
+    }
+
+    fn finish_with_reason(&self, status: u16, state: State, reason: Option<FailureReason>) {
         if self.finished.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -875,6 +898,7 @@ impl Request {
         let mut completed = None;
         self.update(|row| {
             row.state = state;
+            row.failure_reason = reason;
             row.status = Some(status);
             row.steps.truncate(1023);
             let candidate = row

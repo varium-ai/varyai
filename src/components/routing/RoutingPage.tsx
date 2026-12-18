@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import type { EditingState } from "@/hooks/useWorkspaceEditing";
 import { IntentRoutingPanel } from "./IntentRoutingPanel";
 import { RoutingStage } from "./RoutingStage";
+import { awaitingUpstream } from "./routingAttempts";
 import {
   liveRoutingSources,
   routeInProgress,
@@ -236,7 +237,11 @@ export function RoutingPage({
         <div className={`rt-foot${shown ? "" : " idle"}`}>
           {shown && !multipleRoutes && (
             <p className="rt-cap" aria-live="polite">
-              {t(`routingPage.state.${shown.state}`)}
+              {t(
+                awaitingUpstream(shown)
+                  ? "routingPage.awaitingUpstream"
+                  : `routingPage.state.${shown.state}`,
+              )}
               {shownClassification && ` · ${t(shownClassification.detailKey)}`}
             </p>
           )}

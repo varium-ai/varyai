@@ -96,6 +96,7 @@ fn synthetic_menu() -> Menu {
 
 #[test]
 fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
+    super::support::ensure_test_home();
     let registry = varyai_agents::build_registry();
     assert_eq!(
         registry.len(),
@@ -199,7 +200,13 @@ fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
             spec.id
         );
 
+        let unsupported_desktop = spec.id == varyai_agent_spec::AgentId::ClaudeDesktop
+            && !cfg!(any(target_os = "macos", windows));
         match spec.id {
+            _ if unsupported_desktop => {
+                assert!(plugin.config_dir().is_err());
+                assert!(plugin.config_status().is_err());
+            }
             varyai_agent_spec::AgentId::DoubaoWork | varyai_agent_spec::AgentId::Omp => {
                 assert!(
                     plugin.config_dir().is_err(),
@@ -219,7 +226,7 @@ fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
             }
         }
 
-        if spec.id != varyai_agent_spec::AgentId::Omp {
+        if spec.id != varyai_agent_spec::AgentId::Omp && !unsupported_desktop {
             assert!(
                 plugin.config_status().is_ok(),
                 "{} config_status() should succeed",

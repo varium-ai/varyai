@@ -1132,6 +1132,7 @@ mod tests {
     #[test]
     fn deepseek_desktop_projection_is_readable_reversible_and_keeps_foreign_edits(
     ) -> Result<(), String> {
+        crate::ensure_installed();
         let root = tempfile::tempdir().map_err(|_| FAILED)?;
         let path = root.path().join("cordis.patch.yml");
         let original =

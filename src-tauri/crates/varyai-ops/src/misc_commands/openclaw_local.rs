@@ -153,7 +153,7 @@ mod tests {
             r#"{"dependencies":{"openclaw":"file:fixture.tgz","node":"24.22.1"}}"#,
         )
         .unwrap();
-        let bin = prefix.join("node_modules/node/bin");
+        let bin = prefix.join("node_modules").join("node").join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let npm_bin = prefix.join("node_modules/npm/bin");
         std::fs::create_dir_all(&npm_bin).unwrap();
@@ -171,12 +171,12 @@ mod tests {
         #[cfg(not(windows))]
         let body = {
             std::fs::write(bin.join("node"), "synthetic").unwrap();
-            format!("#!/bin/sh\nOPENCLAW_LOCAL_RUNTIME=\"{}\"\nexport PATH=\"$OPENCLAW_LOCAL_RUNTIME:$PATH\"\nexec \"$OPENCLAW_LOCAL_RUNTIME/node\" \"{}\" \"$@\"\n", bin.display(), prefix.join("node_modules/openclaw/openclaw.mjs").display())
+            format!("#!/bin/sh\nOPENCLAW_LOCAL_RUNTIME=\"{}\"\nexport PATH=\"$OPENCLAW_LOCAL_RUNTIME:$PATH\"\nexec \"$OPENCLAW_LOCAL_RUNTIME/node\" \"{}\" \"$@\"\n", bin.display(), prefix.join("node_modules").join("openclaw").join("openclaw.mjs").display())
         };
         #[cfg(windows)]
         let body = {
             std::fs::write(bin.join("node.exe"), "synthetic").unwrap();
-            format!("@echo off\nset \"OPENCLAW_LOCAL_RUNTIME={}\"\nset \"PATH=%OPENCLAW_LOCAL_RUNTIME%;%PATH%\"\n\"%OPENCLAW_LOCAL_RUNTIME%\\node.exe\" \"{}\" %*\n", bin.display(), prefix.join("node_modules/openclaw/openclaw.mjs").display())
+            format!("@echo off\nset \"OPENCLAW_LOCAL_RUNTIME={}\"\nset \"PATH=%OPENCLAW_LOCAL_RUNTIME%;%PATH%\"\n\"%OPENCLAW_LOCAL_RUNTIME%\\node.exe\" \"{}\" %*\n", bin.display(), prefix.join("node_modules").join("openclaw").join("openclaw.mjs").display())
         };
         std::fs::write(&launcher, &body).unwrap();
         let planned = command(&launcher).unwrap();

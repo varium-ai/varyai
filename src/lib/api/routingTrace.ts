@@ -47,6 +47,7 @@ export interface RoutingTrace {
   candidates: RoutingCandidate[];
   steps: RoutingTraceStep[];
   state: "routing" | "streaming" | "completed" | "failed" | "cancelled";
+  failureReason?: "upstream_timeout";
   status?: number | null;
   durationMs: number;
   firstTokenMs?: number | null;

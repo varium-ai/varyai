@@ -265,9 +265,10 @@ pub async fn send_request(
     headers: http::HeaderMap,
     original_extensions: http::Extensions,
     body: impl Into<Bytes>,
-    timeout: std::time::Duration,
+    timeout: impl Into<Option<std::time::Duration>>,
     proxy_url: Option<&str>,
 ) -> Result<ProxyResponse, ProxyError> {
+    let timeout = timeout.into();
     // Preserve the body's allocation owner through raw/fallback sends and clones.
     let body = body.into();
     // Extract our own OriginalHeaderCases if available
@@ -290,12 +291,11 @@ pub async fn send_request(
         .filter(|cases| !cases.cases.is_empty())
     {
         // Primary path: use raw write + hyper handshake for exact header casing
-        let result = tokio::time::timeout(
+        let result = wait_for_headers(
             timeout,
             send_raw_request(&uri, &method, &headers, original_cases, &body, proxy_url),
         )
-        .await
-        .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
+        .await?;
 
         match result {
             Ok(resp) => return Ok(resp),
@@ -321,12 +321,26 @@ pub async fn send_request(
     *req.extensions_mut() = original_extensions;
 
     let client = global_hyper_client()?;
-    let resp = tokio::time::timeout(timeout, client.request(req))
-        .await
-        .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?
+    let resp = wait_for_headers(timeout, client.request(req))
+        .await?
         .map_err(|e| ProxyError::ForwardFailed(format!("上游请求失败: {e}")))?;
 
     Ok(ProxyResponse::Hyper(resp))
+}
+
+async fn wait_for_headers<F: std::future::Future>(
+    timeout: Option<std::time::Duration>,
+    send: F,
+) -> Result<F::Output, ProxyError> {
+    match timeout {
+        Some(wait) => tokio::time::timeout(wait, send).await.map_err(|_| {
+            ProxyError::Timeout(format!(
+                "Upstream response headers timed out after {}s",
+                wait.as_secs()
+            ))
+        }),
+        None => Ok(send.await),
+    }
 }
 
 /// TCP or TLS stream returned by `connect_via_proxy`.

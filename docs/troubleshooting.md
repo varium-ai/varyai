@@ -3,6 +3,14 @@
 Use synthetic examples when reporting a problem. Logs, provider configuration, client authentication files and database backups may contain credentials or private prompts. Review and redact them before sharing.
 
 
+## A streaming request is waiting for the upstream
+
+The routing page shows “Waiting for upstream response” after dispatch. During a new attempt on the same route, it also shows the previous failure if the requests started within 60 seconds of the previous request ending. The duration belongs to the failed request. A timeout label requires a recorded timeout. Older entries can show only the HTTP status.
+
+Shared direct and converted streaming requests wait for the upstream to respond, the connection to close or the caller to cancel. A configured group first-content deadline can still switch an eligible request to another candidate. A pinned conversation can stay pending until the caller cancels if the upstream stays silent. Connection establishment, non-streaming calls and dedicated native transports have separate timing policies.
+
+In older builds, a converted stream could hit the local first-byte timer after 90 seconds. A diagnostic with `header_timeout` and `upstream_status=none` means the local wait expired before any upstream HTTP status arrived. An upstream HTTP 504 carries an actual response status.
+
 ## History trash reports a changed session or directory
 
 Codex CLI and Desktop can use paginated storage even for a short greeting. The format does not imply that a conversation has reached a size threshold. Recycle captures all verified pages of the logical thread, including superseded pages, compressed copies and explicitly owned subagents. Restore returns the captured artifacts; permanent deletion removes their native thread records. Forks remain independent. Older visibility-only Codex receipts are upgraded when permanent deletion is requested, after checking the original identity and inactivity. A failed preparation now reports an error instead of silently hiding the conversation. Close active Codex sessions and retry after the inactivity window if the log reports `sessionHistory.nativeActive`.

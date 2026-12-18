@@ -242,8 +242,8 @@ pub struct RequestForwarder {
     copilot_optimizer_config: CopilotOptimizerConfig,
     /// 非流式请求超时（秒）
     non_streaming_timeout: std::time::Duration,
-    /// 流式请求响应头等待超时（秒）
-    streaming_first_byte_timeout: std::time::Duration,
+    /// Shared routing owns the attempt deadline. Legacy forwarding uses its app timer.
+    streaming_first_byte_timeout: Option<std::time::Duration>,
     /// 单个客户端请求最多尝试的 provider 数。
     ///
     /// 由 `AppProxyConfig.max_retries` (UI: "请求失败时的重试次数, 0-10") 派生：
@@ -337,12 +337,17 @@ impl RequestForwarder {
             optimizer_config,
             copilot_optimizer_config,
             non_streaming_timeout: std::time::Duration::from_secs(non_streaming_timeout),
-            streaming_first_byte_timeout: std::time::Duration::from_secs(
+            streaming_first_byte_timeout: Some(std::time::Duration::from_secs(
                 streaming_first_byte_timeout,
-            ),
+            )),
             max_attempts,
             dlp_request: None,
         }
+    }
+
+    pub(super) fn with_routed_stream_wait(mut self) -> Self {
+        self.streaming_first_byte_timeout = None;
+        self
     }
 
     pub fn with_dlp_request(
@@ -3392,6 +3397,7 @@ impl RequestForwarder {
             self.non_streaming_timeout
         };
 
+        let routed_stream = request_is_streaming && self.streaming_first_byte_timeout.is_none();
         let preserve_exact_header_case = should_preserve_exact_header_case(
             adapter.name(),
             provider,
@@ -3491,20 +3497,29 @@ impl RequestForwarder {
                     } else if let Some(client) = codex_oauth_client.clone() {
                         client
                     } else if bound_attempt {
-                        super::http_client::get_without_redirects().map_err(|_| {
+                        let client = if routed_stream {
+                            super::http_client::get_forwarding_without_redirects()
+                        } else {
+                            super::http_client::get_without_redirects()
+                        };
+                        client.map_err(|_| {
                             ProxyError::DlpForward(
                                 super::security::http_restoration::DlpForwardError::ContextUnavailable,
                             )
+                        })?
+                    } else if routed_stream {
+                        super::http_client::get_forwarding().map_err(|_| {
+                            ProxyError::ForwardFailed("Forwarding client unavailable".into())
                         })?
                     } else {
                         super::http_client::get()
                     };
                     let mut request = client.request(method.clone(), &url);
-                    if request_is_streaming {
+                    if request_is_streaming && !routed_stream {
                         // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
                         // 的首包/静默期超时控制，避免长流被总时长误杀。
                         request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-                    } else {
+                    } else if !request_is_streaming {
                         request = request.timeout(if self.non_streaming_timeout.is_zero() {
                             std::time::Duration::from_secs(600)
                         } else {
@@ -3531,11 +3546,14 @@ impl RequestForwarder {
                     #[cfg(test)]
                     final_send_binding_test_support::observe_transport(true);
                     let send = request.body(body_bytes.clone()).send();
-                    let send_result = if request_is_streaming {
-                        let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
+                    let send_result = if let Some(first_byte) = self
+                        .streaming_first_byte_timeout
+                        .filter(|_| request_is_streaming)
+                    {
+                        let header_timeout = if first_byte.is_zero() {
                             timeout
                         } else {
-                            self.streaming_first_byte_timeout
+                            first_byte
                         };
                         tokio::time::timeout(header_timeout, send)
                             .await
@@ -3594,7 +3612,7 @@ impl RequestForwarder {
                     ordered_headers.clone(),
                     extensions.clone(),
                     body_bytes.clone(),
-                    timeout,
+                    (!routed_stream).then_some(timeout),
                     upstream_proxy_url.as_deref(),
                 )
                 .await
@@ -3886,17 +3904,20 @@ impl RequestForwarder {
         let mut utf8_remainder = Vec::new();
 
         loop {
-            let next = if self.streaming_first_byte_timeout.is_zero() {
-                stream.next().await
-            } else {
-                tokio::time::timeout(self.streaming_first_byte_timeout, stream.next())
+            let next = if let Some(wait) = self
+                .streaming_first_byte_timeout
+                .filter(|wait| !wait.is_zero())
+            {
+                tokio::time::timeout(wait, stream.next())
                     .await
                     .map_err(|_| {
                         ProxyError::Timeout(format!(
                             "Responses stream produced no semantic output within {}s",
-                            self.streaming_first_byte_timeout.as_secs()
+                            wait.as_secs()
                         ))
                     })?
+            } else {
+                stream.next().await
             };
 
             let Some(chunk) = next else {
@@ -3958,23 +3979,28 @@ impl RequestForwarder {
         &self,
         response: ProxyResponse,
     ) -> Result<ProxyResponse, ProxyError> {
-        if self.streaming_first_byte_timeout.is_zero() {
+        if self
+            .streaming_first_byte_timeout
+            .is_some_and(|wait| wait.is_zero())
+        {
             return Ok(response);
         }
 
         let status = response.status();
         let headers = response.headers().clone();
-        let timeout = self.streaming_first_byte_timeout;
         let mut stream = Box::pin(response.bytes_stream());
 
-        let first = tokio::time::timeout(timeout, stream.next())
-            .await
-            .map_err(|_| {
-                ProxyError::Timeout(format!(
-                    "流式响应首包超时: {}s（上游已返回响应头但未返回数据）",
-                    timeout.as_secs()
-                ))
-            })?;
+        let first = match self.streaming_first_byte_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, stream.next())
+                .await
+                .map_err(|_| {
+                    ProxyError::Timeout(format!(
+                        "流式响应首包超时: {}s（上游已返回响应头但未返回数据）",
+                        timeout.as_secs()
+                    ))
+                })?,
+            None => stream.next().await,
+        };
 
         let Some(first) = first else {
             return Err(ProxyError::ForwardFailed(
@@ -5467,7 +5493,7 @@ mod tests {
             optimizer_config: OptimizerConfig::default(),
             copilot_optimizer_config: CopilotOptimizerConfig::default(),
             non_streaming_timeout,
-            streaming_first_byte_timeout,
+            streaming_first_byte_timeout: Some(streaming_first_byte_timeout),
             max_attempts: 1,
         }
     }
