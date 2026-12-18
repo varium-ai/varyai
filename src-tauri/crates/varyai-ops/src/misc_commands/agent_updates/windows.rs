@@ -404,7 +404,12 @@ pub(super) fn install(
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), String> {
+pub(super) fn update(
+    runtime: &tokio::runtime::Handle,
+    app: &str,
+    on_progress: &Option<tauri::ipc::Channel<DesktopUpdateProgress>>,
+) -> Result<(), String> {
+    update_stage(on_progress, "checking");
     let snapshot = desktop_apps::windows::snapshot();
     let installed =
         desktop_apps::windows::detect(app, &snapshot).ok_or_else(|| "notInstalled".to_owned())?;
@@ -417,7 +422,9 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
     {
         return Ok(());
     }
-    stage_and_apply_msix(runtime, app, &resolved, None, |_| {})
+    stage_and_apply_msix(runtime, app, &resolved, None, |progress| {
+        update_download(on_progress, progress)
+    })
 }
 
 #[cfg(test)]

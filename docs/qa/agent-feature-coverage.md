@@ -2,6 +2,22 @@
 
 ## BosAgent completed-turn projection (2026-12-18)
 
+Image follow-up assessment before implementation: the complete per-Agent matrix
+below also applies to image projection. BosAgent legacy/CN/global journals can
+store image data as blob:sha256 references in runtime/config/blobs on macOS and
+Windows. Resolve only referenced raster blobs from that edition runtime, with
+digest, MIME, regular-file and size validation; preserve the existing missing-image
+fallback and all other Agent image adapters. Do not scan host attachments or read
+arbitrary paths. Synthetic fixture regressions will be added but not executed per
+user instruction; native repaired-client/platform acceptance remains pending.
+Implementation follow-up: referenced raster blobs now resolve before the shared
+image parser. Synthetic cases were added for legacy/CN/global readers and malformed,
+missing, MIME/digest mismatch, size/budget and symlink failures; they were not run.
+macOS all-target cargo check passed on the shared tree over f4c5171ec. Native format
+inspection confirmed one existing digest-matching PNG, without UI acceptance.
+Windows/Linux and native repaired-client checks remain pending. See the image
+section in [the verification record](2026-12-18-bosagent-transcript.md).
+
 Pre-implementation inventory: frontend APP_IDS and backend connection APPS, plus
 native-only OMP. BosAgent legacy/CN/global JSONL adapters run on macOS and Windows.
 Read-only native schema inspection found model_usage entries whose parentId is
@@ -53,6 +69,43 @@ pattern without logging transcript text. Native repaired-client and Windows/Linu
 acceptance remain pending. See [details](2026-12-18-bosagent-transcript.md).
 
 ## Footer Agent update panel (2026-12-18)
+
+Row/failure follow-up before implementation: every managed Agent in this matrix
+must suppress row-level update controls and progress in the workspace, retaining
+the footer panel as the update owner. Standalone/tray behavior remains unchanged.
+CLI classified reasons (including generic install failure) need localized update
+messages in all four languages; unrecognized reason identifiers fall back to the
+generic message. This does not establish the root cause of an installed OpenClaw
+updater failure. Add regressions without executing tests per user instruction.
+Follow-up result: workspace row version/update controls are suppressed; update
+failure reasons are localized in all four languages with an allowlisted generic
+fallback. Typecheck, renderer build and frontend format passed on macOS. Added
+regressions remain unexecuted. The installed OpenClaw failure still has no detailed
+diagnostic evidence; its underlying cause remains unresolved and native acceptance
+is pending. See the workspace-row/failure section in the implementation record.
+
+Progress follow-up before implementation: the same complete Agent matrix below
+covers per-tool progress. macOS/Windows desktop adapters will publish download
+bytes and native stages through an optional IPC channel. CLI adapters expose
+preflight, external-updater execution and post-update version verification, with
+indeterminate progress during the external command. Website-only entries have
+no local update progress. No estimated percentages are invented. Persist each
+tool independently in the shared lifecycle store across navigation; failure to
+deliver a progress observation must not cancel an update. Native/platform tests
+remain unverified; regression sources will be added but not run per user instruction.
+Progress follow-up results: per-tool native stages/bytes and CLI execution/version
+confirmation are implemented. Frontend typecheck/build/format and varyai-ops
+all-target compilation passed on macOS over f4c5171ec plus the shared tree.
+Regressions were added but not executed; native Windows/macOS acceptance and CI
+remain pending. See the progress section in the implementation record.
+
+Follow-up assessment before implementation: every Agent in the per-Agent matrix
+below uses the footer popover as the workspace owner of update progress/results.
+The workspace directory must not render its duplicate top update banner. The
+standalone directory/tray keeps its existing owner; native adapters, update guards
+and confirmation remain unchanged across macOS/Windows/Linux. Add a workspace
+navigation regression for popover progress/results and absence of the top banner.
+Tests remain unexecuted per user instruction; native acceptance remains pending.
 
 Pre-implementation inventory: APP_IDS and backend connection APPS. A persistent
 footer trigger opens an upward update panel. Version observations and execution
@@ -148,76 +201,6 @@ failures; workspace formatting also reports existing files outside this UI chang
 See [verification details](2026-12-18-agent-directory-empty-state.md). Native visual
 acceptance on macOS/Windows/Linux, dark/narrow visual inspection and remote CI were
 not performed; synthetic results do not establish native acceptance.
-
-## Hermes Desktop macOS and Windows (2026-12-17)
-
-Pre-implementation inventory from APP_IDS and backend connection registries. Official upstream source inspected at 07ff4c21706bff404d6de7fc4d7b8bdd932e4e21. All applicable native paths must be implemented; synthetic fixtures and native acceptance remain separate. CLI compatibility, remote/Light and named profile gaps must stay explicit.
-
-CLI discovery follow-up before implementation: the Hermes row in this matrix must also find the official source installer launcher under the effective Hermes home/hermes-agent/.hermes/bin and an explicit HERMES_INSTALL_DIR/.hermes/bin on macOS and Windows, without requiring PATH publication. Only a real command file establishes presence; retained config/runtime data and a broken Desktop link do not. Other Agent adapters and UI remain unchanged. Add default/custom-root and removal regressions; native macOS presence and Windows CI are separate acceptance evidence.
-
-Uninstall follow-up assessment: the existing per-Agent matrix applies to installation presence. Hermes macOS and Windows must require a discovered Desktop or CLI file; retained config, history, runtime directories and broken Desktop CLI links are not installation evidence. Other Agents retain their existing detection policy. Add synthetic retained-data/broken-link/standalone-CLI regressions and verify the removed Desktop on the native macOS host.
-
-Follow-up before implementation: Hermes Desktop redaction cards must derive the declared affinity from the persisted local source and its conversation boundary, while retaining the legacy CLI schema. Verify both metadata counting and affinity ownership, absent generation tables, source/generation isolation, forks and shared keys. The same SQLite reader runs on macOS and Windows; Windows native validation remains pending. Every other Agent's native adapters and UI in the matrix below remain unchanged by this Hermes-specific correction.
-
-| Agent | Entry / adapter | Runtime / UI | Verification |
-| --- | --- | --- | --- |
-| claude | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| claude-desktop | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| codex | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| gemini | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| grokbuild | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| opencode | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| openclaw | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| hermes | CLI plus Desktop; macOS legacy/bootstrap and bundled identity; Windows classic/MSIX/Store | Website installation; existing row presentation without new version badge; native launch/restart; provider edits and restore for existing local profiles; saved profile model/history selection | Synthetic tests and isolated Windows native-source compilation passed; full local Rust suite passed after stale CLI-only fixture update; native macOS stable bundled installation, chat, cold launch and existing redaction-card badge passed; Windows native pending; remote/Light/live profile routes incomplete |
-| pi | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| workbuddy | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| workbuddy-ai | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| qoder | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| doubaowork | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| trae | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| trae-intl | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| kimi | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| qwen | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| zcode | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| deepseek-harness | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| glm | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| t3code | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| bosagent | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-| omp | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
-
-## Hermes manual installation website (2026-12-17)
-
-Website regressions passed for macOS/Windows/WSL observations and normal/compact entry points, including cancellation and browser-open failure. Typecheck, renderer build and all 5143 unit tests passed on macOS. Formatting and production audit passed. Backend code is unchanged; native/remote CI acceptance was not performed.
-
-This website-only checkpoint preceded Desktop integration. See the Hermes Desktop matrix above and its verification record for subsequent discovery, lifecycle, profile and history changes, macOS native results and outstanding Windows/variant acceptance.
-
-Pre-implementation inventory: APP_IDS and backend connection registry, including CLI/desktop variants, editions and supported platforms. The user requested replacing Hermes installation with its official website. Shared React entry points cover the directory and compact/tray surface on macOS and Windows; Linux/WSL retain manual website installation. Existing update, connection, protocol and discovery behavior is unchanged.
-
-| Agent | Entry points / native and protocol adapters | Runtime / UI | Verification |
-| --- | --- | --- | --- |
-| claude | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| claude-desktop | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| codex | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| gemini | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| grokbuild | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| opencode | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| openclaw | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| hermes | Directory and compact install entry; existing native/protocol adapters retained | Open official website, no CLI or desktop install invocation | Website success/failure/cancel and platform regressions pending; native browser acceptance pending |
-| pi | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| workbuddy | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| workbuddy-ai | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| qoder | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| doubaowork | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| trae | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| trae-intl | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| kimi | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| qwen | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| zcode | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| deepseek-harness | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| glm | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| t3code | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| bosagent | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| omp | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
 
 ## History scope help tooltip (2026-12-17)
 
@@ -357,6 +340,49 @@ as the helper. cargo test --workspace is recorded independently and must not be
 treated as passing if it encounters that case. These failures are outside the
 ZCode/local-copy changes; no assertion or native compatibility check was disabled.
 
+## Doubao full-history account validation (2026-12-17)
+
+The [per-Agent matrix and evidence](2026-12-17-doubao-history-owner.md) records the
+pre-implementation inventory and separates snapshot owner validation from sidebar
+body parsing. Reporter and Windows native acceptance remain pending.
+
+
+## Hermes Desktop macOS and Windows (2026-12-17)
+
+Pre-implementation inventory from APP_IDS and backend connection registries. Official upstream source inspected at 07ff4c21706bff404d6de7fc4d7b8bdd932e4e21. All applicable native paths must be implemented; synthetic fixtures and native acceptance remain separate. CLI compatibility, remote/Light and named profile gaps must stay explicit.
+
+CLI discovery follow-up before implementation: the Hermes row in this matrix must also find the official source installer launcher under the effective Hermes home/hermes-agent/.hermes/bin and an explicit HERMES_INSTALL_DIR/.hermes/bin on macOS and Windows, without requiring PATH publication. Only a real command file establishes presence; retained config/runtime data and a broken Desktop link do not. Other Agent adapters and UI remain unchanged. Add default/custom-root and removal regressions; native macOS presence and Windows CI are separate acceptance evidence.
+
+Uninstall follow-up assessment: the existing per-Agent matrix applies to installation presence. Hermes macOS and Windows must require a discovered Desktop or CLI file; retained config, history, runtime directories and broken Desktop CLI links are not installation evidence. Other Agents retain their existing detection policy. Add synthetic retained-data/broken-link/standalone-CLI regressions and verify the removed Desktop on the native macOS host.
+
+Follow-up before implementation: Hermes Desktop redaction cards must derive the declared affinity from the persisted local source and its conversation boundary, while retaining the legacy CLI schema. Verify both metadata counting and affinity ownership, absent generation tables, source/generation isolation, forks and shared keys. The same SQLite reader runs on macOS and Windows; Windows native validation remains pending. Every other Agent's native adapters and UI in the matrix below remain unchanged by this Hermes-specific correction.
+
+| Agent | Entry / adapter | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| claude-desktop | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| codex | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| gemini | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| grokbuild | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| opencode | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| openclaw | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| hermes | CLI plus Desktop; macOS legacy/bootstrap and bundled identity; Windows classic/MSIX/Store | Website installation; existing row presentation without new version badge; native launch/restart; provider edits and restore for existing local profiles; saved profile model/history selection | Synthetic tests and isolated Windows native-source compilation passed; full local Rust suite passed after stale CLI-only fixture update; native macOS stable bundled installation, chat, cold launch and existing redaction-card badge passed; Windows native pending; remote/Light/live profile routes incomplete |
+| pi | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| workbuddy | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| workbuddy-ai | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| qoder | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| doubaowork | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| trae | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| trae-intl | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| kimi | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| qwen | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| zcode | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| deepseek-harness | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| glm | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| t3code | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| bosagent | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+| omp | Existing platform, CLI/desktop and edition adapters | Unchanged by Hermes Desktop integration | Inventory assessed; existing regressions retained; no new native acceptance |
+
 ## WorkBuddy completed conversation deletion (2026-12-17)
 
 Pre-implementation inventory checked against frontend APP_IDS, backend connection APPS and native history identities. No native conversation is deleted during diagnosis.
@@ -402,6 +428,44 @@ Pre-implementation inventory checked against `APP_IDS`, backend connection regis
 | grokbuild, opencode, doubaowork, zcode, t3code | Multi-file / SQLite / LevelDB native sources | Live-scanned in parallel without stale companion-file caching; existing native clock fallback preserved; explicit 5-state `costStatus` and per-model `modelCosts` breakdown | Existing history suite & all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
 | trae, trae-intl | Native inventory (China & international editions) | Unchanged native inventory timestamps without per-session bridge calls; explicit 5-state `costStatus` and per-model `modelCosts` breakdown | Existing TRAE & all-Agent `costStatus`/`modelCosts` regressions passed on macOS; Windows & native UI pending |
 | glm | Outside native `Agent::ALL` history registry | Gateway rows use shared list clock and `costStatus` on intent-routing trace rows | Inapplicable for native scanner |
+
+## Hermes manual installation website (2026-12-17)
+
+Website regressions passed for macOS/Windows/WSL observations and normal/compact entry points, including cancellation and browser-open failure. Typecheck, renderer build and all 5143 unit tests passed on macOS. Formatting and production audit passed. Backend code is unchanged; native/remote CI acceptance was not performed.
+
+This website-only checkpoint preceded Desktop integration. See the Hermes Desktop matrix above and its verification record for subsequent discovery, lifecycle, profile and history changes, macOS native results and outstanding Windows/variant acceptance.
+
+Pre-implementation inventory: APP_IDS and backend connection registry, including CLI/desktop variants, editions and supported platforms. The user requested replacing Hermes installation with its official website. Shared React entry points cover the directory and compact/tray surface on macOS and Windows; Linux/WSL retain manual website installation. Existing update, connection, protocol and discovery behavior is unchanged.
+
+| Agent | Entry points / native and protocol adapters | Runtime / UI | Verification |
+| --- | --- | --- | --- |
+| claude | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| claude-desktop | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| codex | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| gemini | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| grokbuild | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| opencode | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| openclaw | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| hermes | Directory and compact install entry; existing native/protocol adapters retained | Open official website, no CLI or desktop install invocation | Website success/failure/cancel and platform regressions pending; native browser acceptance pending |
+| pi | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| workbuddy | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| workbuddy-ai | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| qoder | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| doubaowork | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| trae | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| trae-intl | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| kimi | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| qwen | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| zcode | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| deepseek-harness | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| glm | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| t3code | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| bosagent | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+| omp | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
+
+## OpenClaw 2026.12.4 appended runtime context (2026-12-17)
+
+The [complete per-Agent matrix and verification report](2026-12-17-openclaw-runtime-context.md) covers all managed identities plus external OMP and legacy GLM before implementation. The OpenClaw adapter recognizes the complete native appended user-role runtime-context envelope for current-turn audit selection, while retaining inspection of that text. Strict native timestamp/runtime suffix normalization supports fingerprint correlation with JSONL and current SQLite transcripts. Model parameters, headers, context and response semantics remain unchanged. Synthetic audit/notification and SQLite card-count regressions passed; repaired installed-client UI and Windows native acceptance remain pending.
 
 ## Codex complete native recycle for paginated histories (2026-12-16)
 
@@ -9543,7 +9607,6 @@ Inventory checked against frontend APP_IDS and backend APPS before implementatio
 | `glm` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
 | `t3code` | Existing desktop/CLI, edition and supported-platform adapters | Existing entry points, routing, runtime and UI unchanged; BosAgent-only recovery is inapplicable | Inventory assessed; renderer regression suite passed on macOS; no new native acceptance |
 | `bosagent` | Legacy / China / International desktop; macOS and Windows shared native-file adapter; existing Chat Completions route | Explicit connection may replace only a validated orphan VaryAI loopback provider when no managed registry, desktop catalog or live credential exists; authenticated native deletion markers advance their revision on reconnect. Active/suspended receipts retain existing recovery. Other routes and malformed input remain conflicts; unrelated settings preserved. | Seven synthetic adapter regressions cover all three edition directories, full native-delete/reapply, authenticated tombstone revisions and foreign/ambiguous record rejection; all seven passed on macOS. Installed China 0.3.11 source/config shape inspected; detached runtime entry backed up and removed locally. Native connection/reply, Windows and other-edition acceptance pending. |
-
 ## Claude Code parallel tool-result history (2026-12-17)
 
 Pre-implementation inventory: frontend APP_IDS, backend connection APPS, and session access Agent::ALL (including the legacy omp alias). Restore structured results belonging to calls on the selected Claude Code branch, including verified split fragments; retain branch selection, source order, timestamps and source files. Detail, search, export and handoff share the reader. No forwarding or tool-security policy changes. See [verification record](2026-12-17-claude-parallel-tool-results.md).
@@ -9698,47 +9761,3 @@ Pre-implementation inventory: frontend APP_IDS and backend connection APPS inclu
 | `bosagent` | Legacy/CN/global native runtime model catalogs; macOS and Windows shared adapter | Planned: tolerate validated native reasoning metadata across status/refresh/disconnect while retaining ownership checks | Test-first regression pending for each profile; native live acceptance pending |
 
 The backend-only legacy omp alias retains the Pi/OMP history adapter. Native acceptance is unverified. Separate adapters are assessed explicitly, not accepted through Claude protocol compatibility.
-
-## OpenClaw 2026.12.4 appended runtime context (2026-12-17)
-
-The [complete per-Agent matrix and verification report](2026-12-17-openclaw-runtime-context.md) covers all managed identities plus external OMP and legacy GLM before implementation. The OpenClaw adapter recognizes the complete native appended user-role runtime-context envelope for current-turn audit selection, while retaining inspection of that text. Strict native timestamp/runtime suffix normalization supports fingerprint correlation with JSONL and current SQLite transcripts. Model parameters, headers, context and response semantics remain unchanged. Synthetic audit/notification and SQLite card-count regressions passed; repaired installed-client UI and Windows native acceptance remain pending.
-
-## Doubao full-history account validation (2026-12-17)
-
-The [per-Agent matrix and evidence](2026-12-17-doubao-history-owner.md) records the
-pre-implementation inventory and separates snapshot owner validation from sidebar
-body parsing. Reporter and Windows native acceptance remain pending.
-
-## Hermes manual installation website (2026-12-17)
-
-Website regressions passed for macOS/Windows/WSL observations and normal/compact entry points, including cancellation and browser-open failure. Typecheck, renderer build and all 5143 unit tests passed on macOS. Formatting and production audit passed. Backend code is unchanged; native/remote CI acceptance was not performed.
-
-Hermes Desktop remains unverified: desktop discovery does not register Hermes, restart treats it as a CLI, and dashboard launch depends on the CLI. Shared YAML support alone does not establish Desktop compatibility. Desktop discovery, launch/restart, effective configuration, provider delivery, version/update handling and history/security require implementation and native macOS/Windows acceptance.
-
-Pre-implementation inventory: APP_IDS and backend connection registry, including CLI/desktop variants, editions and supported platforms. The user requested replacing Hermes installation with its official website. Shared React entry points cover the directory and compact/tray surface on macOS and Windows; Linux/WSL retain manual website installation. Existing update, connection, protocol and discovery behavior is unchanged.
-
-| Agent | Entry points / native and protocol adapters | Runtime / UI | Verification |
-| --- | --- | --- | --- |
-| claude | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| claude-desktop | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| codex | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| gemini | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| grokbuild | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| opencode | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| openclaw | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| hermes | Directory and compact install entry; existing native/protocol adapters retained | Open official website, no CLI or desktop install invocation | Website success/failure/cancel and platform regressions pending; native browser acceptance pending |
-| pi | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| workbuddy | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| workbuddy-ai | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| qoder | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| doubaowork | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| trae | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| trae-intl | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| kimi | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| qwen | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| zcode | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| deepseek-harness | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| glm | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| t3code | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| bosagent | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |
-| omp | Existing CLI/desktop, edition and platform entry points/adapters | Unchanged installation, update and connection behavior | Existing regressions retained; no new native acceptance claimed |

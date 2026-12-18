@@ -14,6 +14,7 @@ import type { AppId } from "@/lib/api";
 import { settingsApi } from "@/lib/api/settings";
 import { isMac, isWindows } from "@/lib/platform";
 import { isUpdateAvailable } from "@/lib/version";
+import { formatDownloadBytes } from "@/lib/downloadProgress";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,6 +23,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { AgentUpdateConfirmation } from "./AgentUpdates";
+import { updateFailureReason } from "./updateFailure";
 import "./agent-update-panel.css";
 
 type Updates = ReturnType<typeof useAgentUpdates>;
@@ -265,21 +267,32 @@ export function AgentUpdatePanel({
                 .reverse()
                 .find((result) => result.app === entry.app);
               const pending = updates.isBusy(entry.app);
+              const progress = updates.updateProgress?.[entry.app];
+              const total =
+                progress?.totalBytes && progress.totalBytes > 0
+                  ? progress.totalBytes
+                  : null;
+              const percent =
+                progress && total
+                  ? Math.min(
+                      100,
+                      Math.floor((progress.downloadedBytes / total) * 100),
+                    )
+                  : null;
               const waiting = updates.deferred.includes(entry.app);
               const newer = isUpdateAvailable(entry.version, entry.latest);
               const resultMessage =
                 result &&
                 t(
-                  result.failureReason && result.outcome === "failed"
+                  updateFailureReason(t, result.failureReason) &&
+                    result.outcome === "failed"
                     ? "agentUpdates.failedReason"
                     : `agentUpdates.${result.outcome}`,
                   {
                     app: name(entry.app),
                     from: result.from ?? "—",
                     to: result.to ?? "—",
-                    reason: result.failureReason
-                      ? t(`agentUpdates.failureReasons.${result.failureReason}`)
-                      : undefined,
+                    reason: updateFailureReason(t, result.failureReason),
                   },
                 );
               return (
@@ -300,12 +313,34 @@ export function AgentUpdatePanel({
                           ? t(
                               updates.pending?.apps.includes(entry.app)
                                 ? "agentUpdates.awaitingConfirmation"
-                                : "agentUpdates.updating",
+                                : progress
+                                  ? `agentUpdates.stages.${progress.stage}`
+                                  : "agentUpdates.updating",
                             )
                           : waiting
                             ? t("agentUpdates.waitingForExit")
                             : resultMessage}
+                        {pending && progress?.stage === "downloading" && (
+                          <>
+                            {" "}
+                            · {percent !== null && `${percent}% · `}
+                            {formatDownloadBytes(progress.downloadedBytes)}
+                            {total && ` / ${formatDownloadBytes(total)}`}
+                          </>
+                        )}
                       </p>
+                    )}
+                    {pending && progress && (
+                      <progress
+                        className="agent-update-progress"
+                        aria-label={t(`agentUpdates.stages.${progress.stage}`)}
+                        {...(progress.stage === "downloading" && total
+                          ? {
+                              value: Math.min(progress.downloadedBytes, total),
+                              max: total,
+                            }
+                          : {})}
+                      />
                     )}
                   </div>
                   {newer && (

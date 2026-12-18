@@ -25,6 +25,7 @@ mod homebrew;
 mod tool_lifecycle;
 
 pub use agent_packages::{DesktopAgentInstallerInfo, DesktopInstallProgress};
+pub use agent_updates::DesktopUpdateProgress;
 pub use agent_versions::{detect_qwen_version, AgentVersion};
 
 #[tauri::command]
@@ -48,8 +49,11 @@ pub async fn resume_desktop_agent_install(app: String) -> Result<bool, String> {
     agent_updates::resume_desktop_agent_install(app)
 }
 #[tauri::command]
-pub async fn update_desktop_agent(app: String) -> Result<(), String> {
-    agent_updates::update_desktop_agent(app).await
+pub async fn update_desktop_agent(
+    app: String,
+    onProgress: tauri::ipc::Channel<DesktopUpdateProgress>,
+) -> Result<(), String> {
+    agent_updates::update_desktop_agent(app, Some(onProgress)).await
 }
 
 #[cfg(target_os = "windows")]
@@ -642,7 +646,6 @@ fn last_lines(text: &str, n: usize) -> String {
     let start = lines.len().saturating_sub(n);
     lines[start..].join("\n")
 }
-
 
 fn normalize_requested_tools(tools: &[String]) -> Vec<&'static str> {
     let set: std::collections::HashSet<&str> = tools.iter().map(|s| s.as_str()).collect();
@@ -1644,7 +1647,6 @@ fn is_valid_wsl_distro_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
-
 /// 构建 exec 行：引号保护 shell 路径，交还用户 shell 让其按默认规则加载 rc 配置。
 #[cfg_attr(windows, allow(dead_code))]
 fn build_exec_line(shell: &str, cwd: Option<&Path>) -> String {
@@ -1838,7 +1840,6 @@ fn try_get_version_wsl(
 ) -> ShellProbe {
     ShellProbe::NotFound("WSL check not supported on this platform".to_string())
 }
-
 
 #[cfg(target_os = "windows")]
 fn build_windows_tool_command(
@@ -2077,7 +2078,6 @@ fn infer_install_source(path: &Path) -> &'static str {
     }
 }
 
-
 fn infer_install_source_for_install(launcher: &Path, real: &Path) -> &'static str {
     let real_s = real
         .to_string_lossy()
@@ -2089,7 +2089,6 @@ fn infer_install_source_for_install(launcher: &Path, real: &Path) -> &'static st
         infer_install_source(launcher)
     }
 }
-
 
 /// 升级预检/冲突诊断的单条子进程探测预算。枚举会对每个工具开一次登录 shell、对每处
 /// 安装跑一次 `--version`，任何一条挂死（.zshrc 阻塞、nvm shim 指向已删除的 node 等）
@@ -2815,7 +2814,6 @@ fn default_install(installs: &[ToolInstallation]) -> Option<&ToolInstallation> {
     })
 }
 
-
 fn apply_extra_env(cmd: &mut std::process::Command, extra_env: &[(&str, String)]) {
     for (key, value) in extra_env {
         cmd.env(key, value);
@@ -3215,7 +3213,6 @@ fn is_conflicting(installs: &[ToolInstallation]) -> bool {
         installs.iter().any(|i| i.runnable) && installs.iter().any(|i| !i.runnable);
     distinct_versions.len() > 1 || runnable_mixed
 }
-
 
 /// Presence-only checks: do not run clients, create configs, or prompt for certificates.
 #[tauri::command]

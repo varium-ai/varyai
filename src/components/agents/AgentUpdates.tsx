@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { AppDialog } from "@/components/ui/app-dialog";
 import { updatePromptState } from "@/components/agents/updatePrompts";
 import { formatDownloadBytes } from "@/lib/downloadProgress";
+import { updateFailureReason } from "./updateFailure";
 
 type Updates = ReturnType<typeof useAgentUpdates>;
 export function AgentInstallButton({
@@ -242,14 +243,15 @@ export function AgentUpdatesBar({
   const onlyDeferred = updates.results.length > 0 && results.length === 0;
   const changes = results
     .map((r) =>
-      t(`agentUpdates.${r.failureReason ? "failedReason" : r.outcome}`, {
-        app: name(r.app),
-        from: r.from,
-        to: r.to,
-        reason: r.failureReason
-          ? t(`agentUpdates.failureReasons.${r.failureReason}`)
-          : undefined,
-      }),
+      t(
+        `agentUpdates.${r.outcome === "failed" && updateFailureReason(t, r.failureReason) ? "failedReason" : r.outcome}`,
+        {
+          app: name(r.app),
+          from: r.from,
+          to: r.to,
+          reason: updateFailureReason(t, r.failureReason),
+        },
+      ),
     )
     .join(" · ");
   const counts = {

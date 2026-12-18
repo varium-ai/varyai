@@ -36,6 +36,7 @@ async function show(
     busy: false,
     isBusy: () => false,
     active: [],
+    updateProgress: {},
     progress: { index: results.length, total: results.length },
     pending: null,
     results,
@@ -69,7 +70,13 @@ async function show(
       <AgentUpdatesBar
         updates={updates}
         name={(app) =>
-          app === "pi" ? "Pi" : app === "codex" ? "Codex" : "OpenCode"
+          app === "pi"
+            ? "Pi"
+            : app === "codex"
+              ? "Codex"
+              : app === "openclaw"
+                ? "OpenClaw"
+                : "OpenCode"
         }
         disabled={false}
       />
@@ -85,6 +92,52 @@ const pi: AgentUpdateResult = {
 };
 
 describe("Agent update result wording", () => {
+  it.each(["en", "zh", "ja", "zh-TW"] as const)(
+    "localizes every classified CLI update failure in %s",
+    async (language) => {
+      const reasons = [
+        "install",
+        "network",
+        "permissions",
+        "diskSpace",
+        "runtime",
+        "updaterBusy",
+        "timeout",
+        "cancelled",
+        "missingNode",
+      ];
+      const status = await show(
+        reasons.map((failureReason) => ({
+          app: "openclaw",
+          outcome: "failed",
+          failureReason,
+        })),
+        language,
+      );
+      for (const reason of reasons)
+        expect(status).toHaveTextContent(
+          locales[language].agentUpdates.failureReasons[
+            reason as keyof typeof en.agentUpdates.failureReasons
+          ],
+        );
+      expect(status.textContent).not.toMatch(/agentUpdates\.|{{/);
+    },
+  );
+  it("uses generic failure wording for an unknown identifier", async () => {
+    const status = await show([
+      {
+        app: "openclaw",
+        outcome: "failed",
+        failureReason: "syntheticPrivateReason",
+      },
+    ]);
+    expect(status.textContent).not.toMatch(
+      /syntheticPrivateReason|agentUpdates\.|{{/,
+    );
+    expect(status).toHaveTextContent(
+      zh.agentUpdates.failed.replace("{{app}}", "OpenClaw"),
+    );
+  });
   it.each(["en", "zh", "ja", "zh-TW"] as const)(
     "keeps an exit-deferred update neutral on its own row in %s",
     async (language) => {

@@ -36,6 +36,66 @@ function fixture() {
   } as unknown as ReturnType<typeof useAgentUpdates>;
 }
 describe("footer Agent updates", () => {
+  it("shows actual desktop download bytes and percentage in the updating row", async () => {
+    const updates = fixture();
+    updates.active = ["claude-desktop"];
+    updates.updateBusy = true;
+    updates.isBusy = (app) => app === "claude-desktop";
+    Object.assign(updates, {
+      updateProgress: {
+        "claude-desktop": {
+          stage: "downloading",
+          downloadedBytes: 128,
+          totalBytes: 256,
+        },
+      },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AgentUpdatePanel
+          installed={["claude-desktop"]}
+          updates={updates}
+          platform="macos"
+        />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "agentUpdates.panel.trigger" }),
+    );
+    expect(screen.getByRole("progressbar")).toHaveAttribute("value", "128");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("max", "256");
+    expect(screen.getByRole("status")).toHaveTextContent("50%");
+    expect(screen.getByRole("status")).toHaveTextContent("128 B / 256 B");
+  });
+  it("keeps download progress indeterminate when the server omits a total", async () => {
+    const updates = fixture();
+    updates.active = ["claude-desktop"];
+    updates.isBusy = (app) => app === "claude-desktop";
+    Object.assign(updates, {
+      updateProgress: {
+        "claude-desktop": {
+          stage: "downloading",
+          downloadedBytes: 128,
+          totalBytes: null,
+        },
+      },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <AgentUpdatePanel
+          installed={["claude-desktop"]}
+          updates={updates}
+          platform="windows"
+        />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "agentUpdates.panel.trigger" }),
+    );
+    expect(screen.getByRole("progressbar")).not.toHaveAttribute("value");
+    expect(screen.getByRole("status")).toHaveTextContent("128 B");
+    expect(screen.getByRole("status")).not.toHaveTextContent("%");
+  });
   it.each([en, zh, ja, zhTW])(
     "includes panel actions and matching count interpolation in every locale",
     (locale) => {
@@ -46,6 +106,19 @@ describe("footer Agent updates", () => {
       expect(panel.trigger).toContain("{{count}}");
       expect(panel.all).toContain("{{count}}");
       expect(panel.checkFailed).toBeTruthy();
+      expect(Object.keys(locale.agentUpdates.stages).sort()).toEqual(
+        [
+          "checking",
+          "running",
+          "downloading",
+          "verifying",
+          "unpacking",
+          "closing",
+          "installing",
+          "reopening",
+          "confirming",
+        ].sort(),
+      );
     },
   );
   it("keeps busy and deferred rows visible after availability changes", () => {

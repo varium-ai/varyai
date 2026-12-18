@@ -6122,6 +6122,17 @@
     "removeUnlistedModels": "移除不在列表中的模型"
   },
   "agentUpdates": {
+    "stages": {
+      "checking": "正在检查更新…",
+      "running": "正在运行 CLI 更新程序…",
+      "downloading": "正在下载…",
+      "verifying": "正在校验安装包…",
+      "unpacking": "正在解包…",
+      "closing": "正在等待应用退出…",
+      "installing": "正在安装更新…",
+      "reopening": "正在重新打开应用…",
+      "confirming": "正在确认安装版本…"
+    },
     "panel": {
       "title": "工具更新",
       "local": "此电脑",
@@ -6156,6 +6167,15 @@
     "failed": "{{app}} 更新失败。请重试或使用原安装方式更新。",
     "failedReason": "{{app}} 更新失败：{{reason}}",
     "failureReasons": {
+      "install": "CLI 更新程序执行失败。请重试，或使用该工具原来的安装方式更新。",
+      "network": "更新程序无法连接下载源，请检查网络或代理后重试。",
+      "permissions": "更新程序无法写入安装目录，请检查权限，或使用原来的安装方式更新。",
+      "diskSpace": "磁盘可用空间不足，无法完成更新。",
+      "runtime": "所需运行环境或命令缺失或不兼容，请检查 Node.js、npm 和工具的运行要求。",
+      "updaterBusy": "该工具已有更新任务正在运行，请等待完成后重试。",
+      "timeout": "更新超时，请检查网络后重试。",
+      "cancelled": "更新已取消。",
+      "missingNode": "未找到 Node.js 或 npm，请恢复工具所需的运行环境后重试。",
       "homebrewTrust": "Homebrew 尚未信任此 tap，请核对来源并在 Homebrew 中明确授权该配方后再更新。",
       "download": "无法获取官方更新，请检查网络后重试。",
       "verification": "安装包未通过身份、签名、校验和或架构验证，请使用官方安装程序。",

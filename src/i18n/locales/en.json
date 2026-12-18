@@ -6132,6 +6132,17 @@
     "removeUnlistedModels": "Remove unlisted models"
   },
   "agentUpdates": {
+    "stages": {
+      "checking": "Checking update…",
+      "running": "Running CLI updater…",
+      "downloading": "Downloading…",
+      "verifying": "Verifying package…",
+      "unpacking": "Unpacking…",
+      "closing": "Waiting for app to quit…",
+      "installing": "Installing update…",
+      "reopening": "Reopening app…",
+      "confirming": "Confirming installed version…"
+    },
     "panel": {
       "title": "Tool updates",
       "local": "This computer",
@@ -6166,6 +6177,15 @@
     "failed": "{{app}} could not be updated. Try again or use its original installer.",
     "failedReason": "{{app}} update failed: {{reason}}",
     "failureReasons": {
+      "install": "The CLI updater exited with an error. Retry, or update this tool using its original installation method.",
+      "network": "The updater could not reach its download source. Check the network or proxy and retry.",
+      "permissions": "The updater could not write to the installation directory. Check permissions or use the original installation method.",
+      "diskSpace": "There is not enough disk space for the update.",
+      "runtime": "A required runtime or command is missing or incompatible. Check Node.js, npm and the tool’s runtime requirements.",
+      "updaterBusy": "Another update is already running for this tool. Wait for it to finish and retry.",
+      "timeout": "The update timed out. Check the network and retry.",
+      "cancelled": "The update was cancelled.",
+      "missingNode": "Node.js or npm was not found. Restore the tool’s runtime before retrying.",
       "homebrewTrust": "Homebrew has not trusted this tap. Review its source and explicitly trust the formula in Homebrew before updating.",
       "download": "Could not fetch the official update. Check the network and retry.",
       "verification": "The package failed identity, signature, checksum or architecture verification. Use the official installer.",

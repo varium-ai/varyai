@@ -5,6 +5,16 @@ updates. Its popover opens above the bottom-right trigger, lists installed tools
 with known newer versions, and keeps active, deferred and completed update rows
 visible. It remains mounted when the workspace view changes.
 
+The workspace tool directory omits its former top update banner, including
+progress and result summaries. The footer popover owns these updates; closing it
+does not stop tasks or add a banner to the page. Standalone/tray surfaces retain
+their existing status owner. The workspace navigation regression now checks
+popover progress/results and absence of the duplicate banner. This follow-up
+changes shared presentation only and applies to every managed Agent on each
+platform. Regression code was updated but not executed per user instruction.
+Follow-up typecheck, renderer build and diff whitespace checks passed on macOS
+against e15419d0c plus this working tree; logs are /tmp/varyai-popup-only-*.log.
+
 Version checks and commands reuse useAgentUpdates, its React Query keys and its
 shared per-client lifecycle state. The panel does not install or update anything
 on mount or while opening. Single and bulk updates use the existing preflight and
@@ -52,4 +62,67 @@ and navigation. These tests are unexecuted for this change.
 Logs: /tmp/varyai-update-panel-typecheck-final.log,
 /tmp/varyai-update-panel-build-final.log and
 /tmp/varyai-update-panel-format-check.log.
+
+## Per-tool update progress
+
+The desktop update IPC accepts an optional progress channel, preserving callers
+that omit it. Both macOS and Windows publish real download bytes and native
+stages. macOS reports checking, downloading, unpacking, verifying, waiting for
+normal app exit, replacement and reopening. Windows forwards the existing verified
+package download, validation and deployment progress. Delivery failure is ignored
+and cannot cancel the update. No private paths or updater output are sent.
+
+The shared lifecycle store tracks progress independently per Agent, starts with
+preflight, ignores late native callbacks after command completion, and then shows
+version confirmation. CLI commands expose execution and version confirmation as
+indeterminate stages because the external updater provides no structured byte
+progress. Website-only entries do not pretend to execute a local update.
+
+Rows show a progress bar and localized stage. Known download totals show actual
+percentage and transferred/total bytes; unknown totals stay indeterminate and show
+only bytes transferred. Progress remains inside the footer popover and survives
+closing/navigation. Four locale stage sets match. Native command guards and
+installation behavior remain unchanged.
+
+Regression sources cover known/unknown totals, locale keys, optional IPC, failed
+progress delivery and the existing desktop mocks now accepting a progress callback.
+Tests were not run per user instruction. Frontend typecheck, renderer build and
+format passed on macOS arm64 (Node 24.11.0, pnpm 10.12.3); the initial varyai-ops
+all-target cargo check passed before the final regression source addition. Final
+backend compilation and native Windows/macOS progress acceptance are recorded
+separately; no installed application was updated during verification. Logs:
+/tmp/varyai-update-progress-*.log.
+Final cargo check -p varyai-ops --all-targets passed on the shared working tree
+over f4c5171ec, including the optional/failing-channel regression compilation.
+Native Windows/macOS update runs, full tests and remote CI remain unverified.
+
+## Workspace row controls and classified failures
+
+Workspace Agent rows now omit their AgentVersionTag entirely when the persistent
+footer update owner is present. This removes the duplicate updating badge and
+row update entry, while preserving standalone/tray behavior and per-Agent busy
+guards. The workspace navigation regression asserts absence of both the top
+banner and row update buttons during an active update and after returning.
+
+CLI failures include install_failed:install, network, permissions, diskSpace,
+runtime and updaterBusy. These codes previously looked up missing update locale
+keys. All four update locale dictionaries now contain these reasons plus timeout,
+cancelled and missingNode. A shared allowlist selects reason text for both the
+popover and standalone status bar; unknown identifiers use the generic failed
+message rather than displaying translation keys. Error stop codes now retain
+their classified meaning in the update hook. No raw updater output is exposed.
+
+The screenshot establishes a generic OpenClaw updater failure, not its root cause.
+Read-only inspection found no corresponding detailed app/update report; recent
+npm records containing OpenClaw exited successfully and do not explain that run.
+The installed entry is a local shell launcher, so its self-updater can have a
+different installation context than a normal global package. No update was rerun,
+no installation was changed, and no claim is made that the underlying failure
+has been repaired. Added four-locale reason and unknown-code regression sources
+remain unexecuted per user instruction. Logs: /tmp/varyai-update-feedback-*.log.
+The initial typecheck/build/format passed. A final typecheck after concurrent
+Agent UI extension changes failed in AgentConnectionsPage reward-app typing and
+agentUiExtensions.test.tsx importing a missing setLoadedAgentManifests export.
+Those changes are outside this feedback fix; final shared-tree typecheck is not
+accepted. See /tmp/varyai-update-feedback-typecheck-final.log.
 

@@ -1,4 +1,37 @@
 use super::*;
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopUpdateProgress {
+    pub stage: &'static str,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn update_stage(channel: &Option<tauri::ipc::Channel<DesktopUpdateProgress>>, stage: &'static str) {
+    if let Some(channel) = channel {
+        let _ = channel.send(DesktopUpdateProgress {
+            stage,
+            downloaded_bytes: 0,
+            total_bytes: None,
+        });
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn update_download(
+    channel: &Option<tauri::ipc::Channel<DesktopUpdateProgress>>,
+    progress: DesktopInstallProgress,
+) {
+    if let Some(channel) = channel {
+        let _ = channel.send(DesktopUpdateProgress {
+            stage: progress.stage,
+            downloaded_bytes: progress.downloaded_bytes,
+            total_bytes: progress.total_bytes,
+        });
+    }
+}
 #[cfg(any(target_os = "macos", test))]
 use base64::Engine;
 #[cfg(any(target_os = "macos", test))]
@@ -409,13 +442,16 @@ pub(super) async fn install_desktop_agent(
     }
 }
 
-pub(super) async fn update_desktop_agent(app: String) -> Result<(), String> {
+pub(super) async fn update_desktop_agent(
+    app: String,
+    on_progress: Option<tauri::ipc::Channel<DesktopUpdateProgress>>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let _guard = TOOL_LIFECYCLE.reserve(&[&app])?;
-            macos::update(&runtime, &app)
+            macos::update(&runtime, &app, &on_progress)
         })
         .await
         .map_err(|_| "failed".to_owned())?
@@ -428,14 +464,14 @@ pub(super) async fn update_desktop_agent(app: String) -> Result<(), String> {
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let _guard = TOOL_LIFECYCLE.reserve(&[&app])?;
-            windows::update(&runtime, &app)
+            windows::update(&runtime, &app, &on_progress)
         })
         .await
         .map_err(|_| "failed".to_owned())?
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = app;
+        let _ = (app, on_progress);
         Err("unsupported".to_owned())
     }
 }
@@ -443,6 +479,35 @@ pub(super) async fn update_desktop_agent(app: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_progress_is_optional_and_delivery_failure_is_observational() {
+        update_stage(&None, "checking");
+        update_download(
+            &None,
+            DesktopInstallProgress {
+                stage: "downloading",
+                downloaded_bytes: 128,
+                total_bytes: Some(256),
+            },
+        );
+        let failed = Some(tauri::ipc::Channel::new(|_| {
+            Err(tauri::Error::Anyhow(anyhow::anyhow!(
+                "synthetic channel closed"
+            )))
+        }));
+        update_stage(&failed, "installing");
+        let serialized = serde_json::to_value(DesktopUpdateProgress {
+            stage: "downloading",
+            downloaded_bytes: 128,
+            total_bytes: Some(256),
+        })
+        .unwrap();
+        assert_eq!(
+            serialized,
+            serde_json::json!({"stage":"downloading","downloadedBytes":128,"totalBytes":256})
+        );
+    }
 
     #[test]
     fn update_exit_wait_observes_process_exit_and_retains_unknown_live_processes() {

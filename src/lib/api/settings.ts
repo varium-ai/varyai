@@ -29,6 +29,21 @@ export interface DesktopInstallProgress {
   totalBytes: number | null;
 }
 
+export interface AgentUpdateProgress {
+  stage:
+    | "checking"
+    | "running"
+    | "downloading"
+    | "verifying"
+    | "unpacking"
+    | "closing"
+    | "installing"
+    | "reopening"
+    | "confirming";
+  downloadedBytes: number;
+  totalBytes: number | null;
+}
+
 export interface ConfigTransferResult {
   success: boolean;
   message: string;
@@ -59,8 +74,13 @@ export interface WebDavSyncResult {
 }
 
 export const settingsApi = {
-  async updateDesktopAgent(app: AppId): Promise<void> {
-    await invoke("update_desktop_agent", { app });
+  async updateDesktopAgent(
+    app: AppId,
+    onProgress?: (progress: AgentUpdateProgress) => void,
+  ): Promise<void> {
+    const progress = new Channel<AgentUpdateProgress>();
+    progress.onmessage = (event) => onProgress?.(event);
+    await invoke("update_desktop_agent", { app, onProgress: progress });
   },
   async getWorkBuddyDefaultConfigDir(): Promise<string> {
     return await invoke("get_workbuddy_default_config_dir");

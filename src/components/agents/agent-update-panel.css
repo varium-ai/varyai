@@ -110,6 +110,14 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+.agent-update-progress {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 7px;
+  accent-color: hsl(var(--primary));
+}
 .agent-updates-panel-row > button {
   grid-column: 4;
   min-height: 28px;

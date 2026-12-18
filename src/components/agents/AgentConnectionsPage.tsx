@@ -1387,7 +1387,7 @@ export function AgentConnectionsPage({
         {compact && enabled && restartButton}
       </>
     );
-    const version = !compact && (
+    const version = !compact && !globalUpdates && (
       <AgentVersionTag app={app} updates={updates} disabled={rowBusy(app)} />
     );
     return (
@@ -2032,12 +2032,13 @@ export function AgentConnectionsPage({
           {t("agentConnections.failed")}
         </p>
       )}
-      <AgentUpdatesBar
-        updates={updates}
-        name={name}
-        disabled={!!busy || pendingRestarts.length > 0}
-        hideConfirmation={globalUpdates}
-      />
+      {!globalUpdates && (
+        <AgentUpdatesBar
+          updates={updates}
+          name={name}
+          disabled={!!busy || pendingRestarts.length > 0}
+        />
+      )}
       <AgentInstallDialog updates={updates} name={name} />
       {compact ? (
         <>

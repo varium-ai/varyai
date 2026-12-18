@@ -55,6 +55,7 @@ async fn download(
     app: &str,
     release: &Release,
     path: &Path,
+    on_progress: &Option<tauri::ipc::Channel<DesktopUpdateProgress>>,
 ) -> Result<(), String> {
     if let Some(allowed_host) = release.allowed_host.as_deref() {
         if release.sha256.is_none() {
@@ -70,7 +71,7 @@ async fn download(
             },
             path,
             None,
-            |_| {},
+            |progress| update_download(on_progress, progress),
         )
         .await?;
         return Ok(());
@@ -90,6 +91,16 @@ async fn download(
     let mut sha512 = Sha512::new();
     let mut sha256 = Sha256::new();
     let mut size = 0usize;
+    let total = response.content_length();
+    let mut last_report = std::time::Instant::now();
+    update_download(
+        on_progress,
+        DesktopInstallProgress {
+            stage: "downloading",
+            downloaded_bytes: 0,
+            total_bytes: total,
+        },
+    );
     while let Some(chunk) = response.chunk().await.map_err(|_| "download".to_owned())? {
         size += chunk.len();
         if size > 4 * 1024 * 1024 * 1024usize {
@@ -98,8 +109,27 @@ async fn download(
         sha512.update(&chunk);
         sha256.update(&chunk);
         file.write_all(&chunk).map_err(|_| "download".to_owned())?;
+        if last_report.elapsed() >= std::time::Duration::from_millis(150) {
+            update_download(
+                on_progress,
+                DesktopInstallProgress {
+                    stage: "downloading",
+                    downloaded_bytes: size as u64,
+                    total_bytes: total,
+                },
+            );
+            last_report = std::time::Instant::now();
+        }
     }
     file.sync_all().map_err(|_| "download".to_owned())?;
+    update_download(
+        on_progress,
+        DesktopInstallProgress {
+            stage: "downloading",
+            downloaded_bytes: size as u64,
+            total_bytes: total,
+        },
+    );
     if size == 0 || !verify_digests(&sha512.finalize(), &sha256.finalize(), release) {
         return Err("checksum".to_owned());
     }
@@ -430,7 +460,12 @@ pub(super) fn install(
     std::fs::rename(&staged, &target).map_err(|_| "install".to_owned())
 }
 
-pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), String> {
+pub(super) fn update(
+    runtime: &tokio::runtime::Handle,
+    app: &str,
+    on_progress: &Option<tauri::ipc::Channel<DesktopUpdateProgress>>,
+) -> Result<(), String> {
+    update_stage(on_progress, "checking");
     let target = installed_bundle(app)?;
     let id = bundle_field(&target, "CFBundleIdentifier")?;
     let team = signing_team(&target)?;
@@ -451,9 +486,11 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
     }
     let temp = tempfile::tempdir().map_err(|_| "download".to_owned())?;
     let package = temp.path().join("package");
-    runtime.block_on(download(&client, app, &release, &package))?;
+    runtime.block_on(download(&client, app, &release, &package, on_progress))?;
+    update_stage(on_progress, "unpacking");
     let (unpacked, _mount) = unpack(&package, temp.path(), release.url.path().ends_with(".zip"))?;
     let candidate = staged_app(&unpacked, &id)?;
+    update_stage(on_progress, "verifying");
     verify_app(&candidate, &id, &team, &release.version)?;
     let parent = target.parent().ok_or_else(|| "replace".to_owned())?;
     let stage = tempfile::Builder::new()
@@ -475,7 +512,9 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
     {
         return Err("changed".to_owned());
     }
+    update_stage(on_progress, "closing");
     let was_running = quit_running(&id, &target)?;
+    update_stage(on_progress, "installing");
     let result = replace_with_rollback(&target, &staged, &backup, |from, to| {
         std::fs::rename(from, to)
     });
@@ -484,6 +523,7 @@ pub(super) fn update(runtime: &tokio::runtime::Handle, app: &str) -> Result<(), 
         return result;
     }
     if was_running {
+        update_stage(on_progress, "reopening");
         let _ = Command::new("/usr/bin/open").arg(&target).output();
     }
     result
