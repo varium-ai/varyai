@@ -102,7 +102,7 @@ pub fn supports_restart(app: &str) -> bool {
     varyai_agent_spec::AgentId::parse(app).is_some_and(|id| id.spec().capabilities.desktop_restart)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "macos", windows, test, feature = "test-support"))]
 pub fn launch_arguments(app: &str) -> &'static [&'static str] {
     varyai_agent_spec::AgentId::parse(app)
         .and_then(|id| id.spec().desktop)
