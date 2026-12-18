@@ -10,7 +10,7 @@ use varyai_backend::agent_plugin::{
 use crate::shared::projections;
 use varyai_backend::services::agent_connections::{ FAILED};
 
-const QODER_MODEL_CONTROL_REVISION: u32 = 3;
+const QODER_MODEL_CONTROL_REVISION: u32 = 2;
 const SELECTION_PATHS: &[&[&str]] = &[&["providers", "varyai", "model"]];
 
 pub struct QoderPlugin;

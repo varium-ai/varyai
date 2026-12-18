@@ -12,7 +12,7 @@ use super::channel::{
 };
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use super::parsers::{PROTOCOL_OPENAI_CHAT, PROTOCOL_OPENAI_RESPONSES};
-use crate::agent_plugin::ToolFieldRule;
+use crate::agent_plugin::{ToolCatalogStyle, ToolFieldRule};
 #[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
 use crate::services::tool_risk::adapters::{
     CLAUDE_DESKTOP_TOOLS_SCHEMA, CLAUDE_TOOLS_SCHEMA, CODEX_TOOLS_SCHEMA, HARNESS_TOOLS_SCHEMA,
@@ -34,15 +34,11 @@ pub fn native_metadata(
     if !crate::services::tool_risk::runtime::collection_enabled() {
         return None;
     }
-    let client = match app {
-        crate::app_config::AppType::Kimi => "kimi",
-        crate::app_config::AppType::Qwen => "qwen",
-        crate::app_config::AppType::ZCode => "zcode",
-        crate::app_config::AppType::DeepSeekHarness => "deepseek-harness",
-        crate::app_config::AppType::Qoder => "qoder",
-        crate::app_config::AppType::Hermes => "hermes",
-        _ => return None,
-    };
+    let agent_id = app.agent_id();
+    if !crate::agent_plugin::security_audit_for(agent_id).native_proxy_observation {
+        return None;
+    }
+    let client = agent_id.as_str();
     let protocol = match protocol {
         crate::proxy::protocol_bridge::Protocol::Anthropic => super::parsers::PROTOCOL_ANTHROPIC,
         crate::proxy::protocol_bridge::Protocol::Chat => super::parsers::PROTOCOL_OPENAI_CHAT,
@@ -135,9 +131,10 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
     let Some(schema) = audit.tool_schema_id else {
         return Arc::new(Vec::new());
     };
-    if audit.tool_schemas.is_empty() {
+    if !audit.has_proxy_tool_schemas() {
         return Arc::new(Vec::new());
     }
+    let codex_style = audit.tool_catalog_style == ToolCatalogStyle::CodexParametersOnly;
     if tools.len() > MAX_CATALOG_TOOLS {
         return Arc::new(Vec::new());
     }
@@ -157,7 +154,7 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
     }
     let mut names = std::collections::HashMap::new();
     for tool in &candidates {
-        let name = if client == "codex" {
+        let name = if codex_style {
             tool.get("function")
                 .and_then(|function| function.get("name"))
                 .or_else(|| tool.get("name"))
@@ -167,7 +164,7 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
         if let Some(name) = name.and_then(Value::as_str) {
             // Count trimmed aliases before size/schema validation, matching the
             // bridge's first-wins name normalization without allocating names.
-            let name = if client == "codex" { name.trim() } else { name };
+            let name = if codex_style { name.trim() } else { name };
             if name.len() <= 256 {
                 *names.entry(name).or_insert(0usize) += 1;
             }
@@ -217,7 +214,7 @@ pub fn collect_tool_schemas_from_tools(tools: &[Value], client: &str) -> Arc<Vec
                 continue;
             }
             Some(schema)
-        } else if client == "codex" {
+        } else if codex_style {
             tool.get("parameters")
         } else {
             tool.get("input_schema").or_else(|| tool.get("parameters"))

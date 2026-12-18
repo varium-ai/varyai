@@ -92,8 +92,10 @@ export function supportsOfficialProxyTakeover(
   if (
     [
       "workbuddy",
+      "workbuddy-ai",
       "qoder",
       "trae",
+      "trae-intl",
       "kimi",
       "qwen",
       "zcode",

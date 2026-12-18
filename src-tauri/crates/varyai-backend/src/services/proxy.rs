@@ -1495,12 +1495,7 @@ impl ProxyService {
             && tokio::task::spawn_blocking(super::trae_bridge::active)
                 .await
                 .unwrap_or(false);
-        Ok(ProxyTakeoverStatus {
-            claude_desktop: self.is_running().await
-                && crate::claude_desktop_config::routing_enabled(&self.db)
-                    .map_err(|e| e.to_string())?
-                && crate::claude_desktop_config::routing_applied(&self.db).unwrap_or(false),
-            doubaowork: self.doubaowork.active(),
+        let mut status = ProxyTakeoverStatus {
             doubaowork_waiting: !self.doubaowork.active()
                 && self
                     .db
@@ -1515,31 +1510,74 @@ impl ProxyService {
                     .db
                     .get_bool_flag(super::trae_bridge::CONSENT_KEY)
                     .unwrap_or(false),
-            bosagent: self.is_running().await && self.intent_runtime.connections.active("bosagent"),
-            t3code: self.is_running().await && self.intent_runtime.connections.active("t3code"),
-            kimi: self.native_agent_active("kimi").await,
-            qwen: self.native_agent_active("qwen").await,
-            zcode: self.native_agent_active("zcode").await,
-            deepseek_harness: self.native_agent_active("deepseek-harness").await,
-            glm: self.native_agent_active("glm").await,
-            trae,
-            trae_intl: self.intent_runtime.connections.active("trae-intl"),
-            pi: self.pi_routing.enabled()?,
-            qoder: self.qoder.is_active()
+            ..ProxyTakeoverStatus::default()
+        };
+        status.set(
+            varyai_agent_spec::AgentId::ClaudeDesktop,
+            self.is_running().await
+                && crate::claude_desktop_config::routing_enabled(&self.db)
+                    .map_err(|e| e.to_string())?
+                && crate::claude_desktop_config::routing_applied(&self.db).unwrap_or(false),
+        );
+        status.set(varyai_agent_spec::AgentId::DoubaoWork, self.doubaowork.active());
+        status.set(
+            varyai_agent_spec::AgentId::BosAgent,
+            self.is_running().await && self.intent_runtime.connections.active("bosagent"),
+        );
+        status.set(
+            varyai_agent_spec::AgentId::T3Code,
+            self.is_running().await && self.intent_runtime.connections.active("t3code"),
+        );
+        status.set(
+            varyai_agent_spec::AgentId::Kimi,
+            self.native_agent_active("kimi").await,
+        );
+        status.set(
+            varyai_agent_spec::AgentId::Qwen,
+            self.native_agent_active("qwen").await,
+        );
+        status.set(
+            varyai_agent_spec::AgentId::ZCode,
+            self.native_agent_active("zcode").await,
+        );
+        status.set(
+            varyai_agent_spec::AgentId::DeepSeekHarness,
+            self.native_agent_active("deepseek-harness").await,
+        );
+        status.set(
+            varyai_agent_spec::AgentId::Glm,
+            self.native_agent_active("glm").await,
+        );
+        status.set(varyai_agent_spec::AgentId::Trae, trae);
+        status.set(
+            varyai_agent_spec::AgentId::TraeIntl,
+            self.intent_runtime.connections.active("trae-intl"),
+        );
+        status.set(varyai_agent_spec::AgentId::Pi, self.pi_routing.enabled()?);
+        status.set(
+            varyai_agent_spec::AgentId::Qoder,
+            self.qoder.is_active()
                 && self
                     .db
                     .get_bool_flag(super::qoder_proxy::ENABLED_KEY)
                     .map_err(|e| e.to_string())?,
-            workbuddy: self.workbuddy_active().await,
-            workbuddy_ai: self.is_running().await
-                && self.intent_runtime.connections.active("workbuddy-ai"),
-            claude: claude_enabled,
-            codex: codex_enabled,
-            gemini: gemini_enabled,
-            grokbuild: grokbuild_enabled,
-            opencode: opencode_enabled,
-            openclaw: openclaw_enabled,
-        })
+        );
+        status.set(
+            varyai_agent_spec::AgentId::WorkBuddy,
+            self.workbuddy_active().await,
+        );
+        status.set(
+            varyai_agent_spec::AgentId::WorkBuddyAi,
+            self.is_running().await && self.intent_runtime.connections.active("workbuddy-ai"),
+        );
+        status.set(varyai_agent_spec::AgentId::Claude, claude_enabled);
+        status.set(varyai_agent_spec::AgentId::Codex, codex_enabled);
+        status.set(varyai_agent_spec::AgentId::Gemini, gemini_enabled);
+        status.set(varyai_agent_spec::AgentId::GrokBuild, grokbuild_enabled);
+        status.set(varyai_agent_spec::AgentId::OpenCode, opencode_enabled);
+        status.set(varyai_agent_spec::AgentId::OpenClaw, openclaw_enabled);
+        status.set(varyai_agent_spec::AgentId::Hermes, false);
+        Ok(status)
     }
 
     pub fn is_agent_connection_active(&self, app: &str) -> bool {
@@ -7425,7 +7463,11 @@ mod tests {
             .set_takeover_for_app("claude-desktop", true)
             .await
             .unwrap();
-        assert!(service.get_takeover_status().await.unwrap().claude_desktop);
+        assert!(service
+            .get_takeover_status()
+            .await
+            .unwrap()
+            .get(varyai_agent_spec::AgentId::ClaudeDesktop));
         let mut codex = db.get_proxy_config_for_app("codex").await.unwrap();
         codex.enabled = true;
         db.update_proxy_config_for_app(codex).await.unwrap();
@@ -7445,8 +7487,8 @@ mod tests {
             .await
             .unwrap();
         let status = service.get_takeover_status().await.unwrap();
-        assert!(!status.claude_desktop);
-        assert!(status.codex);
+        assert!(!status.get(varyai_agent_spec::AgentId::ClaudeDesktop));
+        assert!(status.get(varyai_agent_spec::AgentId::Codex));
         assert!(service.is_running().await);
         assert!(!client
             .get(&url)
@@ -7481,7 +7523,11 @@ mod tests {
             .set_takeover_for_app("claude-desktop", true)
             .await
             .unwrap();
-        assert!(service.get_takeover_status().await.unwrap().claude_desktop);
+        assert!(service
+            .get_takeover_status()
+            .await
+            .unwrap()
+            .get(varyai_agent_spec::AgentId::ClaudeDesktop));
         service.stop_with_restore().await.unwrap();
         assert!(!crate::claude_desktop_config::routing_enabled(&db).unwrap());
         crate::settings::update_settings(previous).unwrap();
@@ -8374,7 +8420,11 @@ mod tests {
                 .enabled
         );
         assert!(db.get_live_backup("codex").await.expect("backup").is_none());
-        assert!(service.get_takeover_status().await.expect("state").codex);
+        assert!(service
+            .get_takeover_status()
+            .await
+            .expect("state")
+            .get(varyai_agent_spec::AgentId::Codex));
         let projection = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("group config");
         let configured: toml::Value = projection.parse().expect("config");
@@ -8401,7 +8451,11 @@ mod tests {
             .set_takeover_for_app("codex", false)
             .await
             .expect("unified disable");
-        assert!(!service.get_takeover_status().await.expect("state").codex);
+        assert!(!service
+            .get_takeover_status()
+            .await
+            .expect("state")
+            .get(varyai_agent_spec::AgentId::Codex));
         crate::services::intent_routing::client::tests::assert_restored_config(
             &service.intent_client,
             original,
@@ -9359,7 +9413,11 @@ mod tests {
             .set_takeover_for_app("codex", true)
             .await
             .expect("enable Codex routing");
-        assert!(service.get_takeover_status().await.expect("status").codex);
+        assert!(service
+            .get_takeover_status()
+            .await
+            .expect("status")
+            .get(varyai_agent_spec::AgentId::Codex));
         let config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
             .expect("read routed config");
         assert!(crate::codex_config::codex_config_has_official_proxy_route(
@@ -15561,13 +15619,11 @@ experimental_bearer_token = "PROXY_MANAGED"
             .set_workbuddy_takeover_at(dir.path(), true)
             .await
             .expect("enable");
-        assert!(
-            service
-                .get_takeover_status()
-                .await
-                .expect("status")
-                .workbuddy
-        );
+        assert!(service
+            .get_takeover_status()
+            .await
+            .expect("status")
+            .get(varyai_agent_spec::AgentId::WorkBuddy));
         assert!(db.is_live_takeover_active().await.expect("active"));
         assert!(db.is_live_takeover_active_sync());
         assert!(service.is_running().await);
@@ -15598,7 +15654,7 @@ experimental_bearer_token = "PROXY_MANAGED"
                 .get_takeover_status()
                 .await
                 .expect("restored status")
-                .workbuddy,
+                .get(varyai_agent_spec::AgentId::WorkBuddy),
             "a saved preference must not claim a restored client is protected"
         );
         service

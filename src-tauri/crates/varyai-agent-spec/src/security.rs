@@ -11,204 +11,312 @@ pub enum ToolFieldRule {
     GeminiWebFetch,
 }
 
-/// Static mapping from a native client tool name to its primary risk-inspection field.
+/// Semantic risk-analysis category for a trusted built-in native tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolSemanticKind {
+    Shell(&'static str),
+    Read(&'static str),
+    Write(&'static str),
+    GeminiReplace,
+    Delete(&'static str),
+    Network(&'static str),
+    GeminiFetch,
+    Patch,
+}
+
+/// Outbound request tool-catalog parsing style for an Agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCatalogStyle {
+    /// Standard OpenAI / Anthropic / Gemini tool declarations.
+    Standard,
+    /// Codex declarations: `function.name` fallback, trimmed duplicate counting, `parameters`-only schema.
+    CodexParametersOnly,
+}
+
+/// Client-specific runtime notice envelope appended after authored user turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeNoticePolicy {
+    /// No client-appended user-role runtime notices.
+    None,
+    /// `<system-reminder>...</system-reminder>` blocks only (e.g. Kimi).
+    SystemReminder,
+    /// DeepSeek Harness runtime context snapshots plus `<system-reminder>` blocks.
+    DeepSeekHarness,
+    /// OpenClaw `OpenClaw runtime context:\n...\nEnd OpenClaw runtime context.` blocks.
+    OpenClawContext,
+}
+
+/// Native client-report tool schema descriptor (non-proxy execution reports).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportToolSchema {
+    pub schema_id: &'static str,
+    pub tool_name: &'static str,
+    pub semantic: ToolSemanticKind,
+}
+
+/// Static mapping from a native client tool name to its outbound validation rule and risk semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolRiskSchemaEntry {
     pub tool_name: &'static str,
-    pub field: ToolFieldRule,
+    /// Outbound proxy tool-catalog validation rule (`None` for native-hook or custom-call-only tools).
+    pub field: Option<ToolFieldRule>,
+    /// Semantic risk-analysis category (`None` preserves Unknown evaluation).
+    pub semantic: Option<ToolSemanticKind>,
 }
 
 const CLAUDE_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "Bash",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "PowerShell",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "Read",
-        field: ToolFieldRule::Static("file_path"),
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::Read("file_path")),
     },
     ToolRiskSchemaEntry {
         tool_name: "Write",
-        field: ToolFieldRule::Static("file_path"),
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::Write("file_path")),
     },
     ToolRiskSchemaEntry {
         tool_name: "Edit",
-        field: ToolFieldRule::Static("file_path"),
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::Write("file_path")),
     },
     ToolRiskSchemaEntry {
         tool_name: "WebFetch",
-        field: ToolFieldRule::Static("url"),
+        field: Some(ToolFieldRule::Static("url")),
+        semantic: Some(ToolSemanticKind::Network("url")),
     },
 ];
 
 const CODEX_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "exec_command",
-        field: ToolFieldRule::Static("cmd"),
+        field: Some(ToolFieldRule::Static("cmd")),
+        semantic: Some(ToolSemanticKind::Shell("cmd")),
     },
     ToolRiskSchemaEntry {
         tool_name: "shell_command",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "shell",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "read_file",
-        field: ToolFieldRule::Static("path"),
+        field: Some(ToolFieldRule::Static("path")),
+        semantic: None,
     },
     ToolRiskSchemaEntry {
         tool_name: "write_file",
-        field: ToolFieldRule::Static("path"),
+        field: Some(ToolFieldRule::Static("path")),
+        semantic: None,
+    },
+    ToolRiskSchemaEntry {
+        tool_name: "apply_patch",
+        field: None,
+        semantic: Some(ToolSemanticKind::Patch),
     },
 ];
 
 const GEMINI_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "run_shell_command",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "read_file",
-        field: ToolFieldRule::Static("file_path"),
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::Read("file_path")),
     },
     ToolRiskSchemaEntry {
         tool_name: "write_file",
-        field: ToolFieldRule::Static("file_path"),
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::Write("file_path")),
     },
     ToolRiskSchemaEntry {
         tool_name: "replace",
-        field: ToolFieldRule::Static("file_path"),
+        field: Some(ToolFieldRule::Static("file_path")),
+        semantic: Some(ToolSemanticKind::GeminiReplace),
     },
     ToolRiskSchemaEntry {
         tool_name: "web_fetch",
-        field: ToolFieldRule::GeminiWebFetch,
+        field: Some(ToolFieldRule::GeminiWebFetch),
+        semantic: Some(ToolSemanticKind::GeminiFetch),
     },
 ];
 
 const PI_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "bash",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "read",
-        field: ToolFieldRule::Static("path"),
+        field: Some(ToolFieldRule::Static("path")),
+        semantic: Some(ToolSemanticKind::Read("path")),
     },
     ToolRiskSchemaEntry {
         tool_name: "write",
-        field: ToolFieldRule::Static("path"),
+        field: Some(ToolFieldRule::Static("path")),
+        semantic: Some(ToolSemanticKind::Write("path")),
     },
     ToolRiskSchemaEntry {
         tool_name: "edit",
-        field: ToolFieldRule::Static("path"),
+        field: Some(ToolFieldRule::Static("path")),
+        semantic: Some(ToolSemanticKind::Write("path")),
     },
 ];
 
 const GROKBUILD_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "run_terminal_command",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "run_terminal_cmd",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "Shell",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
 ];
 
 const OPENCODE_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "bash",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "shell",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
 ];
 
 const OPENCLAW_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[ToolRiskSchemaEntry {
     tool_name: "exec",
-    field: ToolFieldRule::Static("command"),
+    field: Some(ToolFieldRule::Static("command")),
+    semantic: Some(ToolSemanticKind::Shell("command")),
 }];
 
 const HERMES_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[ToolRiskSchemaEntry {
     tool_name: "terminal",
-    field: ToolFieldRule::Static("command"),
+    field: Some(ToolFieldRule::Static("command")),
+    semantic: Some(ToolSemanticKind::Shell("command")),
 }];
 
 const BASH_COMMAND_SCHEMAS: &[ToolRiskSchemaEntry] = &[ToolRiskSchemaEntry {
     tool_name: "Bash",
-    field: ToolFieldRule::Static("command"),
+    field: Some(ToolFieldRule::Static("command")),
+    semantic: Some(ToolSemanticKind::Shell("command")),
 }];
 
 const QODER_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "Bash",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "PowerShell",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
 ];
 
 const KIMI_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "Shell",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "Bash",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
 ];
 
 const QWEN_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "run_shell_command",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "Bash",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "PowerShell",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
 ];
 
 const HARNESS_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "bash",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
     ToolRiskSchemaEntry {
         tool_name: "pwsh",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
 ];
 
 const T3_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[
     ToolRiskSchemaEntry {
         tool_name: "exec_command",
-        field: ToolFieldRule::Static("cmd"),
+        field: Some(ToolFieldRule::Static("cmd")),
+        semantic: Some(ToolSemanticKind::Shell("cmd")),
     },
     ToolRiskSchemaEntry {
         tool_name: "shell_command",
-        field: ToolFieldRule::Static("command"),
+        field: Some(ToolFieldRule::Static("command")),
+        semantic: Some(ToolSemanticKind::Shell("command")),
     },
 ];
+
+const TRAE_HOOK_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[ToolRiskSchemaEntry {
+    tool_name: "RunCommand",
+    field: None,
+    semantic: Some(ToolSemanticKind::Shell("command")),
+}];
+
+const DOUBAO_HOOK_TOOL_SCHEMAS: &[ToolRiskSchemaEntry] = &[ToolRiskSchemaEntry {
+    tool_name: "Bash",
+    field: None,
+    semantic: Some(ToolSemanticKind::Shell("command")),
+}];
+
+const DOUBAO_REPORT_TOOL_SCHEMA: ReportToolSchema = ReportToolSchema {
+    schema_id: "builtin:doubaowork:tool-reports:v1",
+    tool_name: "shell",
+    semantic: ToolSemanticKind::Shell("command"),
+};
 
 const HERMES_PRIVATE_HEADERS: &[&str] = &["x-vary-hermes-session-id"];
 const PI_PRIVATE_HEADERS: &[&str] = &["x-vary-pi-session-id"];
@@ -225,6 +333,10 @@ pub struct SecurityAuditSpec {
     pub private_headers_to_strip: &'static [&'static str],
     pub tool_schema_id: Option<&'static str>,
     pub tool_schemas: &'static [ToolRiskSchemaEntry],
+    pub report_tool_schema: Option<ReportToolSchema>,
+    pub tool_catalog_style: ToolCatalogStyle,
+    pub native_proxy_observation: bool,
+    pub runtime_notice_policy: RuntimeNoticePolicy,
 }
 
 impl SecurityAuditSpec {
@@ -292,12 +404,32 @@ impl SecurityAuditSpec {
             AgentId::Qwen => QWEN_TOOL_SCHEMAS,
             AgentId::DeepSeekHarness => HARNESS_TOOL_SCHEMAS,
             AgentId::T3Code => T3_TOOL_SCHEMAS,
-            AgentId::DoubaoWork
-            | AgentId::Trae
-            | AgentId::TraeIntl
-            | AgentId::Glm
-            | AgentId::BosAgent
-            | AgentId::Omp => &[],
+            AgentId::Trae | AgentId::TraeIntl => TRAE_HOOK_TOOL_SCHEMAS,
+            AgentId::DoubaoWork => DOUBAO_HOOK_TOOL_SCHEMAS,
+            AgentId::Glm | AgentId::BosAgent | AgentId::Omp => &[],
+        };
+        let report_tool_schema = match id {
+            AgentId::DoubaoWork => Some(DOUBAO_REPORT_TOOL_SCHEMA),
+            _ => None,
+        };
+        let tool_catalog_style = match id {
+            AgentId::Codex => ToolCatalogStyle::CodexParametersOnly,
+            _ => ToolCatalogStyle::Standard,
+        };
+        let native_proxy_observation = matches!(
+            id,
+            AgentId::Kimi
+                | AgentId::Qwen
+                | AgentId::ZCode
+                | AgentId::DeepSeekHarness
+                | AgentId::Qoder
+                | AgentId::Hermes
+        );
+        let runtime_notice_policy = match id {
+            AgentId::Kimi => RuntimeNoticePolicy::SystemReminder,
+            AgentId::DeepSeekHarness => RuntimeNoticePolicy::DeepSeekHarness,
+            AgentId::OpenClaw => RuntimeNoticePolicy::OpenClawContext,
+            _ => RuntimeNoticePolicy::None,
         };
         Self {
             session_label_prefix: id.spec().gateway.session_label_prefix,
@@ -306,14 +438,31 @@ impl SecurityAuditSpec {
             private_headers_to_strip,
             tool_schema_id,
             tool_schemas,
+            report_tool_schema,
+            tool_catalog_style,
+            native_proxy_observation,
+            runtime_notice_policy,
         }
     }
 
-    /// Look up the required parameter rule for a native tool name.
+    /// Whether this Agent declares any outbound proxy tool schemas for request-time collection.
+    pub fn has_proxy_tool_schemas(&self) -> bool {
+        self.tool_schemas.iter().any(|entry| entry.field.is_some())
+    }
+
+    /// Look up the required parameter rule for a native tool name during proxy collection.
     pub fn find_tool_field(&self, tool_name: &str) -> Option<ToolFieldRule> {
         self.tool_schemas
             .iter()
             .find(|entry| entry.tool_name == tool_name)
-            .map(|entry| entry.field)
+            .and_then(|entry| entry.field)
+    }
+
+    /// Look up the semantic risk-analysis adapter kind for a trusted built-in tool name.
+    pub fn find_tool_semantic(&self, tool_name: &str) -> Option<ToolSemanticKind> {
+        self.tool_schemas
+            .iter()
+            .find(|entry| entry.tool_name == tool_name)
+            .and_then(|entry| entry.semantic)
     }
 }

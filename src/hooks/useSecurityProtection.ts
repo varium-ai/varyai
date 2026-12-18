@@ -165,7 +165,10 @@ export function useSecurityProtection(app: string) {
           closeButton: true,
           description:
             [
-              app === "qoder" || app === "workbuddy" || app === "kimi"
+              app === "qoder" ||
+              app === "workbuddy" ||
+              app === "workbuddy-ai" ||
+              app === "kimi"
                 ? t("homeAudit.appProtectionRestart", { app: t(`apps.${app}`) })
                 : undefined,
               enabled ? t("homeAudit.newConversationNotice") : undefined,
@@ -198,7 +201,9 @@ export function useSecurityProtection(app: string) {
       if (enabled) {
         const nextSteps = [
           ...(routes?.activated ?? [])
-            .filter((app) => ["qoder", "workbuddy", "kimi"].includes(app))
+            .filter((app) =>
+              ["qoder", "workbuddy", "workbuddy-ai", "kimi"].includes(app),
+            )
             .map((app) =>
               t("homeAudit.appProtectionRestart", { app: t(`apps.${app}`) }),
             ),

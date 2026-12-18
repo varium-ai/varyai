@@ -53,6 +53,21 @@ pub(super) fn pending(app: &str) -> bool {
         .is_ok_and(|s| s.authorized && s.pending)
 }
 
+fn adapter_revision_for(app: &str) -> u32 {
+    if let Some(helper) = crate::agent_plugin::global_registry()
+        .and_then(|registry| registry.get_by_str(app))
+        .and_then(|plugin| plugin.default_model())
+        .and_then(|adapter| adapter.desktop_helper())
+    {
+        return helper.adapter_revision;
+    }
+    if app == "qoder" {
+        2
+    } else {
+        ADAPTER_REVISION
+    }
+}
+
 #[cfg(any(target_os = "macos", windows, test))]
 fn profile_root_for(app: &str) -> Option<PathBuf> {
     if let Some(helper) = crate::agent_plugin::global_registry()
@@ -239,11 +254,7 @@ impl Manager {
             return Ok(());
         }
         use sha2::{Digest, Sha256};
-        let adapter_revision = if receipt.app == "qoder" {
-            2
-        } else {
-            ADAPTER_REVISION
-        };
+        let adapter_revision = adapter_revision_for(&receipt.app);
         let model = super::model_wire(
             &receipt.model_map,
             receipt.visible_models.as_deref(),

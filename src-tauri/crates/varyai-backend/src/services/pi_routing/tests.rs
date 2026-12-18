@@ -383,7 +383,11 @@ async fn pi_shared_routing_toggle_uses_all_saved_sources_and_refreshes_new_sourc
         .set_takeover_for_app("pi", true)
         .await
         .expect("enable from shared control");
-    assert!(service.get_takeover_status().await.expect("takeover").pi);
+    assert!(service
+        .get_takeover_status()
+        .await
+        .expect("takeover")
+        .get(varyai_agent_spec::AgentId::Pi));
     assert_eq!(
         service
             .pi_routing_status()

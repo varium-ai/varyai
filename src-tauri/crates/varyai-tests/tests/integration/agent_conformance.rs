@@ -156,7 +156,15 @@ fn registered_plugins_satisfy_manifest_and_cross_platform_conformance() {
                     let helper = adapter.desktop_helper().unwrap_or_else(|| {
                         panic!("{} DesktopHelper must return Some(desktop_helper)", spec.id)
                     });
-                    assert!(helper.adapter_revision > 0);
+                    let expected_revision = match spec.id {
+                        varyai_agent_spec::AgentId::Qoder => 2,
+                        _ => 3,
+                    };
+                    assert_eq!(
+                        helper.adapter_revision, expected_revision,
+                        "desktop_helper adapter_revision mismatch for {}",
+                        spec.id
+                    );
                 }
             }
         }
@@ -769,4 +777,68 @@ fn security_audit_spec_matches_tool_risk_catalog_and_hot_path_policies() {
     );
     // Non-agent "openai" client has no built-in client-side schemas.
     assert!(varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&body, "openai").is_empty());
+
+    // 7. Native-hook-only Agents (TRAE / Doubao Work) expose semantic tool adapters
+    //    without enabling generic proxy tools[] collection.
+    for (id, tool_name) in [
+        (varyai_agent_spec::AgentId::Trae, "RunCommand"),
+        (varyai_agent_spec::AgentId::TraeIntl, "RunCommand"),
+        (varyai_agent_spec::AgentId::DoubaoWork, "Bash"),
+    ] {
+        let audit = varyai_backend::agent_plugin::security_audit_for(id);
+        assert!(
+            !audit.has_proxy_tool_schemas(),
+            "{id} must not accept generic proxy tools[] collection"
+        );
+        assert!(
+            audit.find_tool_semantic(tool_name).is_some(),
+            "{id} must declare semantic mapping for native hook tool {tool_name}"
+        );
+        let hook_body = json!({
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": tool_name,
+                    "parameters": {
+                        "type": "object",
+                        "properties": { "command": { "type": "string" } },
+                        "required": ["command"]
+                    }
+                }
+            }]
+        });
+        assert!(
+            varyai_backend::proxy::tool_observation::mount::collect_tool_schemas(&hook_body, id.as_str())
+                .is_empty(),
+            "{id} must not collect proxy tool schemas from outbound tools[]"
+        );
+    }
+    assert!(varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::DoubaoWork)
+        .report_tool_schema
+        .is_some());
+    assert_eq!(
+        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::Codex)
+            .find_tool_semantic("apply_patch"),
+        Some(varyai_agent_spec::ToolSemanticKind::Patch)
+    );
+    assert_eq!(
+        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::Codex)
+            .find_tool_field("apply_patch"),
+        None
+    );
+    assert_eq!(
+        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::OpenClaw)
+            .runtime_notice_policy,
+        varyai_agent_spec::RuntimeNoticePolicy::OpenClawContext
+    );
+    assert_eq!(
+        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::DeepSeekHarness)
+            .runtime_notice_policy,
+        varyai_agent_spec::RuntimeNoticePolicy::DeepSeekHarness
+    );
+    assert_eq!(
+        varyai_backend::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::Kimi)
+            .runtime_notice_policy,
+        varyai_agent_spec::RuntimeNoticePolicy::SystemReminder
+    );
 }

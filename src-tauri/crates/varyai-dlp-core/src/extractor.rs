@@ -1,4 +1,5 @@
 use serde_json::Value;
+use varyai_agent_spec::{AgentId, RuntimeNoticePolicy, SecurityAuditSpec};
 
 /// Historical text still needs inspection/redaction, but must not be reported as
 /// a new user action when a client resends its conversation on a later turn.
@@ -12,16 +13,19 @@ impl CurrentTurn {
     }
 
     pub fn for_agent(body: &Value, actor: &str) -> Self {
+        let policy = AgentId::parse(actor)
+            .map(|id| SecurityAuditSpec::default_for(id).runtime_notice_policy)
+            .unwrap_or(RuntimeNoticePolicy::None);
         let starts = ["messages", "input", "contents"]
             .into_iter()
             .filter_map(|key| {
                 let items = body.get(key)?.as_array()?;
                 let mut index = items.iter().rposition(|item| item["role"] == "user")?;
                 // Native clients can append user-role notices after the authored prompt.
-                if matches!(actor, "kimi" | "deepseek-harness" | "openclaw") {
+                if policy != RuntimeNoticePolicy::None {
                     while index > 0
                         && items[index - 1]["role"] == "user"
-                        && runtime_notice(&items[index]["content"], actor)
+                        && runtime_notice(&items[index]["content"], policy)
                     {
                         index -= 1;
                     }
@@ -57,28 +61,31 @@ impl CurrentTurn {
     }
 }
 
-fn runtime_notice(content: &Value, actor: &str) -> bool {
-    if actor == "openclaw" {
-        return openclaw_runtime_context(content);
-    }
-    let notice = |text: &str| {
-        let text = text.trim();
-        (text.starts_with("<system-reminder>") && text.ends_with("</system-reminder>"))
-            || (actor == "deepseek-harness"
-                && (text.starts_with("Time sampled while preparing turn ")
-                    || (text.starts_with("Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nCurrent working directory: ")
-                        && text.contains("\n\nCurrent DeepSeek Harness Web GUI URL: "))))
-    };
-    match content {
-        Value::String(text) => notice(text),
-        Value::Array(parts) => {
-            !parts.is_empty()
-                && parts.iter().all(|p| {
-                    matches!(p["type"].as_str(), Some("text" | "input_text"))
-                        && p["text"].as_str().is_some_and(notice)
-                })
+fn runtime_notice(content: &Value, policy: RuntimeNoticePolicy) -> bool {
+    match policy {
+        RuntimeNoticePolicy::None => false,
+        RuntimeNoticePolicy::OpenClawContext => openclaw_runtime_context(content),
+        RuntimeNoticePolicy::SystemReminder | RuntimeNoticePolicy::DeepSeekHarness => {
+            let notice = |text: &str| {
+                let text = text.trim();
+                (text.starts_with("<system-reminder>") && text.ends_with("</system-reminder>"))
+                    || (policy == RuntimeNoticePolicy::DeepSeekHarness
+                        && (text.starts_with("Time sampled while preparing turn ")
+                            || (text.starts_with("Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nCurrent working directory: ")
+                                && text.contains("\n\nCurrent DeepSeek Harness Web GUI URL: "))))
+            };
+            match content {
+                Value::String(text) => notice(text),
+                Value::Array(parts) => {
+                    !parts.is_empty()
+                        && parts.iter().all(|p| {
+                            matches!(p["type"].as_str(), Some("text" | "input_text"))
+                                && p["text"].as_str().is_some_and(notice)
+                        })
+                }
+                _ => false,
+            }
         }
-        _ => false,
     }
 }
 

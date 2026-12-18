@@ -308,13 +308,19 @@ export interface ProviderFormProps {
 
 export function ProviderForm(props: ProviderFormProps) {
   if (
-    ["trae", "kimi", "qwen", "zcode", "deepseek-harness", "glm"].includes(
-      props.appId,
-    )
+    [
+      "trae",
+      "trae-intl",
+      "kimi",
+      "qwen",
+      "zcode",
+      "deepseek-harness",
+      "glm",
+    ].includes(props.appId)
   )
     return <ManagedAgentProviderForm {...props} />;
   if (props.appId === "qoder") return <QoderProviderForm {...props} />;
-  if (props.appId === "workbuddy") {
+  if (props.appId === "workbuddy" || props.appId === "workbuddy-ai") {
     return <WorkBuddyProviderForm {...props} />;
   }
   if (props.appId === "pi") {

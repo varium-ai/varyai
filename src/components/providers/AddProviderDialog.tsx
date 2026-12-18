@@ -47,19 +47,8 @@ export function AddProviderDialog({
   onSubmit,
 }: AddProviderDialogProps) {
   const { t } = useTranslation();
-  // OpenCode and OpenClaw don't support universal providers
-  const showUniversalTab =
-    appId !== "opencode" &&
-    appId !== "openclaw" &&
-    appId !== "hermes" &&
-    appId !== "pi" &&
-    appId !== "grokbuild" &&
-    appId !== "claude-desktop" &&
-    appId !== "workbuddy" &&
-    appId !== "qoder" &&
-    !["trae", "kimi", "qwen", "zcode", "deepseek-harness", "glm"].includes(
-      appId,
-    );
+  // Universal providers only target Claude Code, Codex, and Gemini.
+  const showUniversalTab = ["claude", "codex", "gemini"].includes(appId);
   const [activeTab, setActiveTab] = useState<"app-specific" | "universal">(
     "app-specific",
   );

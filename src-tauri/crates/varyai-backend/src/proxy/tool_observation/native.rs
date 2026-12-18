@@ -3,19 +3,19 @@ use super::types::*;
 use serde_json::Value;
 
 pub fn trae_observation(client: &'static str, value: &Value) -> Option<ToolObservation> {
-    use crate::services::tool_risk::adapters::{TRAE_INTL_TOOLS_SCHEMA, TRAE_TOOLS_SCHEMA};
-    let schema = match client {
-        "trae" => TRAE_TOOLS_SCHEMA,
-        "trae-intl" => TRAE_INTL_TOOLS_SCHEMA,
-        _ => return None,
-    };
+    let id = varyai_agent_spec::AgentId::parse(client).filter(|id| {
+        id.as_str() == client && matches!(id, varyai_agent_spec::AgentId::Trae | varyai_agent_spec::AgentId::TraeIntl)
+    })?;
+    let schema = crate::agent_plugin::security_audit_for(id).tool_schema_id?;
     hook_observation(client, schema, "trae_pre_tool_use", "RunCommand", value)
 }
 
 pub fn doubao_observation(value: &Value) -> Option<ToolObservation> {
+    let schema = crate::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::DoubaoWork)
+        .tool_schema_id?;
     hook_observation(
         "doubaowork",
-        crate::services::tool_risk::adapters::DOUBAO_TOOLS_SCHEMA,
+        schema,
         "doubao_pre_tool_use",
         "Bash",
         value,
@@ -51,12 +51,14 @@ pub fn doubao_report_observation(
     block: &str,
     command: &str,
 ) -> Option<ToolObservation> {
+    let report = crate::agent_plugin::security_audit_for(varyai_agent_spec::AgentId::DoubaoWork)
+        .report_tool_schema?;
     let value = serde_json::json!({"session_id":session,"tool_input":{"command":command}});
     let mut observation = native_observation(
         "doubaowork",
-        crate::services::tool_risk::adapters::DOUBAO_REPORT_SCHEMA,
+        report.schema_id,
         "doubao_shell_report",
-        "shell",
+        report.tool_name,
         &value,
         (ObservationSource::ClientReport, ObservationStage::Reported),
     )?;

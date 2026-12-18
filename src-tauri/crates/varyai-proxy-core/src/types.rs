@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use varyai_agent_spec::{AgentFlags, AgentId, AgentLifecycle};
 
 pub const DEFAULT_PROXY_PORT: u16 = 15722;
 
@@ -122,75 +123,51 @@ pub struct ProxyServerInfo {
 }
 
 /// 各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyTakeoverStatus {
-    #[serde(default, rename = "claude-desktop")]
-    pub claude_desktop: bool,
-    #[serde(default)]
-    pub kimi: bool,
-    #[serde(default)]
-    pub qwen: bool,
-    #[serde(default)]
-    pub zcode: bool,
-    #[serde(default, rename = "deepseek-harness")]
-    pub deepseek_harness: bool,
-    #[serde(default)]
-    pub glm: bool,
-    #[serde(default)]
-    pub t3code: bool,
-    #[serde(default)]
-    pub bosagent: bool,
-    #[serde(default)]
-    pub trae: bool,
-    #[serde(default, rename = "trae-intl")]
-    pub trae_intl: bool,
-    #[serde(default)]
-    pub doubaowork: bool,
+    #[serde(flatten)]
+    pub agents: AgentFlags,
     #[serde(default)]
     pub doubaowork_waiting: bool,
     #[serde(default)]
     pub trae_waiting: bool,
-    #[serde(default)]
-    pub pi: bool,
-    #[serde(default)]
-    pub qoder: bool,
-    #[serde(default)]
-    pub workbuddy: bool,
-    #[serde(default, rename = "workbuddy-ai")]
-    pub workbuddy_ai: bool,
-    pub claude: bool,
-    pub codex: bool,
-    pub gemini: bool,
-    pub grokbuild: bool,
-    pub opencode: bool,
-    pub openclaw: bool,
+}
+
+impl Default for ProxyTakeoverStatus {
+    fn default() -> Self {
+        let agents = AgentFlags::from_pairs(
+            AgentId::ALL
+                .into_iter()
+                .filter(|id| id.lifecycle() != AgentLifecycle::HistoryOnly)
+                .map(|id| (id, false)),
+        );
+        Self {
+            agents,
+            doubaowork_waiting: false,
+            trae_waiting: false,
+        }
+    }
 }
 
 impl ProxyTakeoverStatus {
+    pub fn get(&self, id: AgentId) -> bool {
+        self.agents.get(id)
+    }
+
+    pub fn set(&mut self, id: AgentId, active: bool) {
+        self.agents.set(id, active);
+    }
+
+    pub fn is_waiting(&self, id: AgentId) -> bool {
+        match id {
+            AgentId::Trae => self.trae_waiting,
+            AgentId::DoubaoWork => self.doubaowork_waiting,
+            _ => false,
+        }
+    }
+
     pub fn has_active_routes(&self) -> bool {
-        self.claude_desktop
-            || self.claude
-            || self.codex
-            || self.gemini
-            || self.grokbuild
-            || self.opencode
-            || self.openclaw
-            || self.workbuddy
-            || self.workbuddy_ai
-            || self.qoder
-            || self.kimi
-            || self.qwen
-            || self.zcode
-            || self.t3code
-            || self.bosagent
-            || self.deepseek_harness
-            || self.glm
-            || self.pi
-            || self.trae
-            || self.trae_intl
-            || self.trae_waiting
-            || self.doubaowork
-            || self.doubaowork_waiting
+        self.agents.any_enabled() || self.trae_waiting || self.doubaowork_waiting
     }
 }
 
@@ -431,6 +408,7 @@ mod tests {
         assert!(!ProxyTakeoverStatus::default().has_active_routes());
         for field in [
             "claude-desktop",
+            "hermes",
             "zcode",
             "deepseek-harness",
             "glm",

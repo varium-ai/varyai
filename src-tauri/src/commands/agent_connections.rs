@@ -1203,11 +1203,7 @@ mod tests {
             );
             assert!(state.proxy_service.intent_runtime.connections.active(app));
             let status = state.proxy_service.get_takeover_status().await?;
-            assert!(match app {
-                "t3code" => status.t3code,
-                "bosagent" => status.bosagent,
-                _ => false,
-            });
+            assert!(varyai_agent_spec::AgentId::parse(app).is_some_and(|id| status.get(id)));
             set_native_connection(&state, app.into(), false, None).await?;
             assert!(
                 !state

@@ -237,7 +237,11 @@ pub async fn switch_provider(
             .get_bool_flag(crate::services::qoder_proxy::CERTIFICATE_CLEARED_KEY)
             .map_err(|e| e.to_string())?;
         if !manually_cleared
-            && (!state.proxy_service.get_takeover_status().await?.qoder
+            && (!state
+                .proxy_service
+                .get_takeover_status()
+                .await?
+                .get(varyai_agent_spec::AgentId::Qoder)
                 || !state.proxy_service.is_running().await)
         {
             super::proxy::ensure_qoder_consent(&app_handle, state.inner()).await?;
@@ -251,7 +255,11 @@ pub async fn switch_provider(
         let state = app_handle
             .try_state::<AppState>()
             .ok_or_else(|| "应用状态不可用".to_string())?;
-        if !state.proxy_service.get_takeover_status().await?.workbuddy
+        if !state
+            .proxy_service
+            .get_takeover_status()
+            .await?
+            .get(varyai_agent_spec::AgentId::WorkBuddy)
             || !state.proxy_service.is_running().await
         {
             state

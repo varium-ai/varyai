@@ -16,6 +16,7 @@ slim-macos-pr-tests = []
 test-support = []
 
 [dependencies]
+varyai-agent-spec = { path = "../varyai-agent-spec" }
 log = "0.4"
 regex = "1.10"
 serde = { version = "1.0", features = ["derive"] }

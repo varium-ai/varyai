@@ -72,7 +72,10 @@ pub trait DefaultModelAdapter: Send + Sync {
     }
 }
 
-pub use varyai_agent_spec::{SecurityAuditSpec, ToolFieldRule, ToolRiskSchemaEntry};
+pub use varyai_agent_spec::{
+    ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle, ToolFieldRule,
+    ToolRiskSchemaEntry, ToolSemanticKind,
+};
 
 /// Vertical per-Agent plugin combining static metadata with optional capability facets.
 pub trait AgentPlugin: Send + Sync {

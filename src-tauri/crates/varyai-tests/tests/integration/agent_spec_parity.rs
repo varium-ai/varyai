@@ -144,15 +144,14 @@ fn golden_visible_apps_and_takeover_status_compat_with_agent_flags() {
         assert_eq!(visible_flags.get(id), visible.is_visible(&app));
     }
 
-    let takeover = ProxyTakeoverStatus {
-        claude: true,
-        claude_desktop: true,
-        trae_intl: true,
-        workbuddy_ai: true,
-        deepseek_harness: true,
-        ..ProxyTakeoverStatus::default()
-    };
+    let mut takeover = ProxyTakeoverStatus::default();
+    takeover.set(AgentId::Claude, true);
+    takeover.set(AgentId::ClaudeDesktop, true);
+    takeover.set(AgentId::TraeIntl, true);
+    takeover.set(AgentId::WorkBuddyAi, true);
+    takeover.set(AgentId::DeepSeekHarness, true);
     let takeover_json = serde_json::to_value(&takeover).expect("serialize ProxyTakeoverStatus");
+    assert_eq!(takeover_json["hermes"], serde_json::Value::Bool(false));
     let takeover_flags: AgentFlags =
         serde_json::from_value(takeover_json).expect("decode ProxyTakeoverStatus as AgentFlags");
     assert!(takeover_flags.get(AgentId::Claude));

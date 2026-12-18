@@ -21,4 +21,7 @@ pub use manifest::{
     AgentCapabilities, AgentManifest, AgentSpec, ConfigWriteMode, DesktopIdentitySpec,
     GatewayProfileSpec, IntegrationKind, ModelControlMode, TrashEffectKind,
 };
-pub use security::{SecurityAuditSpec, ToolFieldRule, ToolRiskSchemaEntry};
+pub use security::{
+    ReportToolSchema, RuntimeNoticePolicy, SecurityAuditSpec, ToolCatalogStyle, ToolFieldRule,
+    ToolRiskSchemaEntry, ToolSemanticKind,
+};
