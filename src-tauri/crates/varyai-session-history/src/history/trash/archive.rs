@@ -15,7 +15,7 @@ pub(crate) enum Archive {
     },
 }
 
-pub(super) fn document(home: &Dir, path: &Path) -> Result<(Vec<u8>, Value)> {
+pub(crate) fn document(home: &Dir, path: &Path) -> Result<(Vec<u8>, Value)> {
     let (parent, name) = files::parent(home, path)?;
     let file = sources::pi::regular(&parent, Path::new(&name))?;
     let (bytes, whole) = compression::prefix(file, path, 8 << 20)?;

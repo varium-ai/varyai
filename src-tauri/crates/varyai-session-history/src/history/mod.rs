@@ -191,6 +191,21 @@ pub(crate) struct FileEntry {
     // Native indexes can supply the title and project without decoding each transcript.
     summary: Option<(Option<String>, Option<String>)>,
 }
+
+impl FileEntry {
+    pub(crate) fn for_id_and_path(id: String, path: PathBuf) -> Self {
+        Self {
+            codex_pages: Vec::new(),
+            id,
+            path,
+            key: String::new(),
+            modified: 0,
+            model: None,
+            archived: false,
+            summary: None,
+        }
+    }
+}
 pub(super) fn source_home(agent: Agent) -> Option<PathBuf> {
     match handoff::Target::for_source(agent) {
         Some(target) => handoff::Location::resolve(target, "")
@@ -237,7 +252,7 @@ fn walk_with_verifier(
     Ok((rows, partial))
 }
 
-fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
+pub(crate) fn walk_files(home: &Dir, agent: Agent, root: &Path) -> Result<(Vec<FileEntry>, bool)> {
     let mut dirs = match agent {
         Agent::Codex => vec![
             PathBuf::from("sessions"),
@@ -948,19 +963,33 @@ pub fn detail(r: Reference, offset: usize) -> Result<Detail> {
     let complete = s.parsed.complete && !s.parsed.turns.is_empty();
     let turn_count = s.parsed.turn_count();
     let has_user = s.parsed.turns.iter().any(|t| t.role == "user");
+    let history_plugin = crate::plugin::global_history_registry()
+        .and_then(|registry| registry.get_for_agent(r.agent));
     let body_unavailable = s.parsed.body_unavailable.or_else(|| {
-        s.parsed.turns.is_empty().then_some(match r.agent {
-            Agent::DoubaoWork => "sessionHistory.doubaoNoLocalTranscript",
-            _ if confirmed_empty(&s.parsed) => "sessionHistory.bodyNoConversation",
-            _ => "sessionHistory.bodyNotRecorded",
-        })
+        s.parsed.turns.is_empty().then_some(
+            history_plugin
+                .and_then(|plugin| plugin.history_read().empty_body_message_key())
+                .or_else(|| {
+                    (history_plugin.is_none() && r.agent == Agent::DoubaoWork)
+                        .then_some("sessionHistory.doubaoNoLocalTranscript")
+                })
+                .unwrap_or_else(|| {
+                    if confirmed_empty(&s.parsed) {
+                        "sessionHistory.bodyNoConversation"
+                    } else {
+                        "sessionHistory.bodyNotRecorded"
+                    }
+                }),
+        )
     });
-    let continuation_revision =
-        if offset == 0 && complete && has_user && handoff::Target::for_source(r.agent).is_some() {
-            Some(s.continuation_revision(s.parsed.turns.len())?)
-        } else {
-            None
-        };
+    let supports_handoff = history_plugin
+        .map(|plugin| plugin.history_read().supports_handoff())
+        .unwrap_or_else(|| handoff::Target::for_source(r.agent).is_some());
+    let continuation_revision = if offset == 0 && complete && has_user && supports_handoff {
+        Some(s.continuation_revision(s.parsed.turns.len())?)
+    } else {
+        None
+    };
     let image_roots = images::roots(
         &std::iter::once(grant.root.clone())
             .chain(grant.additional_roots.iter().cloned())

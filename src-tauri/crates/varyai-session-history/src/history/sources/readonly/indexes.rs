@@ -607,7 +607,7 @@ fn hermes_scope_id(source: &str, key: &str, generation: i64) -> String {
     format!("hermes_gwk_{}", &hash[..24])
 }
 
-pub(in crate::history) fn hermes_audit_scopes(root: &Path, home: &Dir) -> HashMap<String, String> {
+pub(crate) fn hermes_audit_scopes(root: &Path, home: &Dir) -> HashMap<String, String> {
     let Ok(database) = db(root, home, Path::new("state.db")) else {
         return HashMap::new();
     };

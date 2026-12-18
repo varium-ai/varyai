@@ -1,7 +1,7 @@
 //! Shared `Snapshot` DTO and loopback origin parser for Codex proxy diagnostics.
 //!
 //! Full environment/system-proxy discovery and health probing live in
-//! `varyai_ops::services::codex_proxy_diagnostic`.
+//! `varyai_agents::codex::proxy_diagnostic`.
 
 /// Only a verified owner can construct a snapshot; its key contains no plaintext config.
 #[derive(Clone, PartialEq, Eq)]

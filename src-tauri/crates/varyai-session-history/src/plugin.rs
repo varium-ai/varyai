@@ -12,11 +12,18 @@ use varyai_agent_spec::AgentId;
 pub use crate::access::Agent as HistoryAgent;
 pub use crate::history::trash::Effect as TrashEffect;
 pub use crate::history::Result as TrashResult;
+pub use cap_std::fs::Dir as HistoryDir;
 
 /// Standard maximum byte budget used by fallback journal title scanners.
 pub const DEFAULT_TITLE_SCAN_BUDGET: usize = crate::history::MAX_BYTES;
 /// Error code returned when a target path or identity is stale/unexpected.
 pub const ERR_STALE: &str = crate::history::STALE;
+/// Error code returned when an operation is unsupported for a session or layout.
+pub const ERR_UNSUPPORTED: &str = crate::history::UNSUPPORTED;
+/// Error code returned when a bounded scan budget is exceeded.
+pub const ERR_LIMIT: &str = "sessionHistory.limit";
+/// Error code returned when duplicate native session identities are discovered.
+pub const ERR_DUPLICATE: &str = "sessionHistory.duplicate";
 /// Error code returned when a native session is currently active.
 pub const ERR_NATIVE_ACTIVE: &str = "sessionHistory.nativeActive";
 
@@ -27,6 +34,17 @@ pub enum HistoryScanStrategy {
     WalkNativeRoots,
     /// Query recent indexed entries from the readonly source adapter.
     ReadonlyRecentEntries,
+}
+
+/// Agent-specific extra paths contributing to device-local history consent scopes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HistoryScopeExtensions {
+    /// Extra paths appended to the human-readable consent scope display (` + <path>`).
+    pub display_paths: Vec<PathBuf>,
+    /// Extra paths bound into the active consent scope digest.
+    pub hashed_paths: Vec<PathBuf>,
+    /// Extra paths whose combined hash is also accepted when migrating an older saved grant.
+    pub legacy_hashed_paths: Vec<PathBuf>,
 }
 
 /// Opaque native archive descriptor persisted in a recycle-bin manifest.
@@ -155,9 +173,81 @@ impl<'a> TrashPlanContext<'a> {
         crate::history::trash::codex::owned(self.home, self.root, self.file)
     }
 
-    /// Resolve all explicit subagent family folders owned by the selected session (Grok / DSH).
-    pub fn plan_subagent_family(&self) -> TrashResult<Vec<(String, PathBuf)>> {
-        crate::history::trash::family::owned(self.home, self.root, self.agent, self.file)
+    /// Walk all native session file paths for this Agent, failing closed if the walk is partial.
+    pub fn list_walk_paths(&self) -> TrashResult<Vec<PathBuf>> {
+        let (files, partial) = crate::history::walk_files(self.home, self.agent, self.root)?;
+        if partial {
+            return Err(crate::history::UNSUPPORTED);
+        }
+        Ok(files.into_iter().map(|f| f.path).collect())
+    }
+
+    /// List all Grok summary files under `home` without following symlinks.
+    pub fn list_grok_summary_paths(&self) -> TrashResult<Vec<PathBuf>> {
+        crate::history::sources::readonly::grok_summaries(self.home)
+    }
+
+    /// Read a whole JSON document (up to `max_bytes`, transparent decompression) under `home`.
+    /// Returns `(parsed_value, raw_bytes_len)` for caller budget accounting.
+    pub fn read_prefix_json(
+        &self,
+        rel: &Path,
+        max_bytes: usize,
+    ) -> TrashResult<(serde_json::Value, usize)> {
+        let file = crate::history::trash::files::open_regular_at(self.home, rel)?;
+        let (bytes, complete) = crate::history::compression::prefix(file, rel, max_bytes)?;
+        if !complete {
+            return Err(crate::history::UNSUPPORTED);
+        }
+        let len = bytes.len();
+        let value = serde_json::from_slice(&bytes).map_err(|_| crate::history::UNSUPPORTED)?;
+        Ok((value, len))
+    }
+
+    /// Read the first JSONL line (up to `max_bytes`, transparent decompression) under `home`.
+    /// Returns `(parsed_value, raw_bytes_len)` for caller budget accounting.
+    pub fn read_first_line_json(
+        &self,
+        rel: &Path,
+        max_bytes: usize,
+    ) -> TrashResult<(serde_json::Value, usize)> {
+        use std::io::{BufRead, BufReader};
+        let file = crate::history::trash::files::open_regular_at(self.home, rel)?;
+        let len = file.metadata().map_err(|_| crate::history::STALE)?.len();
+        let mut line = Vec::new();
+        BufReader::new(
+            crate::history::compression::reader(file, rel, len)?.take(max_bytes as u64),
+        )
+        .read_until(b'\n', &mut line)
+        .map_err(|_| crate::history::FAILED)?;
+        let raw_len = line.len();
+        let value = serde_json::from_slice(&line).map_err(|_| crate::history::UNSUPPORTED)?;
+        Ok((value, raw_len))
+    }
+
+    /// List immediate entry names inside a sibling subdirectory (`<parent(file_rel)>/<subdir>`).
+    /// Returns `Ok(None)` when the subdirectory does not exist, and `Err(STALE)` if it is not a directory.
+    pub fn list_sibling_subdir_entries(
+        &self,
+        file_rel: &Path,
+        subdir: &str,
+    ) -> TrashResult<Option<Vec<String>>> {
+        let (dir, _) = crate::history::trash::files::parent(self.home, file_rel)?;
+        let Ok(meta) = dir.symlink_metadata(subdir) else {
+            return Ok(None);
+        };
+        if !meta.is_dir() {
+            return Err(crate::history::STALE);
+        }
+        let sub = crate::history::sources::pi::child(&dir, Path::new(subdir))?;
+        let mut names = Vec::new();
+        for entry in sub.entries().map_err(|_| crate::history::FAILED)? {
+            let entry = entry.map_err(|_| crate::history::FAILED)?;
+            if let Some(name) = entry.file_name().to_str() {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(Some(names))
     }
 
     /// Capture Kimi's archive descriptor and session directory path.
@@ -188,6 +278,53 @@ impl<'a> TrashListContext<'a> {
         self.session_id
     }
 
+    pub fn plan_paths(&self) -> &[PathBuf] {
+        &self.plan.paths
+    }
+
+    pub fn home_exists(&self, rel: &Path) -> TrashResult<bool> {
+        crate::history::trash::files::exists(self.home, rel)
+    }
+
+    pub fn find_compressed(&self, in_home: bool, rel: &Path) -> TrashResult<Option<PathBuf>> {
+        let owner = if in_home { self.home } else { self.bin };
+        crate::history::compression::find(owner, rel)
+    }
+
+    pub fn read_archive_json(&self, in_home: bool, rel: &Path) -> TrashResult<serde_json::Value> {
+        let owner = if in_home { self.home } else { self.bin };
+        let (_, doc) = crate::history::trash::archive::document(owner, rel)?;
+        Ok(doc)
+    }
+
+    pub fn kimi_archive_created_at(&self) -> Option<Option<u64>> {
+        match &self.plan.archive {
+            Some(crate::history::trash::archive::Archive::Kimi { created_at, .. }) => {
+                Some(*created_at)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn readonly_prompt_title(
+        &self,
+        in_home: bool,
+        rel: &Path,
+        max_bytes: usize,
+    ) -> Option<String> {
+        let owner = if in_home { self.home } else { self.bin };
+        let file = crate::history::FileEntry::for_id_and_path(
+            self.session_id.to_owned(),
+            rel.to_path_buf(),
+        );
+        let mut budget = max_bytes;
+        crate::history::sources::readonly::prompt_title(self.agent, owner, &file, &mut budget)
+    }
+
+    pub fn sanitize_title(&self, raw: &str) -> Option<String> {
+        crate::history::titles::label(raw, self.session_id)
+    }
+
     pub fn codex_legacy_title(&self) -> Option<String> {
         crate::history::trash::codex::legacy_title(
             self.root,
@@ -196,10 +333,6 @@ impl<'a> TrashListContext<'a> {
             self.plan,
             self.session_id,
         )
-    }
-
-    pub fn kimi_legacy_title(&self) -> Option<String> {
-        crate::history::trash::kimi::legacy_title(self.home, self.bin, self.plan, self.session_id)
     }
 
     pub fn staged_journal_title(&self) -> Option<String> {
@@ -254,9 +387,12 @@ impl<'a> TrashPurgeContext<'a> {
         crate::history::trash::codex::recoverable(self.root, self.bin, self.plan)
     }
 
-    pub fn purge_recreated_projection_cache(&self) -> TrashResult<()> {
-        crate::history::trash::files::purge_recreated_projection_cache(
-            self.home, self.bin, self.plan,
+    pub fn purge_recreated_identical_paths(
+        &self,
+        matches: impl Fn(&Path) -> bool,
+    ) -> TrashResult<()> {
+        crate::history::trash::files::purge_recreated_identical_paths(
+            self.home, self.bin, self.plan, matches,
         )
     }
 }
@@ -339,19 +475,63 @@ impl<'a> TrashHookContext<'a> {
     }
 }
 
-/// Capability 3: Session history root resolution, handoff eligibility, and scan strategy.
+/// Capability 3: Session history root resolution, consent scopes, handoff eligibility,
+/// and offline redaction correlation hooks.
 pub trait HistoryReadAdapter: Send + Sync {
     /// Resolve the local filesystem home/root for this Agent's native history.
     fn resolve_home(&self) -> Option<PathBuf>;
+
+    /// Additional local history roots authorized alongside the primary root (e.g. Claude Desktop).
+    fn additional_roots(&self, _primary_root: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Extra metadata or database paths bound into this Agent's consent scope.
+    /// Return `None` when a required companion path cannot be resolved.
+    fn scope_extensions(&self, _primary_root: &Path) -> Option<HistoryScopeExtensions> {
+        Some(HistoryScopeExtensions::default())
+    }
 
     /// Whether this Agent supports native session continuation / handoff.
     fn supports_handoff(&self) -> bool {
         false
     }
 
+    /// Optional message key when a transcript has zero readable turns (e.g. Doubao Work).
+    fn empty_body_message_key(&self) -> Option<&'static str> {
+        None
+    }
+
     /// How offline redaction correlation discovers recent candidate transcripts.
     fn redaction_scan_strategy(&self) -> HistoryScanStrategy {
         HistoryScanStrategy::ReadonlyRecentEntries
+    }
+
+    /// Optional prefix identifying gateway-affinity session IDs that behave like headerless
+    /// findings during offline redaction correlation (e.g. Hermes `hermes_gwk_`).
+    fn affinity_id_prefix(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Optional affinity scope map (`native_session_id -> affinity_id`) for offline redaction correlation.
+    fn load_affinity_scopes(
+        &self,
+        _root: &Path,
+        _dir: &Dir,
+    ) -> std::collections::HashMap<String, String> {
+        std::collections::HashMap::new()
+    }
+
+    /// Whether undated user turns must enforce the strict default headerless skew ceiling
+    /// even when the Agent permits a larger headerless skew window (e.g. OpenClaw).
+    fn enforce_default_skew_on_undated_turns(&self) -> bool {
+        false
+    }
+
+    /// Optional companion Agent whose granted transcripts are cross-checked during redaction
+    /// settlement because both Agents can share one local endpoint (e.g. Pi -> OMP).
+    fn secondary_redaction_agent(&self) -> Option<HistoryAgent> {
+        None
     }
 }
 
@@ -443,6 +623,12 @@ pub trait SessionTrashAdapter: Send + Sync {
     /// Whether restoring a `.jsonl` transcript must reject conflicting sibling compression
     /// variants already present on disk (Claude Code and Codex).
     fn check_jsonl_variant_conflicts_on_restore(&self) -> bool {
+        false
+    }
+
+    /// Whether a file at `rel_path` that was recreated by the native client while recycled
+    /// may be kept in place during restore when its bytes match the staged copy exactly.
+    fn allow_recreated_identical_file_on_restore(&self, _rel_path: &Path) -> bool {
         false
     }
 }
@@ -549,6 +735,24 @@ pub mod helpers {
                     .map(PathBuf::from)
             })
             .unwrap_or_else(|| varyai_backend::config::get_home_dir().join(default_sub))
+    }
+
+    /// Resolve the external OpenCode database path for consent-scope binding.
+    pub fn open_code_database_path(root: &Path) -> Option<PathBuf> {
+        crate::history::open_code_database(root).ok()
+    }
+
+    /// Resolve the ZCode transcript database path for consent-scope binding.
+    pub fn zcode_transcript_store_path(root: &Path) -> Option<PathBuf> {
+        crate::providers::zcode::transcript_store(root).map(|(base, rel)| base.join(rel))
+    }
+
+    /// Load Hermes gateway-affinity scopes (`native_session_id -> affinity_id`) for redaction correlation.
+    pub fn load_hermes_audit_scopes(
+        root: &Path,
+        dir: &cap_std::fs::Dir,
+    ) -> std::collections::HashMap<String, String> {
+        crate::history::sources::readonly::hermes_audit_scopes(root, dir)
     }
 
     /// Check whether a readonly-source relative path is eligible for native recycling.

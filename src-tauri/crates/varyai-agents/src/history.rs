@@ -6,8 +6,9 @@ use std::sync::Arc;
 use varyai_agent_spec::AgentId;
 use varyai_session_history::plugin::helpers;
 use varyai_session_history::plugin::{
-    install_global_history_registry, HistoryAgent, HistoryAgentPlugin, HistoryPluginRegistry,
-    HistoryReadAdapter, HistoryScanStrategy, SessionTrashAdapter, TrashEffect,
+    install_global_history_registry, HistoryAgent, HistoryAgentPlugin, HistoryDir,
+    HistoryPluginRegistry, HistoryReadAdapter, HistoryScanStrategy, HistoryScopeExtensions,
+    SessionTrashAdapter, TrashEffect,
 };
 
 use crate::{claude, codex, deepseek_harness, gemini, grokbuild, kimi, omp, pi, qoder, qwen};
@@ -57,17 +58,112 @@ impl HistoryAgentPlugin for AgentHistoryPlugin {
     }
 }
 
+fn resolve_override_or_env(
+    override_dir: Option<PathBuf>,
+    env_var: &str,
+    default_sub: &str,
+) -> PathBuf {
+    override_dir
+        .or_else(|| {
+            std::env::var_os(env_var)
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| varyai_backend::config::get_home_dir().join(default_sub))
+}
+
 impl HistoryReadAdapter for AgentHistoryPlugin {
     fn resolve_home(&self) -> Option<PathBuf> {
-        helpers::resolve_default_home(self.agent)
+        match self.id {
+            AgentId::Codex => Some(resolve_override_or_env(
+                varyai_backend::settings::get_codex_override_dir(),
+                "CODEX_HOME",
+                ".codex",
+            )),
+            AgentId::Claude => Some(resolve_override_or_env(
+                varyai_backend::settings::get_claude_override_dir(),
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+            )),
+            _ => helpers::resolve_default_home(self.agent),
+        }
+    }
+
+    fn additional_roots(&self, _primary_root: &Path) -> Vec<PathBuf> {
+        match self.id {
+            AgentId::ClaudeDesktop => varyai_backend::claude_desktop_config::history_data_dirs(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn scope_extensions(&self, primary_root: &Path) -> Option<HistoryScopeExtensions> {
+        let mut ext = HistoryScopeExtensions::default();
+        match self.id {
+            AgentId::BosAgent => {
+                let metadata = primary_root.parent()?.parent()?.join("host/sessions.json");
+                ext.display_paths.push(metadata.clone());
+                ext.legacy_hashed_paths.push(metadata);
+            }
+            AgentId::OpenCode => {
+                let db = helpers::open_code_database_path(primary_root)?;
+                ext.hashed_paths.push(db.clone());
+                if db != primary_root.join("opencode.db") {
+                    ext.display_paths.push(db);
+                }
+            }
+            AgentId::ZCode => {
+                if let Some(database) = helpers::zcode_transcript_store_path(primary_root) {
+                    ext.hashed_paths.push(database.clone());
+                    ext.display_paths.push(database);
+                }
+            }
+            _ => {}
+        }
+        Some(ext)
     }
 
     fn supports_handoff(&self) -> bool {
         self.handoff
     }
 
+    fn empty_body_message_key(&self) -> Option<&'static str> {
+        match self.id {
+            AgentId::DoubaoWork => Some("sessionHistory.doubaoNoLocalTranscript"),
+            _ => None,
+        }
+    }
+
     fn redaction_scan_strategy(&self) -> HistoryScanStrategy {
         self.scan
+    }
+
+    fn affinity_id_prefix(&self) -> Option<&'static str> {
+        match self.id {
+            AgentId::Hermes => Some("hermes_gwk_"),
+            _ => None,
+        }
+    }
+
+    fn load_affinity_scopes(
+        &self,
+        root: &Path,
+        dir: &HistoryDir,
+    ) -> std::collections::HashMap<String, String> {
+        match self.id {
+            AgentId::Hermes => helpers::load_hermes_audit_scopes(root, dir),
+            _ => std::collections::HashMap::new(),
+        }
+    }
+
+    fn enforce_default_skew_on_undated_turns(&self) -> bool {
+        self.id == AgentId::OpenClaw
+    }
+
+    fn secondary_redaction_agent(&self) -> Option<HistoryAgent> {
+        match self.id {
+            AgentId::Pi => Some(HistoryAgent::Omp),
+            _ => None,
+        }
     }
 }
 
@@ -311,6 +407,49 @@ mod tests {
             .unwrap()
             .session_trash()
             .uses_root_digest_index_scope());
+        assert_eq!(
+            registry
+                .get(AgentId::DoubaoWork)
+                .unwrap()
+                .history_read()
+                .empty_body_message_key(),
+            Some("sessionHistory.doubaoNoLocalTranscript")
+        );
+        assert_eq!(
+            registry
+                .get(AgentId::Hermes)
+                .unwrap()
+                .history_read()
+                .affinity_id_prefix(),
+            Some("hermes_gwk_")
+        );
+        assert!(registry
+            .get(AgentId::OpenClaw)
+            .unwrap()
+            .history_read()
+            .enforce_default_skew_on_undated_turns());
+        assert_eq!(
+            registry
+                .get(AgentId::Pi)
+                .unwrap()
+                .history_read()
+                .secondary_redaction_agent(),
+            Some(HistoryAgent::Omp)
+        );
+        assert!(registry
+            .get(AgentId::DeepSeekHarness)
+            .unwrap()
+            .session_trash()
+            .allow_recreated_identical_file_on_restore(Path::new(
+                "storages/session_projcache/sessions/demo.json"
+            )));
+        assert!(!registry
+            .get(AgentId::Codex)
+            .unwrap()
+            .session_trash()
+            .allow_recreated_identical_file_on_restore(Path::new(
+                "storages/session_projcache/sessions/demo.json"
+            )));
 
         // Native-supported agents preserve their per-Agent trash adapters.
         for id in [

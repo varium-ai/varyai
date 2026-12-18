@@ -982,7 +982,7 @@ pub(crate) fn staged_journal_title(
     })
 }
 
-pub(in crate::history) fn prompt_title(
+pub(crate) fn prompt_title(
     agent: Agent,
     home: &Dir,
     file: &FileEntry,

@@ -125,7 +125,7 @@ pub fn kimi_trash_titles_survive_new_legacy_reload_and_restore() {
             plan.title = None;
             if mode == "moved" {
                 plan.archive = None;
-                files::transfer(&home, &bin, &plan, false).unwrap();
+                files::transfer(&home, &bin, &plan, false, |_| false).unwrap();
             }
             bin.remove_file("manifest.json").unwrap();
             deleted.manifest = Some(files::save(&bin, &plan).unwrap());

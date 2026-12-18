@@ -6686,10 +6686,12 @@ dependencies = [
  "futures",
  "json5",
  "libc",
+ "log",
  "regex",
  "reqwest 0.12.28",
  "ring",
  "rusqlite",
+ "serde",
  "serde_json",
  "serde_yaml",
  "serial_test",
@@ -6704,6 +6706,8 @@ dependencies = [
  "varyai-backend",
  "varyai-ops",
  "varyai-session-history",
+ "windows-sys 0.61.2",
+ "winreg 0.52.0",
 ]
 
 [[package]]

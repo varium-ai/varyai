@@ -94,7 +94,12 @@ pub(super) fn remove_bin(home: &Dir, key: &str) -> Result<()> {
     Ok(())
 }
 
-pub(in crate::history) fn parent(home: &Dir, path: &Path) -> Result<(Dir, String)> {
+pub(crate) fn open_regular_at(home: &Dir, rel: &Path) -> Result<cap_std::fs::File> {
+    let (dir, name) = parent(home, rel)?;
+    sources::pi::regular(&dir, Path::new(&name))
+}
+
+pub(crate) fn parent(home: &Dir, path: &Path) -> Result<(Dir, String)> {
     parent_dir(home, path, false)
 }
 
@@ -205,15 +210,14 @@ pub(super) fn require_staged(bin: &Dir, plan: &Manifest) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn purge_recreated_projection_cache(
+pub(crate) fn purge_recreated_identical_paths(
     home: &Dir,
     bin: &Dir,
     plan: &Manifest,
+    matches: impl Fn(&Path) -> bool,
 ) -> Result<()> {
     for (i, path) in plan.paths.iter().enumerate() {
-        if path.parent() != Some(Path::new("storages/session_projcache/sessions"))
-            || !path.extension().is_some_and(|ext| ext == "json")
-        {
+        if !matches(path) {
             continue;
         }
         let (dir, name) = parent(home, path)?;
@@ -241,20 +245,21 @@ pub(crate) fn purge_recreated_projection_cache(
     Ok(())
 }
 
-pub(super) fn transfer(home: &Dir, bin: &Dir, plan: &Manifest, restore: bool) -> Result<()> {
+pub(super) fn transfer(
+    home: &Dir,
+    bin: &Dir,
+    plan: &Manifest,
+    restore: bool,
+    allow_recreated_identical: impl Fn(&Path) -> bool,
+) -> Result<()> {
     let mut moves = Vec::new();
     for (i, path) in plan.paths.iter().enumerate() {
         let slot = format!("item-{i}");
         let (dir, name) = parent_dir(home, path, restore && exists(bin, Path::new(&slot))?)?;
         let source = exists(&dir, Path::new(&name))?;
         let stored = exists(bin, Path::new(&slot))?;
-        if restore
-            && source
-            && stored
-            && path.parent() == Some(Path::new("storages/session_projcache/sessions"))
-            && path.extension().is_some_and(|ext| ext == "json")
-        {
-            // A native restart can recreate this derived cache while its session
+        if restore && source && stored && allow_recreated_identical(path) {
+            // A native restart can recreate a derived cache while its session
             // is recycled. Keep it only when both regular files match exactly.
             let left = sources::pi::regular(&dir, Path::new(&name))?;
             let right = sources::pi::regular(bin, Path::new(&slot))?;

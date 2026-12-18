@@ -432,20 +432,25 @@ fn deepseek_purge_removes_only_identical_recreated_projection_cache() {
         workbuddy: None,
         qoder: None,
     };
+    let is_cache = |p: &Path| {
+        p.parent() == Some(Path::new("storages/session_projcache/sessions"))
+            && p.extension().is_some_and(|ext| ext == "json")
+    };
     write(&root, &cache, b"{\"version\":1}");
     write(bin_tmp.path(), Path::new("item-0"), b"{\"version\":1}");
-    files::purge_recreated_projection_cache(&home, &bin, &plan).unwrap();
+    files::purge_recreated_identical_paths(&home, &bin, &plan, is_cache).unwrap();
     assert!(!root.join(&cache).exists());
     write(&root, &cache, b"{\"version\":2}");
-    assert!(files::purge_recreated_projection_cache(&home, &bin, &plan).is_err());
+    assert!(files::purge_recreated_identical_paths(&home, &bin, &plan, is_cache).is_err());
     assert_eq!(fs::read(root.join(&cache)).unwrap(), b"{\"version\":2}");
-    files::purge_recreated_projection_cache(
+    files::purge_recreated_identical_paths(
         &home,
         &bin,
         &files::Manifest {
             paths: vec![PathBuf::from("unrelated.json")],
             ..plan
         },
+        is_cache,
     )
     .unwrap();
 }
@@ -469,15 +474,19 @@ fn identical_deepseek_projection_cache_can_be_restored_after_native_restart() {
         workbuddy: None,
         qoder: None,
     };
+    let is_cache = |p: &Path| {
+        p.parent() == Some(Path::new("storages/session_projcache/sessions"))
+            && p.extension().is_some_and(|ext| ext == "json")
+    };
     write(&root, &cache, b"{\"version\":1,\"record\":{}}\n");
     write(
         bin_tmp.path(),
         Path::new("item-0"),
         b"{\"version\":1,\"record\":{}}\n",
     );
-    files::transfer(&home, &bin, &plan, true).unwrap();
+    files::transfer(&home, &bin, &plan, true, is_cache).unwrap();
     write(&root, &cache, b"{\"version\":2}");
-    assert!(files::transfer(&home, &bin, &plan, true).is_err());
+    assert!(files::transfer(&home, &bin, &plan, true, is_cache).is_err());
     assert_eq!(fs::read(root.join(cache)).unwrap(), b"{\"version\":2}");
 }
 
@@ -516,7 +525,7 @@ fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
         summary: None,
     };
     assert_eq!(
-        family::owned(&home, &root, Agent::Codex, &file).unwrap(),
+        codex::owned(&home, &root, &file).unwrap(),
         vec![(id, selected_path)]
     );
     let original = fs::read(root.join(&legacy)).unwrap();
@@ -531,7 +540,7 @@ fn codex_unrelated_legacy_filename_does_not_block_owned_family_selection() {
         archived: false,
         summary: None,
     };
-    assert!(family::owned(&home, &root, Agent::Codex, &file).is_err());
+    assert!(codex::owned(&home, &root, &file).is_err());
 }
 
 #[cfg(feature = "test-support")]
@@ -678,7 +687,7 @@ pub fn native_artifacts_and_catalogs_restore_by_identity() {
         let bin_dir = tempfile::tempdir_in(&root).unwrap();
         let bin = store(bin_dir.path()).unwrap();
         catalog::apply(&plan.catalogs, &root, false).unwrap();
-        files::transfer(&home, &bin, &plan, false).unwrap();
+        files::transfer(&home, &bin, &plan, false, |_| false).unwrap();
         assert!(owned.iter().all(|p| !root.join(p).exists()), "{agent:?}");
         assert!(unrelated.iter().all(|p| root.join(p).exists()), "{agent:?}");
         if let Some(db) = &db {
@@ -697,7 +706,7 @@ pub fn native_artifacts_and_catalogs_restore_by_identity() {
                 if agent == Agent::Grok { 3 } else { 2 }
             );
         }
-        files::transfer(&home, &bin, &plan, true).unwrap();
+        files::transfer(&home, &bin, &plan, true, |_| false).unwrap();
         assert!(owned.iter().all(|p| root.join(p).exists()), "{agent:?}");
     }
 }
@@ -1109,7 +1118,7 @@ pub fn kimi_cleanup_archives_restores_and_purges_only_the_selected_session() {
     fs::remove_file(root.join(lock)).unwrap();
     compression::pack_fixture(&root.join(&state));
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();
-    files::transfer(&home, &bin, &manifest, false).unwrap();
+    files::transfer(&home, &bin, &manifest, false, |_| false).unwrap();
     card.verify_purge(&home, &bin, &manifest.paths).unwrap();
     assert!(bin_dir
         .path()

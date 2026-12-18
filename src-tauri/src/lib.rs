@@ -9,6 +9,7 @@ mod macos_quit;
 mod tray;
 mod tray_panel;
 
+pub use varyai_agents::codex::history_migration as codex_history_migration;
 #[allow(unused_imports)]
 pub use varyai_backend::{
     app_config, app_store, auto_launch, claude_desktop_config, claude_mcp, claude_plugin,
@@ -34,12 +35,15 @@ pub use varyai_backend::{
 };
 #[allow(unused_imports)]
 pub use varyai_ops::{
-    codex_history_migration, deeplink, import_provider_from_deeplink, migrate_skills_to_ssot,
-    parse_deeplink_url, telemetry, DeepLinkImportRequest, EndpointLatency, ImportSkillSelection,
-    ProfileBundleService, ProfileService, PromptService, SkillService, SpeedtestService,
+    deeplink, import_provider_from_deeplink, migrate_skills_to_ssot, parse_deeplink_url, telemetry,
+    DeepLinkImportRequest, EndpointLatency, ImportSkillSelection, ProfileBundleService,
+    ProfileService, PromptService, SkillService, SpeedtestService,
 };
 pub use varyai_session_history::session_manager;
 pub mod services {
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub use varyai_agents::codex::app_server as codex_app_server;
+    pub use varyai_agents::codex::proxy_diagnostic as codex_proxy_diagnostic;
     #[allow(unused_imports)]
     pub use varyai_backend::services::{
         agent_clients, agent_connections, codex_oauth_models, codex_provider, config,
@@ -55,12 +59,10 @@ pub mod services {
     };
     #[allow(unused_imports)]
     pub use varyai_native_subscription::services::native_subscription;
-    #[cfg(any(target_os = "macos", windows, test))]
-    pub use varyai_ops::services::codex_app_server;
     #[allow(unused_imports)]
     pub use varyai_ops::services::{
-        agent_rewards, balance, checkin_history, codex_proxy_diagnostic, coding_plan, diagnostics,
-        doubao_checkin, doubao_work, env_manager, pi_prompt_files, profile, profile_bundle, prompt,
+        agent_rewards, balance, checkin_history, coding_plan, diagnostics, doubao_checkin,
+        doubao_work, env_manager, pi_prompt_files, profile, profile_bundle, prompt,
         provider_import, qoder_certificate, qoder_proxy, routing_provider_quota, s3, s3_auto_sync,
         s3_sync, session_usage, session_usage_codex, session_usage_gemini, session_usage_grokbuild,
         session_usage_opencode, session_usage_pi, skill, speedtest, subscription,
@@ -882,7 +884,7 @@ pub fn run() {
     );
     #[cfg(any(target_os = "macos", windows))]
     varyai_backend::services::codex_app_server::register_worker_starter(
-        varyai_ops::services::codex_app_server::start_boxed,
+        varyai_agents::codex::app_server::start_boxed,
     );
     varyai_native_subscription::register();
     varyai_ops::services::quota_panel::register();

@@ -7,9 +7,7 @@ pub(crate) mod codex;
 pub mod codex_pages_tests;
 #[cfg(test)]
 mod engine_tests;
-pub(crate) mod family;
 pub(crate) mod files;
-pub(crate) mod kimi;
 #[cfg(any(test, feature = "test-support"))]
 pub mod kimi_tests;
 mod qoder;
@@ -471,7 +469,7 @@ pub(super) fn move_at(agent: Agent, references: Vec<Reference>, deleted_at: u64)
                     })
                 } else {
                     catalog::apply(&plan.catalogs, &grant.root, false).and_then(|()| {
-                        files::transfer(&home, &bin, &plan, false).or_else(|e| {
+                        files::transfer(&home, &bin, &plan, false, |_| false).or_else(|e| {
                             catalog::apply(&plan.catalogs, &grant.root, true)?;
                             Err(e)
                         })
@@ -607,7 +605,9 @@ fn finish_at(
                             }
                         }
                         if plan.workbuddy.is_none() && !plan.paths.is_empty() {
-                            let _ = files::transfer(&home, &bin, &plan, true);
+                            let _ = files::transfer(&home, &bin, &plan, true, |p| {
+                                trash_adapter.allow_recreated_identical_file_on_restore(p)
+                            });
                             let _ = catalog::apply(&plan.catalogs, root, true);
                         }
                     }
@@ -685,10 +685,12 @@ fn finish_at(
                             trash_adapter.after_archive_toggle(&hook_ctx);
                         } else {
                             catalog::apply(&plan.catalogs, root, false)?;
-                            files::transfer(&home, &bin, &plan, false).or_else(|error| {
-                                catalog::apply(&plan.catalogs, root, true)?;
-                                Err(error)
-                            })?;
+                            files::transfer(&home, &bin, &plan, false, |_| false).or_else(
+                                |error| {
+                                    catalog::apply(&plan.catalogs, root, true)?;
+                                    Err(error)
+                                },
+                            )?;
                         }
                         record(&mut index, Phase::Ready)?;
                         phase = Phase::Ready;
@@ -704,7 +706,7 @@ fn finish_at(
                                 card.verify_purge(&home, &bin, &plan.paths)?;
                             }
                             stage.set("archive_transfer");
-                            if let Err(e) = files::transfer(&home, &bin, &plan, false) {
+                            if let Err(e) = files::transfer(&home, &bin, &plan, false, |_| false) {
                                 if files::all_at_source(&home, &plan) {
                                     record(&mut index, Phase::Ready)?;
                                 }
@@ -795,7 +797,9 @@ fn finish_at(
                                 }
                             }
                         }
-                        files::transfer(&home, &bin, &plan, true)?;
+                        files::transfer(&home, &bin, &plan, true, |p| {
+                            trash_adapter.allow_recreated_identical_file_on_restore(p)
+                        })?;
                         stage.set("restore_catalog");
                         catalog::apply(&plan.catalogs, &grant.root, true)?;
                     }

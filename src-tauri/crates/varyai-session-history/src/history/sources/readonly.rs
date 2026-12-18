@@ -16,11 +16,11 @@ pub(in crate::history) fn doubao_account_owner(home: &Dir, file: &FileEntry) -> 
 }
 mod files;
 pub(in crate::history) use deepseek_usage::deepseek_card;
-pub(in crate::history) use files::prompt_title;
+pub(crate) use files::prompt_title;
 pub(crate) use files::staged_journal_title;
+pub(crate) use indexes::hermes_audit_scopes;
 pub(in crate::history) use indexes::{
-    bump_hermes_recent_activity, hermes_audit_scopes, hermes_metadata, t3_metadata,
-    workbuddy_credits, zcode_usage,
+    bump_hermes_recent_activity, hermes_metadata, t3_metadata, workbuddy_credits, zcode_usage,
 };
 mod indexes;
 mod openclaw_usage;
@@ -383,7 +383,7 @@ impl Scan {
     }
 }
 
-pub(in crate::history) fn grok_summaries(home: &Dir) -> Result<Vec<PathBuf>> {
+pub(crate) fn grok_summaries(home: &Dir) -> Result<Vec<PathBuf>> {
     let mut scan = Scan::new();
     scan.walk(home, Path::new(""), &["*", "*", "summary.json"])?;
     if scan.partial {

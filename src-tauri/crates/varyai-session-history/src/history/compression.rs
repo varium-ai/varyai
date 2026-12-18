@@ -36,7 +36,7 @@ pub(super) fn variants(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 /// Resolve only an already-known native pathname and its compressed equivalents.
-pub(super) fn find(home: &Dir, path: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn find(home: &Dir, path: &Path) -> Result<Option<PathBuf>> {
     for candidate in variants(path) {
         match home.symlink_metadata(&candidate) {
             Ok(meta) if meta.is_file() => return Ok(Some(candidate)),
@@ -48,7 +48,7 @@ pub(super) fn find(home: &Dir, path: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-pub(super) fn reader(file: File, path: &Path, len: u64) -> Result<Box<dyn Read>> {
+pub(crate) fn reader(file: File, path: &Path, len: u64) -> Result<Box<dyn Read>> {
     if !packed(path) {
         return Ok(Box::new(file.take(len)));
     }
@@ -62,7 +62,7 @@ pub(super) fn reader(file: File, path: &Path, len: u64) -> Result<Box<dyn Read>>
     }
 }
 
-pub(super) fn prefix(file: File, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
+pub(crate) fn prefix(file: File, path: &Path, limit: usize) -> Result<(Vec<u8>, bool)> {
     let meta = file.metadata().map_err(|_| STALE)?;
     if !meta.is_file() {
         return Err(STALE);

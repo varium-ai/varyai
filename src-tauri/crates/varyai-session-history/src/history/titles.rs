@@ -3,7 +3,7 @@ use super::{Agent, Dir, Path, Row};
 use serde::Deserialize;
 use std::io::{Read, Seek, SeekFrom};
 
-pub(super) fn label(value: &str, id: &str) -> Option<String> {
+pub(crate) fn label(value: &str, id: &str) -> Option<String> {
     let s = value.trim();
     (!s.is_empty() && !s.eq_ignore_ascii_case(id)).then(|| s.chars().take(120).collect())
 }

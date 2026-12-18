@@ -7,7 +7,7 @@
 mod bosagent;
 mod claude;
 mod claude_desktop;
-mod codex;
+pub mod codex;
 mod deepseek_harness;
 mod doubaowork;
 mod gemini;
@@ -84,6 +84,10 @@ pub use history::{build_history_registry, ensure_history_installed};
 /// Install the process-wide [`AgentRegistry`], [`HistoryPluginRegistry`], and config host once at startup.
 pub fn ensure_installed() -> &'static AgentRegistry {
     varyai_backend::settings::ensure_config_host();
+    #[cfg(any(target_os = "macos", windows))]
+    varyai_backend::services::codex_app_server::register_worker_starter(
+        codex::app_server::start_boxed,
+    );
     let _ = ensure_history_installed();
     install_global_registry(build_registry())
 }

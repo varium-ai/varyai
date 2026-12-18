@@ -52,7 +52,45 @@ impl SessionTrashAdapter for KimiTrashAdapter {
     }
 
     fn resolve_legacy_title(&self, ctx: &TrashListContext<'_>) -> Option<String> {
-        ctx.kimi_legacy_title()
+        let [session] = ctx.plan_paths() else {
+            return None;
+        };
+        let id = ctx.session_id();
+        let state = session.join("state.json");
+        if session.file_name().and_then(|name| name.to_str()) != Some(id)
+            || !self.is_native_eligible(&state)
+        {
+            return None;
+        }
+        let (in_home, rel) = if ctx.home_exists(session).ok()? {
+            (true, state)
+        } else {
+            (false, Path::new("item-0").join("state.json"))
+        };
+        let path = ctx.find_compressed(in_home, &rel).ok()??;
+        let metadata = ctx.read_archive_json(in_home, &path).ok()?;
+        if !["id", "sessionId"]
+            .iter()
+            .filter_map(|key| metadata.get(*key))
+            .all(|value| value.as_str() == Some(id))
+            || (metadata.get("id").is_none() && metadata.get("sessionId").is_none())
+        {
+            return None;
+        }
+        if let Some(expected_created_at) = ctx.kimi_archive_created_at() {
+            if metadata["createdAt"].as_u64() != expected_created_at {
+                return None;
+            }
+        }
+        ["title", "customTitle", "aiTitle"]
+            .iter()
+            .find_map(|key| {
+                metadata[*key]
+                    .as_str()
+                    .and_then(|value| ctx.sanitize_title(value))
+            })
+            .or_else(|| ctx.readonly_prompt_title(in_home, &path, DEFAULT_TITLE_SCAN_BUDGET))
+            .and_then(|value| ctx.sanitize_title(&value))
     }
 
     fn plan_artifacts(&self, ctx: &TrashPlanContext<'_>) -> TrashResult<TrashArtifactPlan> {

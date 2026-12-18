@@ -1,5 +1,9 @@
 //! Codex (CLI + Desktop) vertical plugin (Wave 3C).
 
+#[cfg(any(target_os = "macos", windows, test))]
+pub mod app_server;
+pub mod history_migration;
+pub mod proxy_diagnostic;
 pub mod trash;
 
 use varyai_agent_spec::{AgentId, IntegrationKind, ModelControlMode};

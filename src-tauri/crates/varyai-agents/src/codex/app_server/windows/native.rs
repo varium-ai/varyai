@@ -2,7 +2,7 @@
 use super::{
     descendants, desktop_server, finish_descendants, normalize, selected_home, unix_micros, Process,
 };
-use crate::services::codex_app_server::Instance;
+use super::super::Instance;
 use std::{ffi::c_void, mem, path::Path, ptr};
 use windows_sys::{
     Wdk::System::Threading::{
