@@ -8,7 +8,7 @@ mod probe_cache;
 
 pub use expiry::observe as observe_expiry;
 
-use crate::services::subscription::QuotaTier;
+use varyai_backend::services::subscription::QuotaTier;
 use serde::Serialize;
 use serde_json::Value;
 use std::{sync::LazyLock, time::Duration};
@@ -155,7 +155,7 @@ fn origin(base: &str) -> Result<reqwest::Url, String> {
 
 static PROBES: LazyLock<probe_cache::ProbeCache> = LazyLock::new(|| {
     probe_cache::ProbeCache::new(
-        crate::config::get_device_config_dir().join("relay-balance-probes.json"),
+        varyai_backend::config::get_device_config_dir().join("relay-balance-probes.json"),
     )
 });
 
@@ -212,7 +212,7 @@ async fn fetch_json(
     auth: Auth,
 ) -> Result<Result<Value, Status>, String> {
     let client =
-        crate::proxy::http_client::get_without_redirects().map_err(|_| FAILED.to_owned())?;
+        varyai_backend::proxy::http_client::get_without_redirects().map_err(|_| FAILED.to_owned())?;
     let request = client.get(url).header("Accept", "application/json");
     let request = match auth {
         Auth::Bearer => request.bearer_auth(key),

@@ -17,6 +17,8 @@ pub mod provider_import;
 pub mod qoder_certificate;
 pub mod qoder_proxy;
 pub mod qoder_tls;
+pub mod quota_panel;
+pub mod routing_provider_quota;
 pub mod s3;
 pub mod s3_auto_sync;
 pub mod s3_sync;

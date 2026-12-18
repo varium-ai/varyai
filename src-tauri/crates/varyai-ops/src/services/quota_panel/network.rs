@@ -1,23 +1,19 @@
 use super::{core::Pending, Manager, ResetCard};
-use crate::{
+use varyai_backend::{
     proxy::providers::codex_oauth_auth::CodexOAuthManager,
     services::intent_routing::catalog::ExecutionCredentials,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 const FAILED: &str = "quotaPanel.failed";
 const ROOT: &str = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 
-#[derive(Serialize)]
-pub struct Outcome {
-    pub code: String,
-    pub windows: u32,
-}
+pub use varyai_backend::services::quota_panel::network::Outcome;
 pub(super) async fn client(
     manager: &CodexOAuthManager,
     account: &str,
 ) -> Result<reqwest::Client, String> {
     if account == "native" {
-        crate::proxy::http_client::get_without_redirects().map_err(|_| FAILED.into())
+        varyai_backend::proxy::http_client::get_without_redirects().map_err(|_| FAILED.into())
     } else {
         manager
             .account_client(account)
@@ -32,7 +28,7 @@ async fn request(
     pending: Option<&Pending>,
 ) -> Result<serde_json::Value, String> {
     let token = context.token().await.ok_or("quotaPanel.loginRequired")?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(origin) = &manager.test_origin {
         return send_request(
             &loopback_client()?,
@@ -47,7 +43,7 @@ async fn request(
     send_request(&client, &token, &context.workspace, ROOT, pending).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn loopback_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .no_proxy()
@@ -74,11 +70,11 @@ async fn send_request(
         .header("Accept", "application/json")
         .header(
             "originator",
-            crate::proxy::providers::codex_oauth_auth::CODEX_OAUTH_ORIGINATOR,
+            varyai_backend::proxy::providers::codex_oauth_auth::CODEX_OAUTH_ORIGINATOR,
         )
         .header(
             "User-Agent",
-            crate::codex_client::user_agent(&crate::codex_client::current_version()),
+            varyai_backend::codex_client::user_agent(&varyai_backend::codex_client::current_version()),
         );
     let mut response = request
         .timeout(std::time::Duration::from_secs(15))

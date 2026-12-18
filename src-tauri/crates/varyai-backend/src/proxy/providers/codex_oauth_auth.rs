@@ -1831,7 +1831,7 @@ impl CodexOAuthManager {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn add_test_account_with_access_token(
         &self,
         account_id: &str,
@@ -1847,7 +1847,7 @@ impl CodexOAuthManager {
         .await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn add_test_account_with_user_identity(
         &self,
         account_id: &str,
@@ -1859,7 +1859,7 @@ impl CodexOAuthManager {
             .await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn add_test_account_with_workspace_and_access_token(
         &self,
         account_id: &str,

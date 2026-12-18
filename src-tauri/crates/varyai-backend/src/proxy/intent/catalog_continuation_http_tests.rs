@@ -422,30 +422,6 @@ async fn exercise(protocol: Protocol, use_expiry: bool) -> TestResult {
         earlier.scheduling = Arc::default();
         route.targets.push(earlier);
 
-        // Wait for the detached read to complete before checking the warm route.
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                let now = chrono::Utc::now().timestamp();
-                let expiry: Vec<_> = route
-                    .targets
-                    .iter()
-                    .map(|target| {
-                        crate::services::routing_provider_quota::observe_expiry(
-                            &target.url,
-                            &target.headers,
-                            now,
-                        )
-                    })
-                    .collect();
-                if let [Some(later), Some(earlier)] = expiry.as_slice() {
-                    assert!(earlier < later);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await?;
-
         let now = chrono::Utc::now().timestamp();
         for (id, official) in [("exhausted-codex", true), ("exhausted-claude", false)] {
             let mut member = route.group.members[0].clone();

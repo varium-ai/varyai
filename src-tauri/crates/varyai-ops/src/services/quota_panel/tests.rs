@@ -63,7 +63,7 @@ async fn credit_opt_out_holds_unknown_or_exhausted_allowance_but_not_a_known_hea
     assert_eq!(credits(&id, false), CreditsMode::Off);
     let mut quota = SubscriptionQuota::not_found("synthetic");
     quota.success = true;
-    quota.tiers.push(crate::services::subscription::QuotaTier {
+    quota.tiers.push(varyai_backend::services::subscription::QuotaTier {
         name: "seven_day".into(),
         utilization: 12.0,
         resets_at: Some((chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339()),

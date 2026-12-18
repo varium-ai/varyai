@@ -3,12 +3,13 @@ pub mod core;
 pub mod network;
 #[cfg(test)]
 mod tests;
-use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
-use crate::services::intent_routing::catalog::ExecutionCredentials;
-use crate::services::subscription::SubscriptionQuota;
+#[cfg(all(test, not(feature = "slim-macos-pr-tests")))]
+mod expiry_matrix_tests;
+use varyai_backend::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+use varyai_backend::services::intent_routing::catalog::ExecutionCredentials;
+use varyai_backend::services::subscription::SubscriptionQuota;
 pub use core::{CreditsMode, Point, Policy, ResetCard};
 use core::{Entry, Store};
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -89,7 +90,7 @@ impl FileStore {
             return Err(STORAGE.into());
         }
         let path = self.path.clone();
-        tokio::task::spawn_blocking(move || crate::config::atomic_write_private(&path, &bytes))
+        tokio::task::spawn_blocking(move || varyai_backend::config::atomic_write_private(&path, &bytes))
             .await
             .map_err(|_| STORAGE)?
             .map_err(|_| STORAGE)?;
@@ -102,27 +103,19 @@ pub struct Manager {
     history: FileStore,
     auth: Arc<CodexOAuthManager>,
     spending: Mutex<()>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_origin: Option<String>,
 }
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Controls {
-    pub identity: String,
-    pub policy: Policy,
-    pub resets: Vec<ResetCard>,
-    pub pending: bool,
-    pub pending_credit: Option<String>,
-}
+pub use varyai_backend::services::quota_panel::Controls;
 impl Manager {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_test_origin(self: Arc<Self>, origin: String) -> Result<Arc<Self>, String> {
         let mut manager = Arc::try_unwrap(self).map_err(|_| FAILED)?;
         manager.test_origin = Some(origin);
         Ok(Arc::new(manager))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn set_test_policy(
         self: &Arc<Self>,
         account: &str,
@@ -156,7 +149,7 @@ impl Manager {
             },
             auth,
             spending: Mutex::new(()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             test_origin: None,
         });
         for (identity, entry) in entries {
@@ -235,17 +228,17 @@ impl Manager {
         }
     }
     async fn context(&self, account: &str) -> Result<ExecutionCredentials, String> {
-        if !crate::services::routing_upstreams::valid_identity(account) {
+        if !varyai_backend::services::routing_upstreams::valid_identity(account) {
             return Err(FAILED.into());
         }
-        let mut provider = crate::provider::Provider::with_id(
+        let mut provider = varyai_backend::provider::Provider::with_id(
             "quota-control".into(),
             "Codex".into(),
             serde_json::json!({}),
             None,
         );
-        crate::services::codex_provider::bind(&mut provider, account);
-        let context = crate::services::intent_routing::catalog::freeze_execution(
+        varyai_backend::services::codex_provider::bind(&mut provider, account);
+        let context = varyai_backend::services::intent_routing::catalog::freeze_execution(
             &provider,
             self.auth.clone(),
         )
@@ -470,7 +463,7 @@ impl Manager {
         context: &ExecutionCredentials,
     ) -> Result<SubscriptionQuota, String> {
         let token = context.token().await.ok_or(FAILED)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(origin) = &self.test_origin {
             return crate::services::subscription::query_codex_quota_at(
                 &network::loopback_client()?,
@@ -629,4 +622,102 @@ pub async fn auto_week(identity: &str) -> bool {
             .consume(&runtime.account, identity, "", true, true)
             .await
             .is_ok_and(|outcome| outcome.code == "reset")
+}
+
+struct OpsQuotaPanelRuntime(Arc<Manager>);
+
+impl varyai_backend::services::quota_panel::QuotaPanelRuntime for OpsQuotaPanelRuntime {
+    fn account_identity<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Option<String>> {
+        Box::pin(self.0.account_identity(account))
+    }
+
+    fn observe<'a>(
+        &'a self,
+        account: &'a str,
+        expected: Option<&'a str>,
+        quota: &'a SubscriptionQuota,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Option<String>> {
+        Box::pin(self.0.observe(account, expected, quota))
+    }
+
+    fn controls<'a>(
+        &'a self,
+        account: &'a str,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Result<Controls, String>> {
+        Box::pin(self.0.controls(account))
+    }
+
+    fn policy<'a>(
+        &'a self,
+        account: &'a str,
+        identity: &'a str,
+        policy: Policy,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Result<Policy, String>> {
+        Box::pin(self.0.policy(account, identity, policy))
+    }
+
+    fn history<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Result<Vec<Point>, String>> {
+        Box::pin(self.0.history(key))
+    }
+
+    fn note<'a>(
+        &'a self,
+        key: &'a str,
+        point: Point,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Result<Vec<Point>, String>> {
+        Box::pin(self.0.note(key, point))
+    }
+
+    fn consume<'a>(
+        &'a self,
+        account: &'a str,
+        identity: &'a str,
+        credit: &'a str,
+        automatic: bool,
+        week: bool,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'a, Result<network::Outcome, String>> {
+        Box::pin(self.0.consume(account, identity, credit, automatic, week))
+    }
+}
+
+struct OpsQuotaPanelHooks;
+
+impl varyai_backend::services::quota_panel::QuotaPanelHooks for OpsQuotaPanelHooks {
+    fn create(
+        &self,
+        path: PathBuf,
+        auth: Arc<CodexOAuthManager>,
+    ) -> Arc<dyn varyai_backend::services::quota_panel::QuotaPanelRuntime> {
+        Arc::new(OpsQuotaPanelRuntime(Manager::new(path, auth)))
+    }
+
+    fn credits(&self, identity: &str, exhausted: bool) -> CreditsMode {
+        credits(identity, exhausted)
+    }
+
+    fn week_enabled(&self, identity: &str) -> bool {
+        week_enabled(identity)
+    }
+
+    fn observed_week_full(&self, identity: &str) -> bool {
+        observed_week_full(identity)
+    }
+
+    fn auto_week(
+        &self,
+        identity: String,
+    ) -> varyai_backend::services::quota_panel::BoxFuture<'static, bool> {
+        Box::pin(async move { auto_week(&identity).await })
+    }
+}
+
+/// Register the `varyai-ops` quota panel runtime with `varyai-backend`.
+pub fn register() {
+    varyai_backend::services::quota_panel::register_hooks(&OpsQuotaPanelHooks);
 }

@@ -96,3 +96,67 @@ pub fn observe(url: &Url, headers: &HeaderMap, now: i64) -> Option<i64> {
     });
     expiry
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{http::HeaderMap, routing::get, Json, Router};
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn observe_caches_sub2api_expiry_and_distinguishes_earlier_key() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/v1/usage",
+                get(|headers: HeaderMap| async move {
+                    let earlier = headers
+                        .get("authorization")
+                        .is_some_and(|v| v == "Bearer synthetic-earlier");
+                    let seconds = if earlier { 3600 } else { 7200 };
+                    let expires = chrono::Utc::now() + chrono::Duration::seconds(seconds);
+                    Json(json!({
+                        "mode": "unrestricted",
+                        "isValid": true,
+                        "remaining": 1,
+                        "subscription": { "expires_at": expires.to_rfc3339() },
+                    }))
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let url = reqwest::Url::parse(&format!("http://{addr}/v1/chat/completions")).expect("url");
+        let mut later_headers = HeaderMap::new();
+        later_headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer synthetic-later"),
+        );
+        let mut earlier_headers = HeaderMap::new();
+        earlier_headers.insert(
+            http::header::AUTHORIZATION,
+            http::HeaderValue::from_static("Bearer synthetic-earlier"),
+        );
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let now = chrono::Utc::now().timestamp();
+                let later = observe(&url, &later_headers, now);
+                let earlier = observe(&url, &earlier_headers, now);
+                if let (Some(later), Some(earlier)) = (later, earlier) {
+                    assert!(earlier < later);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("expiry observation completed");
+
+        server.abort();
+    }
+}

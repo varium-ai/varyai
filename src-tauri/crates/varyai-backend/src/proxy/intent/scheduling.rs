@@ -167,7 +167,7 @@ fn decay(value: f64, age: i64, half_life: f64) -> f64 {
     value * (-age.max(0) as f64 / half_life).exp2()
 }
 impl Scheduling {
-    pub(super) fn claim_budget_refresh(&self, now: i64) -> bool {
+    pub fn claim_budget_refresh(&self, now: i64) -> bool {
         let Ok(mut state) = self.account.try_lock() else {
             return false;
         };

@@ -367,8 +367,6 @@ mod tests {
 
         let root = tempfile::tempdir()?;
         let auth = Arc::new(CodexOAuthManager::new(root.path().join("accounts")));
-        let manager =
-            quota_panel::Manager::new(root.path().join("quota-controls.json"), auth.clone());
         let now = chrono::Utc::now().timestamp();
         let mut menu = super::super::global_tests::menu("http://127.0.0.1:1/v1/responses");
         let session = Arc::make_mut(menu.groups.values_mut().next().ok_or("missing group")?);
@@ -388,20 +386,16 @@ mod tests {
             let mut target = session.targets[0].clone();
             target.official = true;
             target.effort.free = Some(free);
-            target.credentials = Some(Arc::new(
+            let credentials = Arc::new(
                 freeze_execution(&provider, auth.clone())
                     .await
                     .ok_or("missing synthetic credentials")?,
-            ));
-            manager
-                .set_test_policy(
-                    &account,
-                    quota_panel::Policy {
-                        week,
-                        ..Default::default()
-                    },
-                )
-                .await?;
+            );
+            let identity = credentials
+                .quota_identity()
+                .ok_or("missing synthetic quota identity")?;
+            quota_panel::set_test_week_policy(&identity, week);
+            target.credentials = Some(credentials);
             target.scheduling = Arc::new(super::super::scheduling::Scheduling::new(true));
             target.scheduling.claim_budget_refresh(now);
             target.scheduling.observe_event(

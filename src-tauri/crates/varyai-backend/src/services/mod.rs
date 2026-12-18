@@ -3,7 +3,6 @@ pub mod codex_app_server;
 pub mod codex_oauth_models;
 pub mod codex_provider;
 pub mod codex_proxy_diagnostic;
-pub mod coding_plan;
 pub mod config;
 pub mod env_checker;
 pub mod grok_subscription;
@@ -58,7 +57,6 @@ pub mod agent_clients;
 pub mod deepseek_harness;
 pub mod intent_routing;
 pub mod quota_panel;
-pub mod routing_provider_quota;
 pub mod routing_upstreams;
 
 pub mod trae_bridge;

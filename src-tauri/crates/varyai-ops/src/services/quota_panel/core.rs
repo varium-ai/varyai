@@ -1,48 +1,8 @@
 //! Bounded observations and explicit account spending preferences.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub use varyai_backend::services::quota_panel::{CreditsMode, Point, Policy, ResetCard};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CreditsMode {
-    #[default]
-    On,
-    Off,
-    First,
-    Last,
-}
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Policy {
-    pub week: bool,
-    pub expiring: bool,
-    pub credits: CreditsMode,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Point {
-    pub at: i64,
-    pub remaining: f64,
-    pub resets_at: i64,
-    pub span: i64,
-}
-impl Point {
-    pub fn valid(&self, now: i64) -> bool {
-        self.remaining.is_finite()
-            && (0.0..=100.0).contains(&self.remaining)
-            && (60..=366 * 86400).contains(&self.span)
-            && self.at <= now + 60
-            && self.at >= now - 366 * 86400
-            && self.resets_at > self.at
-            && self.resets_at <= self.at + self.span + 86400
-    }
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResetCard {
-    pub id: String,
-    pub until: Option<i64>,
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pending {
